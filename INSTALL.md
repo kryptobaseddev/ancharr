@@ -55,9 +55,21 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 
 With LAN enrollment configured, you do not need to copy a secret. Any client on the allowed network can claim an unowned hub. Use this only on a trusted network. Other installations require proof of access to the Docker host. In a private container terminal the owner can run `cat /data/.setup-code` or from the host use `docker compose exec ancharr cat /data/.setup-code`. Keep the code out of chat and logs. Successful owner creation closes enrollment immediately and deletes the code.
 
+### Allow first claim from a trusted LAN
+
+For a Linux Docker host with Nginx Proxy Manager, first set up the [HTTPS address](#enable-remote-https-access) on port 443. On a trusted, directly connected private IPv4 /24, run the helper once on the host with your NPM container, Ancharr container and LAN subnet.
+
+```sh
+sudo bash scripts/enable-lan-setup.sh npm "$(docker compose ps -q ancharr)" 192.168.1.0/24
+```
+
+This requires NPM with the headers-more module and an unused `/data/nginx/custom/http_top.conf`. NPM checks the original peer and excludes the host's default gateway. Use the code instead if other proxies, shared NAT or untrusted devices appear as LAN clients. The first eligible person to finish account creation owns the hub. There is no timer. Set the wizard file below to false to pause enrollment.
+
+NPM keeps a private key in that file. Only its hash goes to Ancharr. Protect NPM backups. The hub removes the hash after enrollment. To revoke LAN approval earlier, remove only `/data/.lan-setup.sha256` from the Ancharr volume. You may also remove the helper-created NPM file if unchanged, validate with `nginx -t` and reload NPM.
+
 ### Resume or repeat setup
 
-The default for a new installation is `ANCHARR_FIRST_RUN=true`. It is read only when creating `/data/wizard.json`. Existing hubs start with the wizard off. An interrupted wizard survives container restarts. Finishing or skipping writes `{"enabled":false}` to that private file.
+The default for a new installation is `ANCHARR_FIRST_RUN=true`. It is read only when creating `/data/wizard.json`. Existing hubs with an owner start with the wizard off. An interrupted wizard survives container restarts. Finishing or skipping writes `{"enabled":false}` to that private file.
 
 An admin can choose **Connections → Run network setup again**. Alternatively save `{"enabled":true}` in `/data/wizard.json` and refresh the browser. Set it to false to turn the wizard off. An existing owner must sign in before network setup. This setting never deletes an account, resets a password or enables a second owner.
 
