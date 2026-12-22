@@ -1,0 +1,11 @@
+allowBuilds:
+  esbuild: true
+  lightningcss: true
+  better-sqlite3: true
+  "@google/genai": true
+  protobufjs: true
+packages:
+  - .
+overrides:
+  "@esbuild-kit/core-utils@3.3.2>esbuild": 0.25.12
+  "@tailwindcss/typography@0.5.20>postcss-selector-parser": 6.1.6

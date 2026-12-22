@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="theme-color" content="#0c0f12" />
+		<meta name="color-scheme" content="dark" />
+		<title>Offline — Ancharr</title>
+		<style>
+			@font-face {
+				font-family: Inter;
+				src: url("/fonts/Inter-Latin.woff2") format("woff2");
+				font-display: swap;
+			}
+			* { box-sizing: border-box; }
+			body {
+				margin: 0;
+				min-height: 100dvh;
+				background: radial-gradient(640px 300px at 50% 0%, #11b48224, transparent 72%), #0c0f12;
+				color: #f5f7f9;
+				font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+				-webkit-font-smoothing: antialiased;
+			}
+			main {
+				width: min(440px, 100%);
+				min-height: 100dvh;
+				margin: auto;
+				padding: max(32px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+				display: grid;
+				align-content: center;
+				justify-items: center;
+				text-align: center;
+			}
+			img { width: clamp(136px, 42vw, 164px); height: auto; margin-bottom: 38px; }
+			.eyebrow { margin: 0 0 8px; color: #8bf5ca; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+			h1 { margin: 0; font-size: clamp(28px, 8vw, 36px); line-height: 1.15; letter-spacing: -.035em; }
+			.description { margin: 16px 0 24px; color: #adb9c6; font-size: 15px; line-height: 1.6; }
+			button {
+				min-width: 144px;
+				min-height: 48px;
+				padding: 10px 20px;
+				border: 1px solid #8bf5ca;
+				border-radius: 12px;
+				background: #8bf5ca;
+				color: #08231a;
+				font: 600 15px Inter, sans-serif;
+				cursor: pointer;
+			}
+			button:hover { background: #a6f8d8; }
+			button:focus-visible { outline: 3px solid #f5f7f9; outline-offset: 4px; }
+			.status { min-height: 20px; margin: 16px 0 0; color: #8f9dae; font-size: 13px; line-height: 1.5; }
+			@media (prefers-reduced-motion: no-preference) { button { transition: background-color 150ms ease; } }
+		</style>
+	</head>
+	<body>
+		<main>
+			<img src="/brand/ancharr-logo-inverse.svg" alt="Ancharr" />
+			<p class="eyebrow">Offline shell</p>
+			<h1>The bridge is offline.</h1>
+			<p class="description">
+				Ancharr cannot reach your hub. Private inventory, knowledge, account, and AI data remain unavailable until the connection returns.
+			</p>
+			<button id="retry" type="button">Try again</button>
+			<p id="status" class="status" role="status" aria-live="polite">Reconnect to continue to your hub.</p>
+		</main>
+		<script>
+			const retry = document.getElementById("retry");
+			const status = document.getElementById("status");
+
+			function reconnect() {
+				if (!navigator.onLine) {
+					status.textContent = "Still offline. Check your connection and try again.";
+					return;
+				}
+				status.textContent = "Connection restored. Reopening your hub…";
+				window.location.reload();
+			}
+
+			retry.addEventListener("click", reconnect);
+			window.addEventListener("online", reconnect);
+		</script>
+	</body>
+</html>

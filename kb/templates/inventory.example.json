@@ -1,0 +1,50 @@
+{
+  "$schema": "https://ancharr.dev/schemas/homelab-inventory.v1.json",
+  "updated": "2026-12-20",
+  "owner": "example-user",
+  "domain": "home.example.com",
+  "network": {
+    "subnet": "192.168.1.0/24",
+    "gateway": {
+      "ip": "192.168.1.1",
+      "device": "Home Router",
+      "dhcpPool": "192.168.1.100-192.168.1.250",
+      "portForwards": [
+        { "external": 443, "target": "192.168.1.10:443", "service": "Reverse Proxy HTTPS" }
+      ]
+    },
+    "dns": {
+      "primary": "192.168.1.11",
+      "secondary": "192.168.1.12",
+      "provider": "Technitium DNS",
+      "wildcardTarget": "192.168.1.10",
+      "sslCert": "*.home.example.com (Let's Encrypt DNS-01)"
+    }
+  },
+  "hosts": [
+    {
+      "id": "nas-main",
+      "name": "Primary NAS",
+      "role": "Media Storage & Docker Host",
+      "ip": "192.168.1.10",
+      "status": "online",
+      "os": "Linux / Docker",
+      "url": "https://nas.home.example.com",
+      "statusNote": "Copy this file to kb/local/inventory.json and customize for your homelab."
+    }
+  ],
+  "links": [],
+  "services": [
+    {
+      "id": "ancharr",
+      "name": "Ancharr Hub",
+      "category": "Infra",
+      "host": "nas-main",
+      "ip": "192.168.1.10",
+      "port": 3000,
+      "domain": "ancharr.home.example.com",
+      "url": "https://ancharr.home.example.com",
+      "desc": "AI-native homelab & *arr command center"
+    }
+  ]
+}

@@ -1,0 +1,365 @@
+# Ancharr
+
+**The AI-Native Homelab & `*arr` Media Command Hub.**
+
+Ancharr is an open-source, mobile-first PWA built from the ground up on **TanStack Start**, **TanStack AI (BYOK)**, **Drizzle SQLite**, and an **authenticated MCP server**. It gives both humans and AI agents a single living control plane for:
+
+- **Living Homelab Knowledge Base (KB):** Stores your network topology, static IPs, NAS RAID pools, physical drive bays, Docker containers, `*arr` stack, safety caveats, and runbooks in SQLite + auto-compiled Markdown (`kb/local/compiled-context.md`). Any AI agent querying Ancharr immediately *knows* your setup without you ever repeating yourself.
+- **Authenticated MCP Server (`POST /mcp`):** Exposes `ancharr://kb/*` resources and typed homelab tools to Claude, Antigravity, Cursor, Codex, or custom agents over JSON-RPC, authenticated with revocable per-agent keys.
+- **Hub AI** uses TanStack AI to stream replies from local Ollama or an explicitly authorized remote provider. Agents can read the inventory and propose changes for owner review.
+- **Inventory and provider checks** record approved devices and existing services as unverified KB entries. Admins can run read-only provider checks, on demand or on an opt-in schedule, and can create a private DNS and proxy route after reviewing an exact plan. Health-check plans remain previews, and Ancharr does not control transfers.
+
+---
+
+## Quick Start
+
+```bash
+cp -n .env.example .env.local
+pnpm install
+pnpm build
+pnpm start
+```
+
+Use Node.js 22.12+ on macOS or Linux. `pnpm start` loads `.env.local` when present, listens on `127.0.0.1:3077` and serves sign-in at exactly **`http://localhost:3077`**. Open that address in a browser on the hub machine and create the owner account (see **Accounts and roles**). `pnpm dev` serves the same app at `http://localhost:3000` for development.
+
+Start with an empty knowledge base or copy `kb/templates/inventory.example.json` to `kb/local/inventory.json` and edit it before the first run. Ancharr loads the inventory and optional `kb/local/facts.json` into SQLite and writes `kb/local/compiled-context.md`. Keep the local directory private and exclude all credentials from your notes.
+
+**Example data:** the template inventory and the **Explore sample dashboard** view contain example records only (labelled *Sample inventory · Example records only*). Ancharr never probes those addresses, and nothing you do in the sample view is saved. Your real inventory appears after you sign in.
+
+For container deployments, see [Docker self-hosting](#docker-self-hosting). Set `BETTER_AUTH_URL` to the exact origin people will open.
+
+### Key Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Public readiness after auth and KB initialization; only app, status, version and timestamp, never inventory counts or MCP configuration |
+| `GET /api/setup` | `{ "needsSetup": true }` until the owner exists |
+| `POST /api/setup` | Create the first owner through the direct localhost flow, with a one-time setup code when required |
+| `/api/auth/*` | Better Auth sign-in, sign-out, sessions, passkeys and two-factor (used by the app) |
+| `GET /api/kb` | Read the snapshot, search with `?q=<term>`, view `?format=markdown`, or download `?format=export` |
+| `POST /api/kb` | Record a fact (`{ title, category, summary, content }`), reload local files with `{ "action": "resync" }`, or import an export |
+| `GET /api/providers` | Read saved provider connections and their latest readings |
+| `POST /api/providers` | Admin-only save, explicit read-only poll, delete, or automatic-check interval with `{ "action": "save" }`, `"poll"`, `"delete"`, or `{ "action": "schedule", "id": "<id>", "intervalMinutes": 15 \| 60 \| 360 \| 1440 \| null }` (`null` turns it off) |
+| `GET /api/push` | Read the current account's browser subscriptions only (`GET /api/push?key=1` also returns or lazily creates the public VAPID key on opt-in) |
+| `POST /api/push` | Explicitly enroll this browser, change its event choices, or send a user-tapped test |
+| `DELETE /api/push` | Remove this browser's current-account subscription |
+| `POST /mcp` | MCP server for agents with a scoped machine key; `ancharr://kb/*` resources & homelab tools |
+| `GET /api/actions` | Action schemas, proposals, job status and step history |
+| `POST /api/actions` | Read or propose with `{ "action": "<name>", "input": {} }` or approve with `{ "approve": "<job ID>", "planHash": "<hash>" }` |
+| `GET /api/ai/settings` | Selected provider, model, key status, consent and recent MCP activity |
+| `POST /api/ai/settings` | Save `provider`, `model`, `cloudContextAllowed` and optionally `apiKey` or `clearKey` |
+| `POST /api/ai/chat` | Streaming BYOK TanStack AI copilot with live Homelab KB context & shared tools |
+
+KB, action, AI, provider and push endpoints require a signed-in session cookie; bearer tokens are not accepted there. Members can read KB snapshots/search and provider readings, and manage their own browser push subscriptions. KB markdown/export and writes, provider mutations/checks, and action and AI administration require the admin role. Private writes must come from the configured origin (`BETTER_AUTH_URL`), so cross-site requests are refused. Push enrollment and tests are explicit user actions; their QA uses mock transport only, with live push-service delivery not yet exercised.
+
+### Accounts and roles
+
+1. Open `http://localhost:3077` on the hub machine. Use that exact address, not `127.0.0.1`: cookies and passkeys are tied to `BETTER_AUTH_URL`, and passkeys never work on a bare IP address.
+2. The first visit asks you to create the owner with a name, email and a passphrase you choose (12–128 characters). Setup accepts only direct, same-origin requests to a localhost `BETTER_AUTH_URL`; proxies and remote setup origins are refused. Once an owner exists, setup closes. The owner gets the **admin** role.
+   - Setup always asks for the one-time code in `<database dir>/.setup-code`, even from a loopback address, because a same-host forwarder (an SSH tunnel or socat) can make a remote browser look local. Read it privately on the hub; with the default container path, use `docker compose exec ancharr cat /data/.setup-code`. Successful enrollment deletes the code file.
+3. Public sign-up is disabled. Admins add people under **People**, choose a role and share a temporary password privately:
+   - **Admin**: manages provider settings and checks, approves proposals, exports or imports the KB, issues machine keys and makes changes.
+   - **Member**: views inventory and provider readings read-only, and manages their own browser notification subscriptions.
+4. **Disable** signs a person out everywhere and blocks sign-in. **Sign out** ends their sessions only. Ancharr refuses any change that would leave no active admin.
+5. In your account settings, add a **Passkey** and an **Authenticator** app (TOTP). Turning on the authenticator shows recovery codes once: store them offline. Each recovery code works once. After that, password sign-in asks for a code from the app or a recovery code.
+6. Repeated sign-in and two-factor attempts are rate limited for a short time.
+7. **Push notifications** are off until you explicitly enable them in a supported secure browser. You can choose event categories, send a test, or unsubscribe that browser. Notifications contain only a general alert, not inventory, user or device details.
+
+### Machine keys for agents (MCP)
+
+Admins issue agent credentials in the app under **Scoped MCP keys → Issue MCP key**. The key is shown once; copy it straight into the agent's configuration. Keys start with `ak_`, expire after 1 to 365 days (30 by default) and allow 120 requests per minute.
+
+- **read**: `ancharr://kb/*` resources and read-only tools.
+- **propose**: read, plus proposals that an admin must approve in **Hub AI**.
+
+No key can approve proposals, change settings, sign in or reach the owner endpoints above. Revoke a key under **Active keys**. A key stops working immediately when it is revoked or expires, or when the admin who issued it is disabled, demoted or removed. Agents send the key to `POST /mcp` as `Authorization: Bearer <key>` or `x-api-key: <key>`. Only give a key to a client you trust to read the entire KB.
+
+`/mcp` accepts only these keys. The former shared `ANCHARR_MCP_TOKEN` and `ANCHARR_MCP_LEGACY_SCOPE` environment variables are ignored: issue a scoped key for each agent instead.
+
+### Reaching the hub from other devices
+
+Keep `pnpm start` on loopback and put an HTTPS reverse proxy in front of it with a real hostname (for example `https://ancharr.home.example`). Set `BETTER_AUTH_URL` to that exact HTTPS address in the shell or container environment before starting. Passkeys need HTTPS on a hostname, and sign-in cookies become HTTPS-only automatically. Create the owner on the hub machine first: setup is never available from other devices.
+
+When you configure the reverse proxy:
+
+- Terminate HTTPS at the proxy and forward to the loopback port only. Never publish the Ancharr port on a LAN or public interface.
+- Send `Strict-Transport-Security: max-age=31536000` from the proxy. Ancharr adds HSTS only to requests it receives over HTTPS, and behind a TLS-terminating proxy it sees plain HTTP.
+- Use one exact origin. `BETTER_AUTH_URL` must match the address in the browser exactly: scheme, hostname and port, with no trailing path. Sign-in and state-changing requests from any other origin are refused.
+- Keep the proxy from reaching owner setup. `POST /api/setup` refuses forwarded requests and remote origins, so finish enrollment over loopback before you expose the hostname.
+
+### Docker self-hosting
+
+The supplied Compose configuration runs one Ancharr instance on a single host. Keep a single writer for each SQLite database.
+
+`Dockerfile` builds a multi-stage `node:22-bookworm-slim` image using the official multi-arch `ghcr.io/pnpm/pnpm:12.6.0` binary (avoiding Node 22 Corepack mismatches with pnpm 12) and `pnpm install --frozen-lockfile` (honoring `pnpm-workspace.yaml` `allowBuilds`), compiles the self-contained Nitro Node server (including the traced native `better-sqlite3` addon), ships `LICENSE` and `THIRD_PARTY_NOTICES.md` inside `/app`, and runs as non-root `node` (UID/GID `1000`) with a built-in `HEALTHCHECK` against `GET /api/health`. `.dockerignore` uses a strict allowlist so `.env*`, `data/`, `kb/local/`, `.git/`, unused `public/drizzle.svg`, and test files never enter the build context.
+
+#### Single-host Compose (loopback-only)
+
+`compose.yaml` binds **only** host loopback (`127.0.0.1:3077:3077` by default, configurable via `ANCHARR_PORT`), defaults `BETTER_AUTH_URL` to `http://localhost:3077` (matching `ANCHARR_PORT` when overridden, e.g. `http://localhost:4077`), passes through optional `VAPID_*` push settings without defaults, mounts persistent named `/data` and `/kb` volumes, drops all Linux capabilities, and runs with a read-only root filesystem:
+
+```bash
+# 1. First boot on loopback for initial owner setup (serves http://localhost:3077):
+docker compose up -d --build
+```
+
+- Start on loopback (`http://localhost:3077`, or `http://localhost:<ANCHARR_PORT>` if overriding `ANCHARR_PORT`) first so you can complete one-time owner enrollment locally, then switch `BETTER_AUTH_URL` to your final HTTPS hostname behind a reverse proxy (for example `https://ancharr.home.example`) and restart. Never use a bare IP address: WebAuthn passkeys reject IP relying parties. If you override `ANCHARR_PORT` for local HTTP access, `BETTER_AUTH_URL` must match that port (for example `ANCHARR_PORT=4077` with `BETTER_AUTH_URL=http://localhost:4077`).
+- Persist `/data` (`ancharr.db`, auto-generated `.better-auth-secret`, and optional `.web-push-vapid.json`) and `/kb` (`compiled-context.md` and optional local files). Named volumes are required for `scripts/upgrade-local.sh`'s non-destructive versioned-volume rollback.
+- Keep `ANCHARR_MASTER_KEY` out of the `/data` volume and back it up separately.
+
+#### First-owner bootstrap behind Docker bridge or a reverse proxy
+
+`POST /api/setup` refuses forwarded IP headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), non-`localhost` hosts, and remote `BETTER_AUTH_URL` values, and keeps public sign-up permanently disabled. It also requires a one-time setup code for every enrollment, loopback peers included, since a same-host forwarder can make a remote client look local. Ancharr writes the code to `/data/.setup-code` (`0600`) **only when no owner exists**:
+
+1. Start the container with the loopback origin (`BETTER_AUTH_URL=http://localhost:3077`, or matching `ANCHARR_PORT`) and open `http://localhost:3077` in a browser on the hub machine (matching `Origin` is required).
+2. Read the one-time setup code privately on the hub host from `/data/.setup-code` (never print it to shared logs, issues, or chat) and enter it when creating the single owner account. Successful enrollment deletes `/data/.setup-code` and closes `/api/setup` permanently.
+3. For remote access behind an HTTPS reverse proxy, set `BETTER_AUTH_URL=https://ancharr.home.example`, restart with `docker compose up -d`, sign in at that final HTTPS hostname, and **add Passkeys and TOTP after the HTTPS hostname is finalized** (passkeys are bound to the finalized hostname `rpID`).
+
+#### Local staged upgrades, backups, and non-destructive rollback
+
+Because Ancharr uses SQLite (`better-sqlite3`) in WAL mode, **two containers must never write to `/data/ancharr.db` at the same time**. Concurrent dual-writer cutovers risk WAL/SHM corruption and conflicting startup migrations. `scripts/upgrade-local.sh` enforces a local-only Docker context, keeps builds and disposable smoke checks zero-downtime, and uses versioned candidate volumes so original volumes are never overwritten:
+
+1. Validates local-only Docker context, loads previously promoted volume/port/URL settings from `./data/backups/ancharr/active-volumes.env` when not overridden, checks port/URL agreement, and pins the previous image ID plus `/data` and `/kb` named volumes before any build or tag changes.
+2. Builds the candidate image (or uses local `ANCHARR_IMAGE` when `SKIP_BUILD=1`) and smoke-tests it on `http://127.0.0.1:13077/api/health` (configurable via `SMOKE_PORT`) using `--pull never` and isolated `tmpfs` `/data` + `/kb` mounts (never reads or prints `/data/.setup-code` or container logs, never uses real credentials, and cleans up only the captured smoke container ID).
+3. Stops `ancharr` cleanly (failing closed on `stop`/`ps` errors), runs `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA quick_check`, and saves `0600` archives (`data.tar.gz`, `kb.tar.gz`, `rollback.env`) under gitignored `./data/backups/ancharr/<timestamp>`.
+4. Seeds fresh versioned candidate volumes (`<base>_v<timestamp>`) from the backup without modifying the original volumes, starts `ancharr` on the candidate volumes with `--no-build --pull never`, atomically updates `active-volumes.env`, and verifies `http://127.0.0.1:3077/api/health` (or the configured `ANCHARR_PORT`).
+5. On any post-stop error or failed health check, automatically restarts the pinned local image ID on the **intact original volumes** with `--no-build --pull never`, restores `active-volumes.env`, preserves all valid backups, and re-verifies `/api/health`.
+
+```bash
+./scripts/upgrade-local.sh --dry-run
+./scripts/upgrade-local.sh
+# Manual rollback to intact original volumes from a saved backup:
+./scripts/upgrade-local.sh rollback ./data/backups/ancharr/<timestamp>
+# Reuse the latest promoted volume names for subsequent manual compose commands:
+docker compose --env-file ./data/backups/ancharr/active-volumes.env ps
+```
+
+#### Multi-arch builds (`linux/amd64` and `linux/arm64`)
+
+Use Docker Buildx to build locally for your host architecture (`--load`) or produce a multi-arch OCI archive without pushing to a registry:
+
+```bash
+# Single-host local image:
+docker buildx build --load -t ancharr:local .
+
+# Multi-arch OCI archive (amd64 + arm64, local file output only):
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  --output type=oci,dest=./ancharr-multiarch.oci.tar \
+  -t ancharr:local \
+  .
+```
+
+### Secrets and backups
+
+- Better Auth creates its tables in the same SQLite database on start. Without `BETTER_AUTH_SECRET`, Ancharr generates a random secret once and saves it beside the database as `.better-auth-secret` (readable only by its owner).
+- Back up the database (`data/ancharr.db` by default, with its `-wal` file, or use `sqlite3 data/ancharr.db ".backup <file>"`) together with `.better-auth-secret`. Store both privately, encrypted, and never in Git or chat. Replacing the secret signs everyone out and invalidates two-factor recovery data.
+- Unless `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are supplied, Ancharr generates `.web-push-vapid.json` beside the database with owner-only permissions. Back it up privately with the database; replacing the keys requires browsers to enroll again.
+- Keep `ANCHARR_MASTER_KEY` in a separate backup from the database (see **Configure Hub AI**).
+- Nobody supporting Ancharr needs your secrets, keys, recovery codes or database. Never paste them into issues, chats or AI conversations.
+
+### Configure Hub AI
+
+1. For local chat, start Ollama at `http://127.0.0.1:11434` and install `llama3.2` or select another installed model in **Hub AI → Provider settings**. Set `OLLAMA_BASE_URL` to the server origin when running on another host. Use a trusted local endpoint and a local model to keep the inventory on the hub.
+2. To save provider keys, generate a separate 64-character hexadecimal `ANCHARR_MASTER_KEY` with `openssl rand -hex 32` and restart Ancharr. SQLite stores the saved keys encrypted with AES-256-GCM. Back up the master key separately from the database. Restore the original key with the database, or re-enter provider credentials after replacing the master key.
+3. Select Anthropic, OpenAI or Gemini, choose a model and supply its API key. Alternatively, supply a server environment key as shown in `.env.example`. A saved key takes priority. Removing it restores the environment fallback.
+4. Remote chat is disabled until you explicitly allow sharing and save the selection. This sends the conversation, compiled inventory, operational notes and tool results to that provider. The same consent applies to non-loopback Ollama endpoints and models identified as cloud models. Clear the checkbox and save to disable new remote calls.
+
+### Review changes
+
+In **Hub AI**, refresh activity and expand a pending proposal to review its actor, target and exact input. **Approve and apply** authorizes that plan for up to five minutes from creation. Changed targets or expired plans require a new proposal. The hub records outcomes and steps in SQLite. AI and MCP clients cannot approve their own requests.
+
+### Transfer a knowledge base
+
+In **Knowledge base**, select **Export** and keep the JSON file private. It contains topology and operational notes. Provider credentials and AI settings stay on the original hub.
+
+Export the destination first. Select **Import**, choose the source JSON file and review the counts before confirming. The import updates the network profile and merges matching records by stable ID or fact slug. Unrelated records remain. API clients can send `{ "action": "import", "data": <exported JSON object> }` as JSON to `POST /api/kb`. The complete request must fit within 4 MiB.
+
+---
+
+### Read provider connections
+
+Admins add local provider connections under **Connections**. Members can read the saved readings. Selecting **Check** runs an explicit, read-only poll of that provider's documented status or activity endpoints. Automatic checks are off for every connection until an admin picks an interval (15 minutes, hourly, every 6 hours or daily) under **Automatic check**. Selecting **Off** stops them. The production server runs at most two due checks per minute, never overlaps them, backs off after failures (up to one day) and discards a reading if the saved address or credentials changed during the check. Scheduled checks use the same read-only poll, are audited as `provider-schedule`, and their latest status appears under **Knowledge base → Live provider readings** without changing inventory or facts. Saving a connection stores its Ancharr configuration, and credentials are encrypted when `ANCHARR_MASTER_KEY` is configured. Polling does not create DNS records, proxy routes, containers, transfers or provider configuration changes. Opt-in per-server Overseerr request accept/decline is included only behind explicit admin review and a fresh matching request (verified with synthetic test cases only, and real providers are unverified).
+
+### Record devices and existing services
+
+**Add Device** and **Add Service** validate inventory IDs, addresses and ports against the saved KB, then create a pending action. Only admin approval writes the entry, which remains **Unverified**. Services can be recorded only on an existing, non-planned device.
+
+The hostname, DNS, reverse-proxy and health-check panels in these forms are previews only. Approval records the inventory entry without contacting the device or service and without changing DNS, proxy, network or container state. To create a DNS record or proxy host, use the separate private route flow below.
+
+### Create a private route
+
+Admins can give a recorded device or service a private hostname under the inventory zone. Route setup takes four steps, which are configure, preview, review the exact plan, and approve. The admin picks the recorded target, one lowercase hostname label and the saved connections to use. The server derives the full hostname, IP address and plan from saved records. It never accepts a provider URL, API token, custom zone or proxy configuration, and it never scans the network.
+
+You need the following before you start.
+
+- A saved Technitium DNS connection whose API token can read and add records in the inventory's primary zone. The inventory needs a private zone.
+- For the optional HTTPS proxy, which is off by default, a saved NGINX Proxy Manager connection that is the inventory's private ingress. Its account must be able to read and create proxy hosts. Ancharr cannot sign in to accounts that use two-factor sign-in, so keep two-factor on and create DNS-only routes in that case. Choose an existing certificate that covers the hostname and has not expired, because Ancharr never issues certificates. Also choose an existing access list that is strictly LAN-only, with private RFC 1918 allow rules, an explicit deny-all and no password-or-IP bypass.
+- A target device whose recorded admin address is on its own private IP, or a service with a recorded HTTP address on its device.
+
+The preview uses saved inventory plus read-only provider checks, and it shows any matching or conflicting entries before a plan exists. When you approve, Ancharr checks again. If anything changed, it stops without changing anything and asks for a new preview. Each approval makes one attempt that only creates entries, which means one DNS A record and, if selected, one proxy host. It never overwrites or deletes existing entries and never retries.
+
+Ancharr reports success only when re-reading each selected provider confirms the change, and it records only that confirmed result in the knowledge base. Success does not mean a health check passed or the route is reachable from elsewhere. If the result cannot be confirmed, the outcome is shown as unknown, with the exact record or proxy host to inspect manually. A matching entry found later does not prove this attempt created it, so remove only entries you confirm it created.
+
+Only signed-in admins can preview, propose or approve routes in the app. Hub AI and MCP agents cannot propose or approve route changes. Route setup does not probe devices, change Tailscale tags (see below), open ports or firewall rules, or control downloads. It has been verified with synthetic test cases only, and real Technitium and NGINX Proxy Manager servers are untested.
+
+### Tag a NAS node in Tailscale (optional, off by default)
+
+Tagging is off unless the server environment sets `ANCHARR_TAILSCALE_TAGGING=true` (`compose.yaml` defaults it to `false`) and `ANCHARR_MASTER_KEY` is set. It is independent of route setup. When it is on, a signed-in admin can pick one saved Tailscale connection, one recorded NAS host (role NAS or Storage) and one node listed in that connection's latest **Check**. Ancharr never matches nodes by hostname or IP and never enrolls new devices.
+
+The preview reads that one device with `GET https://api.tailscale.com/api/v2/device/<nodeId>`. Only an authorized, unexpired, non-ephemeral device that belongs to a user, is a member of the tailnet (not shared in) and has no tags can be tagged. Existing tags are never replaced. The admin then acknowledges that the device's user identity will be replaced by `tag:nas` (tag owners then own it; tags can be changed but not simply cleared, and only re-authenticating the device as a user restores user ownership), types the device name and approves the plan as a separate step. Approval checks again, then sends exactly one `POST /api/v2/device/<nodeId>/tags` with `{"tags":["tag:nas"]}` and reads the device back. The saved key must be allowed to set `tag:nas`, so `tag:nas` must exist in your policy's `tagOwners`.
+
+Success is reported only when the read-back shows the same device with only `tag:nas`. A refused change that leaves the device untagged is reported as failed. Anything else is reported as unknown, with steps to check the **Machines** page. Ancharr never retries. While one approval for a device is running, or if another was approved after this one re-read the device, the approval stops as stale. If Ancharr stops mid-attempt (for example a restart), that attempt stays unknown; check the **Machines** page, and after two minutes a fresh preview can try again. Tailscale has no conditional write, so do not edit the device elsewhere while you approve. Ancharr cannot tell whether a tag it reads back came from its own request or from another edit. Ancharr makes no ACL, route, DNS, key or other device change. Hub AI, MCP agents and machine keys cannot see, propose or approve tagging. This has been verified with synthetic test cases only, against no real tailnet.
+
+### Read NAS health from a local export
+
+Ancharr does not sign in directly to Synology or UGREEN NAS devices. It reads a local export that you run and secure. The repository includes an early read-only Ancharr Agent (see [agent/README.md](agent/README.md)), but it does not yet cover these devices by itself. An admin adds a **Synology NAS** or **UGREEN NAS** connection that points at the exporter. When the admin selects **Check**, Ancharr sends one `GET <address>/ancharr-nas-export.json` (with an optional `Authorization: Bearer <token>`) to a private RFC 1918 address and nothing else.
+
+- **Synology:** copy values unchanged from SNMP, as defined in Synology's *DiskStation MIB Guide*: `diskName`, `diskModel`, `diskStatus`, `diskHealthStatus` (DSM 7.1 and later), `diskTemperature`, `raidName`, `raidStatus`, `raidFreeSize` and `raidTotalSize`. Key rows by name, not by SNMP index.
+- **UGREEN:** copy `data.volumes` from the UGOS Pro Local Open API (`GET /v1/storage/volumes`). Only a native UGOS app with the `STORAGE.GET_VOLUME` permission can call it, over the NAS's Unix socket. It reports volume usage only, so Ancharr shows no drive or pool health for UGREEN.
+
+The Ancharr Agent is a Rust core that collects generic Linux sysfs and ZFS data and serves it on loopback only. It does not read Synology MIB or UGOS volume data, it is not packaged for any NAS yet, and it has been tested with synthetic data only. A real NAS still needs a vendor-specific collector and a separate HTTPS bridge before the hub can reach it, and neither is included.
+
+The reader accepts the agent's `ancharr.nas-export.v2` format for the same two connection types. Its `agent.platform` must be `synology-dsm` for a Synology connection or `ugreen-ugos` for a UGREEN connection, or the check fails. Ancharr shows each item's `state` as exported and lists a collector that reported `ok: false` as **Not collected**. Version 1 exports work as before.
+
+Synthetic example (Synology):
+
+```json
+{
+  "format": "ancharr.nas-export.v1",
+  "source": "synology-snmp",
+  "generatedAt": "2026-01-10T11:58:00.000Z",
+  "disks": [
+    { "diskName": "Drive 1", "diskModel": "Example HDD", "diskStatus": 1, "diskHealthStatus": 1, "diskTemperature": 34 }
+  ],
+  "raids": [
+    { "raidName": "Storage Pool 1", "raidStatus": 1, "raidFreeSize": 250000000000, "raidTotalSize": 1000000000000 }
+  ]
+}
+```
+
+Synthetic example (UGREEN):
+
+```json
+{
+  "format": "ancharr.nas-export.v1",
+  "source": "ugreen-openapi",
+  "generatedAt": "2026-01-10T11:59:00.000Z",
+  "volumes": [
+    { "name": "volume1", "label": "Storage 1", "total_bytes": 4000787030016, "used_bytes": 1000196757504, "available_bytes": 3000590272512, "usage_percent": 25 }
+  ]
+}
+```
+
+Limitations:
+
+- Ancharr does not install or configure an exporter. You must provide and secure your own.
+- The Ancharr Agent in `agent/` is early work. It listens on loopback only and collects generic Linux sysfs and ZFS data only. It has not been run on DSM or UGOS, and it does not produce Synology MIB or UGOS volume data. To be read from another machine, it needs a separate HTTPS bridge that you provide. There is no package or app for any NAS.
+- Readings show only what the export contains. Unknown status codes are shown as unknown.
+- Every reading shows its export time, and an export more than 15 minutes old is marked **Stale export**.
+- A failed or malformed export shows the connection as **Last check failed**, with no readings.
+
+## Develop and extend Ancharr
+
+Ancharr uses React and TypeScript with [TanStack Start](https://tanstack.com/start/latest/docs/framework/react/overview) file routing in `src/routes`, Vite, Tailwind, pnpm, Better Auth, and Drizzle SQLite. The Nitro adapter builds a self-hosted Node server at `.output/server/index.mjs`. The `better-sqlite3` driver runs on Node.
+
+Use the existing scripts for development and lint checks.
+
+```bash
+pnpm dev
+pnpm check
+```
+
+In a maintainer checkout, run focused tests and build checks through CLEO.
+
+```bash
+cleo run --wait --class test -- pnpm exec vitest run src/components/hub-ai-message.test.tsx
+cleo run --wait --class build -- pnpm exec tsc --noEmit
+cleo run --wait --class build -- pnpm build
+```
+
+In a clean checkout, run the equivalent commands directly.
+
+```bash
+pnpm exec vitest run src/components/hub-ai-message.test.tsx
+pnpm typecheck
+pnpm build
+```
+
+Keep `tanstackStart()` before `viteReact()` in `vite.config.ts`, and generate `src/routeTree.gen.ts` through Vite.
+
+### Configure the environment and dependency hooks
+
+Copy `.env.example` to `.env.local` and keep real values out of Git. `BETTER_AUTH_URL` must be the exact sign-in origin. `DATABASE_URL` and `ANCHARR_KB_DIR` default to `./data/ancharr.db` and `./kb/local`. Set a persistent `BETTER_AUTH_SECRET` for deployed environments. `ANCHARR_MASTER_KEY` is required only for saving encrypted provider credentials. Local Ollama doesn't require a provider API key.
+
+Keep the tracked `.npmrc` and `pnpm-workspace.yaml`. The `allowBuilds` list permits lifecycle scripts for `esbuild`, `lightningcss`, `better-sqlite3`, `@google/genai`, and `protobufjs`. Review a package's script and source before adding another entry, and keep the approval in tracked configuration.
+
+### Choose TanStack tools by function
+
+- **Server and routing:** Start and Router provide SSR, file routes, server functions, and API routes. Authorize every private read at its data boundary.
+- **Server state:** [Query](https://tanstack.com/query/latest/docs/framework/react/overview) loads the private workspace in the browser from `/api/kb?format=workspace`. Keys include the account ID, and requests are aborted and caches evicted on sign-out or account changes. Keep private archives in browser-only Query caches and authorize each API read.
+- **Inventory:** [Table](https://tanstack.com/table/latest/docs/framework/react/overview) owns filtering and sorting, Virtual mounts visible rows, and Pacer debounces the filter value. Query remains the data owner.
+- **Input and navigation:** Form owns Add Device drafts and validation. Hotkeys owns workspace shortcuts and preserves local form keyboard behavior.
+- **AI content:** AI streams chat. Markdown renders assistant text with raw HTML and images disabled. Highlight lazy-loads code tokens after a fence completes.
+- **Visualization:** Charts renders Network service counts with an exact HTML table fallback.
+- **State and tooling:** Store provides internal state for AI, Table, and Pacer. Intent discovers package-provided skills. Devtools run only in development and are excluded from production.
+
+See the [TanStack CLI documentation](https://tanstack.com/cli/latest/docs/overview), [Intent documentation](https://tanstack.com/intent/latest/docs/overview), and [Nitro v3 documentation](https://v3.nitro.build/) for current workflows. Installed package types are the final API authority, especially for v0 libraries.
+
+### Inspect catalogs and docs as JSON
+
+The TanStack CLI is optional. Regular development and CI use the locked dependencies without installing it. The pinned CLI below still pulls versions of [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) and [diff](https://github.com/advisories/GHSA-73rr-hh4g-fpgx) with known advisories. Run it only with trusted inputs in a disposable checkout without credentials.
+
+```bash
+pnpm dlx @tanstack/cli@0.72.16 libraries --json
+pnpm dlx @tanstack/cli@0.72.16 ecosystem --json
+pnpm dlx @tanstack/cli@0.72.16 create --list-add-ons --framework react --json
+pnpm dlx @tanstack/cli@0.72.16 create --addon-details drizzle --json
+pnpm dlx @tanstack/cli@0.72.16 search-docs "server functions" --library start --framework react --limit 5 --json
+pnpm dlx @tanstack/cli@0.72.16 doc start framework/react/guide/server-functions --json
+```
+
+CLI `0.72.16` currently reports a partner-schema mismatch for `ecosystem --json`. Use the verified [official partners API](https://tanstack.com/api/data/partners) when that occurs.
+
+```bash
+curl -fsSL https://tanstack.com/api/data/partners
+```
+
+Start add-on work in a clean checkout, then run `pnpm dlx @tanstack/cli@0.72.16 add <add-on>`. Keep `.cta.json` tracked with React, `file-router`, Vite, pnpm, Tailwind, SQLite options, and `includeExamples: false`. Preserve existing `chosenAddOns`, and select only one exclusive auth, ORM, deployment, or linter add-on.
+
+The CLI installs dependencies, updates the lockfile, runs Intent setup, and can regenerate files for existing add-ons. Review the complete diff, lifecycle hooks, environment templates, and `.cta.json` before accepting it. Keep Start enabled because router-only mode omits server integrations and deployment. Check generated examples against installed library majors.
+
+### Evaluate library fit before adding dependencies
+
+- **TanStack DB:** Drizzle and Query already cover persistence and fetched server state. Current views have no live client joins or sync collections.
+- **TanStack Redact:** Redact provides an alternative React runtime. Ancharr's current runtime already supports the app.
+- **TanStack Config:** It supports library publishing and maintenance. Ancharr's application tooling already covers these needs.
+- **TanStack Oracles:** Current verification uses focused unit and integration tests. No behavioral-model workload currently justifies Oracles.
+
+---
+
+## Project Tracking (CLEO)
+
+Maintainers track Ancharr with **CLEO**. The `.cleo/` metadata exists only in a maintainer checkout and is left out of source archives:
+
+- `T001` — Saga: Ancharr: AI-Native Homelab & Media Command Hub
+  - `T002` — Epic 1: Living Homelab Knowledge Base, Authenticated MCP & BYOK AI Core (`T005`, `T006`)
+  - `T003` — Epic 2: Pluggable Homelab Adapters & 1-Click Device Onboarding (`T007`, `T008`, `T009`)
+  - `T004` — Epic 3: Mockup-Driven Mobile-First PWA, Web Push & Docker Release (`T010`, `T011`)
+
+In a maintainer checkout, run `cleo briefing` or `cleo list --parent T001 --output table --limit 0` to see live progress, and `cleo docs list` for the architecture documents. A source archive or release checkout has no CLEO data and needs none to build or run Ancharr.
+
+---
+
+## UI Mockups
+
+The 51 mobile and desktop reference screens and their design tokens are kept in the maintainers' `mockups/` handoff. They are left out of source archives because they include sample infrastructure details. The shipped brand assets are in `public/`.
+
+---
+
+## License and contributions
+
+Ancharr is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). If you modify Ancharr and run it as a network service, prominently offer remote users free access to the corresponding source of your modified version. See section 13 of the license.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, verification and private security reporting.
+
+Third-party materials remain under their own licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), including the bundled Inter font's SIL Open Font License.

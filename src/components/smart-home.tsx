@@ -1,0 +1,374 @@
+import { Lightbulb, MonitorPlay, Search } from "lucide-react";
+import { useId, useMemo, useState } from "react";
+import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import type { Fields, Inspect } from "./hub-panels";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+
+/** Return the two explicitly simulated scenes used by the offline demo. */
+export function demoScene(movieNight: boolean) {
+	return movieNight
+		? {
+				name: "Movie night",
+				summary: "Lamps at 15% · Shades closed",
+				lamps: "15%",
+				shades: "Closed",
+				action: "Restore previous scene",
+			}
+		: {
+				name: "Evening",
+				summary: "Lamps at 80% · Shades open",
+				lamps: "80%",
+				shades: "Open",
+				action: "Start movie night",
+			};
+}
+
+/** Filter only fields returned in a confirmed provider reading. */
+export function filterHomeItems(provider: Provider, query: string) {
+	const term = query.trim().toLowerCase();
+	if (!term) return provider.reading?.items ?? [];
+	return (provider.reading?.items ?? []).filter((item) =>
+		[
+			item.id,
+			item.name,
+			item.kind,
+			item.status,
+			item.detail,
+			...Object.entries(item.labels ?? {}).flat(),
+		]
+			.filter(Boolean)
+			.join(" ")
+			.toLowerCase()
+			.includes(term),
+	);
+}
+
+function DemoHome({ onMedia }: { onMedia?: () => void }) {
+	const [movieNight, setMovieNight] = useState(false);
+	const [notice, setNotice] = useState("");
+	const scene = demoScene(movieNight);
+	return (
+		<section className="smart-home" aria-labelledby="demo-home-title">
+			<header>
+				<h2 id="demo-home-title" className="hub-title">
+					Living room
+				</h2>
+				<p className="hub-caption mt-2">
+					Home Assistant · Simulated demo · No reading timestamp
+				</p>
+			</header>
+			<p className="smart-demo-notice" role="note">
+				Demo state is local to this tab. No devices are contacted and no
+				requests are sent.
+			</p>
+			<section className="hub-card smart-scene" aria-label="Simulated scene">
+				<div className="flex items-start justify-between gap-3">
+					<span className="hub-icon text-(--ancharr-warning)">
+						<Lightbulb aria-hidden />
+					</span>
+					<span className="hub-status warn">Simulated</span>
+				</div>
+				<h3>{scene.name}</h3>
+				<p className="hub-caption">{scene.summary}</p>
+			</section>
+			<section aria-labelledby="demo-controls-title">
+				<h3 id="demo-controls-title" className="hub-heading mb-2">
+					Simulated room controls
+				</h3>
+				<div className="hub-card">
+					<dl className="hub-fields mt-0">
+						<div>
+							<dt>Lamps</dt>
+							<dd>{scene.lamps}</dd>
+						</div>
+						<div>
+							<dt>Shades</dt>
+							<dd>{scene.shades}</dd>
+						</div>
+						<div>
+							<dt>Thermostat</dt>
+							<dd>71°F</dd>
+						</div>
+					</dl>
+				</div>
+			</section>
+			{onMedia && (
+				<button
+					type="button"
+					className="hub-card hub-row w-full"
+					onClick={onMedia}
+				>
+					<span className="hub-icon text-primary">
+						<MonitorPlay aria-hidden />
+					</span>
+					<span className="min-w-0 grow text-left">
+						<strong className="block">Dune: Part Two</strong>
+						<span className="hub-caption block">
+							Plex · Living room · Sample
+						</span>
+					</span>
+				</button>
+			)}
+			<Button
+				className="h-12 w-full"
+				onClick={() => {
+					setMovieNight((current) => !current);
+					setNotice(
+						movieNight
+							? "Simulated Evening scene restored. No devices were contacted."
+							: "Simulated Movie night scene selected. No devices were contacted.",
+					);
+				}}
+			>
+				<Lightbulb aria-hidden />
+				{scene.action}
+			</Button>
+			<output className="hub-caption block empty:hidden" aria-live="polite">
+				{notice}
+			</output>
+		</section>
+	);
+}
+
+function groupReadings(items: ReadingItem[]) {
+	const groups = [
+		{ id: "lights", title: "Lights", items: [] as ReadingItem[] },
+		{ id: "rooms", title: "Rooms", items: [] as ReadingItem[] },
+		{ id: "scenes", title: "Scenes", items: [] as ReadingItem[] },
+		{ id: "other", title: "Other entities", items: [] as ReadingItem[] },
+	];
+	for (const item of items) {
+		const group =
+			item.kind === "room"
+				? groups[1]
+				: item.kind === "scene"
+					? groups[2]
+					: item.id.startsWith("home-assistant:light") ||
+							item.labels?.domain === "light"
+						? groups[0]
+						: groups[3];
+		group.items.push(item);
+	}
+	return groups.filter((group) => group.items.length > 0);
+}
+
+function readingFields(provider: Provider, item: ReadingItem): Fields {
+	return [
+		["Source", provider.name],
+		["Kind", item.kind],
+		["Status", item.status],
+		["Details", item.detail],
+		["Progress", item.progress === undefined ? undefined : `${item.progress}%`],
+		["Checked", provider.reading?.checkedAt],
+		...Object.entries(item.labels ?? {}),
+	];
+}
+
+/** Read-only Home Assistant readings plus a clearly isolated interactive demo. */
+export function SmartHome({
+	providers,
+	sample,
+	inspect,
+	manage,
+	onMedia,
+	busy = false,
+	failed = false,
+}: {
+	providers: Provider[];
+	sample: boolean;
+	inspect: Inspect;
+	manage?: () => void;
+	onMedia?: () => void;
+	busy?: boolean;
+	failed?: boolean;
+}) {
+	const [query, setQuery] = useState("");
+	const filterId = useId();
+	const homeProviders = useMemo(
+		() => providers.filter((provider) => provider.driver === "home-assistant"),
+		[providers],
+	);
+	const visible = useMemo(() => {
+		const term = query.trim().toLowerCase();
+		return homeProviders.flatMap((provider) => {
+			const providerMatches =
+				!term || provider.name.toLowerCase().includes(term);
+			const items = filterHomeItems(provider, query);
+			if (!providerMatches && items.length === 0) return [];
+			return [
+				{
+					provider,
+					items: providerMatches ? (provider.reading?.items ?? []) : items,
+				},
+			];
+		});
+	}, [homeProviders, query]);
+
+	if (sample) return <DemoHome onMedia={onMedia} />;
+
+	return (
+		<section className="smart-home" aria-labelledby="smart-home-title">
+			<header className="flex flex-wrap items-start justify-between gap-3">
+				<div>
+					<h2 id="smart-home-title" className="hub-title">
+						Home Assistant readings
+					</h2>
+					<p className="hub-caption mt-2">
+						Latest confirmed Home Assistant readings · Read only
+					</p>
+				</div>
+				{manage && (
+					<Button variant="outline" className="h-11" onClick={manage}>
+						Manage connections
+					</Button>
+				)}
+			</header>
+			{failed ? (
+				<section className="hub-card" role="alert">
+					<h3 className="hub-heading">Smart home readings unavailable</h3>
+					<p className="hub-caption mt-2">
+						The saved connection list could not be loaded. No device state is
+						available.
+					</p>
+				</section>
+			) : busy && homeProviders.length === 0 ? (
+				<section className="hub-card" aria-busy="true">
+					<output className="hub-caption block">
+						Loading saved Home Assistant connections…
+					</output>
+				</section>
+			) : homeProviders.length === 0 ? (
+				<section className="hub-card">
+					<h3 className="hub-heading">No Home Assistant connection</h3>
+					<p className="hub-caption mt-2">
+						Pair a read-only Home Assistant connection and run Check to see
+						confirmed entity readings.
+					</p>
+				</section>
+			) : (
+				<>
+					<div className="flex flex-wrap items-end gap-2">
+						<label className="relative block min-w-0 grow" htmlFor={filterId}>
+							<span className="sr-only">Filter Home Assistant readings</span>
+							<Search
+								aria-hidden
+								className="pointer-events-none absolute top-3.5 left-3 size-4 text-muted-foreground"
+							/>
+							<Input
+								id={filterId}
+								type="search"
+								value={query}
+								onChange={(event) => setQuery(event.target.value)}
+								placeholder="Filter lights, rooms, scenes and entities"
+								className="h-11 pl-9"
+							/>
+						</label>
+						{query && (
+							<Button
+								variant="outline"
+								className="h-11"
+								onClick={() => setQuery("")}
+							>
+								Clear filter
+							</Button>
+						)}
+					</div>
+					{visible.length === 0 ? (
+						<section className="hub-card">
+							<p>No Home Assistant readings match this filter.</p>
+						</section>
+					) : (
+						visible.map(({ provider, items }) => (
+							<section
+								className="hub-card smart-provider"
+								key={provider.id}
+								aria-label={provider.name}
+							>
+								<header className="flex flex-wrap items-start justify-between gap-3">
+									<div>
+										<h3 className="hub-heading">{provider.name}</h3>
+										<p className="hub-caption mt-1">Home Assistant</p>
+									</div>
+									{provider.reading && (
+										<time
+											className="hub-caption"
+											dateTime={provider.reading.checkedAt}
+										>
+											Checked{" "}
+											{new Date(provider.reading.checkedAt).toLocaleString()}
+										</time>
+									)}
+								</header>
+								{!provider.reading ? (
+									<p className="hub-caption">
+										Not checked · No device readings are available.
+									</p>
+								) : !provider.reading.ok ? (
+									<div role="alert">
+										<p className="text-sm text-(--ancharr-warning)">
+											Last check failed · Device state unavailable
+										</p>
+										<p className="hub-caption mt-1">
+											{provider.reading.detail}
+										</p>
+									</div>
+								) : items.length === 0 ? (
+									<p className="hub-caption">
+										No entity readings were returned in the latest check.
+									</p>
+								) : (
+									<>
+										{!provider.reading.items.some(
+											(item) => item.kind === "room",
+										) && (
+											<p className="smart-reading-note">
+												Room-level names and states are not included in this
+												reading. Only returned entity groups are shown.
+											</p>
+										)}
+										<div className="smart-reading-groups">
+											{groupReadings(items).map((group) => (
+												<section key={group.id} aria-label={group.title}>
+													<h4>{group.title}</h4>
+													<div className="divide-y">
+														{group.items.map((item) => (
+															<button
+																type="button"
+																className="hub-row min-h-14 w-full justify-between gap-3 py-3"
+																key={item.id}
+																aria-label={`Inspect ${item.name} reading`}
+																onClick={() =>
+																	inspect(
+																		item.name,
+																		readingFields(provider, item),
+																	)
+																}
+															>
+																<span className="min-w-0 text-left">
+																	<strong className="block">{item.name}</strong>
+																	<span className="hub-caption block">
+																		{[item.status, item.detail]
+																			.filter(Boolean)
+																			.join(" · ")}
+																	</span>
+																</span>
+																<span className="hub-caption shrink-0">
+																	Details
+																</span>
+															</button>
+														))}
+													</div>
+												</section>
+											))}
+										</div>
+									</>
+								)}
+							</section>
+						))
+					)}
+				</>
+			)}
+		</section>
+	);
+}

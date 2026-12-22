@@ -1,0 +1,120 @@
+name: Release container
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: ghcr-${{ github.ref }}
+
+jobs:
+  build:
+    if: >-
+      vars.ANCHARR_GHCR_REPOSITORY == github.repository &&
+      github.ref_protected && github.ref_type == 'tag' &&
+      !github.event.release.draft && !github.event.release.prerelease
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Require a stable vMAJOR.MINOR.PATCH tag
+        shell: bash
+        run: |
+          n='(0|[1-9][0-9]*)'
+          stable="^v${n}\.${n}\.${n}$"
+          [[ ${#GITHUB_REF_NAME} -le 128 && "$GITHUB_REF_NAME" =~ $stable ]]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build and smoke-test the native image on disposable storage
+        shell: bash
+        run: |
+          image="localhost/ancharr:$ARCH"
+          docker build --provenance=false --tag "$image" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          cid=$(docker run --detach --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:noexec,nosuid,size=64m \
+            --tmpfs /data:uid=1000,gid=1000,mode=0700,size=64m \
+            --tmpfs /kb:uid=1000,gid=1000,mode=0700,size=64m \
+            --health-interval 2s "$image")
+          trap 'docker rm -fv "$cid" >/dev/null' EXIT
+          test "$(docker exec "$cid" id -u)" -ne 0
+          for _ in {1..30}; do
+            state=$(docker inspect --format '{{.State.Health.Status}}' "$cid")
+            if [[ "$state" == healthy ]]; then break; fi
+            sleep 2
+          done
+          test "$state" = healthy
+          docker exec "$cid" node -e "fetch('http://127.0.0.1:3077/api/kb').then(r => process.exit(r.status === 401 ? 0 : 1))"
+          docker save --output "$ARCH.tar" "$image"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  publish:
+    needs: build
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verified-*
+          digest-mismatch: error
+
+      - name: Assemble the two tested images without rebuilding
+        shell: bash
+        run: |
+          podman manifest create localhost/ancharr:release
+          for arch in amd64 arm64; do
+            podman load --input "verified-$arch/$arch.tar"
+            image="localhost/ancharr:$arch"
+            podman image inspect "$image" | jq -e --arg sha "$GITHUB_SHA" --arg arch "$arch" --arg tag "$GITHUB_REF_NAME" '
+              .[0] | .Architecture == $arch and .Os == "linux" and
+              .Labels["org.opencontainers.image.revision"] == $sha and
+              .Labels["org.opencontainers.image.version"] == $tag'
+            podman manifest add localhost/ancharr:release "containers-storage:$image"
+          done
+          podman manifest inspect localhost/ancharr:release | jq -e '
+            [.manifests[].platform.architecture] | sort == ["amd64", "arm64"]'
+
+      - name: Publish the version and record the pull digest
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image=$(printf 'ghcr.io/%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          auth="$RUNNER_TEMP/ghcr.json"
+          trap 'rm -f "$auth"' EXIT
+          printf '%s' "$GHCR_TOKEN" | podman login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          podman manifest push --all --authfile "$auth" --digestfile digest \
+            localhost/ancharr:release "docker://$image:$GITHUB_REF_NAME"
+          digest=$(cat digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'Released %s:%s from %s\n\nPull %s@%s\n' \
+            "$image" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"

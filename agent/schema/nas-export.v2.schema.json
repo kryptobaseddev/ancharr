@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NasExport",
+  "type": "object",
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/Agent"
+    },
+    "collectors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CollectorStatus"
+      }
+    },
+    "disks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Disk"
+      }
+    },
+    "format": {
+      "$ref": "#/$defs/Format"
+    },
+    "generatedAt": {
+      "description": "RFC 3339 UTC time at which this collection started.",
+      "type": "string"
+    },
+    "pools": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Pool"
+      }
+    },
+    "volumes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Volume"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "agent",
+    "generatedAt",
+    "disks",
+    "pools",
+    "volumes",
+    "collectors"
+  ],
+  "$defs": {
+    "Agent": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "#/$defs/Platform"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "platform"
+      ]
+    },
+    "CollectorStatus": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ok"
+      ]
+    },
+    "Disk": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotational": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/State"
+        },
+        "temperatureCelsius": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "state"
+      ]
+    },
+    "Format": {
+      "type": "string",
+      "enum": [
+        "ancharr.nas-export.v2"
+      ]
+    },
+    "Platform": {
+      "type": "string",
+      "enum": [
+        "generic-linux",
+        "synology-dsm",
+        "ugreen-ugos",
+        "truenas",
+        "unraid",
+        "omv"
+      ]
+    },
+    "Pool": {
+      "type": "object",
+      "properties": {
+        "allocatedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "degradedDevices": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "freeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/PoolKind"
+        },
+        "level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "raidDevices": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sizeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/State"
+        },
+        "statusMessage": {
+          "description": "The tool's own message for a pool that needs attention (e.g. `zpool status -x`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "syncAction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "state"
+      ]
+    },
+    "PoolKind": {
+      "type": "string",
+      "enum": [
+        "md",
+        "zfs"
+      ]
+    },
+    "RawCode": {
+      "description": "A vendor-native code exactly as read, e.g. `{source: \"synology-mib\", field: \"raidStatus\", code: 11}`.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/RawValue"
+        },
+        "field": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "field",
+        "code"
+      ]
+    },
+    "RawValue": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "State": {
+      "description": "Normalized state. `unknown` means the source gave no health, or a code we do not know.",
+      "type": "string",
+      "enum": [
+        "healthy",
+        "warning",
+        "degraded",
+        "critical",
+        "failed",
+        "unknown"
+      ]
+    },
+    "Volume": {
+      "type": "object",
+      "properties": {
+        "availableBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mountPoint": {
+          "type": "string"
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/State"
+        },
+        "totalBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "usedBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mountPoint",
+        "state"
+      ]
+    }
+  }
+}

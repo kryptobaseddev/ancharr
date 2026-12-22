@@ -1,0 +1,214 @@
+import type { Provider } from "#/lib/adapters/providers";
+import type { HubService } from "./hub-data";
+
+/** The connector and the reading store both keep at most this many items per check. */
+export const containerCap = 200;
+/** A confirmed check older than this is shown as stale and offers no Link prefill. */
+export const staleAfterMs = 24 * 60 * 60_000;
+
+const states = [
+	"created",
+	"running",
+	"paused",
+	"restarting",
+	"removing",
+	"exited",
+	"dead",
+];
+const healths = ["healthy", "unhealthy", "starting"];
+// Same rule the Add Service form applies to container names.
+const containerName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+
+export type ContainerFilter = "all" | "running" | "stopped" | "attention";
+
+export interface PortPair {
+	host: number;
+	internal: number;
+}
+
+/** Values a confirmed reading can safely prefill; the device is never part of it. */
+export interface ServiceSuggestion {
+	key: string;
+	sourceName: string;
+	container: string;
+	name: string;
+	port: string;
+	ports: PortPair[];
+	portsKnown: boolean;
+}
+
+export interface ContainerRow {
+	key: string;
+	providerId: string;
+	source: string;
+	checkedAt: string;
+	stale: boolean;
+	name: string;
+	image?: string;
+	state?: string;
+	health?: string;
+	detail?: string;
+	ports: PortPair[];
+	/** False on readings saved before ports were recorded, so absence is unknown there. */
+	portsKnown: boolean;
+	/** Recorded services with the same container name: a candidate, never proof of pairing. */
+	candidates: HubService[];
+	/** The same container name appears in another Docker source. */
+	duplicate: boolean;
+	suggestion?: ServiceSuggestion;
+}
+
+export interface ContainerSource {
+	id: string;
+	name: string;
+	state: "ok" | "failed" | "pending";
+	checkedAt?: string;
+	stale: boolean;
+	count: number;
+	/** The check hit the item cap, so more containers may exist. */
+	truncated: boolean;
+}
+
+const isPort = (value: number) =>
+	Number.isInteger(value) && value >= 1 && value <= 65535;
+
+/** Re-validates the stored "host:internal" list; anything malformed is dropped. */
+export function parsePorts(value?: string): PortPair[] {
+	const pairs: PortPair[] = [];
+	for (const part of (value ?? "").split(",").slice(0, 8)) {
+		const match = /^(\d{1,5}):(\d{1,5})$/.exec(part.trim());
+		if (!match) continue;
+		const [host, internal] = [Number(match[1]), Number(match[2])];
+		if (isPort(host) && isPort(internal)) pairs.push({ host, internal });
+	}
+	return pairs;
+}
+
+export function portText(ports: PortPair[]): string {
+	return ports.map((p) => `${p.host} → ${p.internal}`).join(", ");
+}
+
+/** Honest port wording: older readings never recorded ports, so say so instead of "none". */
+export function portSummary(ports: PortPair[], known: boolean): string {
+	return ports.length
+		? portText(ports)
+		: known
+			? "No published TCP port reported in this check"
+			: "Ports not recorded in this reading";
+}
+
+/** Confirmed Docker readings per source, with honest per-source state and no automatic pairing. */
+export function containerInventory(
+	providers: Provider[],
+	services: HubService[],
+	now: number,
+): { sources: ContainerSource[]; rows: ContainerRow[] } {
+	const docker = providers.filter((p) => p.driver === "docker");
+	const sources: ContainerSource[] = [];
+	const rows: ContainerRow[] = [];
+	for (const provider of docker) {
+		const reading = provider.reading;
+		const checked = reading ? Date.parse(reading.checkedAt) : Number.NaN;
+		// A future timestamp (clock skew or a bad record) is never treated as fresh.
+		const stale =
+			!Number.isFinite(checked) ||
+			now - checked > staleAfterMs ||
+			checked > now + 5 * 60_000;
+		const items = reading?.ok
+			? reading.items.filter((item) => item.kind === "container")
+			: [];
+		sources.push({
+			id: provider.id,
+			name: provider.name,
+			state: !reading ? "pending" : reading.ok ? "ok" : "failed",
+			checkedAt: reading?.checkedAt,
+			stale: Boolean(reading) && stale,
+			count: items.length,
+			truncated: (reading?.items.length ?? 0) >= containerCap,
+		});
+		for (const item of items) {
+			const labels = item.labels ?? {};
+			// Readings saved before labels existed carry the state or health in status only.
+			const state = states.includes(labels.state ?? "")
+				? labels.state
+				: states.includes(item.status)
+					? item.status
+					: undefined;
+			const health = healths.includes(labels.health ?? "")
+				? labels.health
+				: healths.includes(item.status)
+					? item.status
+					: undefined;
+			const ports = parsePorts(labels.ports);
+			const portsKnown = "state" in labels || "ports" in labels;
+			const key = `${provider.id}:${item.id}`;
+			const hostPorts = [...new Set(ports.map((p) => p.host))];
+			const candidates = services.filter((s) => s.container === item.name);
+			const name =
+				item.name.length >= 2 && /[a-z0-9]/i.test(item.name)
+					? item.name.slice(0, 80)
+					: "";
+			rows.push({
+				key,
+				providerId: provider.id,
+				source: provider.name,
+				checkedAt: reading?.checkedAt ?? "",
+				stale,
+				name: item.name,
+				image: labels.image,
+				state,
+				health,
+				detail: item.detail,
+				ports,
+				portsKnown,
+				candidates,
+				duplicate: false,
+				suggestion:
+					!stale && !candidates.length && containerName.test(item.name)
+						? {
+								key,
+								sourceName: provider.name,
+								container: item.name,
+								name,
+								// Several host ports are choices for the admin, so none is prefilled.
+								port: hostPorts.length === 1 ? String(hostPorts[0]) : "",
+								ports,
+								portsKnown,
+							}
+						: undefined,
+			});
+		}
+	}
+	for (const row of rows)
+		row.duplicate = rows.some(
+			(other) => other.name === row.name && other.providerId !== row.providerId,
+		);
+	return { sources, rows };
+}
+
+export function matchesFilter(row: ContainerRow, filter: ContainerFilter) {
+	if (filter === "running") return row.state === "running";
+	if (filter === "stopped")
+		return Boolean(row.state) && row.state !== "running";
+	if (filter === "attention")
+		return (
+			row.health === "unhealthy" ||
+			row.state === "restarting" ||
+			row.state === "dead"
+		);
+	return true;
+}
+
+export function matchesSearch(row: ContainerRow, query: string) {
+	const needle = query.trim().toLowerCase();
+	if (!needle) return true;
+	return [
+		row.name,
+		row.image,
+		row.state,
+		row.health,
+		row.source,
+		...row.ports.flatMap((p) => [String(p.host), String(p.internal)]),
+		...row.candidates.map((s) => s.name),
+	].some((value) => value?.toLowerCase().includes(needle));
+}

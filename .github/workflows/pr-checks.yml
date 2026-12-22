@@ -1,0 +1,79 @@
+name: PR checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - ".dockerignore"
+      - ".github/workflows/pr-checks.yml"
+      - ".npmrc"
+      - "Dockerfile"
+      - "biome.json"
+      - "components.json"
+      - "compose.yaml"
+      - "drizzle.config.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "public/**"
+      - "scripts/**"
+      - "src/**"
+      - "tsconfig.json"
+      - "tsr.config.json"
+      - "vite.config.ts"
+      - "vitest.config.ts"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.6.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting and lint
+        run: pnpm check
+
+      - name: Check types
+        run: pnpm typecheck
+
+      - name: Run affected tests
+        run: pnpm exec vitest run --changed "$BASE_SHA" --passWithNoTests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+      - name: Test deployment packaging when its inputs change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- Dockerfile .dockerignore compose.yaml scripts/upgrade-local.sh; then
+            pnpm exec vitest run src/lib/deploy/packaging.test.ts
+          fi
+
+      - name: Build the application
+        run: pnpm build

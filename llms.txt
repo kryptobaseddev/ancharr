@@ -1,0 +1,16 @@
+# Ancharr
+
+> Local Docker installation, verification, upgrade and recovery guidance.
+
+## Documentation
+
+- [Docker installation](INSTALL.md): clean local build, owner setup, HTTPS proxy boundary, persistent volumes, health checks, staged upgrades and rollback.
+
+## Agent rules
+
+- Follow the installation guide exactly and use the local Compose build; no published image is assumed.
+- Confirm port and named-volume ownership before startup. Isolate project names, image tags, backup roots, volumes and ports between installations. Never share volumes between concurrent writers.
+- Complete owner setup directly on localhost before configuring the final HTTPS origin. Keep setup codes and all credentials with the owner.
+- Verify the public health response and confirm that an anonymous knowledge-base request returns `401`.
+- After an upgrade or rollback, use the guide's `active-volumes.env` Compose sequence to avoid stale image or volume selection.
+- Require an explicit owner request before Docker mutations. Never read or print environment files, secrets, private data or backups, send credentials to agents, or publish images.

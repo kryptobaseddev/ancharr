@@ -1,0 +1,59 @@
+# Single-host loopback-only deployment for Ancharr.
+# Put an HTTPS reverse proxy with a real hostname in front of 127.0.0.1:${ANCHARR_PORT:-3077}
+# for remote devices, and set BETTER_AUTH_URL to that exact HTTPS origin.
+
+services:
+  ancharr:
+    image: ${ANCHARR_IMAGE:-ancharr:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    ports:
+      - "127.0.0.1:${ANCHARR_PORT:-3077}:3077"
+    environment:
+      NITRO_HOST: "0.0.0.0"
+      NITRO_PORT: "3077"
+      PORT: "3077"
+      DATABASE_URL: /data/ancharr.db
+      ANCHARR_KB_DIR: /kb
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:${ANCHARR_PORT:-3077}}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      ANCHARR_MASTER_KEY: ${ANCHARR_MASTER_KEY:-}
+      ANCHARR_TAILSCALE_TAGGING: ${ANCHARR_TAILSCALE_TAGGING:-false}
+      ANCHARR_AI_PROVIDER: ${ANCHARR_AI_PROVIDER:-ollama}
+      ANCHARR_AI_MODEL: ${ANCHARR_AI_MODEL:-llama3.2}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://127.0.0.1:11434}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+    volumes:
+      - ancharr_data:/data
+      - ancharr_kb:/kb
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3077/api/health').then(async (r) => { if (!r.ok) process.exit(1); const b = await r.json(); if (b?.status !== 'ok') process.exit(1); }).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  ancharr_data:
+    name: ${ANCHARR_DATA_VOLUME:-ancharr_data}
+  ancharr_kb:
+    name: ${ANCHARR_KB_VOLUME:-ancharr_kb}

@@ -1,0 +1,26 @@
+# Deny everything by default; allowlist only tracked inputs needed by `pnpm build`.
+# Never include .env*, data/, kb/local/, .git/, .cleo/, mockups/, node_modules/, or .output/.
+*
+
+!.npmrc
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!components.json
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.json
+!tsr.config.json
+!vite.config.ts
+
+!public
+!public/**
+public/drizzle.svg
+
+!src
+!src/**
+
+# Exclude test files and test-only auth helpers from production image builds.
+src/**/*.test.ts
+src/**/*.test.tsx
+src/lib/test-auth.ts

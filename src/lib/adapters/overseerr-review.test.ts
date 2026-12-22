@@ -1,0 +1,355 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+
+const TOKEN = "synthetic-overseerr-key";
+const ORIGIN = "http://192.168.1.30:5055";
+const PROVIDER = "seerr-1";
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+/** Synthetic Overseerr: only the documented request endpoints, all in memory. */
+function fakeOverseerr(initial = 1) {
+	const state = {
+		status: initial,
+		mediaType: "movie",
+		tmdbId: 603,
+		posts: [] as string[],
+		postReply: 200 as number | "hang",
+	};
+	const fetchImpl = (async (
+		input: string | URL | Request,
+		init?: RequestInit,
+	) => {
+		const url = new URL(String(input));
+		expect(url.origin).toBe(ORIGIN);
+		expect(new Headers(init?.headers).get("x-api-key")).toBe(TOKEN);
+		const match = /^\/api\/v1\/request\/(\d+)(?:\/(approve|decline))?$/.exec(
+			url.pathname,
+		);
+		if (!match) return new Response("not found", { status: 404 });
+		if (init?.method === "POST") {
+			state.posts.push(url.pathname);
+			if (state.postReply === "hang")
+				throw new DOMException("timeout", "TimeoutError");
+			if (state.postReply !== 200)
+				return new Response("no", { status: state.postReply });
+			state.status = match[2] === "approve" ? 2 : 3;
+		}
+		return Response.json({
+			id: Number(match[1]),
+			status: state.status,
+			media: { mediaType: state.mediaType, tmdbId: state.tmdbId },
+		});
+	}) as typeof fetch;
+	return { state, fetchImpl };
+}
+
+async function setup() {
+	vi.resetModules();
+	stubAuth();
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-overseerr-"));
+	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
+	vi.stubEnv("ANCHARR_KB_DIR", dir);
+	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+	writeFileSync(
+		join(dir, "inventory.json"),
+		JSON.stringify({ domain: "example.org", hosts: [], services: [] }),
+	);
+	const { db, sqlite } = await import("#/db");
+	onTestFinished(() => {
+		sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const { providers, jobs, auditLog } = await import("#/db/schema");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	const { handleActionRequest } = await import("#/lib/actions/http.server");
+	const { handleMcpRequest } = await import("#/utils/mcp-handler");
+	const reading = {
+		ok: true,
+		checkedAt: new Date().toISOString(),
+		detail: "1 item reported.",
+		items: [
+			{
+				id: "overseerr:request:7",
+				name: "Movie request #7",
+				kind: "request",
+				status: "Pending",
+				detail: "Movie",
+				labels: { mediaType: "movie", tmdbId: "603" },
+			},
+			{
+				id: "overseerr:request:8",
+				name: "Movie request #8",
+				kind: "request",
+				status: "Pending",
+				detail: "Movie",
+			},
+		],
+	};
+	db.insert(providers)
+		.values({
+			id: PROVIDER,
+			kind: "media",
+			driver: "overseerr",
+			name: "Seerr",
+			baseUrl: ORIGIN,
+			configJson: JSON.stringify({
+				credentialsEnc: sealSecret(
+					JSON.stringify({ token: TOKEN }),
+					`provider:${PROVIDER}`,
+				),
+				reading,
+			}),
+		})
+		.run();
+	const fake = fakeOverseerr();
+	const call = (body?: unknown, session = "admin") =>
+		handleActionRequest(
+			new Request("https://hub.example.org/api/actions", {
+				method: body === undefined ? "GET" : "POST",
+				headers: sessionHeaders(session),
+				body: body === undefined ? undefined : JSON.stringify(body),
+			}),
+			{ fetchImpl: fake.fetchImpl },
+		);
+	const input = { providerId: PROVIDER, requestId: 7, decision: "approve" };
+	const propose = async (args: unknown = input) =>
+		(await call({ action: "overseerr_review_request", input: args })).json();
+	return {
+		...fake,
+		call,
+		propose,
+		input,
+		sqlite,
+		rpc: (method: string, params: unknown, key: string = testMcpKeys.propose) =>
+			handleMcpRequest(
+				new Request("https://hub.example.org/mcp", {
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						Authorization: `Bearer ${key}`,
+					},
+					body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+				}),
+			),
+		enable: (enabled = true) =>
+			call({ reviewAccess: { providerId: PROVIDER, enabled } }),
+		jobs: () => db.select().from(jobs).all(),
+		audit: () => db.select().from(auditLog).all(),
+	};
+}
+
+it("keeps reviews off by default, admin-only, and lists without provider calls", async () => {
+	const t = await setup();
+	const listed = await (
+		await t.call({ action: "overseerr_list_requests", input: {} })
+	).json();
+	expect(listed.result.connections).toEqual([
+		{
+			providerId: PROVIDER,
+			providerName: "Seerr",
+			reviewsEnabled: false,
+			lastCheck: "ok",
+			checkedAt: expect.any(String),
+		},
+	]);
+	expect(listed.result.requests).toEqual([
+		expect.objectContaining({
+			providerId: PROVIDER,
+			requestId: 7,
+			tmdbId: 603,
+			reviewsEnabled: false,
+		}),
+		expect.objectContaining({
+			providerId: PROVIDER,
+			requestId: 8,
+			tmdbId: null,
+		}),
+	]);
+	expect(
+		(await t.call({ action: "overseerr_review_request", input: t.input }))
+			.status,
+	).toBe(409);
+	expect(
+		(
+			await t.call(
+				{ reviewAccess: { providerId: PROVIDER, enabled: true } },
+				"member",
+			)
+		).status,
+	).toBe(403);
+	expect(
+		(await t.call({ reviewAccess: { providerId: "missing", enabled: true } }))
+			.status,
+	).toBe(404);
+	for (const extra of [
+		{ baseUrl: "http://10.0.0.9" },
+		{ token: "x" },
+		{ path: "/api/v1/user" },
+	])
+		expect(
+			(
+				await t.call({
+					action: "overseerr_review_request",
+					input: { ...t.input, ...extra },
+				})
+			).status,
+		).toBe(400);
+	expect(t.state.posts).toEqual([]);
+});
+
+it("proposes from MCP only with proposal scope and approves exactly once after a fresh recheck", async () => {
+	const t = await setup();
+	await t.enable();
+	const denied = await t.rpc(
+		"tools/call",
+		{ name: "overseerr_review_request", arguments: t.input },
+		testMcpKeys.read,
+	);
+	expect(denied.status).toBe(403);
+	const proposed = await (
+		await t.rpc("tools/call", {
+			name: "overseerr_review_request",
+			arguments: t.input,
+		})
+	).text();
+	expect(proposed).toContain("pending");
+	expect(proposed).not.toContain("planHash");
+	const [job] = t.jobs();
+	const approve = { approve: job.id, planHash: job.planHash };
+	expect((await t.call(approve, "member")).status).toBe(403);
+	const [first, second] = await Promise.all([t.call(approve), t.call(approve)]);
+	// The loser of the claim gets 409, or a replay once the winner has settled.
+	for (const response of [first, second])
+		expect([200, 409]).toContain(response.status);
+	const replay = await (await t.call(approve)).json();
+	expect(replay.job).toMatchObject({
+		status: "succeeded",
+		result: {
+			decision: "approve",
+			mediaType: "movie",
+			tmdbId: 603,
+			applied: "accepted",
+			observed: "approved",
+		},
+	});
+	expect(replay.job.steps.map((s: { name: string }) => s.name)).toEqual([
+		"preview",
+		"approval",
+		"apply",
+		"apply",
+		"verify",
+	]);
+	expect(t.state.posts).toEqual(["/api/v1/request/7/approve"]);
+	expect(JSON.stringify([t.jobs(), t.audit()])).not.toContain(TOKEN);
+});
+
+it("marks the plan stale when Overseerr no longer reports it pending and sends nothing", async () => {
+	const t = await setup();
+	await t.enable();
+	const { job } = await t.propose();
+	t.state.status = 3;
+	expect(
+		(await t.call({ approve: job.id, planHash: job.planHash })).status,
+	).toBe(409);
+	expect(t.jobs()[0].status).toBe("stale");
+	expect(t.state.posts).toEqual([]);
+});
+
+it("refuses requests without a media identity and goes stale when the live title differs", async () => {
+	const t = await setup();
+	await t.enable();
+	expect(
+		(
+			await t.call({
+				action: "overseerr_review_request",
+				input: { ...t.input, requestId: 8 },
+			})
+		).status,
+	).toBe(409);
+	for (const change of [
+		{ tmdbId: 604 },
+		{ mediaType: "tv" },
+		{ tmdbId: undefined },
+	]) {
+		t.state.mediaType = "movie";
+		t.state.tmdbId = 603;
+		const { job } = await t.propose();
+		Object.assign(t.state, change);
+		expect(
+			(await t.call({ approve: job.id, planHash: job.planHash })).status,
+		).toBe(409);
+		expect(t.jobs().at(-1)?.status).toBe("stale");
+	}
+	expect(t.state.posts).toEqual([]);
+});
+
+it("voids the opt-in when the saved credential changes", async () => {
+	const t = await setup();
+	await t.enable();
+	const { job } = await t.propose();
+	t.sqlite.exec(
+		"UPDATE providers SET config_json = json_set(config_json, '$.credentialsEnc', 'changed')",
+	);
+	expect(
+		(await t.call({ approve: job.id, planHash: job.planHash })).status,
+	).toBe(409);
+	expect(t.state.posts).toEqual([]);
+});
+
+it("lets an admin revoke reviews when nothing is pending, the check failed or the key no longer opens", async () => {
+	const t = await setup();
+	await t.enable();
+	t.sqlite.exec(
+		'UPDATE providers SET config_json = json_set(config_json, \'$.reading\', json(\'{"ok":false,"checkedAt":"2026-01-01T00:00:00.000Z","detail":"Unreachable","items":[]}\'), \'$.credentialsEnc\', \'unreadable\')',
+	);
+	const listed = await (
+		await t.call({ action: "overseerr_list_requests", input: {} })
+	).json();
+	expect(listed.result.requests).toEqual([]);
+	expect(listed.result.connections).toEqual([
+		expect.objectContaining({ providerId: PROVIDER, lastCheck: "failed" }),
+	]);
+	expect((await t.enable(false)).status).toBe(200);
+	expect(
+		t.sqlite.prepare("SELECT count(*) AS n FROM provider_write_grants").get(),
+	).toEqual({ n: 0 });
+	expect(t.audit().map((entry) => entry.action)).toContain(
+		"overseerr.reviews.disable",
+	);
+	expect(t.state.posts).toEqual([]);
+});
+
+it("records an unanswered write as unverified, a refused one as failed, and never retries", async () => {
+	const t = await setup();
+	await t.enable();
+	t.state.postReply = "hang";
+	let { job } = await t.propose();
+	let body = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(body.job).toMatchObject({
+		status: "unverified",
+		result: { applied: "unknown", observed: "pending" },
+	});
+	expect(t.state.posts).toHaveLength(1);
+	expect(
+		(await t.call({ approve: job.id, planHash: job.planHash })).status,
+	).toBe(409);
+	expect(t.state.posts).toHaveLength(1);
+	t.state.postReply = 403;
+	({ job } = await t.propose({ ...t.input, decision: "decline" }));
+	body = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(body.job).toMatchObject({
+		status: "failed",
+		result: { applied: "rejected", observed: "pending" },
+	});
+	expect(t.state.posts).toHaveLength(2);
+});

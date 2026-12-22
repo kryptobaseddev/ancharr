@@ -1,0 +1,403 @@
+import {
+	createColumnHelper,
+	createSortedRowModel,
+	rowSortingFeature,
+	sortFns,
+	tableFeatures,
+	useTable,
+} from "@tanstack/react-table";
+import { ArrowUpDown, Box, Search } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { Provider } from "#/lib/adapters/providers";
+import {
+	type ContainerFilter,
+	type ContainerRow,
+	containerInventory,
+	matchesFilter,
+	matchesSearch,
+	portSummary,
+	type ServiceSuggestion,
+} from "./container-inventory-model";
+import type { HubService } from "./hub-data";
+import type { Fields, Inspect } from "./hub-panels";
+import { Input } from "./ui/input";
+
+const features = tableFeatures({
+	rowSortingFeature,
+	sortFns,
+	sortedRowModel: createSortedRowModel(),
+});
+const column = createColumnHelper<typeof features, ContainerRow>();
+const columns = column.columns([
+	column.accessor("name", { header: "Container" }),
+	column.accessor((row) => row.state ?? "", { id: "state", header: "State" }),
+	column.accessor((row) => row.health ?? "", {
+		id: "health",
+		header: "Docker healthcheck",
+	}),
+	column.accessor((row) => row.ports[0]?.host ?? 0, {
+		id: "ports",
+		header: "Published TCP",
+	}),
+	column.accessor("source", { header: "Source" }),
+	column.accessor((row) => row.candidates[0]?.name ?? "", {
+		id: "hub",
+		header: "Hub service",
+	}),
+]);
+
+const filters: [ContainerFilter, string][] = [
+	["all", "All"],
+	["running", "Running"],
+	["stopped", "Stopped"],
+	["attention", "Needs attention"],
+];
+
+const cap = (value?: string) =>
+	value ? value[0].toUpperCase() + value.slice(1) : undefined;
+const stateText = (row: ContainerRow) => cap(row.state) ?? "Not reported";
+const healthText = (row: ContainerRow) => cap(row.health) ?? "None reported";
+const checkedText = (iso?: string) =>
+	iso ? new Date(iso).toLocaleString() : "";
+
+function hubText(row: ContainerRow) {
+	if (!row.candidates.length) return "Not recorded";
+	return `Possible match · ${row.candidates.map((s) => s.name).join(", ")}`;
+}
+
+export function containerFields(row: ContainerRow): Fields {
+	return [
+		["Source", row.source],
+		["Checked", `${checkedText(row.checkedAt)}${row.stale ? " · Stale" : ""}`],
+		["Container state", stateText(row)],
+		["Docker healthcheck", healthText(row)],
+		["Application", "Not checked by Docker inventory"],
+		["Docker status", row.detail],
+		["Image", row.image],
+		["Published TCP ports", portSummary(row.ports, row.portsKnown)],
+		[
+			"Hub service",
+			row.candidates.length
+				? `${hubText(row)} · Same container name only, not verified`
+				: "Not recorded",
+		],
+		[
+			"Name check",
+			row.duplicate
+				? "This name also appears in another Docker source"
+				: undefined,
+		],
+	];
+}
+
+/** Read-only Docker inventory from confirmed checks; Link only opens the Add Service form. */
+export function ContainerInventory({
+	model,
+	services,
+	inspect,
+	manage,
+	onLink,
+	now = Date.now(),
+}: {
+	model: {
+		sample: boolean;
+		isAdmin: boolean;
+		busy: boolean;
+		failed: boolean;
+		notice: string;
+		providers: Provider[];
+	};
+	services: HubService[];
+	inspect: Inspect;
+	manage?: () => void;
+	/** Admin outside the sample only. */
+	onLink?: (suggestion: ServiceSuggestion) => void;
+	now?: number;
+}) {
+	const [query, setQuery] = useState("");
+	const [filter, setFilter] = useState<ContainerFilter>("all");
+	const { sources, rows } = useMemo(
+		() =>
+			model.failed
+				? { sources: [], rows: [] }
+				: containerInventory(model.providers, services, now),
+		[model.failed, model.providers, services, now],
+	);
+	const visible = useMemo(
+		() =>
+			rows.filter(
+				(row) => matchesFilter(row, filter) && matchesSearch(row, query),
+			),
+		[rows, filter, query],
+	);
+	const table = useTable({
+		key: "containers",
+		features,
+		columns,
+		data: visible,
+		getRowId: (row) => row.key,
+	});
+	if (model.sample) return null;
+	const running = rows.filter((row) => row.state === "running").length;
+	const truncated = sources.some((s) => s.truncated);
+	const open = (row: ContainerRow) => inspect(row.name, containerFields(row));
+	const link = (row: ContainerRow) =>
+		onLink && row.suggestion ? (
+			<button
+				type="button"
+				className="hub-link"
+				data-container-link={row.key}
+				onClick={() => row.suggestion && onLink(row.suggestion)}
+			>
+				Link service
+			</button>
+		) : (
+			<span className={row.candidates.length ? "" : "hub-caption"}>
+				{hubText(row)}
+				{row.stale &&
+					!row.candidates.length &&
+					onLink &&
+					" · Check again to link"}
+			</span>
+		);
+
+	return (
+		<section
+			id="docker-containers"
+			aria-labelledby="docker-containers-title"
+			className="hub-card space-y-3"
+		>
+			<header className="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<h2 id="docker-containers-title" className="hub-heading">
+						Docker containers
+					</h2>
+					<p className="hub-caption" data-container-count>
+						{truncated && "At least "}
+						{rows.length} {rows.length === 1 ? "container" : "containers"} ·{" "}
+						{running} running · Latest confirmed checks
+						{truncated &&
+							" · A source reported its 200-item limit, so more may exist"}
+					</p>
+				</div>
+				{model.isAdmin && manage && (
+					<button type="button" className="hub-link" onClick={manage}>
+						Connections
+					</button>
+				)}
+			</header>
+			{model.failed ? (
+				<p className="hub-caption">{model.notice}</p>
+			) : (
+				<>
+					<ul className="space-y-1 empty:hidden">
+						{sources.map((source) => (
+							<li
+								key={source.id}
+								data-container-source={source.id}
+								className={
+									source.state === "failed" || source.stale
+										? "text-sm text-(--ancharr-warning)"
+										: "hub-caption"
+								}
+							>
+								{source.name} ·{" "}
+								{source.state === "pending"
+									? "Not checked yet"
+									: source.state === "failed"
+										? `Last check failed · ${checkedText(source.checkedAt)}`
+										: `${source.stale ? "Stale · " : ""}${source.truncated ? "At least " : ""}${source.count} ${source.count === 1 ? "container" : "containers"} · Checked ${checkedText(source.checkedAt)}`}
+							</li>
+						))}
+					</ul>
+					{!sources.length && (
+						<p className="hub-caption">
+							{model.busy
+								? "Loading connections…"
+								: model.isAdmin
+									? "Pair a Docker connector in Connections and select Check to see confirmed containers."
+									: "No Docker connector configured yet."}
+						</p>
+					)}
+					{rows.length > 0 && (
+						<>
+							<div className="flex flex-wrap items-center gap-2">
+								<label
+									htmlFor="container-filter"
+									className="relative block min-w-0 flex-1 basis-60"
+								>
+									<span className="sr-only">Search containers</span>
+									<span id="container-filter-hint" className="sr-only">
+										Matches name, image, port or source
+									</span>
+									<Search
+										aria-hidden
+										className="pointer-events-none absolute top-3.5 left-3 size-4 text-muted-foreground"
+									/>
+									<Input
+										id="container-filter"
+										type="search"
+										value={query}
+										onChange={(event) => setQuery(event.target.value)}
+										placeholder="Search containers"
+										aria-describedby="container-filter-hint"
+										autoComplete="off"
+										className="h-11 pl-9"
+									/>
+								</label>
+								<fieldset className="flex flex-wrap gap-1">
+									<legend className="sr-only">Filter by state</legend>
+									{filters.map(([value, label]) => (
+										<button
+											key={value}
+											type="button"
+											aria-pressed={filter === value}
+											data-container-filter={value}
+											className="min-h-11 rounded-md border px-3 text-sm aria-pressed:border-primary aria-pressed:text-primary"
+											onClick={() => setFilter(value)}
+										>
+											{label}
+										</button>
+									))}
+								</fieldset>
+							</div>
+							<div className="hidden overflow-x-auto rounded-md border md:block">
+								<table
+									data-container-table
+									className="w-full min-w-[900px] text-left text-sm"
+								>
+									<thead>
+										{table.getHeaderGroups().map((group) => (
+											<tr className="border-b" key={group.id}>
+												{group.headers.map((header) => {
+													const sorted = header.column.getIsSorted();
+													return (
+														<th
+															key={header.id}
+															aria-sort={
+																sorted === "asc"
+																	? "ascending"
+																	: sorted === "desc"
+																		? "descending"
+																		: "none"
+															}
+														>
+															<button
+																type="button"
+																className="flex min-h-11 w-full items-center gap-2 whitespace-nowrap px-3 font-medium hover:text-primary"
+																onClick={header.column.getToggleSortingHandler()}
+															>
+																<table.FlexRender header={header} />
+																<ArrowUpDown aria-hidden className="size-3.5" />
+															</button>
+														</th>
+													);
+												})}
+											</tr>
+										))}
+									</thead>
+									<tbody>
+										{table.getRowModel().rows.map(({ original: row }) => (
+											<tr
+												key={row.key}
+												data-container-row={row.key}
+												className="border-b last:border-0"
+											>
+												<td className="px-3 py-2">
+													<button
+														type="button"
+														data-container-inspect={row.key}
+														className="flex items-center gap-2 text-left font-medium hover:text-primary"
+														onClick={() => open(row)}
+													>
+														<Box
+															aria-hidden
+															className="size-4 shrink-0 text-primary"
+														/>
+														<span className="min-w-0">
+															<span className="block break-words [overflow-wrap:anywhere]">
+																{row.name}
+															</span>
+															{row.image && (
+																<span className="hub-caption block break-words [overflow-wrap:anywhere] font-normal">
+																	{row.image}
+																</span>
+															)}
+														</span>
+													</button>
+												</td>
+												<td className="whitespace-nowrap px-3 py-2">
+													{stateText(row)}
+												</td>
+												<td className="whitespace-nowrap px-3 py-2">
+													{healthText(row)}
+												</td>
+												<td className="px-3 py-2">
+													{portSummary(row.ports, row.portsKnown)}
+												</td>
+												<td className="px-3 py-2">
+													{row.source}
+													{row.stale && (
+														<span className="block text-(--ancharr-warning)">
+															Stale
+														</span>
+													)}
+												</td>
+												<td className="px-3 py-2">{link(row)}</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
+							<ul
+								data-container-list
+								className="divide-y rounded-md border md:hidden"
+							>
+								{visible.map((row) => (
+									<li
+										key={row.key}
+										data-container-row={row.key}
+										className="space-y-1 p-3"
+									>
+										<button
+											type="button"
+											data-container-inspect={row.key}
+											className="flex w-full min-h-11 items-center gap-2 text-left font-medium"
+											onClick={() => open(row)}
+										>
+											<Box
+												aria-hidden
+												className="size-4 shrink-0 text-primary"
+											/>
+											<span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+												{row.name}
+											</span>
+										</button>
+										<p className="hub-caption">
+											{stateText(row)} · Healthcheck{" "}
+											{healthText(row).toLowerCase()}
+											{` · ${portSummary(row.ports, row.portsKnown)}`}
+										</p>
+										<p className="hub-caption">
+											{row.source}
+											{row.stale && " · Stale"}
+										</p>
+										<div className="text-sm">{link(row)}</div>
+									</li>
+								))}
+							</ul>
+							{!visible.length && (
+								<p className="hub-caption">No containers match this filter.</p>
+							)}
+						</>
+					)}
+					{sources.length > 0 && !rows.length && (
+						<p className="hub-caption">
+							No containers in the latest confirmed checks.
+						</p>
+					)}
+				</>
+			)}
+		</section>
+	);
+}

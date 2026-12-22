@@ -1,0 +1,103 @@
+/** Safe to use from the browser. No provider credentials are returned. */
+export const drivers = [
+	"technitium",
+	"pihole",
+	"npm",
+	"caddy",
+	"docker",
+	"tailscale",
+	"radarr",
+	"sonarr",
+	"lidarr",
+	"bazarr",
+	"prowlarr",
+	"overseerr",
+	"plex",
+	"tautulli",
+	"home-assistant",
+	"sabnzbd",
+	"nzbget",
+	"synology",
+	"ugreen",
+] as const;
+export type Driver = (typeof drivers)[number];
+export const driverLabels: Record<Driver, string> = {
+	technitium: "Technitium DNS",
+	pihole: "Pi-hole",
+	npm: "NGINX Proxy Manager",
+	caddy: "Caddy",
+	docker: "Docker connector",
+	tailscale: "Tailscale",
+	radarr: "Radarr",
+	sonarr: "Sonarr",
+	lidarr: "Lidarr",
+	bazarr: "Bazarr",
+	prowlarr: "Prowlarr",
+	overseerr: "Overseerr",
+	plex: "Plex",
+	tautulli: "Tautulli",
+	"home-assistant": "Home Assistant",
+	sabnzbd: "SABnzbd",
+	nzbget: "NZBGet",
+	synology: "Synology NAS",
+	ugreen: "UGREEN NAS",
+};
+
+export interface ReadingItem {
+	id: string;
+	name: string;
+	kind:
+		| "stream"
+		| "transfer"
+		| "request"
+		| "service"
+		| "container"
+		| "device"
+		| "drive"
+		| "dns"
+		| "route"
+		| "scene"
+		| "room"
+		| "missing"
+		| "upcoming";
+	status: string;
+	detail?: string;
+	progress?: number;
+	labels?: Record<string, string>;
+}
+
+export interface Reading {
+	ok: boolean;
+	checkedAt: string;
+	detail: string;
+	items: ReadingItem[];
+	/** Which path produced the reading; absent on readings saved before schedules existed. */
+	trigger?: "manual" | "scheduled";
+}
+
+/** Admin-selectable automatic check intervals in minutes. Off unless an admin picks one. */
+export const scheduleIntervals = [15, 60, 360, 1440] as const;
+export type ScheduleInterval = (typeof scheduleIntervals)[number];
+export const scheduleLabels: Record<ScheduleInterval, string> = {
+	15: "Every 15 minutes",
+	60: "Every hour",
+	360: "Every 6 hours",
+	1440: "Every day",
+};
+
+export interface ProviderSchedule {
+	intervalMinutes: ScheduleInterval;
+	nextAt: string;
+	/** Consecutive failed automatic checks; drives backoff. */
+	failures: number;
+}
+
+export interface Provider {
+	id: string;
+	driver: Driver;
+	name: string;
+	baseUrl: string;
+	updatedAt: string;
+	reading?: Reading;
+	schedule?: ProviderSchedule;
+}

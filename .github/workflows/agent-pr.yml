@@ -1,0 +1,45 @@
+name: Rust agent PR checks
+
+on:
+  pull_request:
+    paths:
+      - "agent/**"
+      - "src/lib/adapters/nas.server.ts"
+      - ".github/workflows/agent-pr.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust with rustfmt and Clippy
+        run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy --no-self-update --override
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
+      - name: Lint both crates
+        run: cargo clippy --workspace --all-targets --frozen -- -D warnings
+
+      - name: Test authentication, HTTP, cache and collectors with fixtures
+        run: cargo test --frozen -p ancharr-agent-core --test config_auth --test http --test cache --test collectors
+
+      - name: Check Synology status mappings against TypeScript and validate the export schema
+        run: cargo test --frozen -p ancharr-agent-core --test synology_mib --test schema

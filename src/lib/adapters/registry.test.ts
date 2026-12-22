@@ -1,0 +1,398 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
+import type { ProviderReader } from "./provider-fetch.server";
+
+const TEST_MASTER_KEY = "0123456789abcdef".repeat(4);
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+async function setup() {
+	vi.resetModules();
+	stubAuth();
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-providers-"));
+	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
+	vi.stubEnv("ANCHARR_MASTER_KEY", TEST_MASTER_KEY);
+
+	const { db, sqlite } = await import("#/db");
+	onTestFinished(() => {
+		sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const { providers } = await import("#/db/schema");
+	const { handleProvidersRequest } = await import("./registry.server");
+	const {
+		allowedMethodsForDriver,
+		createProviderRequest,
+		ProviderError,
+		validateProviderOrigin,
+	} = await import("./provider-fetch.server");
+
+	function call(
+		method: string,
+		session: "admin" | "member" | "banned" | "",
+		body?: unknown,
+		options?: {
+			origin?: string | null;
+			extraHeaders?: Record<string, string>;
+			readInfra?: ProviderReader;
+			readMedia?: ProviderReader;
+			fetchImpl?: typeof fetch;
+		},
+	) {
+		const headers = sessionHeaders(
+			session,
+			options?.origin === undefined ? testOrigin : options.origin,
+		);
+		if (options?.extraHeaders) {
+			for (const [key, value] of Object.entries(options.extraHeaders)) {
+				headers.set(key, value);
+			}
+		}
+		return handleProvidersRequest(
+			new Request(`${testOrigin}/api/providers`, {
+				method,
+				headers,
+				body: body === undefined ? undefined : JSON.stringify(body),
+			}),
+			{
+				readInfra: options?.readInfra,
+				readMedia: options?.readMedia,
+				fetchImpl: options?.fetchImpl,
+			},
+		);
+	}
+
+	return {
+		call,
+		rows: () => db.select().from(providers).all(),
+		allowedMethodsForDriver,
+		validateProviderOrigin,
+		createProviderRequest,
+		ProviderError,
+	};
+}
+
+it("enforces member read vs admin mutations, same-origin checks, and blocks machine credentials", async () => {
+	const { call } = await setup();
+
+	expect((await call("GET", "")).status).toBe(401);
+	expect((await call("GET", "banned")).status).toBe(403);
+	expect(
+		(
+			await call("GET", "admin", undefined, {
+				extraHeaders: { "x-api-key": "ak_machine_key" },
+			})
+		).status,
+	).toBe(401);
+	expect(
+		(
+			await call("GET", "admin", undefined, {
+				extraHeaders: { Authorization: "Bearer ak_machine_key" },
+			})
+		).status,
+	).toBe(401);
+
+	const memberGet = await call("GET", "member");
+	expect(memberGet.status).toBe(200);
+	expect(await memberGet.json()).toEqual({ providers: [], canSave: false });
+
+	const saveBody = {
+		action: "save",
+		driver: "technitium",
+		name: "LAN DNS",
+		baseUrl: "http://10.7.64.11:5380",
+		token: "synthetic-dns-secret-999",
+	};
+
+	expect((await call("POST", "member", saveBody)).status).toBe(403);
+	expect(
+		(
+			await call("POST", "admin", saveBody, {
+				origin: "https://evil.example.org",
+			})
+		).status,
+	).toBe(403);
+	expect((await call("POST", "admin", saveBody, { origin: null })).status).toBe(
+		403,
+	);
+	expect(
+		(
+			await call("POST", "admin", saveBody, {
+				extraHeaders: { "Sec-Fetch-Site": "cross-site" },
+			})
+		).status,
+	).toBe(403);
+});
+
+it("maps every provider method and action to anonymous, member and admin", async () => {
+	const { call, rows } = await setup();
+	const save = {
+		action: "save",
+		driver: "technitium",
+		name: "LAN DNS",
+		baseUrl: "http://10.7.64.11:5380",
+		token: "synthetic-dns-secret-999",
+	};
+	// Missing ids keep admin polls offline: the handler answers 404 before any provider fetch.
+	const others = [
+		{ action: "poll", id: "missing" },
+		{ action: "schedule", id: "missing", intervalMinutes: null },
+		{ action: "delete", id: "missing" },
+	];
+	for (const body of [save, ...others]) {
+		expect((await call("POST", "", body)).status).toBe(401);
+		for (const session of ["member", "banned"] as const)
+			expect((await call("POST", session, body)).status).toBe(403);
+	}
+	expect(rows()).toHaveLength(0);
+	for (const method of ["PUT", "PATCH", "DELETE", "HEAD"])
+		for (const session of ["", "member", "admin"] as const)
+			expect((await call(method, session)).status).toBe(405);
+
+	const created = await call("POST", "admin", save);
+	expect(created.status).toBe(201);
+	for (const body of others)
+		expect((await call("POST", "admin", body)).status).toBe(404);
+	const adminGet = await call("GET", "admin");
+	expect(adminGet.status).toBe(200);
+	expect(await adminGet.json()).toMatchObject({
+		canSave: true,
+		providers: [{ name: "LAN DNS" }],
+	});
+	const { provider } = (await created.json()) as { provider: { id: string } };
+	expect(
+		(await call("POST", "admin", { action: "delete", id: provider.id })).status,
+	).toBe(200);
+	expect(rows()).toHaveLength(0);
+});
+
+it("enforces strict private IPv4 origins, minimal per-driver method allowlists, redirect refusal and size bounds", async () => {
+	const {
+		allowedMethodsForDriver,
+		validateProviderOrigin,
+		createProviderRequest,
+	} = await setup();
+
+	expect(validateProviderOrigin("technitium", "http://10.7.64.11:5380/")).toBe(
+		"http://10.7.64.11:5380",
+	);
+	expect(validateProviderOrigin("docker", "http://10.7.64.11:8080")).toBe(
+		"http://10.7.64.11:8080",
+	);
+	expect(validateProviderOrigin("tailscale", "https://api.tailscale.com")).toBe(
+		"https://api.tailscale.com",
+	);
+
+	for (const bad of [
+		["technitium", "http://169.254.169.254"],
+		["technitium", "http://127.0.0.1:3077"],
+		["technitium", "http://localhost:5380"],
+		["technitium", "http://dns.internal:5380"],
+		["technitium", "http://8.8.8.8:5380"],
+		["technitium", "http://0177.0.0.1:5380"],
+		["technitium", "http://user:pass@10.7.64.11:5380"],
+		["technitium", "http://10.7.64.11:5380/api"],
+		["docker", "http://10.7.64.11:2375"],
+		["docker", "https://10.7.64.11:2376"],
+		["tailscale", "http://10.7.64.11:443"],
+		["tailscale", "https://evil.example.org"],
+	] as const) {
+		expect(() => validateProviderOrigin(bad[0], bad[1])).toThrow();
+	}
+
+	// Minimal method allowlists keep GET-only drivers from issuing mutations.
+	expect(allowedMethodsForDriver("docker")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("synology")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("ugreen")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("caddy")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("pihole")).toEqual(["GET", "POST", "DELETE"]);
+	const getOnlyReq = createProviderRequest("http://10.7.64.11:8080", {
+		allowedMethods: allowedMethodsForDriver("docker"),
+		fetchImpl: async () => Response.json([]),
+	});
+	await expect(
+		getOnlyReq("/containers/abc/restart", { method: "POST" }),
+	).rejects.toThrow(/method/i);
+
+	const redirectFetch: typeof fetch = async () =>
+		new Response(null, {
+			status: 302,
+			headers: { Location: "http://169.254.169.254/latest/meta-data" },
+		});
+	const redirectReq = createProviderRequest(
+		"http://10.7.64.11:5380",
+		redirectFetch,
+	);
+	await expect(redirectReq("/api/zones/list")).rejects.toThrow(/redirect/i);
+	await expect(redirectReq("//169.254.169.254/latest")).rejects.toThrow();
+
+	const oversizedFetch: typeof fetch = async () =>
+		new Response("x".repeat(1024 * 1024 + 64), { status: 200 });
+	await expect(
+		createProviderRequest("http://10.7.64.11:5380", oversizedFetch)("/big"),
+	).rejects.toThrow(/too large/i);
+
+	const noContentFetch: typeof fetch = async () =>
+		new Response(null, { status: 204 });
+	expect(
+		await createProviderRequest("http://10.7.64.11:5380", noContentFetch)(
+			"/api/auth",
+			{ method: "DELETE" },
+		),
+	).toBeNull();
+});
+
+it("encrypts credentials at rest, never exposes secrets, and handles concurrent edits/deletes during polls safely", async () => {
+	const { call, rows, ProviderError } = await setup();
+	const secret = "synthetic-provider-secret-xyz";
+
+	// Refuses saving credentials when ANCHARR_MASTER_KEY is absent.
+	vi.stubEnv("ANCHARR_MASTER_KEY", "");
+	const noKeyRes = await call("POST", "admin", {
+		action: "save",
+		driver: "sonarr",
+		name: "Sonarr",
+		baseUrl: "http://192.168.1.25:8989",
+		token: secret,
+	});
+	expect(noKeyRes.status).toBe(409);
+
+	vi.stubEnv("ANCHARR_MASTER_KEY", TEST_MASTER_KEY);
+	const savedRes = await call("POST", "admin", {
+		action: "save",
+		driver: "sonarr",
+		name: "Sonarr",
+		baseUrl: "http://192.168.1.25:8989",
+		token: secret,
+	});
+	expect(savedRes.status).toBe(201);
+	expect(savedRes.headers.get("Cache-Control")).toBe("no-store");
+	const savedText = await savedRes.text();
+	expect(savedText).not.toContain(secret);
+	const { provider } = JSON.parse(savedText) as {
+		provider: { id: string; reading?: unknown };
+	};
+	expect(provider.reading).toBeUndefined();
+
+	const [dbRow] = rows();
+	expect(dbRow.configJson).toContain("v1.");
+	expect(dbRow.configJson).not.toContain(secret);
+
+	const listText = await (await call("GET", "admin")).text();
+	expect(listText).not.toContain(secret);
+	expect(listText).not.toContain("v1.");
+	expect(listText).not.toContain("credentialsEnc");
+
+	// Same-origin rename preserves secret; origin change requires re-entering credentials.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				id: provider.id,
+				driver: "sonarr",
+				name: "Sonarr Main",
+				baseUrl: "http://192.168.1.25:8989",
+			})
+		).status,
+	).toBe(200);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				id: provider.id,
+				driver: "sonarr",
+				name: "Sonarr Moved",
+				baseUrl: "http://192.168.1.99:8989",
+			})
+		).status,
+	).toBe(400);
+
+	// Explicit poll decrypts credential, redacts leaked secrets, and stamps checkedAt.
+	const seen: { token?: string; href?: string } = {};
+	const mockFetch: typeof fetch = async (input) => {
+		seen.href = String(input);
+		return Response.json({ records: [] });
+	};
+	const readMedia: ProviderReader = async (config, request) => {
+		seen.token = config.token;
+		await request("/api/v3/queue");
+		return [
+			{
+				id: "q-1",
+				name: "Episode 1",
+				kind: "transfer",
+				status: "downloading",
+				detail: `leaked ${secret}`,
+				progress: 42,
+			},
+		];
+	};
+	const pollRes = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readMedia, fetchImpl: mockFetch },
+	);
+	expect(pollRes.status).toBe(200);
+	const pollText = await pollRes.text();
+	expect(pollText).not.toContain(secret);
+	const polled = JSON.parse(pollText) as {
+		reading: { ok: boolean; checkedAt: string; items: { detail?: string }[] };
+	};
+	expect(seen.token).toBe(secret);
+	expect(seen.href).toBe("http://192.168.1.25:8989/api/v3/queue");
+	expect(polled.reading.ok).toBe(true);
+	expect(Date.parse(polled.reading.checkedAt)).not.toBeNaN();
+	expect(polled.reading.items[0]?.detail).toContain("[redacted]");
+
+	// Failed poll records explicit ok:false + checkedAt without leaking secrets.
+	const failedPoll = await (
+		await call(
+			"POST",
+			"admin",
+			{ action: "poll", id: provider.id },
+			{
+				readMedia: async () => {
+					throw new ProviderError(502, `Upstream rejected ${secret}`);
+				},
+			},
+		)
+	).json();
+	expect(failedPoll.reading.ok).toBe(false);
+	expect(Date.parse(failedPoll.reading.checkedAt)).not.toBeNaN();
+	expect(failedPoll.reading.detail).not.toContain(secret);
+
+	// Concurrent duplicate poll returns 409, and deleting during an in-flight poll fails cleanly with 404.
+	let releasePoll: (() => void) | undefined;
+	const slowReader: ProviderReader = () =>
+		new Promise((resolve) => {
+			releasePoll = () => resolve([]);
+		});
+	const firstPoll = call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readMedia: slowReader },
+	);
+	await Promise.resolve();
+	const duplicatePoll = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readMedia: slowReader },
+	);
+	expect(duplicatePoll.status).toBe(409);
+
+	expect(
+		(await call("POST", "admin", { action: "delete", id: provider.id })).status,
+	).toBe(200);
+	releasePoll?.();
+	expect((await firstPoll).status).toBe(404);
+	expect(rows()).toHaveLength(0);
+});

@@ -1,0 +1,19 @@
+type ApiPath = "/api/ai/settings" | "/api/actions" | "/api/providers";
+
+/** Send same-origin session cookies without exposing credentials to application state. */
+export async function sessionRequest<T>(
+	path: ApiPath,
+	data?: unknown,
+): Promise<T> {
+	const response = await fetch(path, {
+		credentials: "same-origin",
+		headers:
+			data === undefined ? undefined : { "Content-Type": "application/json" },
+		method: data === undefined ? "GET" : "POST",
+		body: data === undefined ? undefined : JSON.stringify(data),
+		cache: "no-store",
+		redirect: "error",
+	});
+	if (!response.ok) throw response;
+	return response.json();
+}

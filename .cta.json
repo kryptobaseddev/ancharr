@@ -1,0 +1,34 @@
+{
+  "projectName": "ancharr",
+  "mode": "file-router",
+  "bundler": "vite",
+  "typescript": true,
+  "tailwind": true,
+  "packageManager": "pnpm",
+  "git": true,
+  "install": true,
+  "intent": true,
+  "addOnOptions": {
+    "drizzle": {
+      "database": "sqlite"
+    }
+  },
+  "projectPreset": "default",
+  "routerOnly": false,
+  "includeExamples": false,
+  "version": 1,
+  "addOns": true,
+  "framework": "react",
+  "chosenAddOns": [
+    "tanstack-query",
+    "form",
+    "store",
+    "ai",
+    "mcp",
+    "drizzle",
+    "shadcn",
+    "biome",
+    "nitro",
+    "table"
+  ]
+}

@@ -1,0 +1,38 @@
+node_modules
+.DS_Store
+dist
+dist-ssr
+*.local
+.env
+.nitro
+.tanstack
+.wrangler
+.output
+.vinxi
+__unconfig*
+data/
+*.db
+*.db-shm
+*.db-wal
+kb/local/
+.metadata_never_index
+
+# Local environment variants (keep the tracked template)
+.env.*
+!.env.example
+
+# Agent and automation artifacts
+.playwright-mcp/
+.claude/settings.local.json
+.claude/worktrees/
+.cleo/cache/
+*.log
+coverage/
+
+# Temporary private exports and local releases
+backups/
+*.tar.gz
+*.oci.tar
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
