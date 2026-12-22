@@ -67,6 +67,18 @@ This requires NPM with the headers-more module and an unused `/data/nginx/custom
 
 NPM keeps a private key in that file. Only its hash goes to Ancharr. Protect NPM backups. The hub removes the hash after enrollment. To revoke LAN approval earlier, remove only `/data/.lan-setup.sha256` from the Ancharr volume. You may also remove the helper-created NPM file if unchanged, validate with `nginx -t` and reload NPM.
 
+### Find Ancharr at ancharr.local
+
+If the proxy runs on the same Linux host, you can add a local shortcut. The host needs systemd, Avahi with its utilities, curl, and a stable private IPv4 address on a /24. The HTTPS hostname must resolve to that address. NPM must serve port 80 with a free `/data/nginx/custom/http.conf`.
+
+```sh
+sudo bash scripts/enable-lan-discovery.sh npm "$(docker compose ps -q ancharr)"
+```
+
+Open `http://ancharr.local/` on the same network. The helper checks that the shortcut redirects to your existing HTTPS address before advertising it. Enter credentials only on that HTTPS site. If your network filters multicast or the name is already taken, use the HTTPS address directly. Discovery does not grant enrollment rights, issue certificates or modify public DNS.
+
+To remove the shortcut, disable and stop `ancharr-local.service`, remove the helper's unit from `/etc/systemd/system` and run `systemctl daemon-reload`. Remove only the unchanged helper-created `http.conf` inside NPM. Check `nginx -t` before reloading NPM. Repeat setup if the host address changes.
+
 ### Resume or repeat setup
 
 The default for a new installation is `ANCHARR_FIRST_RUN=true`. It is read only when creating `/data/wizard.json`. Existing hubs with an owner start with the wizard off. An interrupted wizard survives container restarts. Finishing or skipping writes `{"enabled":false}` to that private file.

@@ -37,7 +37,7 @@ For container deployments, see [Docker self-hosting](#docker-self-hosting). Set 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/health` | Public readiness after auth and KB initialization; only app, status, version and timestamp, never inventory counts or MCP configuration |
-| `GET /api/setup` | `{ "needsSetup": true }` until the owner exists |
+| `GET /api/setup` | `needsSetup` is true while unclaimed and enabled. Eligible LAN clients also get `localSetup: true` |
 | `POST /api/setup` | Create one owner at the configured HTTPS address or directly on localhost via trusted LAN enrollment or the private setup code |
 | `/api/auth/*` | Better Auth sign-in, sign-out, sessions, passkeys and two-factor (used by the app) |
 | `GET /api/kb` | Read the snapshot, search with `?q=<term>`, view `?format=markdown`, or download `?format=export` |
