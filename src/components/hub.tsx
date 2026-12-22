@@ -1502,7 +1502,7 @@ function Workspace({
 									? "The briefing could not load. It will retry shortly."
 									: "")
 							}
-							onAsk={canAsk ? ask : () => go("routines")}
+							onAsk={canAsk ? ask : undefined}
 							onRun={() =>
 								routines.send(
 									{ action: "run" },

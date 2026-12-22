@@ -267,7 +267,7 @@ export function Briefing({
 	canManage: boolean;
 	busy?: boolean;
 	notice?: string;
-	onAsk: (question: string) => void;
+	onAsk?: (question: string) => void;
 	onRun?: () => void;
 	onAcknowledge?: (finding: BriefingFinding) => void;
 	onApprovals?: () => void;
@@ -338,55 +338,64 @@ export function Briefing({
 			)}
 			{shown.length > 0 ? (
 				<ul className="briefing-findings">
-					{shown.map((item) => (
-						<li
-							key={item.fingerprint}
-							className={`finding finding-${item.severity}`}
-							data-acknowledged={item.acknowledged || undefined}
-						>
-							<span className="finding-dot" aria-hidden />
-							<div className="min-w-0 flex-1">
-								<p className="finding-title">
-									<span className="sr-only">
-										{severityLabel[item.severity]}:{" "}
-									</span>
-									{item.title}
-								</p>
-								{item.detail && <p className="hub-caption">{item.detail}</p>}
-								<p className="finding-source">
-									Source · {friendlySource(item.source)}
-								</p>
-								{!sample && (
-									<FindingEvidencePanel fingerprint={item.fingerprint} />
-								)}
-							</div>
-							<div className="finding-actions">
-								<Button
-									variant="outline"
-									size="sm"
-									className="h-11"
-									onClick={() => onAsk(askWithFinding(item))}
-									aria-label={`Ask about ${item.title}`}
-								>
-									<MessageSquareText aria-hidden /> Ask
-								</Button>
-								{canManage &&
-									onAcknowledge &&
-									!item.acknowledged &&
-									item.severity !== "info" && (
-										<Button
-											variant="ghost"
-											size="sm"
-											className="h-11"
-											onClick={() => onAcknowledge(item)}
-											aria-label={`Acknowledge ${item.title}`}
-										>
-											Got it
-										</Button>
+					{shown.map((item) => {
+						const canAck = Boolean(
+							canManage &&
+								onAcknowledge &&
+								!item.acknowledged &&
+								item.severity !== "info",
+						);
+						return (
+							<li
+								key={item.fingerprint}
+								className={`finding finding-${item.severity}`}
+								data-acknowledged={item.acknowledged || undefined}
+							>
+								<span className="finding-dot" aria-hidden />
+								<div className="min-w-0 flex-1">
+									<p className="finding-title">
+										<span className="sr-only">
+											{severityLabel[item.severity]}:{" "}
+										</span>
+										{item.title}
+									</p>
+									{item.detail && <p className="hub-caption">{item.detail}</p>}
+									<p className="finding-source">
+										Source · {friendlySource(item.source)}
+									</p>
+									{!sample && (
+										<FindingEvidencePanel fingerprint={item.fingerprint} />
 									)}
-							</div>
-						</li>
-					))}
+								</div>
+								{(onAsk || canAck) && (
+									<div className="finding-actions">
+										{onAsk && (
+											<Button
+												variant="outline"
+												size="sm"
+												className="h-11"
+												onClick={() => onAsk(askWithFinding(item))}
+												aria-label={`Ask about ${item.title}`}
+											>
+												<MessageSquareText aria-hidden /> Ask
+											</Button>
+										)}
+										{canAck && onAcknowledge && (
+											<Button
+												variant="ghost"
+												size="sm"
+												className="h-11"
+												onClick={() => onAcknowledge(item)}
+												aria-label={`Acknowledge ${item.title}`}
+											>
+												Got it
+											</Button>
+										)}
+									</div>
+								)}
+							</li>
+						);
+					})}
 				</ul>
 			) : (
 				<p className="briefing-empty">{emptyBriefingText(briefing)}</p>

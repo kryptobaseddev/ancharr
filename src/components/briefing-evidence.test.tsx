@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import {
 	askWithFinding,
+	Briefing,
+	type BriefingView,
 	briefingCaption,
 	EvidenceDetails,
 	emptyBriefingText,
@@ -119,4 +121,74 @@ it("never says checked or watching before anything was checked, and says so plai
 	expect(
 		emptyBriefingText({ status: "clear", lastRunAt: new Date().toISOString() }),
 	).toContain("The last run found no problems");
+});
+
+it("hides finding Ask for members while keeping Routines and evidence, and keeps Ask for admin and sample", () => {
+	const briefing: BriefingView = {
+		status: "attention",
+		headline: "1 warning needs attention",
+		counts: { critical: 0, warning: 1, info: 0 },
+		lastRunAt: "2030-01-01T00:00:00.000Z",
+		approvals: 0,
+		routines: { enabled: 6, total: 6 },
+		findings: [
+			{
+				fingerprint: "stalled-downloads:item:dl-1:stuck",
+				routine: "stalled-downloads",
+				severity: "warning",
+				title: "Example Film is stalled",
+				detail: "42% done · Downloads",
+				subject: { type: "item", id: "dl-1", name: "Example Film" },
+				source: "Downloads check at 2030-01-01T00:00:00.000Z",
+				ask: 'The download "Example Film" in Downloads is stalled. What are the usual causes?',
+			},
+		],
+	};
+	const noop = () => undefined;
+
+	const member = renderToStaticMarkup(
+		<Briefing
+			briefing={briefing}
+			sample={false}
+			canManage={false}
+			onRoutines={noop}
+		/>,
+	);
+	expect(member).toContain("Routines");
+	expect(member).toContain("Show evidence");
+	expect(member).not.toContain(
+		'aria-label="Ask about Example Film is stalled"',
+	);
+	expect(member).not.toContain("finding-actions");
+	expect(member).not.toContain("Got it");
+
+	const admin = renderToStaticMarkup(
+		<Briefing
+			briefing={briefing}
+			sample={false}
+			canManage
+			onAsk={noop}
+			onRun={noop}
+			onAcknowledge={noop}
+			onRoutines={noop}
+		/>,
+	);
+	expect(admin).toContain("Routines");
+	expect(admin).toContain("Show evidence");
+	expect(admin).toContain('aria-label="Ask about Example Film is stalled"');
+	expect(admin).toContain("Got it");
+
+	const sample = renderToStaticMarkup(
+		<Briefing
+			briefing={briefing}
+			sample
+			canManage={false}
+			onAsk={noop}
+			onRoutines={noop}
+		/>,
+	);
+	expect(sample).toContain("Routines");
+	expect(sample).toContain('aria-label="Ask about Example Film is stalled"');
+	expect(sample).not.toContain("Show evidence");
+	expect(sample).not.toContain("Got it");
 });
