@@ -9,7 +9,7 @@ import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
  * anonymous = no session, member = role "user", banned = disabled admin, admin = owner role.
  *
  * /api/setup   GET            anyone (reports needsSetup only)
- *              POST           anyone local, once; sessions grant nothing (409 after enrollment)
+ *              POST           configured HTTPS or direct localhost with one-time code (409 after enrollment)
  *              other          405
  * /api/push    GET POST DELETE member or admin (401 anonymous, 403 banned or cross-site write)
  *              other          405 after the same guard

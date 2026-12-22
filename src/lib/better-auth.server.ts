@@ -199,23 +199,30 @@ const proxyHeaders = [
 	"x-real-ip",
 ];
 
-/** A same-origin browser talking to this server directly at a localhost URL, never through a proxy. */
-function isDirectLocalRequest(request: Request): boolean {
+/** The proxy must preserve Host and overwrite X-Forwarded-Proto at TLS termination. */
+function isSetupOrigin(request: Request): boolean {
 	const site = request.headers.get("sec-fetch-site");
+	if (
+		request.headers.get("origin") !== authOrigin ||
+		(site !== null && site !== "same-origin")
+	)
+		return false;
+	const target = new URL(request.url);
+	if (localOrigin)
+		return (
+			target.hostname === "localhost" &&
+			!proxyHeaders.some((name) => request.headers.has(name))
+		);
+	const proto = request.headers.get("x-forwarded-proto");
 	return (
-		localOrigin &&
-		new URL(request.url).hostname === "localhost" &&
-		request.headers.get("origin") === authOrigin &&
-		(site === null || site === "same-origin") &&
-		!proxyHeaders.some((name) => request.headers.has(name))
+		url.protocol === "https:" &&
+		target.host === url.host &&
+		(request.headers.get("host") ?? target.host) === url.host &&
+		(proto === null ? target.protocol === "https:" : proto === "https")
 	);
 }
 
-/**
- * Enroll the first owner once, from a direct same-origin localhost browser that also gives the
- * one-time code from the data directory. A loopback peer address proves nothing on its own:
- * a same-host forwarder (ssh -L, socat, a TCP tunnel) makes remote clients look local.
- */
+/** Only the one-time code proves ownership. Neither peer addresses nor proxy headers do. */
 export async function handleSetup(request: Request): Promise<Response> {
 	await authReady;
 	if (request.method === "GET") return json({ needsSetup: needsSetup() });
@@ -223,12 +230,12 @@ export async function handleSetup(request: Request): Promise<Response> {
 		return json({ error: "Method not allowed" }, 405);
 	const limited = limitSetupRequest();
 	if (limited) return limited;
-	if (!isDirectLocalRequest(request)) {
+	if (!isSetupOrigin(request)) {
 		return json(
 			{
 				error: localOrigin
 					? "Setup is only available from this machine"
-					: "Create the first owner with BETTER_AUTH_URL set to a localhost address",
+					: "Open the configured HTTPS address to create the first owner",
 			},
 			403,
 		);

@@ -43,11 +43,11 @@ async function openAuth({
 	await mod.authReady;
 	const setup = (body?: unknown, headers: HeadersInit = {}) =>
 		mod.handleSetup(
-			new Request(`${origin}/api/setup`, {
+			new Request(`${mod.authOrigin}/api/setup`, {
 				method: body === undefined ? "GET" : "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Origin: origin,
+					Origin: mod.authOrigin,
 					...headers,
 				},
 				body: body === undefined ? undefined : JSON.stringify(body),
@@ -149,7 +149,7 @@ it("refuses open signup and raw API-key routes", async () => {
 	});
 });
 
-it("refuses first-owner setup through a proxy, a non-localhost host, an oversized body or a remote origin", async () => {
+it("rejects proxies and other hosts for localhost setup and limits request size", async () => {
 	const { mod, setup, withCode } = await openAuth();
 	const enrolled = withCode(owner);
 	for (const [name, value] of [
@@ -185,8 +185,54 @@ it("refuses first-owner setup through a proxy, a non-localhost host, an oversize
 		}),
 	);
 	expect(response.status).toBe(403);
-	expect((await response.json()).error).toContain("localhost");
+	expect((await response.json()).error).toContain("HTTPS");
 	expect(await (await remote.setup()).json()).toEqual({ needsSetup: true });
+});
+
+it("enrolls once through the configured HTTPS host with the private code", async () => {
+	const host = "ancharr.example.test:8443";
+	const url = `https://${host}`;
+	const { mod, dir, withCode } = await openAuth({ url });
+	const enrolled = withCode(owner);
+	const post = (headers = {}, body: object = enrolled) =>
+		mod.handleSetup(
+			new Request(`http://${host}/api/setup`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: url,
+					Host: host,
+					"X-Forwarded-Proto": "https",
+					"X-Forwarded-For": "192.0.2.7",
+					...headers,
+				},
+				body: JSON.stringify(body),
+			}),
+		);
+	for (const headers of [
+		{ Origin: "" },
+		{ Origin: "https://ancharr.example.test" },
+		{ Host: "other.example.test" },
+		{ "Sec-Fetch-Site": "same-site" },
+		{ "X-Forwarded-Proto": "http" },
+	])
+		expect((await post(headers)).status).toBe(403);
+	expect(await (await post({}, owner)).json()).toMatchObject({
+		codeRequired: true,
+	});
+	expect((await post({}, { ...owner, setupCode: "wrong" })).status).toBe(403);
+	expect((await post()).status).toBe(201);
+	expect(existsSync(join(dir, ".setup-code"))).toBe(false);
+	expect((await post()).status).toBe(409);
+});
+
+it("never allows a non-local HTTP origin to enroll an owner", async () => {
+	const { setup, withCode } = await openAuth({
+		url: "http://nas.example.test",
+	});
+	expect(
+		(await setup(withCode(owner), { "X-Forwarded-Proto": "https" })).status,
+	).toBe(403);
 });
 
 it("requires the one-time code even from a same-origin localhost browser on a loopback peer, then removes it", async () => {

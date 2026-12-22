@@ -303,6 +303,7 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 						<Input
 							id="setup-code"
 							name="setupCode"
+							type="password"
 							className="h-12"
 							autoComplete="one-time-code"
 							spellCheck={false}
@@ -311,9 +312,9 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 							required
 						/>
 						<p id="setup-code-hint" className="auth-hint">
-							Read .setup-code beside the database on the hub (for Docker, run
-							docker exec with cat on it in the data volume). The file is
-							removed once the owner exists.
+							Paste the one-time code from your server. In the Docker container
+							terminal, run <code>cat /data/.setup-code</code>. Other installs
+							store .setup-code beside the database.
 						</p>
 						<Button className="h-12 w-full" disabled={busy}>
 							{busy ? "Creating your account…" : "Create owner account"}

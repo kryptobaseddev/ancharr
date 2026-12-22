@@ -38,7 +38,7 @@ For container deployments, see [Docker self-hosting](#docker-self-hosting). Set 
 |---|---|
 | `GET /api/health` | Public readiness after auth and KB initialization; only app, status, version and timestamp, never inventory counts or MCP configuration |
 | `GET /api/setup` | `{ "needsSetup": true }` until the owner exists |
-| `POST /api/setup` | Create the first owner through the direct localhost flow, with a one-time setup code when required |
+| `POST /api/setup` | Create one owner at the configured HTTPS address or directly on localhost with the private setup code |
 | `/api/auth/*` | Better Auth sign-in, sign-out, sessions, passkeys and two-factor (used by the app) |
 | `GET /api/kb` | Read the snapshot, search with `?q=<term>`, view `?format=markdown`, or download `?format=export` |
 | `POST /api/kb` | Record a fact (`{ title, category, summary, content }`), reload local files with `{ "action": "resync" }`, or import an export |
@@ -58,8 +58,8 @@ KB, action, AI, provider and push endpoints require a signed-in session cookie; 
 
 ### Accounts and roles
 
-1. Open `http://localhost:3077` on the hub machine. Use that exact address, not `127.0.0.1`: cookies and passkeys are tied to `BETTER_AUTH_URL`, and passkeys never work on a bare IP address.
-2. The first visit asks you to create the owner with a name, email and a passphrase you choose (12–128 characters). Setup accepts only direct, same-origin requests to a localhost `BETTER_AUTH_URL`; proxies and remote setup origins are refused. Once an owner exists, setup closes. The owner gets the **admin** role.
+1. Open the exact `BETTER_AUTH_URL` in a browser. Use `http://localhost:3077` on the hub or your configured private HTTPS hostname on another device.
+2. On the first visit, enter your name, email, a passphrase (12–128 characters) and the one-time code. The owner gets the **admin** role and setup closes.
    - Setup always asks for the one-time code in `<database dir>/.setup-code`, even from a loopback address, because a same-host forwarder (an SSH tunnel or socat) can make a remote browser look local. Read it privately on the hub; with the default container path, use `docker compose exec ancharr cat /data/.setup-code`. Successful enrollment deletes the code file.
 3. Public sign-up is disabled. Admins add people under **People**, choose a role and share a temporary password privately:
    - **Admin**: manages provider settings and checks, approves proposals, exports or imports the KB, issues machine keys and makes changes.
@@ -82,14 +82,14 @@ No key can approve proposals, change settings, sign in or reach the owner endpoi
 
 ### Reaching the hub from other devices
 
-Keep `pnpm start` on loopback and put an HTTPS reverse proxy in front of it with a real hostname (for example `https://ancharr.home.example`). Set `BETTER_AUTH_URL` to that exact HTTPS address in the shell or container environment before starting. Passkeys need HTTPS on a hostname, and sign-in cookies become HTTPS-only automatically. Create the owner on the hub machine first: setup is never available from other devices.
+Keep `pnpm start` on loopback and put an HTTPS reverse proxy in front of it with a real hostname (for example `https://ancharr.home.example`). Set `BETTER_AUTH_URL` to that exact HTTPS address in the shell or container environment before starting. Passkeys need HTTPS on a hostname, and sign-in cookies become HTTPS-only automatically. Open this same address for first-owner setup and sign-in.
 
 When you configure the reverse proxy:
 
-- Terminate HTTPS at the proxy and forward to the loopback port only. Never publish the Ancharr port on a LAN or public interface.
+- Restrict access to trusted devices and terminate HTTPS at the proxy. Forward to host loopback or over a dedicated Docker network. Never publish the Ancharr port on a LAN or public interface.
 - Send `Strict-Transport-Security: max-age=31536000` from the proxy. Ancharr adds HSTS only to requests it receives over HTTPS, and behind a TLS-terminating proxy it sees plain HTTP.
 - Use one exact origin. `BETTER_AUTH_URL` must match the address in the browser exactly: scheme, hostname and port, with no trailing path. Sign-in and state-changing requests from any other origin are refused.
-- Keep the proxy from reaching owner setup. `POST /api/setup` refuses forwarded requests and remote origins, so finish enrollment over loopback before you expose the hostname.
+- Preserve the original `Host` including any nonstandard port and overwrite `X-Forwarded-Proto` with `https` at the HTTPS listener. Keep request bodies out of logs.
 
 ### Docker self-hosting
 
@@ -102,21 +102,17 @@ The supplied Compose configuration runs one Ancharr instance on a single host. K
 `compose.yaml` binds **only** host loopback (`127.0.0.1:3077:3077` by default, configurable via `ANCHARR_PORT`), defaults `BETTER_AUTH_URL` to `http://localhost:3077` (matching `ANCHARR_PORT` when overridden, e.g. `http://localhost:4077`), passes through optional `VAPID_*` push settings without defaults, mounts persistent named `/data` and `/kb` volumes, drops all Linux capabilities, and runs with a read-only root filesystem:
 
 ```bash
-# 1. First boot on loopback for initial owner setup (serves http://localhost:3077):
+# For NAS setup, set BETTER_AUTH_URL to your private HTTPS origin before startup.
 docker compose up -d --build
 ```
 
-- Start on loopback (`http://localhost:3077`, or `http://localhost:<ANCHARR_PORT>` if overriding `ANCHARR_PORT`) first so you can complete one-time owner enrollment locally, then switch `BETTER_AUTH_URL` to your final HTTPS hostname behind a reverse proxy (for example `https://ancharr.home.example`) and restart. Never use a bare IP address: WebAuthn passkeys reject IP relying parties. If you override `ANCHARR_PORT` for local HTTP access, `BETTER_AUTH_URL` must match that port (for example `ANCHARR_PORT=4077` with `BETTER_AUTH_URL=http://localhost:4077`).
+- Use a hostname for passkeys. For direct local HTTP, match the port in `BETTER_AUTH_URL` to `ANCHARR_PORT`.
 - Persist `/data` (`ancharr.db`, auto-generated `.better-auth-secret`, and optional `.web-push-vapid.json`) and `/kb` (`compiled-context.md` and optional local files). Named volumes are required for `scripts/upgrade-local.sh`'s non-destructive versioned-volume rollback.
 - Keep `ANCHARR_MASTER_KEY` out of the `/data` volume and back it up separately.
 
-#### First-owner bootstrap behind Docker bridge or a reverse proxy
+#### First-owner setup
 
-`POST /api/setup` refuses forwarded IP headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), non-`localhost` hosts, and remote `BETTER_AUTH_URL` values, and keeps public sign-up permanently disabled. It also requires a one-time setup code for every enrollment, loopback peers included, since a same-host forwarder can make a remote client look local. Ancharr writes the code to `/data/.setup-code` (`0600`) **only when no owner exists**:
-
-1. Start the container with the loopback origin (`BETTER_AUTH_URL=http://localhost:3077`, or matching `ANCHARR_PORT`) and open `http://localhost:3077` in a browser on the hub machine (matching `Origin` is required).
-2. Read the one-time setup code privately on the hub host from `/data/.setup-code` (never print it to shared logs, issues, or chat) and enter it when creating the single owner account. Successful enrollment deletes `/data/.setup-code` and closes `/api/setup` permanently.
-3. For remote access behind an HTTPS reverse proxy, set `BETTER_AUTH_URL=https://ancharr.home.example`, restart with `docker compose up -d`, sign in at that final HTTPS hostname, and **add Passkeys and TOTP after the HTTPS hostname is finalized** (passkeys are bound to the finalized hostname `rpID`).
+Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direct localhost URL. Only the owner should retrieve the one-time code from the server. See [first-owner setup](INSTALL.md#create-the-first-owner). Public sign-up stays disabled.
 
 #### Local staged upgrades, backups, and non-destructive rollback
 

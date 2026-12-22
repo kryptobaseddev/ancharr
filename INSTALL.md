@@ -49,18 +49,18 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 
 ## Create the first owner
 
-1. On the Docker host, open `http://localhost:3077` (or the selected port). On a headless NAS, use a trusted SSH connection from your computer, for example `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:3077:127.0.0.1:3077 user@nas`. Replace the login and use the same free port at both ends as configured for the NAS. Open the localhost URL on your computer while the tunnel is active. Do not route enrollment through an HTTP proxy.
-2. Follow the **Create your owner account** flow. When prompted, only the owner should run `docker compose exec ancharr cat /data/.setup-code` in a private terminal on the Docker host. Enter the one-time code directly in the browser.
-3. Keep the setup code out of agents, chat, tickets and shared logs. Successful enrollment deletes the code and closes owner setup.
+1. Open your [private HTTPS address](#enable-remote-https-access) for a NAS, or open `http://localhost:3077` directly on the Docker host for a local installation. Ancharr shows **Create your owner account** automatically.
+2. In your private Docker container terminal, run `cat /data/.setup-code`. From the host, use `docker compose exec ancharr cat /data/.setup-code`.
+3. Enter your name, email, passphrase and code in the browser. Only the owner should handle the code. Keep it out of agents, chat, tickets and shared logs. Ancharr signs you in, deletes the code and closes enrollment.
 
 ## Enable remote HTTPS access
 
-Complete local owner setup first. Then:
+On a headless NAS you can use your permanent HTTPS address from the first visit. No SSH tunnel or initial localhost sign-in is needed.
 
-1. Choose one final HTTPS hostname and set `BETTER_AUTH_URL` to that exact origin, including an HTTPS port if non-default and no trailing path.
-2. Run `docker compose up -d --no-build --pull never` to apply the origin change.
-3. Configure a trusted reverse proxy to terminate HTTPS and forward only to the Ancharr loopback port. Send `Strict-Transport-Security: max-age=31536000` at the proxy after verifying HTTPS. Do not expose the Docker port on a LAN or public interface.
-4. Sign in at the final HTTPS origin, then enroll passkeys and an authenticator there. Passkeys are bound to that hostname.
+1. Point a private DNS name at your reverse proxy. Set `BETTER_AUTH_URL=https://ancharr.home.example` in the Compose `.env` file, replacing the example with that exact hostname and any nonstandard HTTPS port.
+2. If already running, apply the change with `docker compose up -d --no-build --pull never`.
+3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces.
+4. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
 
 ## Persistent data
 
