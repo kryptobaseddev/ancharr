@@ -1,3 +1,4 @@
+import { isPrivateIpv4 } from "#/lib/kb/network-profile";
 import type { Driver, ReadingItem } from "./providers";
 
 /** Decrypted provider connection parameters passed only to server-side readers. */
@@ -87,21 +88,6 @@ export function allowedMethodsForDriver(driver: Driver): readonly string[] {
 	return DRIVER_ALLOWED_METHODS[driver];
 }
 
-function isCanonicalPrivateIpv4(hostname: string): boolean {
-	const match =
-		/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(
-			hostname,
-		);
-	if (!match) return false;
-	const octets = match.slice(1).map(Number);
-	if (octets.some((octet) => octet < 0 || octet > 255)) return false;
-	const [a, b] = octets;
-	// Strictly RFC 1918 private LAN space; blocks loopback (127/8), metadata (169.254/16), 0/8, and public IPs.
-	return (
-		a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-	);
-}
-
 /** Validate and normalize a provider base URL into a single trusted origin. */
 export function validateProviderOrigin(driver: Driver, rawUrl: string): string {
 	const trimmed = rawUrl.trim();
@@ -135,7 +121,7 @@ export function validateProviderOrigin(driver: Driver, rawUrl: string): string {
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
 		throw new ProviderError(400, "Provider address must use HTTP or HTTPS");
 	}
-	if (!isCanonicalPrivateIpv4(url.hostname)) {
+	if (!isPrivateIpv4(url.hostname)) {
 		throw new ProviderError(
 			400,
 			"Provider address must be a private RFC 1918 IPv4 address",

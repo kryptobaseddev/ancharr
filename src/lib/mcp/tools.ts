@@ -41,9 +41,11 @@ import {
 	getFullKnowledgeSnapshot,
 	prepareKnowledgeDevice,
 	prepareKnowledgeFact,
+	prepareKnowledgeNetwork,
 	prepareKnowledgeService,
 	searchKnowledgeBase,
 } from "#/lib/kb/engine.server";
+import { networkProfileSchema } from "#/lib/kb/network-profile";
 
 export const kbSearchInputSchema = z.strictObject({
 	query: z
@@ -375,6 +377,20 @@ export const actionRegistry: readonly Action[] = [
 			);
 			if (!plan)
 				throw new ActionFailure(409, "Device ID or IP is already assigned");
+			return plan;
+		},
+	),
+	writeAction(
+		"kb_set_network",
+		"Propose the private DNS zone and optional private ingress IPv4 for a new network profile. Inventory only; a different recorded value is never replaced. No DNS, proxy or device changes.",
+		networkProfileSchema,
+		(input, actor) => {
+			const plan = prepareKnowledgeNetwork(input, actor);
+			if (!plan)
+				throw new ActionFailure(
+					409,
+					"A different network profile is already recorded, or nothing would change",
+				);
 			return plan;
 		},
 	),

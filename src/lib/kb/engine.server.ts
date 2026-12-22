@@ -113,7 +113,8 @@ type MergeAction =
 	| "kb.record_fact"
 	| "kb.add_device"
 	| "kb.add_service"
-	| "kb.record_route";
+	| "kb.record_route"
+	| "kb.set_network";
 
 function syncInventoryIntoDb(
 	{ inventory: inv, facts }: KnowledgeArchive,
@@ -747,7 +748,11 @@ function mergeKnowledge(
 							) + "\n",
 						);
 					}
-					if (action !== "kb.add_device" && action !== "kb.add_service")
+					if (
+						action !== "kb.add_device" &&
+						action !== "kb.add_service" &&
+						action !== "kb.set_network"
+					)
 						publish("facts.json", JSON.stringify(facts, null, 2) + "\n");
 				}
 				publish("compiled-context.md", renderContext(snapshot));
@@ -901,6 +906,53 @@ export function prepareKnowledgeDevice(
 					id: device.id,
 					ip: device.ip,
 					status: saved.status,
+				});
+			});
+		},
+	};
+}
+
+/**
+ * Record the private zone and optional ingress once. A different recorded value is never
+ * replaced here, because routes and hostnames already depend on it.
+ */
+export function prepareKnowledgeNetwork(
+	profile: { zone: string; ingress?: string },
+	actor: string,
+) {
+	const recorded = readKnowledgeSnapshotFromDb().network;
+	const zone = recorded?.domain ?? "";
+	const ingress = recorded?.wildcardTarget ?? "";
+	if (
+		(zone && zone !== profile.zone) ||
+		(profile.ingress && ingress && ingress !== profile.ingress) ||
+		(zone === profile.zone && (!profile.ingress || ingress === profile.ingress))
+	)
+		return null;
+	const archive = parseKnowledgeArchive({
+		version: 1,
+		inventory: {
+			domain: profile.zone,
+			...(profile.ingress && {
+				network: { dns: { wildcardTarget: profile.ingress } },
+			}),
+		},
+		facts: [],
+	});
+	return {
+		target: "network:primary",
+		current: recorded ? { zone, ingress } : null,
+		execute(verified: (resourceId: string, result: unknown) => void) {
+			mergeKnowledge(archive, "kb.set_network", actor, (snapshot) => {
+				const saved = snapshot.network;
+				if (
+					saved?.domain !== profile.zone ||
+					(profile.ingress && saved.wildcardTarget !== profile.ingress)
+				)
+					throw new Error("KB network read-back mismatch");
+				verified("network:primary", {
+					zone: saved.domain,
+					ingress: saved.wildcardTarget || null,
 				});
 			});
 		},

@@ -296,7 +296,12 @@ function lanOnly(address: unknown): boolean {
 	if (!match) return false;
 	const octets = match.slice(1, 5).map(Number);
 	const prefix = match[5] === undefined ? 32 : Number(match[5]);
-	if (octets.some((octet) => octet > 255) || prefix > 32) return false;
+	if (
+		octets.some((octet, i) => octet > 255 || String(octet) !== match[i + 1]) ||
+		prefix > 32 ||
+		(match[5] !== undefined && String(prefix) !== match[5])
+	)
+		return false;
 	const ip =
 		((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>>
 		0;
@@ -482,22 +487,22 @@ async function readProxy(
 		);
 	if (!acl || acl.id !== proxy.accessListId)
 		return conflict(`Access list #${proxy.accessListId} was not found`);
+	// NPM appends deny all to every nonempty client list in templates/_access.conf.
 	const allows = clients.filter((client) => client.directive === "allow");
 	if (
 		!acl.wellFormed ||
 		acl.items === null ||
 		allows.length === 0 ||
 		!allows.every((client) => lanOnly(client.address)) ||
-		!clients.some(
-			(client) => client.directive === "deny" && client.address === "all",
-		) ||
 		clients.some(
-			(client) => client.directive !== "allow" && client.directive !== "deny",
+			(client) =>
+				client.directive !== "allow" &&
+				(client.directive !== "deny" || client.address !== "all"),
 		) ||
 		(acl.items > 0 && acl.satisfy_any !== false)
 	)
 		return conflict(
-			`Access list #${proxy.accessListId} is not strictly LAN-only (RFC 1918 allow rules, explicit deny all, no password-or-IP bypass)`,
+			`Access list #${proxy.accessListId} is not strictly LAN-only (RFC 1918 allow rules, no password-or-IP bypass)`,
 		);
 
 	if (users.length === 0) return { state: "create", snapshot };

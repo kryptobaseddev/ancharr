@@ -76,6 +76,7 @@ import {
 import { InventoryTable } from "./inventory-table";
 import { KnowledgeExplorer } from "./knowledge-explorer";
 import { MediaRequests } from "./media-requests";
+import { NetworkProfileSetup } from "./network-profile";
 import { NetworkTopology } from "./network-topology";
 import { NotificationCenter } from "./notifications";
 import { RouteSetup } from "./route-setup";
@@ -651,7 +652,15 @@ function Workspace({
 					["Private ingress", network?.dns?.wildcardTarget],
 				]}
 			/>
-			{!network && <p className="hub-caption">No network profile recorded.</p>}
+			{!sample && isAdmin && (!domain || !network?.dns?.wildcardTarget) ? (
+				<NetworkProfileSetup
+					recordedZone={domain || undefined}
+					onSaved={refreshArchive}
+					onUnauthorized={onUnauthorized}
+				/>
+			) : (
+				!network && <p className="hub-caption">No network profile recorded.</p>
+			)}
 		</section>
 	);
 

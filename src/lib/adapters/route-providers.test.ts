@@ -296,7 +296,18 @@ it("requires an existing active certificate that covers the FQDN", async () => {
 	}
 });
 
-it("requires a strictly LAN-only access list with an explicit deny all", async () => {
+it("accepts NPM client rules with the implicit final deny all", async () => {
+	const { state, fetchImpl } = lab();
+	state.acl = {
+		id: 3,
+		satisfy_any: true,
+		items: [],
+		clients: [{ directive: "allow", address: "10.0.0.0/24" }],
+	};
+	expect((await inspectRouteProviders(spec(), fetchImpl)).proxy).toBe("create");
+});
+
+it("requires a nonempty, strictly LAN-only access list", async () => {
 	const deny = { directive: "deny", address: "all" };
 	const bad = [
 		{
@@ -322,7 +333,17 @@ it("requires a strictly LAN-only access list with an explicit deny all", async (
 		{
 			satisfy_any: false,
 			items: [],
-			clients: [{ directive: "allow", address: "10.0.0.0/24" }],
+			clients: [{ directive: "allow", address: "010.0.0.0/8" }],
+		},
+		{
+			satisfy_any: false,
+			items: [],
+			clients: [{ directive: "allow", address: "203.0.113.1" }],
+		},
+		{
+			satisfy_any: false,
+			items: [],
+			clients: [{ directive: "deny", address: "all" }],
 		},
 		{
 			satisfy_any: true,

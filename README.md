@@ -13,7 +13,7 @@ Ancharr is an open-source, mobile-first PWA built from the ground up on **TanSta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.1.1` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.1.2` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -188,12 +188,14 @@ The hostname, DNS, reverse-proxy and health-check panels in these forms are prev
 
 ### Create a private route
 
+On a fresh hub, open **Local network** on the overview. Enter the private zone (for example `home.arpa`) and, if you use a reverse proxy, its private IPv4 address. Review and approve the network profile. You can add the proxy address later. This records inventory, leaves DNS and proxy settings unchanged and protects existing values from replacement.
+
 Admins can give a recorded device or service a private hostname under the inventory zone. Route setup takes four steps, which are configure, preview, review the exact plan, and approve. The admin picks the recorded target, one lowercase hostname label and the saved connections to use. The server derives the full hostname, IP address and plan from saved records. It never accepts a provider URL, API token, custom zone or proxy configuration, and it never scans the network.
 
 You need the following before you start.
 
 - A saved Technitium DNS connection whose API token can read and add records in the inventory's primary zone. The inventory needs a private zone.
-- For the optional HTTPS proxy, which is off by default, a saved NGINX Proxy Manager connection that is the inventory's private ingress. Its account must be able to read and create proxy hosts. Ancharr cannot sign in to accounts that use two-factor sign-in, so keep two-factor on and create DNS-only routes in that case. Choose an existing certificate that covers the hostname and has not expired, because Ancharr never issues certificates. Also choose an existing access list that is strictly LAN-only, with private RFC 1918 allow rules, an explicit deny-all and no password-or-IP bypass.
+- For the optional HTTPS proxy, which is off by default, a saved NGINX Proxy Manager connection that is the inventory's private ingress. Its account must be able to read and create proxy hosts. Ancharr cannot sign in to accounts that use two-factor sign-in, so keep two-factor on and create DNS-only routes in that case. Choose an existing certificate that covers the hostname and has not expired, because Ancharr never issues certificates. Also choose an existing access list that is strictly LAN-only, with private RFC 1918 allow rules, no password-or-IP bypass and a final deny-all. NGINX Proxy Manager appends the final deny-all when the list has client rules.
 - A target device whose recorded admin address is on its own private IP, or a service with a recorded HTTP address on its device.
 
 The preview uses saved inventory plus read-only provider checks, and it shows any matching or conflicting entries before a plan exists. When you approve, Ancharr checks again. If anything changed, it stops without changing anything and asks for a new preview. Each approval makes one attempt that only creates entries, which means one DNS A record and, if selected, one proxy host. It never overwrites or deletes existing entries and never retries.

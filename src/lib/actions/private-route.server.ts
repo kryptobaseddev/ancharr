@@ -26,6 +26,7 @@ import {
 	readKnowledgeSnapshotFromDb,
 	recordVerifiedRoute,
 } from "#/lib/kb/engine.server";
+import { isPrivateIpv4, zonePattern } from "#/lib/kb/network-profile";
 import {
 	type ActionActor,
 	ActionFailure,
@@ -188,22 +189,6 @@ function openConfig(connection: Connection): ProviderConfig {
 	};
 }
 
-/** Canonical RFC 1918 IPv4 literal, using the shared provider address rule. */
-function privateIpv4(value: string | null | undefined): string | null {
-	if (!value || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)) return null;
-	try {
-		return new URL(validateProviderOrigin("npm", `http://${value}`))
-			.hostname === value
-			? value
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-const zonePattern =
-	/^(?=.{1,190}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-
 function endpoint(raw: string | null | undefined) {
 	try {
 		const url = new URL(raw ?? "");
@@ -281,7 +266,7 @@ function derive(input: PreviewInput) {
 		};
 	}
 	// Upstream is a fixed RFC 1918 IP and port, never a URL that could redirect elsewhere.
-	if (!privateIpv4(target.ip))
+	if (!isPrivateIpv4(target.ip))
 		throw new ActionFailure(
 			409,
 			"Upstream must be a private RFC 1918 IPv4 address",
@@ -311,8 +296,8 @@ function derive(input: PreviewInput) {
 	let proxyConnection: Connection | undefined;
 	let ingress: string | null = null;
 	if (input.proxy) {
-		ingress = privateIpv4(snap.network?.wildcardTarget);
-		if (!ingress)
+		ingress = snap.network?.wildcardTarget ?? null;
+		if (!ingress || !isPrivateIpv4(ingress))
 			throw new ActionFailure(409, "Inventory has no private ingress address");
 		proxyConnection = loadConnection(input.proxy.providerId, "npm");
 		if (new URL(proxyConnection.origin).hostname !== ingress)

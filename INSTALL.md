@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.1.1) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.1.2) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.1.1 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.1.2 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.1.1' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.1.2' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -61,6 +61,12 @@ On a headless NAS you can use your permanent HTTPS address from the first visit.
 2. If already running, apply the change with `docker compose up -d --no-build --pull never`.
 3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces.
 4. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
+
+## Connect other services
+
+In the overview, open **Local network**. Review and save your private DNS zone and, if available, the proxy’s private IPv4 address. This step records the network profile without contacting any provider. You can add the proxy address later.
+
+Pair Technitium and NGINX Proxy Manager under **Connections**. Add a device or service, choose **Set up private route**, and review the DNS and HTTPS changes before approving. Existing conflicting records are preserved. See [private route requirements](README.md#create-a-private-route). Tailscale is optional and does not configure DNS or publish the hub.
 
 ## Persistent data
 
