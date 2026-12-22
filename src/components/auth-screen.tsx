@@ -1,6 +1,7 @@
 import { ArrowRight, Eye, KeyRound, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { authClient } from "#/lib/auth-client";
+import { SourceLink } from "./source-link";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -382,6 +383,7 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 					<Eye aria-hidden /> Explore sample dashboard
 				</Button>
 			</section>
+			<SourceLink />
 		</main>
 	);
 }

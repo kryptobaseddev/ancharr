@@ -41,6 +41,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Match the tag to the version shown in the app
+        run: grep -Fx "export const ANCHARR_VERSION = \"${GITHUB_REF_NAME#v}\";" src/lib/version.ts
+
       - name: Build and smoke-test the native image on disposable storage
         shell: bash
         run: |

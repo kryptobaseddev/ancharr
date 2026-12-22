@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import { revokeCurrentPushSubscription } from "#/lib/push-client";
 import { PushSettings } from "./push-settings";
+import { SourceLink } from "./source-link";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -751,6 +752,7 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 					<LogOut aria-hidden /> Sign out
 				</Button>
 			</section>
+			<SourceLink />
 		</div>
 	);
 }

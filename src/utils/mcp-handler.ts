@@ -10,6 +10,7 @@ import { auditAction } from "#/lib/actions/journal.server";
 import type { AgentKeyScope } from "#/lib/agent-keys.server";
 import { readJson } from "#/lib/json.server";
 import { agentActions, invokeAction, invokeTool } from "#/lib/mcp/tools";
+import { ANCHARR_VERSION } from "#/lib/version";
 
 const noStore = { "Cache-Control": "no-store" };
 
@@ -89,7 +90,7 @@ export async function verifyMcpBearerAuth(
 }
 
 function createAncharrMcpServer(principal: McpPrincipal) {
-	const server = new McpServer({ name: "ancharr", version: "0.1.0" });
+	const server = new McpServer({ name: "ancharr", version: ANCHARR_VERSION });
 	for (const resource of ["context", "hosts", "services", "facts"]) {
 		const markdown = resource === "context";
 		const mimeType = markdown ? "text/markdown" : "application/json";

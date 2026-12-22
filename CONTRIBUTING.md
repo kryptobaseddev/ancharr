@@ -8,7 +8,7 @@ You retain ownership of your original work. By submitting it for inclusion in An
 
 ## Report a security issue
 
-Report suspected vulnerabilities privately to the maintainers. Keep details, reproduction steps and affected private data out of public issues, pull requests and logs.
+Use [GitHub private vulnerability reporting](https://github.com/kryptobaseddev/ancharr/security/advisories/new) to contact the maintainers. Keep details, reproduction steps and affected private data out of public issues, pull requests and logs.
 
 ## Set up a development checkout
 

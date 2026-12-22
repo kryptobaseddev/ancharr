@@ -1,6 +1,7 @@
 name: Rust agent PR checks
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "agent/**"

@@ -1,3 +1,5 @@
+import { ANCHARR_VERSION } from "./version";
+
 /** Public readiness: status only, no inventory counts or configuration details. */
 export async function healthResponse(): Promise<Response> {
 	const headers = { "Cache-Control": "no-store" };
@@ -11,7 +13,7 @@ export async function healthResponse(): Promise<Response> {
 			{
 				status: "ok",
 				app: "ancharr",
-				version: "0.1.0",
+				version: ANCHARR_VERSION,
 				timestamp: new Date().toISOString(),
 			},
 			{ headers },

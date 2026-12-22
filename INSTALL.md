@@ -1,6 +1,6 @@
 # Docker installation
 
-This guide installs Ancharr from a release checkout onto the local Docker host. It builds the image locally; no published registry image is required.
+Install the published Linux AMD64 or ARM64 image from GitHub Container Registry (GHCR) or build from source. Both paths use the same Compose service and persistent storage.
 
 ## Before you start
 
@@ -10,7 +10,27 @@ This guide installs Ancharr from a release checkout onto the local Docker host. 
 - Multiple installations need distinct Compose project names, local `ANCHARR_IMAGE` tags, `BACKUP_ROOT` directories, volume names, `ANCHARR_PORT` values and `SMOKE_PORT` values.
 - To override the port, set `ANCHARR_PORT` in the shell or Compose environment. For local setup, also set `BETTER_AUTH_URL=http://localhost:<same-port>`. The default origin is `http://localhost:3077`.
 
-## Build and start
+## Install from GHCR
+
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.1.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+
+```sh
+git clone --branch v0.1.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+cd ancharr
+```
+
+From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
+
+```sh
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.1.0' > .env) &&
+  docker compose up -d --no-build --pull always
+```
+
+For an immutable install, use the release's `ghcr.io/kryptobaseddev/ancharr@sha256:…` manifest digest in `.env` instead of the tag. Keep credentials out of Git. Continue with [service verification](#verify-the-service).
+
+## Build from source instead
+
+Use a separate checkout with no registry image override. A build can replace a local tag.
 
 ```sh
 docker compose up -d --build
@@ -29,7 +49,7 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 
 ## Create the first owner
 
-1. On the Docker host, open `http://localhost:3077` (or the selected port). Use `localhost`, not an IP address, and connect directly rather than through a proxy.
+1. On the Docker host, open `http://localhost:3077` (or the selected port). On a headless NAS, use a trusted SSH connection from your computer, for example `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:3077:127.0.0.1:3077 user@nas`. Replace the login and use the same free port at both ends as configured for the NAS. Open the localhost URL on your computer while the tunnel is active. Do not route enrollment through an HTTP proxy.
 2. Follow the **Create your owner account** flow. When prompted, only the owner should run `docker compose exec ancharr cat /data/.setup-code` in a private terminal on the Docker host. Enter the one-time code directly in the browser.
 3. Keep the setup code out of agents, chat, tickets and shared logs. Successful enrollment deletes the code and closes owner setup.
 
@@ -38,7 +58,7 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 Complete local owner setup first. Then:
 
 1. Choose one final HTTPS hostname and set `BETTER_AUTH_URL` to that exact origin, including an HTTPS port if non-default and no trailing path.
-2. Run `docker compose up -d` to apply the origin change.
+2. Run `docker compose up -d --no-build --pull never` to apply the origin change.
 3. Configure a trusted reverse proxy to terminate HTTPS and forward only to the Ancharr loopback port. Send `Strict-Transport-Security: max-age=31536000` at the proxy after verifying HTTPS. Do not expose the Docker port on a LAN or public interface.
 4. Sign in at the final HTTPS origin, then enroll passkeys and an authenticator there. Passkeys are bound to that hostname.
 
@@ -48,9 +68,24 @@ Compose mounts `ancharr_data` at `/data` and `ancharr_kb` at `/kb`. These volume
 
 ## Upgrade and roll back
 
-The host needs Docker, `curl` and Node.js. `ANCHARR_IMAGE` must be a writable local image tag; the default is `ancharr:local`. The script creates candidate and rollback tags beside that image without publishing them.
+The host needs Bash, Docker Compose v2, `curl` and Node.js. Keep the existing service running until the upgrade script stops it. The script uses a writable local image tag and creates candidate and rollback tags without publishing them.
 
 The upgrade script does not read the Compose `.env` file. Before a first upgrade, set the current `ANCHARR_IMAGE`, `ANCHARR_PORT` and `BETTER_AUTH_URL` in the shell when they differ from the defaults. Afterward, the script loads and updates `./data/backups/ancharr/active-volumes.env`, which records the active image, volume names, port and origin. Explicit shell values take precedence, so keep them current.
+
+### Upgrade a GHCR installation
+
+Use the same Compose project and directory. Check that `docker compose ps` shows the existing running instance. Select the new release's published manifest digest. Use a unique local deployment tag for this installation, including on rollback. Set the current port and origin in the shell if customized.
+
+```sh
+IMAGE=ghcr.io/kryptobaseddev/ancharr@sha256:REPLACE_WITH_RELEASE_DIGEST
+docker pull "$IMAGE" &&
+  docker tag "$IMAGE" ancharr:deployed &&
+  ANCHARR_IMAGE=ancharr:deployed SKIP_BUILD=1 ./scripts/upgrade-local.sh
+```
+
+The script pins the running container's previous image ID and volumes before switching. Afterward use the [active-state commands](#keep-compose-on-the-active-image-and-volumes) below. Never run a plain Compose update using the original `.env` alone after switching volumes.
+
+### Upgrade a source build
 
 Preview the local staged upgrade, then run it:
 
@@ -59,7 +94,9 @@ Preview the local staged upgrade, then run it:
 ./scripts/upgrade-local.sh
 ```
 
-The script checks for a local Docker context, verifies the selected port and auth origin, builds and smoke-tests a candidate, stops the single writer for cutover, and stores private backups under `./data/backups/ancharr/<timestamp>`. It retains the original volumes and attempts automatic restoration if cutover fails.
+### Recovery for both paths
+
+The script checks for a local Docker context, verifies the selected port and auth origin, smoke-tests the candidate, stops the single writer for cutover, and stores private backups under `./data/backups/ancharr/<timestamp>`. It retains the original volumes and attempts automatic restoration if cutover fails.
 
 To restore a specific backup, replace the marked value with its directory name. The existence check must pass before the quoted rollback invocation runs:
 
@@ -87,4 +124,4 @@ Keep backup metadata and archives private. Do not run two installations or upgra
 
 ## Automation boundary
 
-An agent needs an explicit owner request before running installation, upgrade, rollback or other Docker-mutating commands. Agents must not read, capture or print setup codes, credentials, environment files, databases, knowledge-base content, backups or generated secrets, and must not send them to another agent or service. Do not publish images or assume a registry namespace is available.
+An agent needs an explicit owner request before running installation, upgrade, rollback or other Docker-mutating commands. Agents must not read, capture or print setup codes, credentials, environment files, databases, knowledge-base content, backups or generated secrets, and must not send them to another agent or service. Installing from GHCR requires no image publication.

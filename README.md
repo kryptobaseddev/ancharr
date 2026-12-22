@@ -13,6 +13,10 @@ Ancharr is an open-source, mobile-first PWA built from the ground up on **TanSta
 
 ## Quick Start
 
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.1.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+
+**Run from source**
+
 ```bash
 cp -n .env.example .env.local
 pnpm install
@@ -89,7 +93,7 @@ When you configure the reverse proxy:
 
 ### Docker self-hosting
 
-The supplied Compose configuration runs one Ancharr instance on a single host. Keep a single writer for each SQLite database.
+The supplied Compose configuration runs one Ancharr instance on a single host. Keep a single writer for each SQLite database. For prebuilt images follow [INSTALL.md](INSTALL.md), including its registry upgrade procedure. The commands below build locally.
 
 `Dockerfile` builds a multi-stage `node:22-bookworm-slim` image using the official multi-arch `ghcr.io/pnpm/pnpm:12.6.0` binary (avoiding Node 22 Corepack mismatches with pnpm 12) and `pnpm install --frozen-lockfile` (honoring `pnpm-workspace.yaml` `allowBuilds`), compiles the self-contained Nitro Node server (including the traced native `better-sqlite3` addon), ships `LICENSE` and `THIRD_PARTY_NOTICES.md` inside `/app`, and runs as non-root `node` (UID/GID `1000`) with a built-in `HEALTHCHECK` against `GET /api/health`. `.dockerignore` uses a strict allowlist so `.env*`, `data/`, `kb/local/`, `.git/`, unused `public/drizzle.svg`, and test files never enter the build context.
 
@@ -357,6 +361,8 @@ The 51 mobile and desktop reference screens and their design tokens are kept in 
 ---
 
 ## License and contributions
+
+The [public source repository](https://github.com/kryptobaseddev/ancharr) contains the application, agent and packaging. The sign-in and account screens link to the source tag for the running release.
 
 Ancharr is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). If you modify Ancharr and run it as a network service, prominently offer remote users free access to the corresponding source of your modified version. See section 13 of the license.
 

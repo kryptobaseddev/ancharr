@@ -4,11 +4,11 @@
 
 ## Documentation
 
-- [Docker installation](INSTALL.md): clean local build, owner setup, HTTPS proxy boundary, persistent volumes, health checks, staged upgrades and rollback.
+- [Docker installation](INSTALL.md) covers GHCR and local builds, owner setup, HTTPS, persistent volumes, health checks, staged upgrades and rollback.
 
 ## Agent rules
 
-- Follow the installation guide exactly and use the local Compose build; no published image is assumed.
+- Use the installation guide to pull a published GHCR version or build locally. Keep the release checkout and use the matching upgrade procedure.
 - Confirm port and named-volume ownership before startup. Isolate project names, image tags, backup roots, volumes and ports between installations. Never share volumes between concurrent writers.
 - Complete owner setup directly on localhost before configuring the final HTTPS origin. Keep setup codes and all credentials with the owner.
 - Verify the public health response and confirm that an anonymous knowledge-base request returns `401`.
