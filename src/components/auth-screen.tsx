@@ -220,7 +220,7 @@ export function AuthScreen({
 		if (result.error) {
 			setError(
 				result.error.message ||
-					"Passkey sign in was not completed. Try again or use your passphrase.",
+					"Passkey sign in was not completed. Try again or use your password.",
 			);
 		}
 		setBusy(false);
@@ -462,7 +462,7 @@ export function AuthScreen({
 								required
 								autoFocus
 							/>
-							<Label htmlFor="sign-in-password">Passphrase</Label>
+							<Label htmlFor="sign-in-password">Password</Label>
 							<Input
 								id="sign-in-password"
 								name="password"

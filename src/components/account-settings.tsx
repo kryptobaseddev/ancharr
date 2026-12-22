@@ -290,7 +290,7 @@ function Authenticator({ session }: { session: AuthSession }) {
 
 	async function disable() {
 		if (busy || !password) {
-			if (!password) setError("Enter your passphrase to turn off 2FA.");
+			if (!password) setError("Enter your password to turn off 2FA.");
 			return;
 		}
 		if (!window.confirm("Turn off authenticator sign-in for this account?"))
@@ -319,7 +319,7 @@ function Authenticator({ session }: { session: AuthSession }) {
 					<p className="hub-caption">
 						{enabled
 							? "Two-factor authentication is on."
-							: "Add a one-time code step after your passphrase."}
+							: "Add a one-time code step after your password."}
 					</p>
 				</div>
 				<span className={enabled ? "hub-status" : "hub-status warn"}>
@@ -377,7 +377,7 @@ function Authenticator({ session }: { session: AuthSession }) {
 					className="auth-form compact"
 					onSubmit={enabled ? regenerate : enable}
 				>
-					<Label htmlFor="totp-password">Current passphrase</Label>
+					<Label htmlFor="totp-password">Current password</Label>
 					<Input
 						id="totp-password"
 						type="password"
@@ -559,7 +559,7 @@ function AccessLinks() {
 						<span>
 							<strong>
 								{item.providerId === "credential"
-									? "Email and passphrase"
+									? "Email and password"
 									: item.providerId}
 							</strong>
 							<small>Linked sign-in method</small>
@@ -674,16 +674,16 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 							revokeOtherSessions: true,
 						});
 						if (result.error)
-							setError(result.error.message || "Could not change passphrase.");
+							setError(result.error.message || "Could not change password.");
 						else {
 							formElement.reset();
-							setNotice("Passphrase changed. Other sessions were signed out.");
+							setNotice("Password changed. Other sessions were signed out.");
 						}
 						setBusy(false);
 					}}
 				>
-					<h3>Change passphrase</h3>
-					<Label htmlFor="current-password">Current passphrase</Label>
+					<h3>Change password</h3>
+					<Label htmlFor="current-password">Current password</Label>
 					<Input
 						id="current-password"
 						name="currentPassword"
@@ -692,7 +692,7 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 						className="h-11"
 						required
 					/>
-					<Label htmlFor="new-password">New passphrase</Label>
+					<Label htmlFor="new-password">New password</Label>
 					<Input
 						id="new-password"
 						name="newPassword"
@@ -704,7 +704,7 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 						required
 					/>
 					<Button variant="outline" className="h-11" disabled={busy}>
-						Change passphrase
+						Change password
 					</Button>
 				</form>
 				{notice && <output className="auth-success">{notice}</output>}

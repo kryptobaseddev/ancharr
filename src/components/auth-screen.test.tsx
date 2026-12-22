@@ -46,6 +46,7 @@ it("keeps sign-in and passkey access for an existing owner", () => {
 		<AuthScreen {...actions} needsSetup={false} />,
 	);
 	expect(html).toContain('id="sign-in-password"');
+	expect(html).toContain(">Password</label>");
 	expect(html).toContain("Use a passkey");
 	expect(html).not.toContain("Step 1 of 3");
 });
