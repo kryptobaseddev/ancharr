@@ -1,6 +1,15 @@
-import { ArrowRight, Eye, KeyRound, ShieldCheck } from "lucide-react";
+import {
+	ArrowLeft,
+	ArrowRight,
+	Eye,
+	EyeOff,
+	KeyRound,
+	ShieldCheck,
+	UserRound,
+} from "lucide-react";
 import { useState } from "react";
 import { authClient } from "#/lib/auth-client";
+import { SetupApproval } from "./setup-approval";
 import { SourceLink } from "./source-link";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -8,14 +17,20 @@ import { Label } from "./ui/label";
 
 type Props = {
 	needsSetup: boolean;
+	localSetup?: boolean;
 	onSample: () => void;
 	onSetupComplete: () => void;
 };
 
 async function setupError(response: Response) {
 	const body: unknown = await response.json().catch(() => undefined);
-	if (body && typeof body === "object" && "codeRequired" in body)
-		throw new SetupCodeRequired();
+	if (
+		body &&
+		typeof body === "object" &&
+		"codeRequired" in body &&
+		body.codeRequired
+	)
+		return "Check your setup code or reload the page to check local access.";
 	if (body && typeof body === "object" && "error" in body) {
 		const message = body.error;
 		if (typeof message === "string") return message;
@@ -25,24 +40,114 @@ async function setupError(response: Response) {
 		: "Could not create the owner account. Check the details and try again.";
 }
 
-/** The server refused a missing or wrong one-time code from its data directory. */
-class SetupCodeRequired extends Error {}
+const mismatch = "Passwords don’t match. Enter the same password twice.";
+const lengthHint = "Use 12–128 characters.";
 
-export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
+export function setupPasswordError(password: string, confirmation: string) {
+	if (password.length < 12 || password.length > 128) return lengthHint;
+	return password === confirmation ? "" : mismatch;
+}
+
+export function SetupPasswords({ error }: { error: string }) {
+	const [visible, setVisible] = useState(false);
+	const attributes = {
+		type: visible ? "text" : "password",
+		autoComplete: "new-password",
+		autoCapitalize: "none",
+		spellCheck: false,
+		minLength: 12,
+		maxLength: 128,
+		required: true,
+	};
+	return (
+		<>
+			<Label htmlFor="setup-password">Password</Label>
+			<div className="relative min-w-0">
+				<Input
+					id="setup-password"
+					name="password"
+					{...attributes}
+					className="h-12 pr-12"
+					aria-describedby="setup-password-hint"
+					aria-invalid={error === lengthHint || undefined}
+					autoFocus
+				/>
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon"
+					className="absolute inset-y-0 right-0 size-12"
+					aria-label={visible ? "Hide passwords" : "Show passwords"}
+					aria-controls="setup-password setup-confirm-password"
+					onClick={() => setVisible(!visible)}
+				>
+					{visible ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+				</Button>
+			</div>
+			<p id="setup-password-hint" className="auth-hint">
+				{lengthHint}
+			</p>
+			<Label htmlFor="setup-confirm-password">Confirm password</Label>
+			<Input
+				id="setup-confirm-password"
+				name="confirmPassword"
+				{...attributes}
+				className="h-12"
+				aria-invalid={error === mismatch || undefined}
+				aria-describedby={error === mismatch ? "setup-match-error" : undefined}
+			/>
+			{error === mismatch && (
+				<p id="setup-match-error" role="alert" className="auth-error">
+					{error}
+				</p>
+			)}
+		</>
+	);
+}
+
+export function AuthScreen({
+	needsSetup,
+	localSetup = false,
+	onSample,
+	onSetupComplete,
+}: Props) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [challenge, setChallenge] = useState(false);
 	const [method, setMethod] = useState<"totp" | "recovery">("totp");
 	const [code, setCode] = useState("");
 	const [trustDevice, setTrustDevice] = useState(false);
+	const [owner, setOwner] = useState({ step: 1, name: "", email: "" });
 
 	async function setup(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (busy) return;
 		const form = new FormData(event.currentTarget);
-		const name = String(form.get("name") ?? "").trim();
-		const email = String(form.get("email") ?? "").trim();
+		if (owner.step === 1) {
+			const name = String(form.get("name") ?? "").trim();
+			const email = String(form.get("email") ?? "").trim();
+			if (!name) {
+				setError("Enter a username.");
+				return;
+			}
+			setError("");
+			setOwner({ step: 2, name, email });
+			return;
+		}
+		const { name, email } = owner;
 		const password = String(form.get("password") ?? "");
+		const issue = setupPasswordError(
+			password,
+			String(form.get("confirmPassword") ?? ""),
+		);
+		if (issue) {
+			setError(issue);
+			const input = event.currentTarget.elements.namedItem(
+				issue === mismatch ? "confirmPassword" : "password",
+			);
+			if (input instanceof HTMLInputElement) input.focus();
+			return;
+		}
 		const setupCode = String(form.get("setupCode") ?? "").trim() || undefined;
 		setBusy(true);
 		setError("");
@@ -67,13 +172,9 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 				setChallenge(true);
 		} catch (cause) {
 			setError(
-				cause instanceof SetupCodeRequired
-					? setupCode
-						? "That setup code does not match. Check the .setup-code file and try again."
-						: "Enter the setup code to finish. It is in the .setup-code file beside the database."
-					: cause instanceof Error
-						? cause.message
-						: "Could not create the owner account. Try again.",
+				cause instanceof Error
+					? cause.message
+					: "Could not create the owner account. Try again.",
 			);
 		} finally {
 			setBusy(false);
@@ -164,28 +265,47 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 			</div>
 			<section className="auth-card" aria-busy={busy}>
 				<div className="auth-icon" aria-hidden>
-					{challenge ? <ShieldCheck /> : <KeyRound />}
+					{challenge ? (
+						<ShieldCheck />
+					) : needsSetup && owner.step === 1 ? (
+						<UserRound />
+					) : (
+						<KeyRound />
+					)}
 				</div>
-				<p className="auth-eyebrow">
-					{challenge
-						? "Two-factor authentication"
-						: needsSetup
-							? "Private home hub"
-							: "Owner access"}
+				<p className="auth-eyebrow" aria-live="polite">
+					{challenge ? (
+						"Two-factor authentication"
+					) : needsSetup ? (
+						<>Step {owner.step} of 3</>
+					) : (
+						"Owner access"
+					)}
 				</p>
 				<h1>
 					{challenge
 						? "Verify it’s you"
 						: needsSetup
-							? "Create your owner account"
+							? owner.step === 1
+								? "Create your owner account"
+								: "Choose a password"
 							: "Welcome home"}
 				</h1>
-				<p className="auth-intro">
-					{challenge
-						? "Finish signing in with a code from your authenticator or a saved recovery code."
-						: needsSetup
-							? "One account protects your inventory, notes, connected services and Hub AI."
-							: "Sign in to open your private home lab workspace."}
+				<p className="auth-intro" id="auth-intro">
+					{challenge ? (
+						"Finish signing in with a code from your authenticator or a saved recovery code."
+					) : needsSetup ? (
+						owner.step === 1 ? (
+							"You’ll use this email address to sign in to your hub."
+						) : (
+							<>
+								Set a password for{" "}
+								<strong className="break-all">{owner.email}</strong>.
+							</>
+						)
+					) : (
+						"Sign in to open your private home lab workspace."
+					)}
 				</p>
 
 				{challenge ? (
@@ -262,64 +382,71 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 						</Button>
 					</form>
 				) : needsSetup ? (
-					<form className="auth-form" onSubmit={setup}>
-						<Label htmlFor="setup-name">Your name</Label>
-						<Input
-							id="setup-name"
-							name="name"
-							className="h-12"
-							autoComplete="name"
-							placeholder="Owner name"
-							maxLength={80}
-							required
-							autoFocus
-						/>
-						<Label htmlFor="setup-email">Email</Label>
-						<Input
-							id="setup-email"
-							name="email"
-							type="email"
-							className="h-12"
-							autoComplete="email"
-							placeholder="you@example.com"
-							required
-						/>
-						<Label htmlFor="setup-password">Passphrase</Label>
-						<Input
-							id="setup-password"
-							name="password"
-							type="password"
-							className="h-12"
-							autoComplete="new-password"
-							minLength={12}
-							maxLength={128}
-							aria-describedby="setup-password-hint"
-							required
-						/>
-						<p id="setup-password-hint" className="auth-hint">
-							Use 12–128 characters. A long, unique passphrase works best.
-						</p>
-						<Label htmlFor="setup-code">Setup code</Label>
-						<Input
-							id="setup-code"
-							name="setupCode"
-							type="password"
-							className="h-12"
-							autoComplete="one-time-code"
-							spellCheck={false}
-							maxLength={64}
-							aria-describedby="setup-code-hint"
-							required
-						/>
-						<p id="setup-code-hint" className="auth-hint">
-							Paste the one-time code from your server. In the Docker container
-							terminal, run <code>cat /data/.setup-code</code>. Other installs
-							store .setup-code beside the database.
-						</p>
-						<Button className="h-12 w-full" disabled={busy}>
-							{busy ? "Creating your account…" : "Create owner account"}
-							<ArrowRight aria-hidden />
-						</Button>
+					<form
+						key={owner.step}
+						className="auth-form"
+						onSubmit={setup}
+						onChange={() => setError("")}
+					>
+						{owner.step === 1 ? (
+							<>
+								<Label htmlFor="setup-name">Username</Label>
+								<Input
+									id="setup-name"
+									name="name"
+									className="h-12"
+									autoComplete="name"
+									defaultValue={owner.name}
+									maxLength={100}
+									required
+									autoFocus
+								/>
+								<Label htmlFor="setup-email">Email</Label>
+								<Input
+									id="setup-email"
+									name="email"
+									type="email"
+									className="h-12"
+									autoComplete="email"
+									aria-describedby="auth-intro"
+									placeholder="you@example.com"
+									defaultValue={owner.email}
+									maxLength={254}
+									required
+								/>
+								<Button type="submit" className="h-12 w-full" disabled={busy}>
+									Continue <ArrowRight aria-hidden />
+								</Button>
+							</>
+						) : (
+							<>
+								<input
+									type="hidden"
+									name="email"
+									autoComplete="username"
+									value={owner.email}
+								/>
+								<SetupPasswords error={error} />
+								<SetupApproval localSetup={localSetup} />
+								<div className="mt-2 flex min-w-0 flex-wrap gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										className="h-12 grow"
+										disabled={busy}
+										onClick={() => {
+											setError("");
+											setOwner({ ...owner, step: 1 });
+										}}
+									>
+										<ArrowLeft aria-hidden /> Back
+									</Button>
+									<Button type="submit" className="h-12 grow" disabled={busy}>
+										{busy ? "Creating account…" : "Create owner account"}
+									</Button>
+								</div>
+							</>
+						)}
 					</form>
 				) : (
 					<>
@@ -363,7 +490,7 @@ export function AuthScreen({ needsSetup, onSample, onSetupComplete }: Props) {
 						</Button>
 					</>
 				)}
-				{error && (
+				{error && error !== mismatch && (
 					<p className="auth-error" role="alert">
 						{error}
 					</p>

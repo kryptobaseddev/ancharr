@@ -49,9 +49,17 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 
 ## Create the first owner
 
-1. Open your [private HTTPS address](#enable-remote-https-access) for a NAS, or open `http://localhost:3077` directly on the Docker host for a local installation. Ancharr shows **Create your owner account** automatically.
-2. In your private Docker container terminal, run `cat /data/.setup-code`. From the host, use `docker compose exec ancharr cat /data/.setup-code`.
-3. Enter your name, email, passphrase and code in the browser. Only the owner should handle the code. Keep it out of agents, chat, tickets and shared logs. Ancharr signs you in, deletes the code and closes enrollment.
+1. Open the [private HTTPS address](#enable-remote-https-access) on the same network, or open `http://localhost:3077` directly on the Docker host.
+2. Choose a username and an email address. The email address is your sign-in ID. Enter your password twice. It can be a long phrase of 12–128 characters.
+3. Review the local network and connect any services you use. Choose **Skip for now** to go straight to the dashboard.
+
+With LAN enrollment configured, you do not need to copy a secret. Any client on the allowed network can claim an unowned hub. Use this only on a trusted network. Other installations require proof of access to the Docker host. In a private container terminal the owner can run `cat /data/.setup-code` or from the host use `docker compose exec ancharr cat /data/.setup-code`. Keep the code out of chat and logs. Successful owner creation closes enrollment immediately and deletes the code.
+
+### Resume or repeat setup
+
+The default for a new installation is `ANCHARR_FIRST_RUN=true`. It is read only when creating `/data/wizard.json`. Existing hubs start with the wizard off. An interrupted wizard survives container restarts. Finishing or skipping writes `{"enabled":false}` to that private file.
+
+An admin can choose **Connections → Run network setup again**. Alternatively save `{"enabled":true}` in `/data/wizard.json` and refresh the browser. Set it to false to turn the wizard off. An existing owner must sign in before network setup. This setting never deletes an account, resets a password or enables a second owner.
 
 ## Enable remote HTTPS access
 

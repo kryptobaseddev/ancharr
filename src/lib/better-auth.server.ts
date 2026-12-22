@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -13,6 +13,7 @@ import { dbPath, sqlite } from "#/db";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
 import { limitSetupRequest } from "#/lib/rate-limit.server";
+import { initializeWizard, wizardEnabled } from "#/lib/setup-wizard.server";
 
 /** Role given to the first owner; the admin plugin treats it as the only admin role. */
 export const OWNER_ROLE = "admin";
@@ -103,6 +104,7 @@ export const authReady: Promise<void> = getMigrations(options)
 	.then(() => {
 		keepActiveAdminInvariant();
 		releaseStrandedClaim();
+		initializeWizard(needsSetup());
 		if (needsSetup()) setupCode();
 	});
 authReady.catch((error) =>
@@ -171,7 +173,7 @@ const json = (body: unknown, status = 200) =>
 
 const codeFile = path.join(path.dirname(dbPath), ".setup-code");
 
-/** One-time code every first-owner enrollment must give; read privately from the data directory. */
+/** Private fallback for installations without a local enrollment window. */
 function setupCode(): string {
 	try {
 		fs.writeFileSync(codeFile, randomBytes(18).toString("base64url"), {
@@ -222,10 +224,43 @@ function isSetupOrigin(request: Request): boolean {
 	);
 }
 
-/** Only the one-time code proves ownership. Neither peer addresses nor proxy headers do. */
+const lanFile = path.join(path.dirname(dbPath), ".lan-setup.sha256");
+
+// A trusted TLS proxy vouches for the LAN peer. Never infer locality from forwarded addresses.
+function localSetup(request: Request): boolean {
+	const proof = request.headers.get("x-ancharr-enrollment");
+	if (
+		!proof ||
+		!/^[a-f0-9]{64}$/.test(proof) ||
+		url.protocol !== "https:" ||
+		localOrigin ||
+		new URL(request.url).host !== url.host ||
+		request.headers.get("x-forwarded-proto") !== "https"
+	)
+		return false;
+	try {
+		const expected = fs.readFileSync(lanFile, "utf8").trim();
+		return (
+			/^[a-f0-9]{64}$/.test(expected) &&
+			timingSafeEqual(
+				Buffer.from(expected, "hex"),
+				createHash("sha256").update(proof).digest(),
+			)
+		);
+	} catch {
+		return false;
+	}
+}
+
 export async function handleSetup(request: Request): Promise<Response> {
 	await authReady;
-	if (request.method === "GET") return json({ needsSetup: needsSetup() });
+	if (request.method === "GET") {
+		const pending = needsSetup() && wizardEnabled();
+		return json({
+			needsSetup: pending,
+			...(pending && localSetup(request) && { localSetup: true }),
+		});
+	}
 	if (request.method !== "POST")
 		return json({ error: "Method not allowed" }, 405);
 	const limited = limitSetupRequest();
@@ -248,7 +283,9 @@ export async function handleSetup(request: Request): Promise<Response> {
 	if (!parsed.success) return json({ error: "Invalid owner details" }, 400);
 	const { setupCode: given, ...owner } = parsed.data;
 	if (!needsSetup()) return json({ error: "Owner already exists" }, 409);
-	if (!codeMatches(given))
+	if (!wizardEnabled())
+		return json({ error: "First-run setup is disabled on this server." }, 403);
+	if (!localSetup(request) && !codeMatches(given))
 		return json(
 			{
 				error:
@@ -264,6 +301,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 			body: { ...owner, role: OWNER_ROLE },
 		});
 		fs.rmSync(codeFile, { force: true });
+		fs.rmSync(lanFile, { force: true });
 		return json(
 			{
 				user: {

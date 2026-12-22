@@ -37,6 +37,7 @@ import {
 	WorkspaceUnauthorizedError,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
+import { sessionRequest } from "#/lib/owner-request";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import { AccountSettings } from "./account-settings";
 import { AddDevice } from "./add-device";
@@ -181,6 +182,7 @@ export function Hub() {
 	const signedOutConfirmed = sessionConfirmedSignedOut(sessionState);
 	const queryClient = useQueryClient();
 	const [needsSetup, setNeedsSetup] = useState<boolean>();
+	const [localSetup, setLocalSetup] = useState(false);
 	const [setupError, setSetupError] = useState("");
 	const [showSample, setShowSample] = useState(false);
 	const userId = session?.user.id;
@@ -220,6 +222,7 @@ export function Hub() {
 				typeof body.needsSetup !== "boolean"
 			)
 				throw new Error("Invalid setup response");
+			setLocalSetup("localSetup" in body && body.localSetup === true);
 			setNeedsSetup(body.needsSetup);
 		} catch {
 			setSetupError(
@@ -307,8 +310,12 @@ export function Hub() {
 		return (
 			<AuthScreen
 				needsSetup={needsSetup ?? false}
+				localSetup={localSetup}
 				onSample={() => setShowSample(true)}
-				onSetupComplete={() => setNeedsSetup(false)}
+				onSetupComplete={() => {
+					window.location.hash = "welcome";
+					setNeedsSetup(false);
+				}}
 			/>
 		);
 	const workspaceArchive = showSample ? (archive ?? sampleArchive) : archive;
@@ -409,6 +416,7 @@ function Workspace({
 	onSignOut: () => Promise<void>;
 }) {
 	const [page, setPage] = useState<Page>("overview");
+	const [welcome, setWelcome] = useState(false);
 	const [selectedDeviceId, setSelectedDeviceId] = useState<string>();
 	const [deviceSource, setDeviceSource] =
 		useState<DeviceDetailSource>("devices");
@@ -469,7 +477,15 @@ function Workspace({
 	useEffect(() => {
 		function navigate() {
 			const hash = window.location.hash.slice(1);
+			const onboarding = hash === "welcome" && isAdmin && !sample;
+			setWelcome(onboarding);
 			const deviceRoute = parseDevicesHash(hash);
+			if (onboarding) {
+				setPage("connections");
+				setPanel(undefined);
+				window.scrollTo(0, 0);
+				return;
+			}
 			if (deviceRoute.isDevices) {
 				setPage("devices");
 				setSelectedDeviceId(deviceRoute.deviceId);
@@ -488,7 +504,44 @@ function Workspace({
 		navigate();
 		window.addEventListener("hashchange", navigate);
 		return () => window.removeEventListener("hashchange", navigate);
-	}, []);
+	}, [isAdmin, sample]);
+
+	const [wizardError, setWizardError] = useState(false);
+	const [savingWizard, setSavingWizard] = useState(false);
+	useEffect(() => {
+		if (sample || !isAdmin || window.location.hash === "#welcome") return;
+		let cancelled = false;
+		void sessionRequest<{ enabled: boolean }>("/api/setup?wizard").then(
+			({ enabled }) => {
+				if (!cancelled && enabled) window.location.hash = "welcome";
+			},
+			() => {
+				if (!cancelled) setWizardError(true);
+			},
+		);
+		return () => {
+			cancelled = true;
+		};
+	}, [isAdmin, sample]);
+
+	async function toggleWizard(enabled: boolean) {
+		if (savingWizard) return;
+		setSavingWizard(true);
+		setWizardError(false);
+		try {
+			const result = await sessionRequest<{ enabled: boolean }>(
+				"/api/setup?wizard",
+				{ enabled },
+			);
+			if (result.enabled !== enabled) throw new Error();
+			if (enabled) window.location.hash = "welcome";
+			else go("overview");
+		} catch {
+			setWizardError(true);
+		} finally {
+			setSavingWizard(false);
+		}
+	}
 
 	function go(next: Page) {
 		setPanel(undefined);
@@ -797,7 +850,37 @@ function Workspace({
 							</p>
 						</section>
 					);
-				return <Connections model={connections} />;
+				return (
+					<>
+						{wizardError && (
+							<p role="alert">
+								Could not confirm the setup setting. Check your connection and
+								try again.
+							</p>
+						)}
+						{!welcome && (
+							<Button
+								type="button"
+								variant="outline"
+								disabled={savingWizard}
+								onClick={() => void toggleWizard(true)}
+							>
+								Run network setup again
+							</Button>
+						)}
+						<Connections
+							model={connections}
+							onboarding={
+								welcome
+									? {
+											network: networkCard,
+											finish: () => void toggleWizard(false),
+										}
+									: undefined
+							}
+						/>
+					</>
+				);
 			case "ai":
 				return (
 					<HubAIView

@@ -38,7 +38,7 @@ For container deployments, see [Docker self-hosting](#docker-self-hosting). Set 
 |---|---|
 | `GET /api/health` | Public readiness after auth and KB initialization; only app, status, version and timestamp, never inventory counts or MCP configuration |
 | `GET /api/setup` | `{ "needsSetup": true }` until the owner exists |
-| `POST /api/setup` | Create one owner at the configured HTTPS address or directly on localhost with the private setup code |
+| `POST /api/setup` | Create one owner at the configured HTTPS address or directly on localhost via trusted LAN enrollment or the private setup code |
 | `/api/auth/*` | Better Auth sign-in, sign-out, sessions, passkeys and two-factor (used by the app) |
 | `GET /api/kb` | Read the snapshot, search with `?q=<term>`, view `?format=markdown`, or download `?format=export` |
 | `POST /api/kb` | Record a fact (`{ title, category, summary, content }`), reload local files with `{ "action": "resync" }`, or import an export |
@@ -59,8 +59,7 @@ KB, action, AI, provider and push endpoints require a signed-in session cookie; 
 ### Accounts and roles
 
 1. Open the exact `BETTER_AUTH_URL` in a browser. Use `http://localhost:3077` on the hub or your configured private HTTPS hostname on another device.
-2. On the first visit, enter your name, email, a passphrase (12–128 characters) and the one-time code. The owner gets the **admin** role and setup closes.
-   - Setup always asks for the one-time code in `<database dir>/.setup-code`, even from a loopback address, because a same-host forwarder (an SSH tunnel or socat) can make a remote browser look local. Read it privately on the hub; with the default container path, use `docker compose exec ancharr cat /data/.setup-code`. Successful enrollment deletes the code file.
+2. Choose a username and sign-in email, confirm a password of 12–128 characters, then optionally configure network services. The owner gets the **admin** role. [The wizard](INSTALL.md#create-the-first-owner) keeps its progress in the data volume. Trusted LAN installs can authorize initial enrollment through their proxy. Other installs require the one-time code from the server. Creating the first owner permanently closes enrollment.
 3. Public sign-up is disabled. Admins add people under **People**, choose a role and share a temporary password privately:
    - **Admin**: manages provider settings and checks, approves proposals, exports or imports the KB, issues machine keys and makes changes.
    - **Member**: views inventory and provider readings read-only, and manages their own browser notification subscriptions.
@@ -112,7 +111,7 @@ docker compose up -d --build
 
 #### First-owner setup
 
-Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direct localhost URL. Only the owner should retrieve the one-time code from the server. See [first-owner setup](INSTALL.md#create-the-first-owner). Public sign-up stays disabled.
+Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direct localhost URL. If prompted, only the owner should retrieve the one-time code from the server. See [first-owner setup](INSTALL.md#create-the-first-owner). Public sign-up stays disabled.
 
 #### Local staged upgrades, backups, and non-destructive rollback
 

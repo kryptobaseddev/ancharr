@@ -11,7 +11,12 @@ import {
 	RefreshCw,
 	Trash2,
 } from "lucide-react";
-import { type FormEvent, useState, useSyncExternalStore } from "react";
+import {
+	type FormEvent,
+	type ReactNode,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import {
 	type Driver,
 	driverLabels,
@@ -537,7 +542,13 @@ function Health({ provider }: { provider: Provider }) {
 }
 
 /** Admin-only connection pairing, manual check and removal panel. */
-export function Connections({ model }: { model: Model }) {
+export function Connections({
+	model,
+	onboarding,
+}: {
+	model: Model;
+	onboarding?: { network: ReactNode; finish: () => void };
+}) {
 	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
 
 	if (model.sample || !model.isAdmin) {
@@ -551,6 +562,22 @@ export function Connections({ model }: { model: Model }) {
 
 	return (
 		<>
+			{onboarding && !form && (
+				<>
+					<section className="hub-card space-y-3">
+						<p className="auth-eyebrow">Step 3 of 3</p>
+						<h1 className="hub-title">Connect your network</h1>
+						<p className="hub-caption">
+							Your account is ready. Add the services you use, or come back to
+							Connections later.
+						</p>
+						<Button type="button" className="h-11" onClick={onboarding.finish}>
+							{model.providers.length ? "Finish setup" : "Skip for now"}
+						</Button>
+					</section>
+					{onboarding.network}
+				</>
+			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
 					Read-only checks · Automatic checks stay off unless you pick an
@@ -593,6 +620,7 @@ export function Connections({ model }: { model: Model }) {
 				</section>
 			)}
 			{!form &&
+				!onboarding &&
 				!model.failed &&
 				!model.busy &&
 				model.providers.length === 0 && (
@@ -697,7 +725,14 @@ export function Connections({ model }: { model: Model }) {
 				/>
 			) : (
 				<div className="grid items-start gap-5 lg:grid-cols-2">
-					{groups.map((group) => (
+					{(onboarding
+						? [
+								{ title: "DNS", items: ["technitium", "pihole"] as Driver[] },
+								{ title: "Reverse proxy", items: ["npm", "caddy"] as Driver[] },
+								{ title: "Remote access", items: ["tailscale"] as Driver[] },
+							]
+						: groups
+					).map((group) => (
 						<section key={group.title} className="space-y-3">
 							<h2 className="hub-heading">{group.title}</h2>
 							<div className="hub-list divide-y">

@@ -1,4 +1,8 @@
-type ApiPath = "/api/ai/settings" | "/api/actions" | "/api/providers";
+type ApiPath =
+	| "/api/setup?wizard"
+	| "/api/ai/settings"
+	| "/api/actions"
+	| "/api/providers";
 
 /** Send same-origin session cookies without exposing credentials to application state. */
 export async function sessionRequest<T>(

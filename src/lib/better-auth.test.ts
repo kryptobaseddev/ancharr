@@ -1,9 +1,11 @@
+import { createHash, randomBytes } from "node:crypto";
 import {
 	existsSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -337,4 +339,80 @@ it("keeps an active admin when concurrent demotions, bans or removals race past 
 	sqlite.prepare(`UPDATE "user" SET role = 'user' WHERE id = ?`).run(last.id);
 	expect(activeAdmins()).toBe(1);
 	expect(second.user.email).toBe("second@example.test");
+});
+
+it("allows a proxy-attested LAN setup once without exposing the proof", async () => {
+	const { setup, dir } = await openAuth({ url: "https://hub.example.test" });
+	const file = join(dir, ".lan-setup.sha256");
+	const proof = randomBytes(32).toString("hex");
+	const lan = { "X-Forwarded-Proto": "https", "X-Ancharr-Enrollment": proof };
+	const spoofed = { "X-Real-IP": "10.0.0.2", "X-Forwarded-For": "10.0.0.2" };
+	expect((await setup(owner, lan)).status).toBe(403);
+	writeFileSync(file, createHash("sha256").update(proof).digest("hex"), {
+		mode: 0o600,
+	});
+	for (const headers of [
+		spoofed,
+		{ ...lan, "X-Ancharr-Enrollment": "a".repeat(64) },
+		{ ...lan, "X-Forwarded-Proto": "http" },
+		{ ...lan, Origin: "https://wrong.example.test" },
+	]) {
+		expect((await setup(owner, headers)).status).toBe(403);
+	}
+	expect(await (await setup(undefined, spoofed)).json()).toEqual({
+		needsSetup: true,
+	});
+	expect(await (await setup(undefined, lan)).json()).toEqual({
+		needsSetup: true,
+		localSetup: true,
+	});
+	expect((await setup(owner, lan)).status).toBe(201);
+	expect(existsSync(file)).toBe(false);
+	expect(existsSync(join(dir, ".setup-code"))).toBe(false);
+	expect((await setup(owner, lan)).status).toBe(409);
+	expect(await (await setup(undefined, lan)).json()).toEqual({
+		needsSetup: false,
+	});
+});
+
+it("uses the environment only once and never reopens ownership even if the wizard restarts", async () => {
+	vi.stubEnv("ANCHARR_FIRST_RUN", "false");
+	const first = await openAuth();
+	const file = join(first.dir, "wizard.json");
+	expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ enabled: false });
+	expect((await first.setup(first.withCode(owner))).status).toBe(403);
+	vi.stubEnv("ANCHARR_FIRST_RUN", "true");
+	const next = await openAuth({ dir: first.dir });
+	expect(await (await next.setup()).json()).toEqual({ needsSetup: false });
+	writeFileSync(file, '{"enabled":"true"}');
+	expect((await next.setup(next.withCode(owner))).status).toBe(403);
+	writeFileSync(file, '{"enabled":true}');
+	expect((await next.setup(next.withCode(owner))).status).toBe(201);
+	const { handleWizard } = await import("./wizard-request.server");
+	const signIn = await next.call("/sign-in/email", {
+		email: owner.email,
+		password: owner.password,
+	});
+	const cookie = cookieOf(signIn);
+	const toggle = (enabled: boolean, authCookie = cookie, source = origin) =>
+		handleWizard(
+			new Request(origin + "/api/setup?wizard", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: source,
+					Cookie: authCookie,
+				},
+				body: JSON.stringify({ enabled }),
+			}),
+		);
+	expect((await toggle(false, "")).status).toBe(401);
+	expect((await toggle(false, cookie, "https://wrong.test")).status).toBe(403);
+	expect((await toggle(false)).status).toBe(200);
+	expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ enabled: false });
+	expect((await toggle(true)).status).toBe(200);
+	const restart = await openAuth({ dir: first.dir });
+	expect(await (await restart.setup()).json()).toEqual({ needsSetup: false });
+	expect((await restart.setup(owner)).status).toBe(409);
+	expect(existsSync(join(first.dir, ".setup-code"))).toBe(false);
 });
