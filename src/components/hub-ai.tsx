@@ -22,6 +22,11 @@ import {
 	type Catalog,
 	type Job,
 } from "#/components/action-journal";
+import {
+	McpFirstRead,
+	ModelSetupGuide,
+	modelSetupState,
+} from "#/components/ai-setup";
 import { AssistantMessage } from "#/components/hub-ai-message";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
@@ -48,19 +53,48 @@ const keyLabels = {
 const settingsPath = "/api/ai/settings";
 const actionsPath = "/api/actions";
 
+/** Header summary for Hub AI; never displays the built-in Ollama fallback before a model is chosen. */
+export function hubAiHeaderSummary(settings: AISettings): string {
+	if (modelSetupState(settings) === "unchosen")
+		return "No model chosen  ·  Read only";
+	const remote = needsConsent(
+		settings.provider,
+		settings.model,
+		settings.ollamaOrigin,
+	);
+	return `${names[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Read only`;
+}
+
+/** Provider settings row summary; shows "No model chosen" when only the built-in default exists. */
+export function providerSettingsSummary(
+	settings: AISettings | undefined,
+): string {
+	if (!settings) return "Local and cloud models";
+	if (modelSetupState(settings) === "unchosen") return "No model chosen";
+	return `${names[settings.provider]} · ${settings.model}`;
+}
+
 type Props = {
+	/** A question drafted elsewhere (Ask bar, "Ask about this"); the owner still sends it. */
+	draft?: string;
 	onKnowledge: () => void;
 	onApproved?: () => Promise<void>;
 	onUnauthorized: () => void;
 };
 
 /** Authenticated provider selection, tool access, proposals and chat. */
-export function HubAI({ onKnowledge, onApproved, onUnauthorized }: Props) {
+export function HubAI({
+	draft,
+	onKnowledge,
+	onApproved,
+	onUnauthorized,
+}: Props) {
 	const [view, setView] = useState<"chat" | "settings" | "mcp">("chat");
 	const [settings, setSettings] = useState<AISettings>();
 	const [catalog, setCatalog] = useState<Catalog>();
 	const [notice, setNotice] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [skippedSetup, setSkippedSetup] = useState(false);
 	const refresh = useCallback(async () => {
 		try {
 			const [config, actions] = await Promise.all([
@@ -142,7 +176,7 @@ export function HubAI({ onKnowledge, onApproved, onUnauthorized }: Props) {
 								? "Loading access…"
 								: view === "mcp"
 									? "Scoped agent keys in Admin settings  ·  Read, or propose for your approval"
-									: `${names[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Read only`}
+									: hubAiHeaderSummary(settings)}
 					</p>
 				</div>
 				{view !== "settings" && (
@@ -210,6 +244,14 @@ export function HubAI({ onKnowledge, onApproved, onUnauthorized }: Props) {
 					)}
 					{view === "mcp" ? (
 						<>
+							{settings && (
+								<McpFirstRead
+									origin={
+										typeof window === "undefined" ? "" : window.location.origin
+									}
+									lastRead={settings.lastMcpRead}
+								/>
+							)}
 							{settings && catalog && (
 								<>
 									<h2 className="hub-heading">Available tools</h2>
@@ -268,16 +310,38 @@ export function HubAI({ onKnowledge, onApproved, onUnauthorized }: Props) {
 					) : (
 						<>
 							{settings &&
+								!skippedSetup &&
+								!["local-ready", "cloud-ready"].includes(
+									modelSetupState(settings),
+								) && (
+									<ModelSetupGuide
+										settings={settings}
+										onOpenSettings={() => setView("settings")}
+										onSkip={() => setSkippedSetup(true)}
+									/>
+								)}
+							{settings &&
+								modelSetupState(settings) === "unchosen" &&
+								skippedSetup && (
+									<p className="hub-card">
+										Hub AI is off until you choose a model in Provider settings.
+									</p>
+								)}
+							{settings &&
+								modelSetupState(settings) !== "unchosen" &&
 								((remote && !settings.cloudContextAllowed) ||
 								(settings.provider !== "ollama" &&
 									settings.keys[settings.provider] === "none") ? (
-									<p className="hub-card">
-										Open provider settings to configure a key and review context
-										sharing before chatting.
-									</p>
+									skippedSetup ? (
+										<p className="hub-card">
+											Open provider settings to configure a key and review
+											context sharing before chatting.
+										</p>
+									) : null
 								) : (
 									<Conversation
 										refresh={refresh}
+										draft={draft}
 										onKnowledge={onKnowledge}
 										key={settings.provider + settings.model}
 									/>
@@ -295,9 +359,7 @@ export function HubAI({ onKnowledge, onApproved, onUnauthorized }: Props) {
 									<span className="min-w-0 flex-1 text-left">
 										Provider settings
 										<span className="block text-sm text-muted-foreground">
-											{settings
-												? `${names[settings.provider]} · ${settings.model}`
-												: "Local and cloud models"}
+											{providerSettingsSummary(settings)}
 										</span>
 									</span>
 									<ChevronRight
@@ -337,9 +399,10 @@ export function HubAI({ onKnowledge, onApproved, onUnauthorized }: Props) {
 
 function Conversation({
 	refresh,
+	draft,
 	onKnowledge,
-}: Pick<Props, "onKnowledge"> & { refresh: () => void }) {
-	const [input, setInput] = useState("");
+}: Pick<Props, "onKnowledge" | "draft"> & { refresh: () => void }) {
+	const [input, setInput] = useState(draft ?? "");
 	const [threadId] = useState(generateMessageId);
 	const { messages, sendMessage, error, isLoading, stop } = useChat({
 		threadId,
@@ -352,13 +415,23 @@ function Conversation({
 		<section className="space-y-4">
 			<div role="log" className="space-y-4">
 				{!messages.length && (
-					<button
-						type="button"
-						className="hub-card w-full text-left"
-						onClick={() => setInput("How much space is left for media?")}
-					>
-						How much space is left for media?
-					</button>
+					<div className="grid gap-2 sm:grid-cols-2">
+						{[
+							"What needs my attention today?",
+							"How much space is left for media?",
+							"Which containers aren't in my inventory yet?",
+							"Suggest a custom check for my downloads.",
+						].map((prompt) => (
+							<button
+								key={prompt}
+								type="button"
+								className="hub-card w-full text-left"
+								onClick={() => setInput(prompt)}
+							>
+								{prompt}
+							</button>
+						))}
+					</div>
 				)}
 				{messages.map((message, index) => {
 					const text = message.parts

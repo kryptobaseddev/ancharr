@@ -11,12 +11,7 @@ import {
 	RefreshCw,
 	Trash2,
 } from "lucide-react";
-import {
-	type FormEvent,
-	type ReactNode,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { type FormEvent, useState, useSyncExternalStore } from "react";
 import {
 	type Driver,
 	driverLabels,
@@ -29,6 +24,12 @@ import {
 	scheduleLabels,
 } from "#/lib/adapters/providers";
 import { sessionRequest } from "#/lib/owner-request";
+import {
+	connectionHealth,
+	isLoopbackHttpOrigin,
+	pairingPreflight,
+	signInAccess,
+} from "./connection-health";
 import { type Inspect, Meter } from "./hub-panels";
 import { NasReadings } from "./nas-readings";
 import { Button } from "./ui/button";
@@ -41,7 +42,11 @@ export const providersQueryRoot = ["providers"] as const;
 export const providersQueryKey = (userId: string) =>
 	[...providersQueryRoot, userId] as const;
 
-type Catalog = { providers: Provider[]; canSave: boolean };
+type Catalog = {
+	providers: Provider[];
+	canSave: boolean;
+	signInOrigin?: string;
+};
 type SaveCommand = Pick<Provider, "driver" | "name" | "baseUrl"> & {
 	action: "save";
 	id?: string;
@@ -268,6 +273,7 @@ export function useConnections({
 		isAdmin,
 		providers: active ? (query.data?.providers ?? []) : [],
 		canSave: active && isAdmin ? query.data?.canSave : false,
+		signInOrigin: active && isAdmin ? query.data?.signInOrigin : undefined,
 		busy: mutating || (active && query.isFetching),
 		failed: active && query.isError,
 		notice:
@@ -425,6 +431,16 @@ function PairForm({
 							required={!keep && !optionalToken}
 							className="h-11"
 						/>
+						{pairingPreflight[driver] && (
+							<ul
+								className="hub-caption list-disc space-y-1 pl-5"
+								aria-label={`Before pairing ${driverLabels[driver]}`}
+							>
+								{pairingPreflight[driver]?.map((line) => (
+									<li key={line}>{line}</li>
+								))}
+							</ul>
+						)}
 						<p className="hub-caption">
 							{keep
 								? "Leave credentials blank to keep the saved values for this address."
@@ -521,34 +537,88 @@ function ScheduleControl({
 }
 
 function Health({ provider }: { provider: Provider }) {
+	const health = connectionHealth(provider);
 	const reading = provider.reading;
 	return (
 		<div className="flex flex-wrap items-center gap-2">
-			<span className={reading?.ok ? "hub-status" : "hub-status warn"}>
-				{reading
-					? reading.ok
-						? "Last check succeeded"
-						: "Last check failed"
-					: "Not checked"}
+			<span
+				className={health.state === "ok" ? "hub-status" : "hub-status warn"}
+				data-state={health.state}
+			>
+				{health.label}
 			</span>
 			{reading && (
 				<time className="hub-caption" dateTime={reading.checkedAt}>
-					{new Date(reading.checkedAt).toLocaleString()}
+					Checked {new Date(reading.checkedAt).toLocaleString()}
 					{reading.trigger === "scheduled" && " · automatic"}
 				</time>
+			)}
+			{health.state === "failed" && (
+				<span className="hub-caption">
+					{health.lastOkAt ? (
+						<>
+							Last worked{" "}
+							<time dateTime={health.lastOkAt}>
+								{new Date(health.lastOkAt).toLocaleString()}
+							</time>
+						</>
+					) : (
+						"Has not worked yet"
+					)}
+				</span>
 			)}
 		</div>
 	);
 }
 
-/** Admin-only connection pairing, manual check and removal panel. */
-export function Connections({
-	model,
-	onboarding,
+/** Which address to sign in at, from the hub's own configuration. Admin only. */
+export function SignInAddress({
+	configured,
+	current,
 }: {
-	model: Model;
-	onboarding?: { network: ReactNode; finish: () => void };
+	configured: string;
+	current: string;
 }) {
+	const access = signInAccess(configured, current);
+	return (
+		<section className="hub-card space-y-2" aria-labelledby="sign-in-address">
+			<h2 id="sign-in-address" className="hub-heading">
+				Sign-in address
+			</h2>
+			<p className="text-sm">
+				Sign in and bookmark{" "}
+				<strong className="wrap-anywhere">{configured}</strong>
+			</p>
+			{access === "secure" ? (
+				<p className="hub-caption">You are on the secure sign-in address.</p>
+			) : access === "local-http" ? (
+				<p className="hub-caption" role="note">
+					{isLoopbackHttpOrigin(configured)
+						? "You are on the configured local HTTP loopback address. This connection is not HTTPS; configure an HTTPS sign-in address before signing in from other devices."
+						: "You are on the configured plain HTTP address. This connection is not HTTPS; configure an HTTPS sign-in address for passkeys and encrypted sign-in."}
+				</p>
+			) : access === "http" ? (
+				<p className="hub-caption" role="note">
+					This page was opened over plain HTTP at{" "}
+					<span className="wrap-anywhere">{current}</span>. A local HTTP
+					shortcut only forwards to the secure address and is not for signing
+					in. Typing https:// in front of the shortcut name fails, because the
+					certificate belongs to the secure address.
+				</p>
+			) : (
+				<p className="hub-caption" role="note">
+					This page was opened at{" "}
+					<span className="wrap-anywhere">{current}</span>, which is not the
+					configured sign-in address. Passkeys and sign-in work only at the
+					address above.
+				</p>
+			)}
+		</section>
+	);
+}
+
+/** Admin-only connection pairing, manual check and removal panel. */
+export function Connections({ model }: { model: Model }) {
 	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
 
 	if (model.sample || !model.isAdmin) {
@@ -562,21 +632,15 @@ export function Connections({
 
 	return (
 		<>
-			{onboarding && !form && (
-				<>
-					<section className="hub-card space-y-3">
-						<p className="auth-eyebrow">Step 3 of 3</p>
-						<h1 className="hub-title">Connect your network</h1>
-						<p className="hub-caption">
-							Your account is ready. Add the services you use, or come back to
-							Connections later.
-						</p>
-						<Button type="button" className="h-11" onClick={onboarding.finish}>
-							{model.providers.length ? "Finish setup" : "Skip for now"}
-						</Button>
-					</section>
-					{onboarding.network}
-				</>
+			{!form && model.signInOrigin && (
+				<SignInAddress
+					configured={model.signInOrigin}
+					current={
+						typeof window === "undefined"
+							? model.signInOrigin
+							: window.location.origin
+					}
+				/>
 			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
@@ -620,7 +684,6 @@ export function Connections({
 				</section>
 			)}
 			{!form &&
-				!onboarding &&
 				!model.failed &&
 				!model.busy &&
 				model.providers.length === 0 && (
@@ -634,88 +697,107 @@ export function Connections({
 				)}
 			{!form &&
 				!model.failed &&
-				model.providers.map((item) => (
-					<section
-						className="hub-card space-y-3"
-						key={item.id}
-						aria-label={item.name}
-					>
-						<div className="flex flex-wrap items-center justify-between gap-3">
-							<div className="hub-row">
-								<DriverIcon driver={item.driver} />
-								<span className="min-w-0">
-									<strong className="block">{item.name}</strong>
-									<span className="hub-caption">
-										{driverLabels[item.driver]} · {item.baseUrl}
+				model.providers.map((item) => {
+					const health = connectionHealth(item);
+					return (
+						<section
+							className="hub-card space-y-3"
+							key={item.id}
+							aria-label={item.name}
+						>
+							<div className="flex flex-wrap items-center justify-between gap-3">
+								<div className="hub-row">
+									<DriverIcon driver={item.driver} />
+									<span className="min-w-0">
+										<strong className="block">{item.name}</strong>
+										<span className="hub-caption">
+											{driverLabels[item.driver]} · {item.baseUrl}
+										</span>
 									</span>
-								</span>
+								</div>
+								<Health provider={item} />
 							</div>
-							<Health provider={item} />
-						</div>
-						{item.reading && (
-							<p className="hub-caption wrap-anywhere">{item.reading.detail}</p>
-						)}
-						<ScheduleControl provider={item} model={model} />
-						<div className="flex flex-wrap gap-2">
-							<Button
-								type="button"
-								className="h-11"
-								disabled={model.busy}
-								aria-describedby={model.busy ? "connections-status" : undefined}
-								aria-label={`${item.reading ? "Refresh" : "Check"} ${item.name}`}
-								onClick={() =>
-									void model.change({ action: "poll", id: item.id })
-								}
-							>
-								<RefreshCw aria-hidden />
-								{item.reading ? "Refresh" : "Check"}
-							</Button>
-							<Button
-								type="button"
-								className="h-11"
-								variant="outline"
-								disabled={
-									(item.driver !== "caddy" && !model.canSave) || model.busy
-								}
-								aria-describedby={
-									item.driver !== "caddy" && !model.canSave
-										? "connections-key-note"
-										: model.busy
-											? "connections-status"
-											: undefined
-								}
-								aria-label={`Edit ${item.name}`}
-								onClick={() => {
-									setForm({ driver: item.driver, provider: item });
-									window.scrollTo(0, 0);
-								}}
-							>
-								<Pencil aria-hidden />
-								Edit
-							</Button>
-							<Button
-								type="button"
-								className="h-11"
-								variant="ghost"
-								disabled={model.busy}
-								aria-describedby={model.busy ? "connections-status" : undefined}
-								aria-label={`Remove ${item.name}`}
-								onClick={() => {
-									if (
-										window.confirm(
-											`Remove ${item.name} and its stored credentials from Ancharr? The service itself stays unchanged.`,
-										)
-									) {
-										void model.change({ action: "delete", id: item.id });
+							{item.reading && (
+								<p className="hub-caption wrap-anywhere">
+									{item.reading.detail}
+								</p>
+							)}
+							{health.state !== "ok" && (
+								<p className="hub-caption">{health.hint}</p>
+							)}
+							{!item.reading?.ok && pairingPreflight[item.driver] && (
+								<ul className="hub-caption list-disc space-y-1 pl-5">
+									{pairingPreflight[item.driver]?.map((line) => (
+										<li key={line}>{line}</li>
+									))}
+								</ul>
+							)}
+							<ScheduleControl provider={item} model={model} />
+							<div className="flex flex-wrap gap-2">
+								<Button
+									type="button"
+									className="h-11"
+									disabled={model.busy}
+									aria-describedby={
+										model.busy ? "connections-status" : undefined
 									}
-								}}
-							>
-								<Trash2 aria-hidden />
-								Remove
-							</Button>
-						</div>
-					</section>
-				))}
+									aria-label={`${health.action} ${item.name}`}
+									onClick={() =>
+										void model.change({ action: "poll", id: item.id })
+									}
+								>
+									<RefreshCw aria-hidden />
+									{health.action}
+								</Button>
+								<Button
+									type="button"
+									className="h-11"
+									variant="outline"
+									disabled={
+										(item.driver !== "caddy" && !model.canSave) || model.busy
+									}
+									aria-describedby={
+										item.driver !== "caddy" && !model.canSave
+											? "connections-key-note"
+											: model.busy
+												? "connections-status"
+												: undefined
+									}
+									aria-label={`Edit ${item.name}`}
+									onClick={() => {
+										setForm({ driver: item.driver, provider: item });
+										window.scrollTo(0, 0);
+									}}
+								>
+									<Pencil aria-hidden />
+									Edit
+								</Button>
+								<Button
+									type="button"
+									className="h-11"
+									variant="ghost"
+									disabled={model.busy}
+									aria-describedby={
+										model.busy ? "connections-status" : undefined
+									}
+									aria-label={`Remove ${item.name}`}
+									onClick={() => {
+										if (
+											window.confirm(
+												`Remove ${item.name} and its stored credentials from Ancharr? The service itself stays unchanged.`,
+											)
+										) {
+											void model.change({ action: "delete", id: item.id });
+										}
+									}}
+								>
+									<Trash2 aria-hidden />
+									Remove
+								</Button>
+							</div>
+						</section>
+					);
+				})}
 			{form ? (
 				<PairForm
 					driver={form.driver}
@@ -725,14 +807,7 @@ export function Connections({
 				/>
 			) : (
 				<div className="grid items-start gap-5 lg:grid-cols-2">
-					{(onboarding
-						? [
-								{ title: "DNS", items: ["technitium", "pihole"] as Driver[] },
-								{ title: "Reverse proxy", items: ["npm", "caddy"] as Driver[] },
-								{ title: "Remote access", items: ["tailscale"] as Driver[] },
-							]
-						: groups
-					).map((group) => (
+					{groups.map((group) => (
 						<section key={group.title} className="space-y-3">
 							<h2 className="hub-heading">{group.title}</h2>
 							<div className="hub-list divide-y">

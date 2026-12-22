@@ -99,5 +99,7 @@ export interface Provider {
 	baseUrl: string;
 	updatedAt: string;
 	reading?: Reading;
+	/** When a check last succeeded against the saved target; kept when a later check fails. */
+	lastOkAt?: string;
 	schedule?: ProviderSchedule;
 }

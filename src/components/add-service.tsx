@@ -17,6 +17,7 @@ import {
 import type { HubService } from "./hub-data";
 import { Details } from "./hub-panels";
 import { FieldError, StepBar } from "./onboarding-parts";
+import type { ServiceSuggestionDraft } from "./source-suggestions-model";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -143,6 +144,7 @@ export function AddService({
 	sample,
 	hostId = "",
 	suggestion,
+	draft,
 	onSaved,
 	onSetupRoute,
 	onView,
@@ -154,6 +156,8 @@ export function AddService({
 	hostId?: string;
 	/** Validated values from a confirmed Docker reading; the device is always chosen by the admin. */
 	suggestion?: ServiceSuggestion;
+	/** Strictly observed values from a fresh saved provider reading; never inferred. */
+	draft?: ServiceSuggestionDraft;
 	onSaved: (service: HubService) => Promise<void>;
 	onSetupRoute?: (service: HubService) => void;
 	onView: () => void;
@@ -161,8 +165,12 @@ export function AddService({
 }) {
 	const { domain } = inventory;
 	const hosts = serviceHosts(inventory);
+	const safeDraftHostId =
+		!sample && draft?.hostId && hosts.some((host) => host.id === draft.hostId)
+			? draft.hostId
+			: "";
 	const [step, setStep] = useState<Step>(
-		hostId && !suggestion ? "service" : "host",
+		hostId && !suggestion && !draft ? "service" : "host",
 	);
 	const [job, setJob] = useState<Job>();
 	const [saved, setSaved] = useState<{ service: HubService; job?: string }>();
@@ -181,15 +189,25 @@ export function AddService({
 					container: suggestion.container,
 					label: "",
 				}
-			: {
-					hostId: hostId || (sample ? "nas" : ""),
-					name: sample ? "Tautulli" : "",
-					category: sample ? "Media" : "",
-					port: sample ? "8181" : "",
-					scheme: "http",
-					container: sample ? "tautulli" : "",
-					label: sample ? "stats" : "",
-				}) as ServiceForm,
+			: !sample && draft
+				? {
+						hostId: safeDraftHostId,
+						name: draft.name,
+						category: draft.category ?? "",
+						port: draft.port ?? "",
+						scheme: draft.scheme ?? "http",
+						container: draft.container ?? "",
+						label: draft.label ?? "",
+					}
+				: {
+						hostId: hostId || (sample ? "nas" : ""),
+						name: sample ? "Tautulli" : "",
+						category: sample ? "Media" : "",
+						port: sample ? "8181" : "",
+						scheme: "http",
+						container: sample ? "tautulli" : "",
+						label: sample ? "stats" : "",
+					}) as ServiceForm,
 		validators: { onSubmit: serviceSchema },
 		onSubmit: async ({ value }) => advance(serviceSchema.parse(value)),
 	});
@@ -344,6 +362,25 @@ export function AddService({
 					choose the device that runs this container and check each value.
 				</p>
 			)}
+			{!suggestion &&
+				!sample &&
+				draft &&
+				(step === "host" || step === "service" || step === "hostname") && (
+					<div
+						id="service-suggestion"
+						className="space-y-1 rounded-lg border px-3 py-2 text-sm"
+					>
+						<p className="hub-caption">
+							{draft.note} Confirm the host, port, and category before
+							approving; Ancharr does not probe or auto-save.
+						</p>
+						{draft.caveats.map((caveat) => (
+							<p key={caveat} className="text-xs text-(--ancharr-warning)">
+								{caveat}
+							</p>
+						))}
+					</div>
+				)}
 			<h3
 				ref={heading}
 				tabIndex={-1}

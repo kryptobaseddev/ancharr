@@ -1,0 +1,350 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { Reading } from "#/lib/adapters/providers";
+import {
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+	testOrigin,
+} from "#/lib/test-auth";
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+/** Isolated temp DB and KB dir with synthetic auth; nothing reaches the network. */
+async function setup() {
+	vi.resetModules();
+	stubAuth();
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-routines-"));
+	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
+	vi.stubEnv("ANCHARR_KB_DIR", join(dir, "kb"));
+	const { db, sqlite } = await import("#/db");
+	const schema = await import("#/db/schema");
+	const engine = await import("./engine.server");
+	const { handleRoutinesRequest } = await import("./http.server");
+	const tools = await import("#/lib/mcp/tools");
+	onTestFinished(() => {
+		sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	function saveReading(id: string, driver: string, reading: Reading) {
+		db.insert(schema.providers)
+			.values({
+				id,
+				kind: "nas",
+				driver,
+				name: id,
+				baseUrl: "https://example.test",
+				configJson: JSON.stringify({ reading }),
+			})
+			.onConflictDoUpdate({
+				target: schema.providers.id,
+				set: { configJson: JSON.stringify({ reading }) },
+			})
+			.run();
+	}
+	async function call(method: "GET" | "POST", session: string, body?: unknown) {
+		const response = await handleRoutinesRequest(
+			new Request(`${testOrigin}/api/routines`, {
+				method,
+				headers: sessionHeaders(session, testOrigin),
+				body: body === undefined ? undefined : JSON.stringify(body),
+			}),
+		);
+		return {
+			status: response.status,
+			body: (await response.json()) as Record<string, any>,
+		};
+	}
+	return { db, schema, engine, tools, saveReading, call };
+}
+
+const volume = (progress: number): Reading => ({
+	ok: true,
+	checkedAt: new Date().toISOString(),
+	detail: "ok",
+	items: [
+		{
+			id: "v1",
+			name: "Media",
+			kind: "drive",
+			status: "Ready",
+			progress,
+			labels: { type: "volume" },
+		},
+	],
+});
+
+it("opens, updates, resolves and reopens findings by fingerprint", async () => {
+	const { engine, saveReading } = await setup();
+	saveReading("nas", "ugreen", volume(90));
+	let run = await engine.runRoutines(["storage-capacity"], "manual");
+	expect(run).toMatchObject({ opened: 1, resolved: 0 });
+	expect(run.briefing.status).toBe("attention");
+
+	saveReading("nas", "ugreen", volume(97));
+	run = await engine.runRoutines(["storage-capacity"], "manual");
+	expect(run.opened).toBe(0);
+	const [open] = engine.listFindings();
+	expect(open).toMatchObject({
+		severity: "critical",
+		title: "Media is 97% full",
+		status: "open",
+	});
+
+	saveReading("nas", "ugreen", volume(40));
+	run = await engine.runRoutines(["storage-capacity"], "scheduled");
+	expect(run).toMatchObject({ opened: 0, resolved: 1 });
+	expect(engine.listFindings()).toEqual([]);
+	expect(engine.listFindings({ status: "resolved" })).toHaveLength(1);
+
+	saveReading("nas", "ugreen", volume(88));
+	run = await engine.runRoutines(["storage-capacity"], "manual");
+	expect(run.opened).toBe(1);
+	expect(engine.listFindings({ status: "all" })).toHaveLength(1);
+});
+
+it("schedules due routines, records only meaningful scheduled runs and resolves when disabled", async () => {
+	const { engine, saveReading } = await setup();
+	const t0 = new Date("2026-06-01T00:00:00.000Z");
+	expect(engine.dueRoutines(t0)).toEqual(engine.scheduleIds);
+	await engine.runRoutines("due", "scheduled", t0);
+	expect(engine.dueRoutines(t0)).toEqual([]);
+	expect(engine.listRuns()).toEqual([]);
+	expect(engine.dueRoutines(new Date(t0.getTime() + 16 * 60_000))).toContain(
+		"connection-health",
+	);
+
+	saveReading("nas", "ugreen", volume(99));
+	await engine.runRoutines(
+		["storage-capacity"],
+		"scheduled",
+		new Date(t0.getTime() + 61 * 60_000),
+	);
+	expect(engine.listRuns()).toMatchObject([
+		{ routine: "storage-capacity", opened: 1 },
+	]);
+
+	engine.configureRoutine("storage-capacity", { enabled: false });
+	expect(engine.listFindings()).toEqual([]);
+	expect(
+		engine.dueRoutines(new Date(t0.getTime() + 10 * 86_400_000)),
+	).not.toContain("storage-capacity");
+	const skipped = await engine.runRoutines(["storage-capacity"], "manual");
+	expect(skipped.ran).toEqual([]);
+});
+
+it("lets members read, admins manage, and rejects invalid commands", async () => {
+	const { call, saveReading } = await setup();
+	saveReading("docker", "docker", {
+		ok: true,
+		checkedAt: new Date().toISOString(),
+		detail: "ok",
+		items: [{ id: "c1", name: "plex", kind: "container", status: "paused" }],
+	});
+	expect((await call("GET", "member")).body.canManage).toBe(false);
+	expect((await call("POST", "member", { action: "run" })).status).toBe(403);
+	expect(
+		(await call("POST", "admin", { action: "configure", id: "nope" })).status,
+	).toBe(400);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "configure",
+				id: "stale-checks",
+				intervalMinutes: 7,
+			})
+		).status,
+	).toBe(400);
+
+	const saved = await call("POST", "admin", {
+		action: "save-check",
+		check: {
+			title: "Paused containers",
+			match: { driver: "docker", kind: "container" },
+			when: { field: "status", op: "equals", value: "paused" },
+		},
+	});
+	expect(saved.status).toBe(200);
+	const run = await call("POST", "admin", { action: "run", ids: ["custom"] });
+	expect(run.body.opened).toBe(1);
+
+	const briefing = (await call("GET", "member")).body.briefing;
+	expect(briefing.findings[0]).toMatchObject({
+		routine: "custom",
+		title: "Paused containers: plex",
+	});
+	const ack = await call("POST", "admin", {
+		action: "acknowledge",
+		fingerprints: [briefing.findings[0].fingerprint],
+	});
+	expect(ack.body.acknowledged).toBe(1);
+
+	const removed = await call("POST", "admin", {
+		action: "delete-check",
+		id: saved.body.check.id,
+	});
+	expect(removed.status).toBe(200);
+	expect((await call("GET", "member")).body.briefing.findings).toEqual([]);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save-check",
+				check: {
+					title: "x",
+					when: { field: "label", op: "equals", value: "y" },
+				},
+			})
+		).status,
+	).toBe(400);
+});
+
+it("exposes briefing tools to agents and turns custom-check proposals into owner approvals", async () => {
+	const { tools, engine, saveReading } = await setup();
+	saveReading("nas", "ugreen", volume(96));
+	const names = tools.agentActions.map((action) => action.name);
+	expect(names).toEqual(
+		expect.arrayContaining([
+			"hub_briefing",
+			"findings_list",
+			"routines_list",
+			"connections_readings",
+			"custom_check_propose",
+		]),
+	);
+
+	const ran = (
+		await tools.invokeAction(
+			"routines_run",
+			{ routines: ["storage-capacity"] },
+			"ui",
+		)
+	).result as { opened: number };
+	expect(ran.opened).toBe(1);
+	expect(engine.listRuns()[0]).toMatchObject({ trigger: "manual" });
+	const briefing = (await tools.invokeAction("hub_briefing", {}, "hub-ai"))
+		.result as { status: string };
+	expect(briefing.status).toBe("critical");
+	const readings = (
+		await tools.invokeAction("connections_readings", { kind: "drive" }, "mcp")
+	).result as { items: unknown[] }[];
+	expect(readings[0].items).toHaveLength(1);
+
+	const proposal = await tools.invokeAction(
+		"custom_check_propose",
+		{
+			title: "Volume over 80",
+			match: { kind: "drive" },
+			when: { field: "progress", op: "above", value: "80" },
+		},
+		"mcp",
+	);
+	expect(proposal.job?.status).toBe("pending");
+	expect(engine.listChecks()).toEqual([]);
+	const job = proposal.job;
+	if (!job) throw new Error("Expected a pending proposal");
+	const approved = await tools.approveProposal(job.id, job.planHash);
+	expect(approved.status).toBe("succeeded");
+	expect(engine.listChecks()).toMatchObject([
+		{ title: "Volume over 80", severity: "warning" },
+	]);
+	await expect(
+		tools.invokeAction(
+			"custom_check_propose",
+			{
+				title: "Volume over 80",
+				match: { kind: "drive" },
+				when: { field: "progress", op: "above", value: "80" },
+			},
+			"mcp",
+		),
+	).rejects.toMatchObject({ status: 409 });
+});
+
+it("keeps agent reads side-effect free and leaves running routines to signed-in admins", async () => {
+	const { engine, tools, saveReading, call } = await setup();
+	const { handleActionRequest } = await import("#/lib/actions/http.server");
+	const { handleMcpRequest } = await import("#/utils/mcp-handler");
+	saveReading("nas", "ugreen", volume(96));
+	const state = () => ({
+		runs: engine.listRuns().length,
+		findings: engine.listFindings({ status: "all", limit: 200 }).length,
+	});
+	const before = state();
+
+	for (const actor of ["mcp", "hub-ai"] as const) {
+		for (const name of [
+			"hub_briefing",
+			"findings_list",
+			"routines_list",
+			"connections_readings",
+		])
+			await tools.invokeAction(name, {}, actor);
+		await expect(
+			tools.invokeAction("routines_run", {}, actor),
+		).rejects.toMatchObject({ status: 404 });
+	}
+	expect(tools.agentActions.map((action) => action.name)).not.toContain(
+		"routines_run",
+	);
+
+	const headers = sessionHeaders(testMcpKeys.propose);
+	headers.set("Authorization", `Bearer ${testMcpKeys.propose}`);
+	const rpc = (id: number, method: string, params: unknown) =>
+		handleMcpRequest(
+			new Request("https://hub.example.org/", {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+			}),
+		);
+	const listed = await (await rpc(1, "tools/list", {})).text();
+	expect(listed).toContain("hub_briefing");
+	expect(listed).not.toContain("routines_run");
+	await rpc(2, "tools/call", { name: "routines_run", arguments: {} });
+	expect(state()).toEqual(before);
+
+	const action = (session: string) =>
+		handleActionRequest(
+			new Request("https://hub.example.org/", {
+				method: "POST",
+				headers: sessionHeaders(session),
+				body: JSON.stringify({ action: "routines_run", input: {} }),
+			}),
+		);
+	expect((await action("member")).status).toBe(403);
+	expect((await call("POST", "member", { action: "run" })).status).toBe(403);
+	expect(state()).toEqual(before);
+	expect((await action("admin")).status).toBe(200);
+	expect(state().runs).toBeGreaterThan(before.runs);
+	expect(engine.listRuns()[0]).toMatchObject({ trigger: "manual" });
+});
+
+it("does not claim the hub is healthy before anything real has been checked", async () => {
+	const { engine, tools, saveReading } = await setup();
+	expect(engine.readBriefing()).toMatchObject({
+		status: "unchecked",
+		headline: "Nothing checked yet · connect a source or add a device",
+	});
+	await engine.runRoutines("all", "manual");
+	const empty = (await tools.invokeAction("hub_briefing", {}, "mcp"))
+		.result as { status: string };
+	expect(empty.status).toBe("unchecked");
+
+	saveReading("nas", "ugreen", volume(40));
+	expect(engine.readBriefing().status).toBe("clear");
+});
+
+it("waits for a first run before calling a hub with readings clear", async () => {
+	const { engine, saveReading } = await setup();
+	saveReading("nas", "ugreen", volume(40));
+	expect(engine.readBriefing()).toMatchObject({
+		status: "unchecked",
+		headline: "Routines have not run yet",
+	});
+	await engine.runRoutines("all", "manual");
+	expect(engine.readBriefing()).toMatchObject({ status: "clear" });
+});

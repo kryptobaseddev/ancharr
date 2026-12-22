@@ -30,6 +30,7 @@ import {
 	overseerrReviewInputSchema,
 	prepareOverseerrReview,
 } from "#/lib/adapters/overseerr-review.server";
+import { listPublicProviders } from "#/lib/adapters/registry.server";
 import { keepAuditContext } from "#/lib/audit-context.server";
 import {
 	assertSafeKnowledge,
@@ -46,6 +47,19 @@ import {
 	searchKnowledgeBase,
 } from "#/lib/kb/engine.server";
 import { networkProfileSchema } from "#/lib/kb/network-profile";
+import { readingKinds, severities } from "#/lib/routines/catalog";
+import {
+	isScheduleId,
+	listChecks,
+	listFindings,
+	listRoutines,
+	prepareCustomCheck,
+	readBriefing,
+	readFindingEvidence,
+	runRoutines,
+	scheduleIds,
+} from "#/lib/routines/engine.server";
+import { customCheckInputSchema } from "#/lib/routines/schema";
 
 export const kbSearchInputSchema = z.strictObject({
 	query: z
@@ -235,7 +249,7 @@ interface Action {
 	input: z.ZodObject;
 	output: z.ZodType;
 	risk: "read" | "write";
-	read?: (input: unknown) => Promise<unknown>;
+	read?: (input: unknown, actor: ActionActor) => Promise<unknown>;
 	plan?: (input: unknown, actor: ActionActor) => WritePlan;
 	/** Signed-in admin UI only: never an AI tool, MCP tool or machine-key action. */
 	uiOnly?: boolean;
@@ -246,7 +260,8 @@ function readAction<T extends z.ZodObject>(
 	description: string,
 	input: T,
 	output: z.ZodType,
-	read: (args: z.output<T>) => Promise<unknown>,
+	read: (args: z.output<T>, actor: ActionActor) => Promise<unknown>,
+	capability = "kb.read",
 ): Action {
 	return {
 		name,
@@ -255,8 +270,8 @@ function readAction<T extends z.ZodObject>(
 		output,
 		version: 1,
 		risk: "read",
-		capability: "kb.read",
-		read: (args) => read(input.parse(args)),
+		capability,
+		read: (args, actor) => read(input.parse(args), actor),
 	};
 }
 
@@ -309,8 +324,162 @@ function writeAction<T extends z.ZodObject>(
 	};
 }
 
+const briefingOutput = z.looseObject({
+	status: z.enum(["clear", "attention", "critical", "unchecked"]),
+	headline: z.string(),
+	findings: z.array(
+		z.looseObject({ fingerprint: z.string(), title: z.string() }),
+	),
+});
+const findingsInput = z.strictObject({
+	status: z.enum(["open", "resolved", "all"]).default("open"),
+	severity: z.enum(severities).optional(),
+	routine: z.string().max(64).optional().describe("Routine ID, or custom"),
+	limit: z.number().int().min(1).max(200).default(50),
+});
+const readingsInput = z.strictObject({
+	providerId: z.string().max(128).optional(),
+	kind: z.enum(readingKinds).optional(),
+	limit: z.number().int().min(1).max(200).default(100),
+});
+const runInput = z.strictObject({
+	routines: z
+		.array(z.string().refine(isScheduleId))
+		.max(scheduleIds.length)
+		.optional()
+		.describe("Routine IDs to run; omit to run all enabled routines"),
+});
+
+/** Routines did the watching; agents read their results instead of re-deriving them. */
+const routineActions: Action[] = [
+	readAction(
+		"hub_briefing",
+		"Read the hub briefing first: overall status, open findings from built-in routines with their sources, and pending approvals. Cheap and current.",
+		empty,
+		briefingOutput,
+		async () => readBriefing(),
+		"routines.read",
+	),
+	readAction(
+		"findings_list",
+		"List routine findings by status, severity or routine, with source and a suggested follow-up question.",
+		findingsInput,
+		z.array(
+			z.looseObject({
+				fingerprint: z.string(),
+				severity: z.string(),
+				title: z.string(),
+			}),
+		),
+		async ({ status, severity, routine, limit }) =>
+			listFindings({ status, limit: 200 })
+				.filter(
+					(row) =>
+						(!severity || row.severity === severity) &&
+						(!routine || row.routine === routine),
+				)
+				.slice(0, limit),
+		"routines.read",
+	),
+	readAction(
+		"finding_evidence",
+		"Show what one finding rests on: the saved reading and its freshness, linked inventory with how certain each link is, notes already recorded and what is unknown. For a stalled download it includes a kb_record_fact proposal an agent with proposal scope can submit for owner approval. Reads saved data only.",
+		z.strictObject({
+			fingerprint: z
+				.string()
+				.min(1)
+				.max(512)
+				.describe("From hub_briefing or findings_list"),
+		}),
+		z.looseObject({
+			finding: z.looseObject({ fingerprint: z.string() }),
+			sources: z.array(z.looseObject({ freshness: z.string() })),
+			links: z.array(z.looseObject({ certainty: z.string() })),
+			unknowns: z.array(z.string()),
+		}),
+		async ({ fingerprint }) => readFindingEvidence(fingerprint),
+		"routines.read",
+	),
+	readAction(
+		"routines_list",
+		"List built-in routines and custom checks with their cadence, last run and open findings.",
+		empty,
+		z.looseObject({
+			routines: z.array(z.looseObject({ id: z.string() })),
+			checks: z.array(z.looseObject({ id: z.string() })),
+		}),
+		async () => ({ routines: listRoutines(), checks: listChecks() }),
+		"routines.read",
+	),
+	{
+		// Persists runs and opens/resolves findings, so it is not a read: admins run it in Ancharr.
+		...readAction(
+			"routines_run",
+			"Re-run built-in routines now over saved readings and the inventory. Local only: no device or provider is contacted.",
+			runInput,
+			z.looseObject({
+				ran: z.array(z.string()),
+				opened: z.number(),
+				resolved: z.number(),
+			}),
+			async ({ routines }, actor) => {
+				const summary = await runRoutines(
+					routines?.length ? routines.filter(isScheduleId) : "all",
+					actor === "ui" ? "manual" : actor,
+				);
+				return {
+					ran: summary.ran,
+					found: summary.found,
+					opened: summary.opened,
+					resolved: summary.resolved,
+					status: summary.briefing.status,
+					headline: summary.briefing.headline,
+				};
+			},
+			"routines.run",
+		),
+		uiOnly: true,
+	},
+	readAction(
+		"connections_readings",
+		"Read the latest saved readings of connections (services, containers, drives, downloads, requests). Saved results only; no provider is contacted.",
+		readingsInput,
+		z.array(
+			z.looseObject({
+				providerId: z.string(),
+				items: z.array(z.looseObject({ id: z.string() })),
+			}),
+		),
+		async ({ providerId, kind, limit }) =>
+			listPublicProviders()
+				.filter((provider) => !providerId || provider.id === providerId)
+				.map((provider) => ({
+					providerId: provider.id,
+					name: provider.name,
+					driver: provider.driver,
+					ok: provider.reading?.ok ?? null,
+					checkedAt: provider.reading?.checkedAt ?? null,
+					detail: provider.reading?.detail ?? "Never checked",
+					items: (provider.reading?.items ?? [])
+						.filter((item) => !kind || item.kind === kind)
+						.slice(0, limit),
+				})),
+		"providers.read",
+	),
+	{
+		...writeAction(
+			"custom_check_propose",
+			"Propose a custom check over connection readings, e.g. warn when a container status is not running. The owner approves it in Ancharr before it runs.",
+			customCheckInputSchema,
+			(input, actor) => prepareCustomCheck(input, actor),
+		),
+		capability: "routines.propose",
+	},
+];
+
 /** Shared versioned action catalog for the owner UI, TanStack AI and MCP. */
 export const actionRegistry: readonly Action[] = [
+	...routineActions,
 	readAction(
 		"kb_get_context_pack",
 		"Read the live homelab Markdown briefing.",
@@ -587,7 +756,7 @@ export async function invokeAction(
 			return { job };
 		}
 		if (!action.read) throw new ActionFailure(403, "Unavailable action");
-		const result = action.output.parse(await action.read(rawInput));
+		const result = action.output.parse(await action.read(rawInput, actor));
 		auditAction(actor, name, "ok");
 		return { result };
 	} catch (error) {

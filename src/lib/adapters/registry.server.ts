@@ -6,7 +6,7 @@ import { auditLog, providers as providersTable } from "#/db/schema";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize, isAdmin } from "#/lib/auth.server";
-import type { AuthSession } from "#/lib/better-auth.server";
+import { type AuthSession, authOrigin } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
 import {
 	broadcastPushEvent,
@@ -167,6 +167,7 @@ const readingSchema = z.object({
 interface StoredProviderConfig {
 	credentialsEnc?: string;
 	reading?: Reading;
+	lastOkAt?: string;
 	schedule?: ProviderSchedule;
 }
 
@@ -217,6 +218,17 @@ function json(body: unknown, status = 200): Response {
 	return Response.json(body, { status, headers: noStore });
 }
 
+/** Saved connections with their latest readings, never their credentials. */
+export function listPublicProviders(): Provider[] {
+	return db
+		.select()
+		.from(providersTable)
+		.orderBy(desc(providersTable.updatedAt))
+		.all()
+		.map((row) => toPublicProvider(row, parseStoredConfig(row.configJson)))
+		.filter((entry): entry is Provider => entry !== null);
+}
+
 /** Server-only: decode the stored provider config without its credentials opened. */
 export function parseStoredConfig(raw: string): StoredProviderConfig {
 	try {
@@ -229,9 +241,11 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 				: undefined;
 		const readingParsed = readingSchema.safeParse(record.reading);
 		const scheduleParsed = scheduleSchema.safeParse(record.schedule);
+		const lastOkParsed = z.iso.datetime().safeParse(record.lastOkAt);
 		return {
 			...(credentialsEnc && { credentialsEnc }),
 			...(readingParsed.success && { reading: readingParsed.data }),
+			...(lastOkParsed.success && { lastOkAt: lastOkParsed.data }),
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
 		};
 	} catch {
@@ -255,8 +269,17 @@ function toPublicProvider(
 			// Older saved Synology v1 disk rows are rewritten to the current shape for every consumer.
 			reading: normalizeStoredNasReading(driver.data, stored.reading),
 		}),
+		...(lastOkAt(stored) && { lastOkAt: lastOkAt(stored) }),
 		...(stored.schedule && { schedule: stored.schedule }),
 	};
+}
+
+/** Readings saved before lastOkAt existed still count when they succeeded. */
+function lastOkAt(stored: StoredProviderConfig): string | undefined {
+	return (
+		stored.lastOkAt ??
+		(stored.reading?.ok ? stored.reading.checkedAt : undefined)
+	);
 }
 
 function redactSecrets(text: string, secrets: string[]): string {
@@ -557,6 +580,9 @@ export async function pollProvider(
 						credentialsEnc: currentConfig.credentialsEnc,
 					}),
 					reading,
+					...((reading.ok || lastOkAt(currentConfig)) && {
+						lastOkAt: reading.ok ? reading.checkedAt : lastOkAt(currentConfig),
+					}),
 					...(currentConfig.schedule && { schedule: currentConfig.schedule }),
 				};
 				const updated = tx
@@ -808,17 +834,12 @@ async function respond(
 ): Promise<Response> {
 	try {
 		if (method === "GET") {
-			const rows = db
-				.select()
-				.from(providersTable)
-				.orderBy(desc(providersTable.updatedAt))
-				.all();
-			const providers = rows
-				.map((row) => toPublicProvider(row, parseStoredConfig(row.configJson)))
-				.filter((entry): entry is Provider => entry !== null);
+			const admin = isAdmin(viewer.user);
 			return json({
-				providers,
-				canSave: hasMasterKey() && isAdmin(viewer.user),
+				providers: listPublicProviders(),
+				canSave: hasMasterKey() && admin,
+				// The configured secure sign-in origin, for admins only.
+				...(admin && { signInOrigin: authOrigin }),
 			});
 		}
 

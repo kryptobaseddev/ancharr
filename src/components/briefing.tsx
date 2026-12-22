@@ -1,0 +1,401 @@
+import {
+	ArrowUp,
+	CircleAlert,
+	CircleCheck,
+	Inbox,
+	ListTree,
+	MessageSquareText,
+	Play,
+	ShieldAlert,
+	Sparkles,
+	Workflow,
+} from "lucide-react";
+import { useState } from "react";
+import type {
+	Briefing as BriefingModel,
+	Finding,
+	Severity,
+} from "#/lib/routines/catalog";
+import type { FindingEvidence } from "#/lib/routines/evidence";
+import { Button } from "./ui/button";
+
+export type BriefingFinding = Finding & { acknowledged?: boolean };
+
+export interface BriefingView extends Omit<BriefingModel, "findings"> {
+	findings: BriefingFinding[];
+	lastRunAt: string | null;
+	approvals: number;
+	routines: { enabled: number; total: number };
+}
+
+const severityLabel: Record<Severity, string> = {
+	critical: "Critical",
+	warning: "Warning",
+	info: "Note",
+};
+
+const isoStamp = /\b(?:check )?at (\d{4}-\d\d-\d\dT[\d:.]+Z)/g;
+
+/** Show "checked 5 min ago" instead of raw ISO stamps in finding sources. */
+export function friendlySource(source: string, now = Date.now()): string {
+	return source.replace(
+		isoStamp,
+		(_match, iso: string) => `checked ${relativeTime(iso, now)}`,
+	);
+}
+
+export function relativeTime(iso: string | null, now = Date.now()): string {
+	if (!iso) return "not yet";
+	const minutes = Math.round((now - Date.parse(iso)) / 60_000);
+	if (minutes < 1) return "just now";
+	if (minutes < 60) return `${minutes} min ago`;
+	const hours = Math.round(minutes / 60);
+	if (hours < 48) return `${hours} h ago`;
+	return `${Math.round(hours / 24)} days ago`;
+}
+
+/** The run line under the headline; never implies a check that has not happened. */
+export function briefingCaption(
+	briefing: Pick<BriefingView, "routines" | "lastRunAt">,
+): string {
+	const { enabled, total } = briefing.routines;
+	const run = briefing.lastRunAt
+		? `last run ${relativeTime(briefing.lastRunAt)}`
+		: "not run yet";
+	return `${enabled} of ${total} routines on · ${run} · runs locally, no AI key needed`;
+}
+
+/** No findings means different things before anything was checked and after a clean run. */
+export function emptyBriefingText(
+	briefing: Pick<BriefingView, "status" | "lastRunAt">,
+): string {
+	if (briefing.status !== "unchecked")
+		return "Nothing needs you right now. The last run found no problems in your connections, storage or inventory.";
+	return briefing.lastRunAt
+		? "There is nothing to check yet. Connect a source or add a device, and routines will report on it."
+		: "No routine has run yet, so there is nothing to report. Run checks, or wait for the next scheduled run.";
+}
+
+/** Hub AI can look the finding up with finding_evidence when the question names it. */
+export function askWithFinding(item: Pick<Finding, "ask" | "fingerprint">) {
+	return `${item.ask} (Finding ${item.fingerprint})`;
+}
+
+type EvidenceView = Omit<FindingEvidence, "proposal">;
+
+/** Read-only evidence for one finding, loaded only when the owner asks for it. */
+export function FindingEvidencePanel({
+	fingerprint,
+	load = loadEvidence,
+}: {
+	fingerprint: string;
+	load?: (fingerprint: string) => Promise<EvidenceView>;
+}) {
+	const [state, setState] = useState<
+		| { status: "closed" | "loading" | "failed" }
+		| { status: "open"; evidence: EvidenceView }
+	>({ status: "closed" });
+	const open = state.status !== "closed";
+	async function toggle() {
+		if (open) return setState({ status: "closed" });
+		setState({ status: "loading" });
+		try {
+			setState({ status: "open", evidence: await load(fingerprint) });
+		} catch {
+			setState({ status: "failed" });
+		}
+	}
+	return (
+		<div className="finding-evidence">
+			<Button
+				variant="ghost"
+				size="sm"
+				className="h-11"
+				aria-expanded={open}
+				onClick={() => void toggle()}
+			>
+				<ListTree aria-hidden /> {open ? "Hide evidence" : "Show evidence"}
+			</Button>
+			{state.status === "loading" && (
+				<p className="hub-caption" aria-live="polite">
+					Loading evidence…
+				</p>
+			)}
+			{state.status === "failed" && (
+				<p role="alert" className="hub-caption text-(--ancharr-warning)">
+					Could not load the evidence. The finding may have been cleared; run
+					the checks again.
+				</p>
+			)}
+			{state.status === "open" && <EvidenceDetails evidence={state.evidence} />}
+		</div>
+	);
+}
+
+async function loadEvidence(fingerprint: string): Promise<EvidenceView> {
+	const response = await fetch(
+		`/api/routines?evidence=${encodeURIComponent(fingerprint)}`,
+		{ credentials: "same-origin", cache: "no-store", redirect: "error" },
+	);
+	if (!response.ok) throw response;
+	return ((await response.json()) as { evidence: EvidenceView }).evidence;
+}
+
+export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
+	const { sources, observed, links, unknowns, notes } = evidence;
+	return (
+		<dl className="finding-evidence-list hub-caption">
+			<dt>Source</dt>
+			<dd>
+				{sources.length
+					? sources.map((source) => (
+							<span key={source.providerId} className="block">
+								{source.name} · {source.freshness}
+								{source.checkedAt &&
+									` · checked ${relativeTime(source.checkedAt)}`}
+							</span>
+						))
+					: "Saved inventory and journal"}
+			</dd>
+			{observed && (
+				<>
+					<dt>Reported</dt>
+					<dd>
+						{observed.name} · {observed.status}
+						{observed.progress !== undefined && ` · ${observed.progress}%`}
+					</dd>
+				</>
+			)}
+			<dt>Linked</dt>
+			<dd>
+				{links.length
+					? links.map((link) => (
+							<span key={`${link.type}:${link.id}`} className="block">
+								{link.name} ·{" "}
+								{link.certainty === "exact" ? "Exact" : "Possible"}:{" "}
+								{link.reason}
+							</span>
+						))
+					: "Nothing in the inventory"}
+			</dd>
+			<dt>Unknown</dt>
+			<dd>
+				{unknowns.length
+					? unknowns.map((entry) => (
+							<span key={entry} className="block">
+								{entry}
+							</span>
+						))
+					: "Nothing noted"}
+			</dd>
+			{notes.length > 0 && (
+				<>
+					<dt>Recorded notes</dt>
+					<dd>
+						{notes.map((note) => (
+							<span key={note.slug} className="block">
+								{note.title}
+							</span>
+						))}
+					</dd>
+				</>
+			)}
+		</dl>
+	);
+}
+
+/** The always-available question bar. Drafts go to Hub AI; nothing is sent until the owner sends it there. */
+export function AskBar({
+	onAsk,
+	placeholder = "Ask Ancharr about your home hub",
+}: {
+	onAsk: (question: string) => void;
+	placeholder?: string;
+}) {
+	const [question, setQuestion] = useState("");
+	return (
+		<form
+			className="ask-bar"
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (!question.trim()) return;
+				onAsk(question.trim());
+				setQuestion("");
+			}}
+		>
+			<Sparkles aria-hidden className="ask-bar-icon" />
+			<input
+				aria-label="Ask Ancharr"
+				placeholder={placeholder}
+				value={question}
+				maxLength={500}
+				onChange={(event) => setQuestion(event.target.value)}
+			/>
+			<button type="submit" aria-label="Ask">
+				<ArrowUp aria-hidden />
+			</button>
+		</form>
+	);
+}
+
+function StatusIcon({ status }: { status: BriefingModel["status"] }) {
+	if (status === "clear") return <CircleCheck aria-hidden />;
+	if (status === "critical") return <ShieldAlert aria-hidden />;
+	if (status === "unchecked") return <Inbox aria-hidden />;
+	return <CircleAlert aria-hidden />;
+}
+
+/**
+ * The briefing home: what Ancharr's routines found, where it came from, and
+ * what is waiting for the owner. It works the same with or without an AI key.
+ */
+export function Briefing({
+	briefing,
+	sample,
+	canManage,
+	busy,
+	notice,
+	onAsk,
+	onRun,
+	onAcknowledge,
+	onApprovals,
+	onRoutines,
+	limit = 6,
+}: {
+	briefing?: BriefingView;
+	sample: boolean;
+	canManage: boolean;
+	busy?: boolean;
+	notice?: string;
+	onAsk: (question: string) => void;
+	onRun?: () => void;
+	onAcknowledge?: (finding: BriefingFinding) => void;
+	onApprovals?: () => void;
+	onRoutines: () => void;
+	limit?: number;
+}) {
+	if (!briefing)
+		return (
+			<section className="hub-card briefing" aria-busy="true">
+				<p className="hub-caption">Loading the briefing…</p>
+			</section>
+		);
+	const shown = briefing.findings.slice(0, limit);
+	const more = briefing.findings.length - shown.length;
+	return (
+		<section
+			className={`briefing briefing-${briefing.status}`}
+			aria-labelledby="briefing-title"
+		>
+			<div className="briefing-hero">
+				<span className="briefing-orb" aria-hidden>
+					<StatusIcon status={briefing.status} />
+				</span>
+				<div className="min-w-0 flex-1">
+					<p className="briefing-eyebrow">
+						{sample ? "Sample briefing · Example records only" : "Hub briefing"}
+					</p>
+					<h2 id="briefing-title" className="briefing-headline">
+						{briefing.headline}
+					</h2>
+					<p className="hub-caption">{briefingCaption(briefing)}</p>
+				</div>
+				<div className="briefing-actions">
+					{canManage && onRun && (
+						<Button
+							variant="outline"
+							className="h-11"
+							aria-busy={busy || undefined}
+							onClick={() => !busy && onRun()}
+						>
+							<Play aria-hidden /> {busy ? "Checking…" : "Run checks"}
+						</Button>
+					)}
+					<Button variant="ghost" className="h-11" onClick={onRoutines}>
+						<Workflow aria-hidden /> Routines
+					</Button>
+				</div>
+			</div>
+			{notice && (
+				<output className="block px-1 text-sm text-(--ancharr-warning)">
+					{notice}
+				</output>
+			)}
+			{briefing.approvals > 0 && onApprovals && (
+				<button type="button" className="briefing-inbox" onClick={onApprovals}>
+					<Inbox aria-hidden />
+					<span>
+						<strong>
+							{briefing.approvals} proposed{" "}
+							{briefing.approvals === 1 ? "change waits" : "changes wait"} for
+							your approval
+						</strong>
+						<span className="hub-caption block">
+							Review the exact plan before anything runs
+						</span>
+					</span>
+				</button>
+			)}
+			{shown.length > 0 ? (
+				<ul className="briefing-findings">
+					{shown.map((item) => (
+						<li
+							key={item.fingerprint}
+							className={`finding finding-${item.severity}`}
+							data-acknowledged={item.acknowledged || undefined}
+						>
+							<span className="finding-dot" aria-hidden />
+							<div className="min-w-0 flex-1">
+								<p className="finding-title">
+									<span className="sr-only">
+										{severityLabel[item.severity]}:{" "}
+									</span>
+									{item.title}
+								</p>
+								{item.detail && <p className="hub-caption">{item.detail}</p>}
+								<p className="finding-source">
+									Source · {friendlySource(item.source)}
+								</p>
+								{!sample && (
+									<FindingEvidencePanel fingerprint={item.fingerprint} />
+								)}
+							</div>
+							<div className="finding-actions">
+								<Button
+									variant="outline"
+									size="sm"
+									className="h-11"
+									onClick={() => onAsk(askWithFinding(item))}
+									aria-label={`Ask about ${item.title}`}
+								>
+									<MessageSquareText aria-hidden /> Ask
+								</Button>
+								{canManage &&
+									onAcknowledge &&
+									!item.acknowledged &&
+									item.severity !== "info" && (
+										<Button
+											variant="ghost"
+											size="sm"
+											className="h-11"
+											onClick={() => onAcknowledge(item)}
+											aria-label={`Acknowledge ${item.title}`}
+										>
+											Got it
+										</Button>
+									)}
+							</div>
+						</li>
+					))}
+				</ul>
+			) : (
+				<p className="briefing-empty">{emptyBriefingText(briefing)}</p>
+			)}
+			{more > 0 && (
+				<button type="button" className="hub-link px-1" onClick={onRoutines}>
+					{more} more {more === 1 ? "finding" : "findings"}
+				</button>
+			)}
+		</section>
+	);
+}

@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.1.2) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.2.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.1.2 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.2.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.1.2' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.2.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -135,6 +135,8 @@ Preview the local staged upgrade, then run it:
 ### Recovery for both paths
 
 The script checks for a local Docker context, verifies the selected port and auth origin, smoke-tests the candidate, stops the single writer for cutover, and stores private backups under `./data/backups/ancharr/<timestamp>`. It retains the original volumes and attempts automatic restoration if cutover fails.
+
+Rollback restores the original volumes to their cutover state. It does not merge later writes from candidate volumes. Export or back up any post-cutover changes you need before a manual rollback.
 
 To restore a specific backup, replace the marked value with its directory name. The existence check must pass before the quoted rollback invocation runs:
 

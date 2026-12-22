@@ -396,3 +396,74 @@ it("encrypts credentials at rest, never exposes secrets, and handles concurrent 
 	expect((await firstPoll).status).toBe(404);
 	expect(rows()).toHaveLength(0);
 });
+
+it("keeps the last successful check through failures and shows the sign-in origin to admins only", async () => {
+	const { call, rows } = await setup();
+	const { authOrigin } = await import("#/lib/better-auth.server");
+	const saved = await call("POST", "admin", {
+		action: "save",
+		driver: "technitium",
+		name: "LAN DNS",
+		baseUrl: "http://10.7.64.11:5380",
+		token: "synthetic-dns-secret-123",
+	});
+	const { provider } = (await saved.json()) as { provider: { id: string } };
+	const poll = (readInfra: ProviderReader) =>
+		call("POST", "admin", { action: "poll", id: provider.id }, { readInfra });
+	const list = async (session: "admin" | "member") =>
+		(await (await call("GET", session)).json()) as {
+			providers: {
+				lastOkAt?: string;
+				reading?: { ok: boolean; checkedAt: string };
+			}[];
+			signInOrigin?: string;
+		};
+
+	expect((await list("admin")).providers[0].lastOkAt).toBeUndefined();
+	await poll(async () => {
+		throw new Error("down");
+	});
+	expect((await list("admin")).providers[0]).not.toHaveProperty("lastOkAt");
+
+	await poll(async () => []);
+	const ok = (await list("admin")).providers[0];
+	expect(ok.lastOkAt).toBe(ok.reading?.checkedAt);
+
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	await poll(async () => {
+		throw new Error("down again");
+	});
+	const failed = (await list("admin")).providers[0];
+	expect(failed.reading?.ok).toBe(false);
+	expect(failed.lastOkAt).toBe(ok.lastOkAt);
+	expect(failed.reading?.checkedAt).not.toBe(ok.lastOkAt);
+
+	// Readings saved before lastOkAt existed still report their success.
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const legacy = JSON.parse(rows()[0].configJson);
+	delete legacy.lastOkAt;
+	legacy.reading = { ...ok.reading, ok: true, detail: "ok", items: [] };
+	db.update(providers)
+		.set({ configJson: JSON.stringify(legacy) })
+		.run();
+	expect((await list("admin")).providers[0].lastOkAt).toBe(
+		ok.reading?.checkedAt,
+	);
+
+	// Editing the target drops the old success: it was proven against another endpoint.
+	await call("POST", "admin", {
+		action: "save",
+		id: provider.id,
+		driver: "technitium",
+		name: "LAN DNS",
+		baseUrl: "http://10.7.64.12:5380",
+		token: "synthetic-dns-secret-456",
+	});
+	expect((await list("admin")).providers[0]).not.toHaveProperty("lastOkAt");
+
+	expect((await list("admin")).signInOrigin).toBe(authOrigin);
+	const member = await list("member");
+	expect(member).not.toHaveProperty("signInOrigin");
+	expect(JSON.stringify(member)).not.toContain("synthetic-dns-secret");
+});

@@ -288,6 +288,12 @@ describe("T011 Docker packaging contract", () => {
 		expect(compose).toMatch(/VAPID_PUBLIC_KEY: \$\{VAPID_PUBLIC_KEY:-\}/);
 		expect(compose).toMatch(/VAPID_PRIVATE_KEY: \$\{VAPID_PRIVATE_KEY:-\}/);
 		expect(compose).toMatch(/VAPID_SUBJECT: \$\{VAPID_SUBJECT:-\}/);
+		// No model is preselected: an unset provider is not an owner choice.
+		expect(compose).toMatch(/ANCHARR_AI_PROVIDER: \$\{ANCHARR_AI_PROVIDER:-\}/);
+		expect(compose).toMatch(/ANCHARR_AI_MODEL: \$\{ANCHARR_AI_MODEL:-\}/);
+		expect(read(".env.example")).not.toMatch(
+			/^ANCHARR_AI_(PROVIDER|MODEL)=\S/m,
+		);
 		expect(compose).toContain("/api/health");
 		expect(compose).not.toContain("network_mode: host");
 		expect(compose).not.toContain("privileged: true");

@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "#/db";
 import { aiSettings, auditLog } from "#/db/schema";
@@ -59,10 +59,11 @@ function selection() {
 	const rows = db.select().from(aiSettings).all();
 	const active = rows.find((row) => row.id === "default");
 	const provider = providerSchema.parse(
-		active?.provider ?? (process.env.ANCHARR_AI_PROVIDER || "ollama"),
+		active?.provider ?? (process.env.ANCHARR_AI_PROVIDER?.trim() || "ollama"),
 	);
 	const model = modelSchema.parse(
-		active?.model ?? (process.env.ANCHARR_AI_MODEL || defaultModels[provider]),
+		active?.model ??
+			(process.env.ANCHARR_AI_MODEL?.trim() || defaultModels[provider]),
 	);
 	const origin = ollamaOrigin();
 	const cloudContextAllowed = Boolean(
@@ -76,13 +77,28 @@ function selection() {
 				row.id === (active?.provider === name ? "default" : name),
 		)?.apiKeyEnc;
 	}
-	return { active, provider, model, cloudContextAllowed, origin, savedKey };
+	// The built-in Ollama fallback is not a choice: Hub AI stays off until one is saved or set.
+	const chosen = Boolean(active || process.env.ANCHARR_AI_PROVIDER?.trim());
+	return {
+		active,
+		chosen,
+		provider,
+		model,
+		cloudContextAllowed,
+		origin,
+		savedKey,
+	};
 }
 
 /** Refuse unapproved provider calls before resolving any credential or reading household data. */
 export function chatConfig(): ByokConfig {
-	const { provider, model, cloudContextAllowed, origin, savedKey } =
+	const { chosen, provider, model, cloudContextAllowed, origin, savedKey } =
 		selection();
+	if (!chosen)
+		throw Response.json(
+			{ error: "Choose a model in Hub AI first." },
+			{ status: 409, headers },
+		);
 	if (needsConsent(provider, model, origin) && !cloudContextAllowed) {
 		throw Response.json(
 			{ error: "Approve context sharing in AI providers first." },
@@ -105,7 +121,7 @@ export function chatConfig(): ByokConfig {
 }
 
 function publicSettings(): AISettings {
-	const { provider, model, cloudContextAllowed, origin, savedKey } =
+	const { active, provider, model, cloudContextAllowed, origin, savedKey } =
 		selection();
 	function status(name: keyof typeof envKeys) {
 		if (savedKey(name)) return "saved";
@@ -134,11 +150,37 @@ function publicSettings(): AISettings {
 			gemini: status("gemini"),
 		},
 		canSaveKey: hasMasterKey(),
+		source: active
+			? "saved"
+			: process.env.ANCHARR_AI_PROVIDER?.trim()
+				? "environment"
+				: "default",
+		lastMcpRead: lastMcpRead(),
 		recent: recent.map((row) => ({
 			...row,
 			createdAt: row.createdAt?.toISOString() ?? null,
 		})),
 	};
+}
+
+/** Reads are audited without a target; proposals carry their job id. */
+function lastMcpRead(): AISettings["lastMcpRead"] {
+	const row = db
+		.select({ action: auditLog.action, createdAt: auditLog.createdAt })
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.actor, "mcp"),
+				eq(auditLog.outcome, "ok"),
+				isNull(auditLog.target),
+			),
+		)
+		.orderBy(desc(auditLog.id))
+		.limit(1)
+		.get();
+	return row?.createdAt
+		? { action: row.action, at: row.createdAt.toISOString() }
+		: null;
 }
 
 function saveSettings(input: z.infer<typeof updateSchema>) {

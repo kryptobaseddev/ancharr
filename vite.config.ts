@@ -15,6 +15,7 @@ const config = defineConfig({
 			rollupConfig: { external: [/^@sentry\//] },
 			plugins: [
 				"./src/server/provider-freshness.ts",
+				"./src/server/routines.ts",
 				"./src/server/security-headers.ts",
 			],
 		}),

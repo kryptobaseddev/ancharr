@@ -18,6 +18,7 @@ import {
 import type { HubHost } from "./hub-data";
 import { Details } from "./hub-panels";
 import { FieldError, StepBar } from "./onboarding-parts";
+import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -209,6 +210,7 @@ export function OnboardingReview({
 export function AddDevice({
 	inventory,
 	sample,
+	draft,
 	onSaved,
 	onSetupRoute,
 	onTagNas,
@@ -220,6 +222,8 @@ export function AddDevice({
 }: {
 	inventory: KnowledgeArchive["inventory"];
 	sample: boolean;
+	/** Strictly observed values from a fresh saved provider reading; never inferred. */
+	draft?: DeviceSuggestionDraft;
 	/** Saved provider records (no contact); undefined while loading, failed or in the sample. */
 	providers?: Provider[];
 	/** Opens Connections; omitted for members and in the sample. */
@@ -233,8 +237,10 @@ export function AddDevice({
 	onUnauthorized: () => void;
 }) {
 	const { domain, hosts = [], network } = inventory;
+	const initialProfile: DeviceProfile =
+		!sample && draft?.profile ? draft.profile : "generic";
 	const [planned, setPlanned] = useState<HubHost>();
-	const [profile, setProfile] = useState<DeviceProfile>("generic");
+	const [profile, setProfile] = useState<DeviceProfile>(initialProfile);
 	const [step, setStep] = useState<Step>("device");
 	const [job, setJob] = useState<Job>();
 	const [saved, setSaved] = useState<{ host: HubHost; job?: string }>();
@@ -242,13 +248,21 @@ export function AddDevice({
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
 	const form = useForm({
-		defaultValues: {
-			name: sample ? "Backup NAS" : "",
-			ip: sample ? "192.168.1.53" : "",
-			port: profileDefaults.generic.port,
-			scheme: "https",
-			label: sample ? "backup" : "",
-		} as DeviceForm,
+		defaultValues: (!sample && draft
+			? {
+					name: draft.name,
+					ip: draft.ip ?? "",
+					port: profileDefaults[initialProfile].port,
+					scheme: profileDefaults[initialProfile].scheme,
+					label: draft.label ?? "",
+				}
+			: {
+					name: sample ? "Backup NAS" : "",
+					ip: sample ? "192.168.1.53" : "",
+					port: profileDefaults.generic.port,
+					scheme: "https",
+					label: sample ? "backup" : "",
+				}) as DeviceForm,
 		validators: { onSubmit: deviceSchema },
 		onSubmit: async ({ value }) => advance(deviceSchema.parse(value)),
 	});
@@ -392,6 +406,22 @@ export function AddDevice({
 				steps={visibleSteps.map((s) => [s, stepTitles[s]])}
 				current={step}
 			/>
+			{!sample && draft && (step === "device" || step === "hostname") && (
+				<div
+					id="device-suggestion"
+					className="space-y-1 rounded-lg border px-3 py-2 text-sm"
+				>
+					<p className="hub-caption">
+						{draft.note} Verify every value below before approving; Ancharr does
+						not probe or auto-save.
+					</p>
+					{draft.caveats.map((caveat) => (
+						<p key={caveat} className="text-xs text-(--ancharr-warning)">
+							{caveat}
+						</p>
+					))}
+				</div>
+			)}
 			<h3
 				ref={heading}
 				tabIndex={-1}

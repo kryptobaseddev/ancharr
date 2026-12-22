@@ -295,6 +295,66 @@ export const jobSteps = sqliteTable("job_steps", {
 	createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+/** Admin cadence and on/off for each built-in routine; absent rows use the defaults. */
+export const routineSettings = sqliteTable("routine_settings", {
+	id: text("id").primaryKey(),
+	enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+	intervalMinutes: integer("interval_minutes").notNull(),
+	nextAt: integer("next_at", { mode: "timestamp_ms" }),
+	lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }),
+});
+
+/** Admin-defined rules over the latest provider readings. */
+export const routineChecks = sqliteTable("routine_checks", {
+	id: text("id").primaryKey(),
+	title: text("title").notNull(),
+	severity: text("severity", {
+		enum: ["critical", "warning", "info"],
+	}).notNull(),
+	enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+	matchJson: text("match_json").notNull(),
+	whenJson: text("when_json").notNull(),
+	createdBy: text("created_by").notNull(),
+	createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+/** One row per distinct problem; it reopens rather than duplicating. */
+export const findings = sqliteTable(
+	"findings",
+	{
+		fingerprint: text("fingerprint").primaryKey(),
+		routine: text("routine").notNull(),
+		severity: text("severity", {
+			enum: ["critical", "warning", "info"],
+		}).notNull(),
+		title: text("title").notNull(),
+		detail: text("detail").notNull(),
+		subjectJson: text("subject_json").notNull(),
+		source: text("source").notNull(),
+		ask: text("ask").notNull(),
+		status: text("status", { enum: ["open", "resolved"] }).notNull(),
+		acknowledgedAt: integer("acknowledged_at", { mode: "timestamp_ms" }),
+		firstSeen: integer("first_seen", { mode: "timestamp_ms" }).notNull(),
+		lastSeen: integer("last_seen", { mode: "timestamp_ms" }).notNull(),
+		resolvedAt: integer("resolved_at", { mode: "timestamp_ms" }),
+	},
+	(table) => [index("findings_status").on(table.status, table.routine)],
+);
+
+export const routineRuns = sqliteTable("routine_runs", {
+	id: integer("id").primaryKey({ autoIncrement: true }),
+	routine: text("routine").notNull(),
+	trigger: text("trigger", {
+		enum: ["scheduled", "manual", "hub-ai", "mcp"],
+	}).notNull(),
+	startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+	durationMs: integer("duration_ms").notNull(),
+	found: integer("found").notNull(),
+	opened: integer("opened").notNull(),
+	resolved: integer("resolved").notNull(),
+	ok: integer("ok", { mode: "boolean" }).notNull(),
+});
+
 export const auditLog = sqliteTable("audit_log", {
 	id: integer("id").primaryKey({ autoIncrement: true }),
 	actor: text("actor").notNull(), // 'ui' | 'hub-ai' | 'mcp' | 'kb-sync'

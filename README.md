@@ -13,7 +13,7 @@ Ancharr is an open-source, mobile-first PWA built from the ground up on **TanSta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.1.2` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.2.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -113,6 +113,14 @@ docker compose up -d --build
 
 Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direct localhost URL. If prompted, only the owner should retrieve the one-time code from the server. See [first-owner setup](INSTALL.md#create-the-first-owner). Public sign-up stays disabled.
 
+#### Guided setup and review
+
+1. In **Overview**, select **Open setup guide**. The button changes to **Resume setup** or **Review setup** after you pause or finish. Choose goals to save a checklist for your admin account. Progress uses saved inventory, dated provider checks, and configured AI/MCP state. An earlier successful check does not prove current health.
+2. Under **Connections**, save only authorized providers and select **Check**. **Suggestions from connected sources** uses saved readings without scanning or auto-saving. Review timestamps, evidence, matches, and uncertainty. Fresh candidates can prefill **Add Device** or **Add Service**. An admin must still review and approve each change.
+3. Hub AI is optional. Choose a local Ollama model, a cloud provider with your own key, or skip. Opening settings does not contact a provider. Cloud chat and other remote models require explicit consent because your conversation and allowed homelab context are sent to the provider.
+4. Start agents with a **read** MCP key. Confirm a `hub_briefing` read in **Hub AI and MCP**. Use a **propose** key only when an agent should draft changes for admin approval. No MCP key can approve a proposal.
+5. Export the destination before importing a knowledge base. Review additions, updates, preserved records, network changes, duplicates, and conflicts. Acknowledge warned changes. Confirmation writes only if the knowledge base is unchanged since the preview.
+
 #### Local staged upgrades, backups, and non-destructive rollback
 
 Because Ancharr uses SQLite (`better-sqlite3`) in WAL mode, **two containers must never write to `/data/ancharr.db` at the same time**. Concurrent dual-writer cutovers risk WAL/SHM corruption and conflicting startup migrations. `scripts/upgrade-local.sh` enforces a local-only Docker context, keeps builds and disposable smoke checks zero-downtime, and uses versioned candidate volumes so original volumes are never overwritten:
@@ -122,6 +130,8 @@ Because Ancharr uses SQLite (`better-sqlite3`) in WAL mode, **two containers mus
 3. Stops `ancharr` cleanly (failing closed on `stop`/`ps` errors), runs `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA quick_check`, and saves `0600` archives (`data.tar.gz`, `kb.tar.gz`, `rollback.env`) under gitignored `./data/backups/ancharr/<timestamp>`.
 4. Seeds fresh versioned candidate volumes (`<base>_v<timestamp>`) from the backup without modifying the original volumes, starts `ancharr` on the candidate volumes with `--no-build --pull never`, atomically updates `active-volumes.env`, and verifies `http://127.0.0.1:3077/api/health` (or the configured `ANCHARR_PORT`).
 5. On any post-stop error or failed health check, automatically restarts the pinned local image ID on the **intact original volumes** with `--no-build --pull never`, restores `active-volumes.env`, preserves all valid backups, and re-verifies `/api/health`.
+
+Rollback restores the original volumes to their cutover state. It does not merge later writes from candidate volumes. Export or back up any post-cutover changes you need before a manual rollback.
 
 ```bash
 ./scripts/upgrade-local.sh --dry-run
@@ -171,7 +181,7 @@ In **Hub AI**, refresh activity and expand a pending proposal to review its acto
 
 In **Knowledge base**, select **Export** and keep the JSON file private. It contains topology and operational notes. Provider credentials and AI settings stay on the original hub.
 
-Export the destination first. Select **Import**, choose the source JSON file and review the counts before confirming. The import updates the network profile and merges matching records by stable ID or fact slug. Unrelated records remain. API clients can send `{ "action": "import", "data": <exported JSON object> }` as JSON to `POST /api/kb`. The complete request must fit within 4 MiB.
+Export the destination first. Select **Import**, choose the source JSON file and review the additions, matched updates, unchanged and preserved records, network changes, duplicates and conflicts before confirming. Blocking conflicts prevent import. Matched updates, network changes and duplicate warnings require acknowledgement. Confirmation rechecks the current knowledge base and requires a new review if it changed. The import merges matching records by stable ID or fact slug, and unlisted records and omitted fields remain. API clients can send `{ "action": "import", "data": <exported JSON object> }` as JSON to `POST /api/kb`. The complete request must fit within 4 MiB.
 
 ---
 

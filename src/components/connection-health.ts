@@ -1,0 +1,121 @@
+import type { Driver, Provider } from "#/lib/adapters/providers";
+
+export type ConnectionState = "unchecked" | "ok" | "stale" | "failed";
+
+export interface ConnectionHealth {
+	state: ConnectionState;
+	label: string;
+	/** Verb for the manual check button. */
+	action: "Check" | "Refresh" | "Retry";
+	checkedAt?: string;
+	lastOkAt?: string;
+	/** What the owner can do next; never a guess about their network. */
+	hint?: string;
+}
+
+const day = 24 * 60 * 60_000;
+/** Allowed difference between the hub's clock and this browser's. */
+export const clockSkewMs = 5 * 60_000;
+
+/** A reading counts as stale after two missed automatic intervals, or a day without a schedule. */
+export function staleAfterMs(provider: Pick<Provider, "schedule">): number {
+	return provider.schedule
+		? provider.schedule.intervalMinutes * 2 * 60_000
+		: day;
+}
+
+/** Health from the saved reading only. Nothing here contacts a provider. */
+export function connectionHealth(
+	provider: Pick<Provider, "reading" | "lastOkAt" | "schedule">,
+	now = Date.now(),
+): ConnectionHealth {
+	const { reading, lastOkAt } = provider;
+	if (!reading)
+		return {
+			state: "unchecked",
+			label: "Not checked yet",
+			action: "Check",
+			hint: "Select Check to read this connection once. Nothing is contacted until you do.",
+		};
+	if (!reading.ok)
+		return {
+			state: "failed",
+			label: "Last check failed",
+			action: "Retry",
+			checkedAt: reading.checkedAt,
+			lastOkAt,
+			hint: lastOkAt
+				? "This check replaced the earlier readings, so none are shown for this connection. Fix the cause below, then select Retry."
+				: "This connection has never worked. Check the address and credentials, then select Retry.",
+		};
+	const age = now - Date.parse(reading.checkedAt);
+	if (age < -clockSkewMs)
+		return {
+			state: "stale",
+			label: "Check time is unclear",
+			action: "Refresh",
+			checkedAt: reading.checkedAt,
+			lastOkAt,
+			hint: "The saved check time is ahead of this device's clock. Check the hub's time setting, then select Refresh.",
+		};
+	if (!(age <= staleAfterMs(provider)))
+		return {
+			state: "stale",
+			label: "Reading is out of date",
+			action: "Refresh",
+			checkedAt: reading.checkedAt,
+			lastOkAt,
+			hint: provider.schedule
+				? "Automatic checks have not landed recently. Select Refresh, or review the schedule."
+				: "Select Refresh for a current reading, or turn on automatic checks.",
+		};
+	return {
+		state: "ok",
+		label: "Working",
+		action: "Refresh",
+		checkedAt: reading.checkedAt,
+		lastOkAt,
+	};
+}
+
+/**
+ * Pairing preflight for drivers whose requirements Ancharr's own readers
+ * define. Each line restates what the reader sends or refuses.
+ */
+export const pairingPreflight: Partial<Record<Driver, string[]>> = {
+	technitium: [
+		"Create an API token for a user that can view zones. Ancharr reads the zone list only, with Authorization: Bearer.",
+		"Bearer tokens need a Technitium DNS Server release that accepts them. If the check is refused, update Technitium or create a new token.",
+		"Use the private address and port of the Technitium web console.",
+	],
+	npm: [
+		"Sign in with the email and password of a separate NGINX Proxy Manager user for Ancharr. Ancharr cannot complete a two-factor sign-in, so keep two-factor on your own accounts rather than turning it off.",
+		"Ancharr signs in once per check and reads proxy hosts only. Changes happen only through a separate reviewed approval.",
+		"Use the private address and admin port of NGINX Proxy Manager, not a proxied site.",
+	],
+};
+
+export type SignInAccess = "secure" | "local-http" | "other-https" | "http";
+
+/** Whether an origin is a plain HTTP loopback address on this device. */
+export function isLoopbackHttpOrigin(origin: string): boolean {
+	try {
+		const url = new URL(origin);
+		return (
+			url.protocol === "http:" &&
+			["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Compare the page the owner is on with the configured sign-in origin. */
+export function signInAccess(
+	configured: string,
+	current: string,
+): SignInAccess {
+	if (current === configured)
+		return configured.startsWith("https://") ? "secure" : "local-http";
+	return current.startsWith("http://") ? "http" : "other-https";
+}

@@ -1,0 +1,740 @@
+import {
+	type Driver,
+	drivers,
+	type Provider,
+	type ReadingItem,
+} from "#/lib/adapters/providers";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
+
+/**
+ * Built-in routines: deterministic checks over state Ancharr already holds.
+ * They never contact a device or a provider and never call a model, so they
+ * are cheap enough to run on a cadence and work without an AI key. AI reads
+ * their findings instead of re-deriving the same facts from raw data.
+ */
+
+export const severities = ["critical", "warning", "info"] as const;
+export type Severity = (typeof severities)[number];
+
+export const routineIds = [
+	"connection-health",
+	"stale-checks",
+	"storage-capacity",
+	"stalled-downloads",
+	"inventory-hygiene",
+	"inventory-drift",
+	"pending-approvals",
+] as const;
+export type RoutineId = (typeof routineIds)[number];
+
+export interface FindingSubject {
+	type: "provider" | "item" | "host" | "service" | "fact" | "approval";
+	id: string;
+	name: string;
+}
+
+export interface Finding {
+	/** Stable identity: the same problem keeps one row across runs. */
+	fingerprint: string;
+	routine: RoutineId | "custom";
+	severity: Severity;
+	title: string;
+	detail: string;
+	subject: FindingSubject;
+	/** Where the evidence came from, shown beside the finding. */
+	source: string;
+	/** A ready question for Hub AI about this finding. */
+	ask: string;
+}
+
+export interface PendingApproval {
+	id: string;
+	action: string;
+	target: string;
+	expiresAt: string;
+}
+
+/** Everything a routine may look at. Nothing in it reaches the network. */
+export interface HubState {
+	now: Date;
+	archive: KnowledgeArchive;
+	providers: Provider[];
+	approvals: PendingApproval[];
+}
+
+export interface RoutineOptions {
+	storageWarnPercent: number;
+	storageCriticalPercent: number;
+}
+
+export const defaultRoutineOptions: RoutineOptions = {
+	storageWarnPercent: 85,
+	storageCriticalPercent: 95,
+};
+
+export interface RoutineDef {
+	id: RoutineId;
+	title: string;
+	description: string;
+	category: "health" | "storage" | "media" | "hygiene" | "governance";
+	/** Cadence in minutes when an admin has not chosen one. */
+	defaultIntervalMinutes: number;
+	evaluate(state: HubState, options: RoutineOptions): Finding[];
+}
+
+const failing =
+	/\b(down|offline|exited|dead|unhealthy|failed|failing|error|errored|degraded|crash(?:ed)?|critical|stopped|unreachable)\b/i;
+const degraded = /\b(warning|warn|paused|stalled|restarting|unknown)\b/i;
+/** Transfer or request states the stalled-downloads routine reports. */
+export const stuck = /\b(stalled|failed|error|warning|blocked)\b/i;
+const statusKinds = new Set<ReadingItem["kind"]>([
+	"service",
+	"container",
+	"device",
+	"drive",
+	"dns",
+	"route",
+]);
+
+function finding(
+	routine: Finding["routine"],
+	code: string,
+	subject: FindingSubject,
+	rest: Omit<Finding, "fingerprint" | "routine" | "subject">,
+): Finding {
+	return {
+		fingerprint: `${routine}:${subject.type}:${subject.id}:${code}`,
+		routine,
+		subject,
+		...rest,
+	};
+}
+
+function readingSource(provider: Provider): string {
+	const at = provider.reading?.checkedAt;
+	return at ? `${provider.name} check at ${at}` : provider.name;
+}
+
+function minutesSince(iso: string, now: Date): number {
+	return (now.getTime() - Date.parse(iso)) / 60_000;
+}
+
+function plural(count: number, word: string): string {
+	return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function ago(minutes: number): string {
+	if (minutes < 90) return plural(Math.max(1, Math.round(minutes)), "minute");
+	if (minutes < 48 * 60) return plural(Math.round(minutes / 60), "hour");
+	return plural(Math.round(minutes / 1440), "day");
+}
+
+function itemSubject(item: ReadingItem): FindingSubject {
+	return { type: "item", id: item.id, name: item.name };
+}
+
+const connectionHealth: RoutineDef = {
+	id: "connection-health",
+	title: "Connection health",
+	description:
+		"Flags connections whose last check failed and services, containers, devices or drives reported as down or degraded.",
+	category: "health",
+	defaultIntervalMinutes: 15,
+	evaluate({ providers }) {
+		const out: Finding[] = [];
+		for (const provider of providers) {
+			const reading = provider.reading;
+			if (!reading) continue;
+			const subject = {
+				type: "provider" as const,
+				id: provider.id,
+				name: provider.name,
+			};
+			if (!reading.ok) {
+				out.push(
+					finding("connection-health", "check-failed", subject, {
+						severity: "critical",
+						title: `${provider.name} check failed`,
+						detail: reading.detail || "The last check did not succeed.",
+						source: readingSource(provider),
+						ask: `Why might the ${provider.name} check be failing, and what should I look at first?`,
+					}),
+				);
+				continue;
+			}
+			for (const item of reading.items) {
+				if (!statusKinds.has(item.kind)) continue;
+				const bad = failing.test(item.status);
+				if (!bad && !degraded.test(item.status)) continue;
+				out.push(
+					finding("connection-health", "item-status", itemSubject(item), {
+						severity: bad ? "critical" : "warning",
+						title: `${item.name} is ${item.status.toLowerCase()}`,
+						detail: [item.detail, `Reported by ${provider.name}`]
+							.filter(Boolean)
+							.join(" · "),
+						source: readingSource(provider),
+						ask: `${item.name} (${item.kind}) reports "${item.status}" on ${provider.name}. What does that usually mean and how do I fix it?`,
+					}),
+				);
+			}
+		}
+		return out;
+	},
+};
+
+const staleChecks: RoutineDef = {
+	id: "stale-checks",
+	title: "Stale checks",
+	description:
+		"Finds connections that were never checked or whose readings are older than their schedule allows.",
+	category: "health",
+	defaultIntervalMinutes: 60,
+	evaluate({ providers, now }) {
+		const out: Finding[] = [];
+		for (const provider of providers) {
+			const subject = {
+				type: "provider" as const,
+				id: provider.id,
+				name: provider.name,
+			};
+			const at = provider.reading?.checkedAt;
+			if (!at) {
+				out.push(
+					finding("stale-checks", "never-checked", subject, {
+						severity: "info",
+						title: `${provider.name} has never been checked`,
+						detail: "Run a check so Ancharr has a reading to work from.",
+						source: provider.name,
+						ask: `How should I set up checks for ${provider.name}?`,
+					}),
+				);
+				continue;
+			}
+			const age = minutesSince(at, now);
+			const interval = provider.schedule?.intervalMinutes;
+			if (interval && age > interval * 2 + 5) {
+				out.push(
+					finding("stale-checks", "overdue", subject, {
+						severity: "warning",
+						title: `${provider.name} readings are ${ago(age)} old`,
+						detail: `Automatic checks are set for every ${ago(interval)}, but none has landed since.`,
+						source: readingSource(provider),
+						ask: `Automatic checks for ${provider.name} stopped landing. What could cause that?`,
+					}),
+				);
+			} else if (!interval && age > 24 * 60) {
+				out.push(
+					finding("stale-checks", "no-schedule", subject, {
+						severity: "info",
+						title: `${provider.name} was last checked ${ago(age)} ago`,
+						detail: "Automatic checks are off for this connection.",
+						source: readingSource(provider),
+						ask: `Should I turn on automatic checks for ${provider.name}, and how often?`,
+					}),
+				);
+			}
+		}
+		return out;
+	},
+};
+
+const storageCapacity: RoutineDef = {
+	id: "storage-capacity",
+	title: "Storage capacity",
+	description:
+		"Warns when a NAS volume or storage pool crosses the capacity thresholds.",
+	category: "storage",
+	defaultIntervalMinutes: 60,
+	evaluate({ providers }, options) {
+		const out: Finding[] = [];
+		for (const provider of providers) {
+			if (!provider.reading?.ok) continue;
+			for (const item of provider.reading.items) {
+				if (item.kind !== "drive" || item.progress === undefined) continue;
+				if (item.labels?.type === "drive") continue;
+				const used = item.progress;
+				if (used < options.storageWarnPercent) continue;
+				const critical = used >= options.storageCriticalPercent;
+				out.push(
+					finding("storage-capacity", "usage", itemSubject(item), {
+						severity: critical ? "critical" : "warning",
+						title: `${item.name} is ${used}% full`,
+						detail: `Threshold ${critical ? options.storageCriticalPercent : options.storageWarnPercent}% · ${provider.name}`,
+						source: readingSource(provider),
+						ask: `${item.name} on ${provider.name} is ${used}% full. What is safe to clean up or move, and how long until it fills?`,
+					}),
+				);
+			}
+		}
+		return out;
+	},
+};
+
+const stalledDownloads: RoutineDef = {
+	id: "stalled-downloads",
+	title: "Stalled downloads",
+	description:
+		"Spots transfers and requests that report stalled, failed or warning states.",
+	category: "media",
+	defaultIntervalMinutes: 15,
+	evaluate({ providers }) {
+		const out: Finding[] = [];
+		for (const provider of providers) {
+			if (!provider.reading?.ok) continue;
+			for (const item of provider.reading.items) {
+				if (item.kind !== "transfer" && item.kind !== "request") continue;
+				if (!stuck.test(item.status)) continue;
+				out.push(
+					finding("stalled-downloads", "stuck", itemSubject(item), {
+						severity: "warning",
+						title: `${item.name} is ${item.status.toLowerCase()}`,
+						detail: [
+							item.progress !== undefined ? `${item.progress}% done` : "",
+							provider.name,
+						]
+							.filter(Boolean)
+							.join(" · "),
+						source: readingSource(provider),
+						ask: `The download "${item.name}" in ${provider.name} is ${item.status}. What are the usual causes?`,
+					}),
+				);
+			}
+		}
+		return out;
+	},
+};
+
+const inventoryHygiene: RoutineDef = {
+	id: "inventory-hygiene",
+	title: "Inventory hygiene",
+	description:
+		"Keeps the knowledge base clean: duplicate addresses and names, services on unknown hosts and unverified facts.",
+	category: "hygiene",
+	defaultIntervalMinutes: 360,
+	evaluate({ archive }) {
+		const out: Finding[] = [];
+		const hosts = archive.inventory.hosts ?? [];
+		const services = archive.inventory.services ?? [];
+		const byIp = new Map<string, string[]>();
+		for (const host of hosts) {
+			for (const ip of new Set([host.ip, ...(host.aliasIps ?? [])])) {
+				byIp.set(ip, [...(byIp.get(ip) ?? []), host.name]);
+			}
+		}
+		for (const [ip, names] of byIp) {
+			if (names.length < 2) continue;
+			out.push(
+				finding(
+					"inventory-hygiene",
+					"duplicate-ip",
+					{ type: "host", id: ip, name: ip },
+					{
+						severity: "warning",
+						title: `${ip} is recorded on ${names.length} hosts`,
+						detail: names.join(", "),
+						source: "Knowledge base hosts",
+						ask: `${names.join(" and ")} share ${ip} in my inventory. Which record is right and how do I fix it?`,
+					},
+				),
+			);
+		}
+		const hostIds = new Set(hosts.map((host) => host.id));
+		const byDomain = new Map<string, string[]>();
+		const byAddress = new Map<string, string[]>();
+		for (const service of services) {
+			if (service.host && !hostIds.has(service.host)) {
+				out.push(
+					finding(
+						"inventory-hygiene",
+						"unknown-host",
+						{ type: "service", id: service.id, name: service.name },
+						{
+							severity: "warning",
+							title: `${service.name} points at an unknown host`,
+							detail: `Host "${service.host}" is not in the inventory.`,
+							source: "Knowledge base services",
+							ask: `My inventory lists ${service.name} on host "${service.host}", which isn't recorded. How should I fix the record?`,
+						},
+					),
+				);
+			}
+			if (service.domain) {
+				const key = service.domain.toLowerCase();
+				byDomain.set(key, [...(byDomain.get(key) ?? []), service.name]);
+			}
+			const address = `${service.ip}:${service.port}`;
+			byAddress.set(address, [...(byAddress.get(address) ?? []), service.name]);
+		}
+		for (const [domain, names] of byDomain) {
+			if (names.length < 2) continue;
+			out.push(
+				finding(
+					"inventory-hygiene",
+					"duplicate-domain",
+					{ type: "service", id: domain, name: domain },
+					{
+						severity: "warning",
+						title: `${domain} is claimed by ${names.length} services`,
+						detail: names.join(", "),
+						source: "Knowledge base services",
+						ask: `${names.join(" and ")} both use ${domain}. Which one should keep it?`,
+					},
+				),
+			);
+		}
+		for (const [address, names] of byAddress) {
+			if (names.length < 2) continue;
+			out.push(
+				finding(
+					"inventory-hygiene",
+					"duplicate-address",
+					{ type: "service", id: address, name: address },
+					{
+						severity: "info",
+						title: `${names.length} services share ${address}`,
+						detail: names.join(", "),
+						source: "Knowledge base services",
+						ask: `${names.join(" and ")} are recorded on the same address ${address}. Is that intended?`,
+					},
+				),
+			);
+		}
+		const unverified = archive.facts.filter(
+			(fact) => fact.confidence === "inferred",
+		);
+		if (unverified.length) {
+			out.push(
+				finding(
+					"inventory-hygiene",
+					"unverified-facts",
+					{ type: "fact", id: "inferred", name: "Unverified facts" },
+					{
+						severity: "info",
+						title: `${plural(unverified.length, "fact")} still marked inferred`,
+						detail: unverified
+							.slice(0, 5)
+							.map((fact) => fact.title)
+							.join(", "),
+						source: "Knowledge base facts",
+						ask: "Help me verify the inferred facts in my knowledge base, one at a time.",
+					},
+				),
+			);
+		}
+		return out;
+	},
+};
+
+const inventoryDrift: RoutineDef = {
+	id: "inventory-drift",
+	title: "Inventory drift",
+	description:
+		"Compares recorded containers with what the Docker connection reports, both ways.",
+	category: "hygiene",
+	defaultIntervalMinutes: 360,
+	evaluate({ archive, providers }) {
+		const docker = providers.filter(
+			(provider) => provider.driver === "docker" && provider.reading?.ok,
+		);
+		if (!docker.length) return [];
+		const seen = new Map<string, Provider>();
+		for (const provider of docker) {
+			for (const item of provider.reading?.items ?? []) {
+				if (item.kind === "container")
+					seen.set(item.name.replace(/^\//, "").toLowerCase(), provider);
+			}
+		}
+		const out: Finding[] = [];
+		const recorded = new Set<string>();
+		const missing: string[] = [];
+		for (const service of archive.inventory.services ?? []) {
+			if (!service.container) continue;
+			const name = service.container.toLowerCase();
+			recorded.add(name);
+			if (!seen.has(name)) missing.push(service.container);
+		}
+		if (missing.length) {
+			// A Docker connection that reports none of the recorded containers most
+			// likely watches another host, so that is a note rather than a warning.
+			const overlap = recorded.size > missing.length;
+			out.push(
+				finding(
+					"inventory-drift",
+					"missing-containers",
+					{
+						type: "service",
+						id: "docker-missing",
+						name: "Recorded containers",
+					},
+					{
+						severity: overlap ? "warning" : "info",
+						title: overlap
+							? `${plural(missing.length, "recorded container")} not reported by Docker`
+							: "Docker reports none of the recorded containers",
+						detail:
+							missing.slice(0, 8).join(", ") + (missing.length > 8 ? " …" : ""),
+						source: docker.map(readingSource).join("; "),
+						ask: overlap
+							? `My inventory lists these containers but Docker doesn't report them: ${missing.slice(0, 8).join(", ")}. Were they renamed, stopped or removed?`
+							: "My Docker connection reports none of the containers in my inventory. Is it watching a different host, and how should I connect the others?",
+					},
+				),
+			);
+		}
+		const extra = [...seen.keys()].filter((name) => !recorded.has(name));
+		if (extra.length) {
+			out.push(
+				finding(
+					"inventory-drift",
+					"unrecorded-containers",
+					{ type: "service", id: "docker", name: "Docker" },
+					{
+						severity: "info",
+						title: `${plural(extra.length, "container")} not in the inventory`,
+						detail: extra.slice(0, 8).join(", "),
+						source: docker.map(readingSource).join("; "),
+						ask: `These containers run but aren't in my inventory: ${extra.slice(0, 8).join(", ")}. Which ones should I record as services?`,
+					},
+				),
+			);
+		}
+		return out;
+	},
+};
+
+const pendingApprovals: RoutineDef = {
+	id: "pending-approvals",
+	title: "Pending approvals",
+	description:
+		"Surfaces proposed changes from Hub AI and agents that are waiting for you.",
+	category: "governance",
+	defaultIntervalMinutes: 15,
+	evaluate({ approvals, now }) {
+		return approvals.map((approval) => {
+			const left = (Date.parse(approval.expiresAt) - now.getTime()) / 60_000;
+			return finding(
+				"pending-approvals",
+				"waiting",
+				{ type: "approval", id: approval.id, name: approval.target },
+				{
+					severity: left < 2 ? "warning" : "info",
+					title: `${approval.action.replaceAll("_", " ")} waits for approval`,
+					detail: `${approval.target} · expires in ${ago(Math.max(0, left))}`,
+					source: "Action journal",
+					ask: `Explain the pending ${approval.action} proposal for ${approval.target} and what approving it changes.`,
+				},
+			);
+		});
+	},
+};
+
+export const builtinRoutines: readonly RoutineDef[] = [
+	connectionHealth,
+	staleChecks,
+	storageCapacity,
+	stalledDownloads,
+	inventoryHygiene,
+	inventoryDrift,
+	pendingApprovals,
+];
+
+export function findRoutine(id: string): RoutineDef | undefined {
+	return builtinRoutines.find((routine) => routine.id === id);
+}
+
+/* Custom checks: admin-defined rules over the latest readings. */
+
+export const checkFields = ["status", "detail", "progress", "label"] as const;
+export const checkOps = [
+	"equals",
+	"not-equals",
+	"contains",
+	"not-contains",
+	"above",
+	"below",
+] as const;
+export const readingKinds = [
+	"stream",
+	"transfer",
+	"request",
+	"service",
+	"container",
+	"device",
+	"drive",
+	"dns",
+	"route",
+	"scene",
+	"room",
+	"missing",
+	"upcoming",
+] as const satisfies readonly ReadingItem["kind"][];
+
+export interface CustomCheck {
+	id: string;
+	title: string;
+	severity: Severity;
+	enabled: boolean;
+	match: {
+		driver?: Driver;
+		providerId?: string;
+		kind?: ReadingItem["kind"];
+		/** Case-insensitive substring of the item name. */
+		name?: string;
+	};
+	when: {
+		field: (typeof checkFields)[number];
+		/** Label key when field is "label". */
+		label?: string;
+		op: (typeof checkOps)[number];
+		value: string;
+	};
+}
+
+export const knownDrivers: readonly Driver[] = drivers;
+
+function fieldValue(item: ReadingItem, check: CustomCheck): string | undefined {
+	switch (check.when.field) {
+		case "status":
+			return item.status;
+		case "detail":
+			return item.detail;
+		case "progress":
+			return item.progress === undefined ? undefined : String(item.progress);
+		case "label":
+			return check.when.label ? item.labels?.[check.when.label] : undefined;
+	}
+}
+
+function matches(actual: string | undefined, check: CustomCheck): boolean {
+	if (actual === undefined) return false;
+	const { op, value } = check.when;
+	const a = actual.toLowerCase();
+	const v = value.toLowerCase();
+	switch (op) {
+		case "equals":
+			return a === v;
+		case "not-equals":
+			return a !== v;
+		case "contains":
+			return a.includes(v);
+		case "not-contains":
+			return !a.includes(v);
+		case "above":
+		case "below": {
+			const x = Number.parseFloat(actual);
+			const y = Number.parseFloat(value);
+			if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+			return op === "above" ? x > y : x < y;
+		}
+	}
+}
+
+export function describeCheck(check: CustomCheck): string {
+	const field =
+		check.when.field === "label"
+			? `label "${check.when.label}"`
+			: check.when.field;
+	return `${field} ${check.when.op.replace("-", " ")} "${check.when.value}"`;
+}
+
+export function evaluateCustomCheck(
+	check: CustomCheck,
+	state: Pick<HubState, "providers">,
+): Finding[] {
+	if (!check.enabled) return [];
+	const out: Finding[] = [];
+	const name = check.match.name?.toLowerCase();
+	for (const provider of state.providers) {
+		if (check.match.providerId && provider.id !== check.match.providerId)
+			continue;
+		if (check.match.driver && provider.driver !== check.match.driver) continue;
+		if (!provider.reading?.ok) continue;
+		for (const item of provider.reading.items) {
+			if (check.match.kind && item.kind !== check.match.kind) continue;
+			if (name && !item.name.toLowerCase().includes(name)) continue;
+			if (!matches(fieldValue(item, check), check)) continue;
+			out.push({
+				fingerprint: `custom:${check.id}:${item.id}`,
+				routine: "custom",
+				severity: check.severity,
+				title: `${check.title}: ${item.name}`,
+				detail: `${describeCheck(check)} · ${provider.name}`,
+				subject: itemSubject(item),
+				source: readingSource(provider),
+				ask: `My custom check "${check.title}" flagged ${item.name} on ${provider.name} (${describeCheck(check)}). What should I do?`,
+			});
+		}
+	}
+	return out;
+}
+
+/* Briefing: the deterministic home summary, with or without a model. */
+
+export interface Briefing {
+	/** "unchecked": no run yet, or nothing to check, so no health claim. */
+	status: "clear" | "attention" | "critical" | "unchecked";
+	headline: string;
+	counts: Record<Severity, number>;
+	findings: Finding[];
+}
+
+const rank: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
+
+export function sortFindings<T extends Pick<Finding, "severity" | "title">>(
+	findings: T[],
+): T[] {
+	return [...findings].sort(
+		(a, b) =>
+			rank[a.severity] - rank[b.severity] || a.title.localeCompare(b.title),
+	);
+}
+
+export function composeBriefing(findings: Finding[]): Briefing {
+	const counts = { critical: 0, warning: 0, info: 0 };
+	for (const item of findings) counts[item.severity]++;
+	const status = counts.critical
+		? "critical"
+		: counts.warning
+			? "attention"
+			: "clear";
+	const headline =
+		status === "clear"
+			? counts.info
+				? `All clear · ${plural(counts.info, "note")}`
+				: "All clear"
+			: [
+					counts.critical && `${counts.critical} critical`,
+					counts.warning && plural(counts.warning, "warning"),
+				]
+					.filter(Boolean)
+					.join(" · ") + " need attention";
+	return { status, headline, counts, findings: sortFindings(findings) };
+}
+
+/** Run every enabled built-in routine and custom check over one state. */
+export function evaluateAll(
+	state: HubState,
+	options: {
+		enabled?: (id: RoutineId) => boolean;
+		routineOptions?: RoutineOptions;
+		checks?: CustomCheck[];
+	} = {},
+): { routine: RoutineId | "custom"; findings: Finding[] }[] {
+	const routineOptions = options.routineOptions ?? defaultRoutineOptions;
+	const results: { routine: RoutineId | "custom"; findings: Finding[] }[] =
+		builtinRoutines
+			.filter((routine) => options.enabled?.(routine.id) ?? true)
+			.map((routine) => ({
+				routine: routine.id,
+				findings: routine.evaluate(state, routineOptions),
+			}));
+	if (options.checks?.length)
+		results.push({
+			routine: "custom",
+			findings: options.checks.flatMap((check) =>
+				evaluateCustomCheck(check, state),
+			),
+		});
+	return results;
+}

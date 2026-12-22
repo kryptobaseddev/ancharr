@@ -1,8 +1,10 @@
 type ApiPath =
 	| "/api/setup?wizard"
+	| "/api/agent-keys"
 	| "/api/ai/settings"
 	| "/api/actions"
-	| "/api/providers";
+	| "/api/providers"
+	| "/api/routines";
 
 /** Send same-origin session cookies without exposing credentials to application state. */
 export async function sessionRequest<T>(

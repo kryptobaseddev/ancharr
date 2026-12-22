@@ -17,6 +17,7 @@ import { Route as ApiHealthRouteImport } from './routes/api.health'
 import { Route as ApiKbRouteImport } from './routes/api.kb'
 import { Route as ApiProvidersRouteImport } from './routes/api.providers'
 import { Route as ApiPushRouteImport } from './routes/api.push'
+import { Route as ApiRoutinesRouteImport } from './routes/api.routines'
 import { Route as ApiSetupRouteImport } from './routes/api.setup'
 import { Route as ApiAiChatRouteImport } from './routes/api.ai.chat'
 import { Route as ApiAiSettingsRouteImport } from './routes/api.ai.settings'
@@ -62,6 +63,11 @@ const ApiPushRoute = ApiPushRouteImport.update({
   path: '/api/push',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRoutinesRoute = ApiRoutinesRouteImport.update({
+  id: '/api/routines',
+  path: '/api/routines',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiSetupRoute = ApiSetupRouteImport.update({
   id: '/api/setup',
   path: '/api/setup',
@@ -92,6 +98,7 @@ export interface FileRoutesByFullPath {
   '/api/kb': typeof ApiKbRoute
   '/api/providers': typeof ApiProvidersRoute
   '/api/push': typeof ApiPushRoute
+  '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
@@ -106,6 +113,7 @@ export interface FileRoutesByTo {
   '/api/kb': typeof ApiKbRoute
   '/api/providers': typeof ApiProvidersRoute
   '/api/push': typeof ApiPushRoute
+  '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
@@ -121,6 +129,7 @@ export interface FileRoutesById {
   '/api/kb': typeof ApiKbRoute
   '/api/providers': typeof ApiProvidersRoute
   '/api/push': typeof ApiPushRoute
+  '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
@@ -137,6 +146,7 @@ export interface FileRouteTypes {
     | '/api/kb'
     | '/api/providers'
     | '/api/push'
+    | '/api/routines'
     | '/api/setup'
     | '/api/ai/chat'
     | '/api/ai/settings'
@@ -151,6 +161,7 @@ export interface FileRouteTypes {
     | '/api/kb'
     | '/api/providers'
     | '/api/push'
+    | '/api/routines'
     | '/api/setup'
     | '/api/ai/chat'
     | '/api/ai/settings'
@@ -165,6 +176,7 @@ export interface FileRouteTypes {
     | '/api/kb'
     | '/api/providers'
     | '/api/push'
+    | '/api/routines'
     | '/api/setup'
     | '/api/ai/chat'
     | '/api/ai/settings'
@@ -180,6 +192,7 @@ export interface RootRouteChildren {
   ApiKbRoute: typeof ApiKbRoute
   ApiProvidersRoute: typeof ApiProvidersRoute
   ApiPushRoute: typeof ApiPushRoute
+  ApiRoutinesRoute: typeof ApiRoutinesRoute
   ApiSetupRoute: typeof ApiSetupRoute
   ApiAiChatRoute: typeof ApiAiChatRoute
   ApiAiSettingsRoute: typeof ApiAiSettingsRoute
@@ -244,6 +257,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPushRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/routines': {
+      id: '/api/routines'
+      path: '/api/routines'
+      fullPath: '/api/routines'
+      preLoaderRoute: typeof ApiRoutinesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/setup': {
       id: '/api/setup'
       path: '/api/setup'
@@ -284,6 +304,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiKbRoute: ApiKbRoute,
   ApiProvidersRoute: ApiProvidersRoute,
   ApiPushRoute: ApiPushRoute,
+  ApiRoutinesRoute: ApiRoutinesRoute,
   ApiSetupRoute: ApiSetupRoute,
   ApiAiChatRoute: ApiAiChatRoute,
   ApiAiSettingsRoute: ApiAiSettingsRoute,

@@ -95,6 +95,14 @@ it("defaults to local Ollama and requires owner access before reading or updatin
 		expect((await settings(cloud, token)).status).toBe(403);
 		expect((await chat(turn, token)).status).toBe(403);
 	}
+	// Until a model is chosen, the built-in Ollama fallback is never contacted.
+	const unchosen = await chat();
+	expect(unchosen.status).toBe(409);
+	expect(await unchosen.json()).toEqual({
+		error: "Choose a model in Hub AI first.",
+	});
+	expect(fetch).not.toHaveBeenCalled();
+	expect((await settings(local)).status).toBe(200);
 	expect((await chat({ messages: [] })).status).toBe(400);
 	expect(
 		(await settings({ ...cloud, baseUrl: "https://example.org" })).status,
@@ -267,8 +275,52 @@ it("streams the live KB with server tools and records a proposal without mutatin
 
 it("redacts provider failures that occur after SSE headers were sent", async () => {
 	const { fake, chat } = await hub();
+	// An explicit environment choice of local Ollama counts as chosen.
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
 	fake.setResponses([{ error: privateKey }]);
 	const stream = await (await chat()).text();
 	expect(stream).toContain("RUN_ERROR");
 	expect(stream).not.toContain(privateKey);
+});
+
+it("reports whether the owner chose a model and the latest read-only MCP call, without contacting any provider", async () => {
+	const { settings, sqlite, adapter } = await hub();
+	const read = async () =>
+		(await (await settings()).json()) as {
+			source: string;
+			lastMcpRead: { action: string; at: string } | null;
+		};
+	expect(await read()).toMatchObject({ source: "default", lastMcpRead: null });
+
+	const insert = sqlite.prepare(
+		"INSERT INTO audit_log (actor, action, outcome, target, created_at) VALUES (?, ?, ?, ?, ?)",
+	);
+	insert.run("mcp", "kb_set_network", "ok", "job-1", 1_900_000_000);
+	insert.run("mcp", "hub_briefing", "denied", null, 1_900_000_001);
+	insert.run("hub-ai", "kb_search", "ok", null, 1_900_000_002);
+	expect((await read()).lastMcpRead).toBeNull();
+	insert.run("mcp", "hub_briefing", "ok", null, 1_900_000_003);
+	expect((await read()).lastMcpRead).toMatchObject({ action: "hub_briefing" });
+
+	expect((await settings(local)).status).toBe(200);
+	expect((await read()).source).toBe("saved");
+	expect(JSON.stringify(await read())).not.toContain(privateKey);
+	expect(adapter).not.toHaveBeenCalled();
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it("treats an environment-selected provider as an owner choice, but not Compose's empty default", async () => {
+	const { settings } = await hub();
+	// compose.yaml passes these through empty when the owner set nothing.
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "");
+	vi.stubEnv("ANCHARR_AI_MODEL", " ");
+	expect(await (await settings()).json()).toMatchObject({
+		source: "default",
+		provider: "ollama",
+		model: "llama3.2",
+	});
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await (await settings()).json()).toMatchObject({
+		source: "environment",
+	});
 });

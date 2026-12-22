@@ -284,3 +284,57 @@ it("offers the explicit Generic or Synology choice on the manual path", () => {
 	expect(html).toContain('value="9443"');
 	expect(html).toContain('id="device-ip"');
 });
+
+it("prefills only safe observed values from a source suggestion draft and keeps manual approval", () => {
+	const dnsHtml = renderToStaticMarkup(
+		<AddDevice
+			inventory={inventory}
+			sample={false}
+			draft={{
+				key: "pihole:1:host:edge.lab.example",
+				sourceName: "LAN Pi-hole",
+				driverLabel: "Pi-hole",
+				name: "edge",
+				ip: "192.0.2.88",
+				label: "edge",
+				note: "From saved check of LAN Pi-hole (Pi-hole): local DNS edge.lab.example → 192.0.2.88.",
+				caveats: [
+					"Local DNS record could point to a reverse proxy, alias, or host — confirm before saving.",
+				],
+			}}
+			onSaved={async () => {}}
+			onView={() => {}}
+			onUnauthorized={() => {}}
+		/>,
+	);
+	expect(dnsHtml).toContain('id="device-suggestion"');
+	expect(dnsHtml).toContain('value="edge"');
+	expect(dnsHtml).toContain('value="192.0.2.88"');
+	expect(dnsHtml).toContain("does not probe or auto-save");
+
+	const tailscaleHtml = renderToStaticMarkup(
+		<AddDevice
+			inventory={inventory}
+			sample={false}
+			draft={{
+				key: "tailscale:1:node:archive",
+				sourceName: "Archive DSM",
+				driverLabel: "Synology NAS",
+				name: "Archive NAS",
+				profile: "synology",
+				note: "From saved Synology NAS export (Archive DSM): 4 storage items.",
+				caveats: [
+					"Saved NAS export address may be an exporter host rather than the NAS admin IP — enter and verify the device address in Add Device.",
+				],
+			}}
+			onSaved={async () => {}}
+			onView={() => {}}
+			onUnauthorized={() => {}}
+		/>,
+	);
+	expect(tailscaleHtml).toContain('id="device-suggestion"');
+	expect(tailscaleHtml).toContain('value="Archive NAS"');
+	expect(tailscaleHtml).toContain('checked="" value="synology"');
+	expect(tailscaleHtml).toContain('value="5001"');
+	expect(tailscaleHtml).toContain('name="ip" value=""');
+});

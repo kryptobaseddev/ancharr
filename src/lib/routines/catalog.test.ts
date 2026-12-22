@@ -1,0 +1,466 @@
+import { describe, expect, it } from "vitest";
+import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
+import {
+	builtinRoutines,
+	type CustomCheck,
+	composeBriefing,
+	defaultRoutineOptions,
+	evaluateAll,
+	evaluateCustomCheck,
+	findRoutine,
+	type HubState,
+} from "./catalog";
+
+const now = new Date("2026-06-01T12:00:00.000Z");
+const minutesAgo = (m: number) =>
+	new Date(now.getTime() - m * 60_000).toISOString();
+
+function provider(
+	id: string,
+	driver: Provider["driver"],
+	items: ReadingItem[],
+	extra: Partial<Provider> & { ok?: boolean; age?: number } = {},
+): Provider {
+	const { ok = true, age = 5, ...rest } = extra;
+	return {
+		id,
+		driver,
+		name: id,
+		baseUrl: "https://example.test",
+		updatedAt: minutesAgo(age),
+		reading: {
+			ok,
+			checkedAt: minutesAgo(age),
+			detail: ok ? "ok" : "Connection refused",
+			items,
+		},
+		...rest,
+	};
+}
+
+const emptyArchive: KnowledgeArchive = { version: 1, inventory: {}, facts: [] };
+
+function state(partial: Partial<HubState>): HubState {
+	return {
+		now,
+		archive: emptyArchive,
+		providers: [],
+		approvals: [],
+		...partial,
+	};
+}
+
+function run(id: string, s: HubState) {
+	const routine = findRoutine(id);
+	if (!routine) throw new Error(id);
+	return routine.evaluate(s, defaultRoutineOptions);
+}
+
+describe("built-in routines", () => {
+	it("flags failed checks and down or degraded items", () => {
+		const out = run(
+			"connection-health",
+			state({
+				providers: [
+					provider("dns", "pihole", [], { ok: false }),
+					provider("docker", "docker", [
+						{ id: "c1", name: "plex", kind: "container", status: "running" },
+						{
+							id: "c2",
+							name: "bazarr",
+							kind: "container",
+							status: "Exited (1)",
+						},
+						{
+							id: "c3",
+							name: "sonarr",
+							kind: "container",
+							status: "restarting",
+						},
+						{ id: "t1", name: "movie", kind: "transfer", status: "failed" },
+					]),
+				],
+			}),
+		);
+		expect(out.map((f) => [f.subject.id, f.severity])).toEqual([
+			["dns", "critical"],
+			["c2", "critical"],
+			["c3", "warning"],
+		]);
+		expect(out[0].fingerprint).toBe(
+			"connection-health:provider:dns:check-failed",
+		);
+		expect(out[0].source).toContain("dns check at");
+	});
+
+	it("reports never-checked, overdue and unscheduled stale readings", () => {
+		const out = run(
+			"stale-checks",
+			state({
+				providers: [
+					{
+						id: "new",
+						driver: "plex",
+						name: "new",
+						baseUrl: "https://x.test",
+						updatedAt: minutesAgo(1),
+					},
+					provider("late", "plex", [], {
+						age: 90,
+						schedule: {
+							intervalMinutes: 15,
+							nextAt: minutesAgo(75),
+							failures: 0,
+						},
+					}),
+					provider("fresh", "plex", [], {
+						age: 20,
+						schedule: {
+							intervalMinutes: 15,
+							nextAt: minutesAgo(5),
+							failures: 0,
+						},
+					}),
+					provider("manual", "plex", [], { age: 3 * 1440 }),
+				],
+			}),
+		);
+		expect(
+			out.map((f) => [
+				f.subject.id,
+				f.fingerprint.split(":").at(-1),
+				f.severity,
+			]),
+		).toEqual([
+			["new", "never-checked", "info"],
+			["late", "overdue", "warning"],
+			["manual", "no-schedule", "info"],
+		]);
+	});
+
+	it("applies storage thresholds to pools and volumes but not drive rows", () => {
+		const out = run(
+			"storage-capacity",
+			state({
+				providers: [
+					provider("nas", "synology", [
+						{
+							id: "p1",
+							name: "Media",
+							kind: "drive",
+							status: "Normal",
+							progress: 96,
+							labels: { type: "storage" },
+						},
+						{
+							id: "p2",
+							name: "Backup",
+							kind: "drive",
+							status: "Normal",
+							progress: 86,
+							labels: { type: "volume" },
+						},
+						{
+							id: "p3",
+							name: "Photos",
+							kind: "drive",
+							status: "Normal",
+							progress: 40,
+						},
+						{
+							id: "d1",
+							name: "Disk 1",
+							kind: "drive",
+							status: "Normal",
+							progress: 99,
+							labels: { type: "drive" },
+						},
+					]),
+				],
+			}),
+		);
+		expect(out.map((f) => [f.subject.id, f.severity])).toEqual([
+			["p1", "critical"],
+			["p2", "warning"],
+		]);
+	});
+
+	it("ignores storage and downloads from failed readings", () => {
+		const s = state({
+			providers: [
+				provider(
+					"nas",
+					"synology",
+					[{ id: "p1", name: "M", kind: "drive", status: "x", progress: 99 }],
+					{ ok: false },
+				),
+				provider(
+					"sab",
+					"sabnzbd",
+					[{ id: "t", name: "T", kind: "transfer", status: "Stalled" }],
+					{ ok: false },
+				),
+			],
+		});
+		expect(run("storage-capacity", s)).toEqual([]);
+		expect(run("stalled-downloads", s)).toEqual([]);
+	});
+
+	it("spots stalled transfers", () => {
+		const out = run(
+			"stalled-downloads",
+			state({
+				providers: [
+					provider("sab", "sabnzbd", [
+						{
+							id: "t1",
+							name: "Show",
+							kind: "transfer",
+							status: "Stalled",
+							progress: 37,
+						},
+						{
+							id: "t2",
+							name: "Film",
+							kind: "transfer",
+							status: "Downloading",
+							progress: 10,
+						},
+					]),
+				],
+			}),
+		);
+		expect(out).toHaveLength(1);
+		expect(out[0].detail).toBe("37% done · sab");
+	});
+
+	it("keeps the inventory clean", () => {
+		const archive: KnowledgeArchive = {
+			version: 1,
+			inventory: {
+				hosts: [
+					{ id: "a", name: "A", role: "nas", ip: "192.0.2.10" },
+					{
+						id: "b",
+						name: "B",
+						role: "pc",
+						ip: "192.0.2.11",
+						aliasIps: ["192.0.2.10"],
+					},
+				],
+				services: [
+					{
+						id: "s1",
+						name: "One",
+						category: "x",
+						host: "a",
+						ip: "192.0.2.10",
+						port: 80,
+						domain: "app.example.test",
+						url: "http://192.0.2.10",
+					},
+					{
+						id: "s2",
+						name: "Two",
+						category: "x",
+						host: "ghost",
+						ip: "192.0.2.10",
+						port: 80,
+						domain: "APP.example.test",
+						url: "http://192.0.2.10",
+					},
+				],
+			},
+			facts: [
+				{
+					slug: "f1",
+					category: "caveat",
+					title: "Maybe",
+					summary: "s",
+					content: "c",
+					confidence: "inferred",
+				},
+				{
+					slug: "f2",
+					category: "caveat",
+					title: "Sure",
+					summary: "s",
+					content: "c",
+					confidence: "verified",
+				},
+			],
+		};
+		const codes = run("inventory-hygiene", state({ archive })).map(
+			(f) => f.fingerprint,
+		);
+		expect(codes).toEqual([
+			"inventory-hygiene:host:192.0.2.10:duplicate-ip",
+			"inventory-hygiene:service:s2:unknown-host",
+			"inventory-hygiene:service:app.example.test:duplicate-domain",
+			"inventory-hygiene:service:192.0.2.10:80:duplicate-address",
+			"inventory-hygiene:fact:inferred:unverified-facts",
+		]);
+	});
+
+	it("detects inventory drift against Docker both ways, only with a working Docker reading", () => {
+		const archive: KnowledgeArchive = {
+			version: 1,
+			inventory: {
+				services: [
+					{
+						id: "plex",
+						name: "Plex",
+						category: "media",
+						ip: "192.0.2.2",
+						port: 32400,
+						container: "plex",
+						url: "http://192.0.2.2",
+					},
+					{
+						id: "old",
+						name: "Old",
+						category: "media",
+						ip: "192.0.2.2",
+						port: 1,
+						container: "removed",
+						url: "http://192.0.2.2",
+					},
+				],
+			},
+			facts: [],
+		};
+		const docker = provider("docker", "docker", [
+			{ id: "c1", name: "/plex", kind: "container", status: "running" },
+			{ id: "c2", name: "watchtower", kind: "container", status: "running" },
+		]);
+		const out = run("inventory-drift", state({ archive, providers: [docker] }));
+		expect(out.map((f) => f.fingerprint)).toEqual([
+			"inventory-drift:service:docker-missing:missing-containers",
+			"inventory-drift:service:docker:unrecorded-containers",
+		]);
+		expect(out[1].detail).toBe("watchtower");
+		expect(run("inventory-drift", state({ archive }))).toEqual([]);
+	});
+
+	it("surfaces pending approvals and warns when they are about to expire", () => {
+		const out = run(
+			"pending-approvals",
+			state({
+				approvals: [
+					{
+						id: "j1",
+						action: "kb_record_fact",
+						target: "nas-caveat",
+						expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+					},
+					{
+						id: "j2",
+						action: "kb_add_device",
+						target: "nas-02",
+						expiresAt: new Date(now.getTime() + 4 * 60_000).toISOString(),
+					},
+				],
+			}),
+		);
+		expect(out.map((f) => f.severity)).toEqual(["warning", "info"]);
+		expect(out[0].title).toBe("kb record fact waits for approval");
+	});
+
+	it("never produces findings for a hub with nothing in it", () => {
+		expect(evaluateAll(state({})).flatMap((r) => r.findings)).toEqual([]);
+		expect(builtinRoutines.length).toBe(7);
+	});
+});
+
+describe("custom checks", () => {
+	const docker = provider("docker", "docker", [
+		{ id: "c1", name: "plex", kind: "container", status: "running" },
+		{
+			id: "c2",
+			name: "plex-meta",
+			kind: "container",
+			status: "paused",
+			progress: 70,
+			labels: { tier: "gold" },
+		},
+	]);
+	const base: CustomCheck = {
+		id: "k1",
+		title: "Not running",
+		severity: "warning",
+		enabled: true,
+		match: { driver: "docker", kind: "container", name: "PLEX" },
+		when: { field: "status", op: "not-equals", value: "Running" },
+	};
+
+	it("matches items by connection, kind, name and rule", () => {
+		const out = evaluateCustomCheck(base, { providers: [docker] });
+		expect(out.map((f) => f.fingerprint)).toEqual(["custom:k1:c2"]);
+		expect(out[0].detail).toBe('status not equals "Running" · docker');
+	});
+
+	it("supports numeric and label rules and skips disabled checks", () => {
+		const above = {
+			...base,
+			when: { field: "progress" as const, op: "above" as const, value: "50" },
+		};
+		expect(evaluateCustomCheck(above, { providers: [docker] })).toHaveLength(1);
+		const label = {
+			...base,
+			when: {
+				field: "label" as const,
+				label: "tier",
+				op: "equals" as const,
+				value: "GOLD",
+			},
+		};
+		expect(evaluateCustomCheck(label, { providers: [docker] })).toHaveLength(1);
+		const nan = {
+			...base,
+			when: { field: "status" as const, op: "below" as const, value: "5" },
+		};
+		expect(evaluateCustomCheck(nan, { providers: [docker] })).toEqual([]);
+		expect(
+			evaluateCustomCheck({ ...base, enabled: false }, { providers: [docker] }),
+		).toEqual([]);
+	});
+
+	it("runs with built-in routines through evaluateAll", () => {
+		const results = evaluateAll(state({ providers: [docker] }), {
+			enabled: () => false,
+			checks: [base],
+		});
+		expect(results).toEqual([
+			{ routine: "custom", findings: expect.any(Array) },
+		]);
+	});
+});
+
+describe("briefing", () => {
+	it("summarises status, counts and order", () => {
+		const f = (severity: "critical" | "warning" | "info", title: string) => ({
+			fingerprint: title,
+			routine: "custom" as const,
+			severity,
+			title,
+			detail: "",
+			subject: { type: "item" as const, id: title, name: title },
+			source: "s",
+			ask: "q",
+		});
+		expect(composeBriefing([]).headline).toBe("All clear");
+		expect(composeBriefing([f("info", "a")]).headline).toBe(
+			"All clear · 1 note",
+		);
+		const mixed = composeBriefing([
+			f("info", "a"),
+			f("warning", "b"),
+			f("critical", "c"),
+			f("warning", "d"),
+		]);
+		expect(mixed.status).toBe("critical");
+		expect(mixed.headline).toBe("1 critical · 2 warnings need attention");
+		expect(mixed.findings.map((x) => x.title)).toEqual(["c", "b", "d", "a"]);
+	});
+});

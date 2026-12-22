@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { count, desc, eq, sql } from "drizzle-orm";
@@ -473,11 +473,26 @@ export async function exportKnowledgeBase(): Promise<KnowledgeArchive> {
 	return toArchive(await getFullKnowledgeSnapshot());
 }
 
+/** Revision of an exported archive, so an import can refuse a preview that has gone stale. */
+export function knowledgeRevision(archive: KnowledgeArchive): string {
+	return createHash("sha256").update(JSON.stringify(archive)).digest("hex");
+}
+
+/** The archive changed after the owner previewed the import. */
+export class KnowledgeChangedError extends Error {}
+
 /** Merge by stable ID or fact slug, preserving entries omitted from the archive. */
-export async function importKnowledgeBase(input: unknown) {
+export async function importKnowledgeBase(input: unknown, expected?: string) {
 	const archive = parseKnowledgeArchive(input);
 	await ensureKnowledgeBaseLoaded();
-	mergeKnowledge(archive, "kb.import", "ui");
+	// Compared inside the single-writer transaction, after loading, against what export returns.
+	mergeKnowledge(archive, "kb.import", "ui", undefined, () => {
+		if (
+			expected &&
+			knowledgeRevision(toArchive(readKnowledgeSnapshotFromDb())) !== expected
+		)
+			throw new KnowledgeChangedError();
+	});
 	return counts();
 }
 

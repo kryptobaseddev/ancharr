@@ -14,17 +14,22 @@ import {
 	Menu,
 	MonitorPlay,
 	Network,
+	PanelLeftClose,
+	PanelLeftOpen,
 	Plug,
 	Plus,
 	Search,
 	Server,
 	Settings,
 	ShieldCheck,
+	Workflow,
 	X,
 } from "lucide-react";
-import { Dialog } from "radix-ui";
+import { Dialog, Tooltip } from "radix-ui";
 import {
 	lazy,
+	type ReactElement,
+	type RefObject,
 	Suspense,
 	useCallback,
 	useEffect,
@@ -37,13 +42,13 @@ import {
 	WorkspaceUnauthorizedError,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
-import { sessionRequest } from "#/lib/owner-request";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import { AccountSettings } from "./account-settings";
 import { AddDevice } from "./add-device";
 import { AddService } from "./add-service";
 import { AgentKeys } from "./agent-keys";
 import { AuthScreen } from "./auth-screen";
+import { AskBar, Briefing } from "./briefing";
 import {
 	Connections,
 	ProviderReadings,
@@ -59,6 +64,14 @@ import {
 	deviceDetailHash,
 	parseDevicesHash,
 } from "./device-detail";
+import { GettingStarted } from "./getting-started";
+import {
+	exitWizard,
+	type GettingStartedOutcome,
+	readWizard,
+	resumeWizard,
+	shouldAutoOpenWelcome,
+} from "./getting-started-model";
 import {
 	type HubHost,
 	type HubService,
@@ -75,14 +88,18 @@ import {
 	Traffic,
 } from "./hub-panels";
 import { InventoryTable } from "./inventory-table";
-import { KnowledgeExplorer } from "./knowledge-explorer";
 import { MediaRequests } from "./media-requests";
 import { NetworkProfileSetup } from "./network-profile";
 import { NetworkTopology } from "./network-topology";
 import { NotificationCenter } from "./notifications";
 import { RouteSetup } from "./route-setup";
 import type { RouteTarget } from "./route-setup-plan";
+import { Routines, useRoutines } from "./routines";
 import { SmartHome } from "./smart-home";
+import type {
+	DeviceSuggestionDraft,
+	ServiceSuggestionDraft,
+} from "./source-suggestions-model";
 import { TailscaleTagging } from "./tailscale-tagging";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -98,6 +115,7 @@ const pages = {
 	media: ["Media", MonitorPlay],
 	downloads: ["Downloads", Download],
 	requests: ["Requests", Bell],
+	routines: ["Routines", Workflow],
 	knowledge: ["Knowledge base", BookOpen],
 	connections: ["Connections", Plug],
 	ai: ["Hub AI and MCP", Cpu],
@@ -111,14 +129,269 @@ const desktop = Object.keys(pages).filter(
 	(name): name is Page => name !== "more",
 );
 const tabs: Page[] = ["overview", "media", "downloads", "network", "more"];
+
+const DESKTOP_NAV_STORAGE_KEY = "ancharr.desktopNavCollapsed";
+const TABLET_MEDIA_QUERY = "(min-width: 768px) and (max-width: 1023.98px)";
+const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
+
+type NavViewport = "mobile" | "tablet" | "desktop";
+
+function readDesktopNavCollapsed(): boolean {
+	try {
+		return (
+			typeof window !== "undefined" &&
+			window.localStorage.getItem(DESKTOP_NAV_STORAGE_KEY) === "true"
+		);
+	} catch {
+		return false;
+	}
+}
+
+function writeDesktopNavCollapsed(collapsed: boolean): void {
+	try {
+		window.localStorage.setItem(
+			DESKTOP_NAV_STORAGE_KEY,
+			collapsed ? "true" : "false",
+		);
+	} catch {
+		// Ignore unavailable or restricted storage (private browsing, quota).
+	}
+}
+
+function resolveNavViewport(): NavViewport {
+	if (typeof window === "undefined" || typeof window.matchMedia !== "function")
+		return "desktop";
+	if (window.matchMedia(DESKTOP_MEDIA_QUERY).matches) return "desktop";
+	if (window.matchMedia(TABLET_MEDIA_QUERY).matches) return "tablet";
+	return "mobile";
+}
+
+function RailTooltip({
+	label,
+	enabled,
+	children,
+}: {
+	label: string;
+	enabled: boolean;
+	children: ReactElement;
+}) {
+	if (!enabled) return children;
+	return (
+		<Tooltip.Root>
+			<Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
+			<Tooltip.Portal>
+				<Tooltip.Content
+					side="right"
+					sideOffset={10}
+					collisionPadding={8}
+					className="hub-tooltip"
+				>
+					{label}
+				</Tooltip.Content>
+			</Tooltip.Portal>
+		</Tooltip.Root>
+	);
+}
+
+/** Adaptive side rail supporting tablet icon mode and collapsible desktop navigation. */
+export function HubNavRail({
+	items,
+	activePage,
+	compact,
+	overlay = false,
+	sample,
+	signedIn,
+	owner,
+	railRef,
+	toggleRef,
+	onNavigate,
+	onToggle,
+	onWorkspaceAction,
+}: {
+	items: readonly Page[];
+	activePage: Page;
+	compact: boolean;
+	overlay?: boolean;
+	sample: boolean;
+	signedIn: boolean;
+	owner: string;
+	railRef?: RefObject<HTMLElement | null>;
+	toggleRef?: RefObject<HTMLButtonElement | null>;
+	onNavigate: (page: Page) => void;
+	onToggle: () => void;
+	onWorkspaceAction: () => void;
+}): ReactElement {
+	const ownerTitle = sample
+		? signedIn
+			? "Sample dashboard"
+			: "Sign in"
+		: owner;
+	const ownerSubtitle = sample
+		? signedIn
+			? "Return to my hub"
+			: "Owner access"
+		: "Account and security";
+	const ownerLabel = `${ownerTitle} — ${ownerSubtitle}`;
+	const toggleLabel = compact ? "Expand navigation" : "Collapse navigation";
+	return (
+		<Tooltip.Provider delayDuration={200} skipDelayDuration={100}>
+			<aside
+				ref={railRef}
+				id="hub-nav-rail"
+				className="hub-rail"
+				data-compact={compact ? "true" : "false"}
+				data-overlay={overlay ? "true" : "false"}
+			>
+				<div className="hub-rail-header">
+					<RailTooltip label="Ancharr — Overview" enabled={compact}>
+						<button
+							type="button"
+							className="brand"
+							aria-label="Ancharr — Overview"
+							onClick={() => onNavigate("overview")}
+						>
+							<img
+								src="/brand/ancharr-logo-inverse.svg"
+								alt=""
+								aria-hidden="true"
+								width="136"
+								height="25"
+								className="brand-wordmark"
+							/>
+							<img
+								src="/brand/ancharr-mark-inverse.svg"
+								alt=""
+								aria-hidden="true"
+								width="28"
+								height="19"
+								className="brand-mark"
+							/>
+						</button>
+					</RailTooltip>
+					<RailTooltip label={toggleLabel} enabled>
+						<button
+							ref={toggleRef}
+							type="button"
+							className="hub-rail-toggle"
+							aria-controls="hub-nav-rail"
+							aria-expanded={!compact}
+							aria-label={toggleLabel}
+							onClick={onToggle}
+						>
+							<PanelLeftClose
+								aria-hidden="true"
+								className="hub-rail-icon-collapse"
+							/>
+							<PanelLeftOpen
+								aria-hidden="true"
+								className="hub-rail-icon-expand"
+							/>
+						</button>
+					</RailTooltip>
+				</div>
+				<nav aria-label="Home lab">
+					{items.map((name) => {
+						const [label, Icon] = pages[name];
+						const active = activePage === name;
+						return (
+							<RailTooltip key={name} label={label} enabled={compact}>
+								<button
+									type="button"
+									aria-current={active ? "page" : undefined}
+									aria-label={label}
+									onClick={() => onNavigate(name)}
+								>
+									<Icon aria-hidden="true" className="shrink-0" />
+									<span className="hub-nav-label">{label}</span>
+								</button>
+							</RailTooltip>
+						);
+					})}
+				</nav>
+				<div className="hub-rail-footer">
+					<RailTooltip label={ownerLabel} enabled={compact}>
+						<button
+							type="button"
+							className="hub-row owner-control"
+							aria-label={ownerLabel}
+							onClick={onWorkspaceAction}
+						>
+							<span
+								aria-hidden="true"
+								className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-sm font-semibold text-primary-foreground"
+							>
+								{sample ? (
+									<LogIn aria-hidden="true" className="size-4" />
+								) : (
+									owner.slice(0, 2).toUpperCase()
+								)}
+							</span>
+							<span className="hub-owner-text min-w-0">
+								<strong className="block truncate">{ownerTitle}</strong>
+								<span className="hub-caption block truncate">
+									{ownerSubtitle}
+								</span>
+							</span>
+						</button>
+					</RailTooltip>
+				</div>
+			</aside>
+		</Tooltip.Provider>
+	);
+}
+
+/** Mobile bottom tab bar shown on phone viewports. */
+export function HubMobileTabs({
+	activePage,
+	onNavigate,
+}: {
+	activePage: Page;
+	onNavigate: (page: Page) => void;
+}): ReactElement {
+	return (
+		<nav className="hub-tabs" aria-label="Main tabs">
+			{tabs.map((name) => {
+				const [label, Icon] = pages[name];
+				const active =
+					activePage === name ||
+					(name === "more" && !tabs.includes(activePage));
+				return (
+					<button
+						type="button"
+						key={name}
+						aria-current={active ? "page" : undefined}
+						onClick={() => onNavigate(name)}
+					>
+						<Icon aria-hidden="true" />
+						{name === "overview"
+							? "Home"
+							: name === "downloads"
+								? "Queue"
+								: label}
+					</button>
+				);
+			})}
+		</nav>
+	);
+}
 const HubAI = lazy(() =>
 	import("./hub-ai").then((module) => ({
 		default: module.HubAI,
 	})),
 );
+const KnowledgeExplorer = lazy(() =>
+	import("./knowledge-explorer").then((module) => ({
+		default: module.KnowledgeExplorer,
+	})),
+);
 const ServiceHostChart = lazy(() =>
 	import("./service-host-chart").then((module) => ({
 		default: module.ServiceHostChart,
+	})),
+);
+const SourceSuggestions = lazy(() =>
+	import("./source-suggestions").then((module) => ({
+		default: module.SourceSuggestions,
 	})),
 );
 
@@ -127,7 +400,9 @@ type Panel =
 	| "notifications"
 	| "add"
 	| "add-service"
+	| { title: string; addDevice: DeviceSuggestionDraft }
 	| { title: string; addService: ServiceSuggestion }
+	| { title: string; addServiceDraft: ServiceSuggestionDraft }
 	| { title: string; addServiceHostId: string }
 	| {
 			title: string;
@@ -137,6 +412,37 @@ type Panel =
 	  }
 	| { title: string; tagNas: HubHost }
 	| { title: string; routeSetup: RouteTarget | undefined };
+
+function countLabel(count: number, singular: string): string {
+	return `${count} ${count === 1 ? singular : `${singular}s`}`;
+}
+
+/** Singular/plural summary shown beneath the Overview title on desktop and tablet. */
+export function overviewSubtitle({
+	sample,
+	hosts,
+	services,
+	facts,
+	containers,
+}: {
+	sample: boolean;
+	hosts: number;
+	services: number;
+	facts: number;
+	containers: number;
+}): string {
+	return sample
+		? `Home lab　·　${countLabel(containers, "container")}　·　2 active streams`
+		: `${countLabel(hosts, "device")}　·　${countLabel(services, "service")}　·　${countLabel(facts, "fact")}`;
+}
+
+/** Preserve an intentional panel handoff only when `hashchange` lands on its target hash. */
+export function resolveNavigationPanel<P>(
+	hash: string,
+	pending: { hash: string; panel: P } | undefined,
+): P | undefined {
+	return pending && pending.hash === hash ? pending.panel : undefined;
+}
 
 function Logo() {
 	return (
@@ -318,7 +624,7 @@ export function Hub() {
 				}}
 			/>
 		);
-	const workspaceArchive = showSample ? (archive ?? sampleArchive) : archive;
+	const workspaceArchive = showSample ? sampleArchive : archive;
 	if (!workspaceArchive)
 		return (
 			<AuthLoading
@@ -346,12 +652,14 @@ export function HubAIView({
 	sample,
 	signedIn,
 	isAdmin,
+	draft,
 	onSample,
 	onKnowledge,
 	onApproved,
 	onUnauthorized,
 }: {
 	sample: boolean;
+	draft?: string;
 	signedIn: boolean;
 	isAdmin: boolean;
 	onSample: (show: boolean) => void;
@@ -388,6 +696,7 @@ export function HubAIView({
 			}
 		>
 			<HubAI
+				draft={draft}
 				onKnowledge={onKnowledge}
 				onApproved={onApproved}
 				onUnauthorized={onUnauthorized}
@@ -417,6 +726,7 @@ function Workspace({
 }) {
 	const [page, setPage] = useState<Page>("overview");
 	const [welcome, setWelcome] = useState(false);
+	const [networkSetup, setNetworkSetup] = useState(false);
 	const [selectedDeviceId, setSelectedDeviceId] = useState<string>();
 	const [deviceSource, setDeviceSource] =
 		useState<DeviceDetailSource>("devices");
@@ -425,7 +735,20 @@ function Workspace({
 	const [query, setQuery] = useState("");
 	const [paused, setPaused] = useState<string[]>([]);
 	const [approved, setApproved] = useState(false);
+	const [askDraft, setAskDraft] = useState("");
+	const [navViewport, setNavViewport] =
+		useState<NavViewport>(resolveNavViewport);
+	const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(
+		readDesktopNavCollapsed,
+	);
+	const [tabletExpanded, setTabletExpanded] = useState(false);
 	const main = useRef<HTMLElement>(null);
+	const railRef = useRef<HTMLElement>(null);
+	const railToggleRef = useRef<HTMLButtonElement>(null);
+	const overlayCloseFocus = useRef<"toggle" | "main" | null>(null);
+	const pendingPanel = useRef<{ hash: Page; panel: Panel } | undefined>(
+		undefined,
+	);
 	const { inventory, facts } = sample ? sampleData : privateArchive;
 	const { hosts = [], services = [], network, domain } = inventory;
 	const warnings = hosts.filter(needsAttention);
@@ -445,6 +768,18 @@ function Workspace({
 		onUnauthorized,
 	});
 	const manageConnections = isAdmin ? () => go("connections") : undefined;
+	const routines = useRoutines({
+		userId: session?.user.id,
+		sample,
+		archive: sample ? sampleData : privateArchive,
+		onUnauthorized,
+	});
+	// Hub AI is admin-only; the sample shows the bar so visitors see the flow.
+	const canAsk = sample || isAdmin;
+	function ask(question: string) {
+		setAskDraft(question);
+		go("ai");
+	}
 	const canPreviewRoutes =
 		!sample &&
 		isAdmin &&
@@ -477,12 +812,17 @@ function Workspace({
 	useEffect(() => {
 		function navigate() {
 			const hash = window.location.hash.slice(1);
+			const nextPanel = resolveNavigationPanel(hash, pendingPanel.current);
+			pendingPanel.current = undefined;
 			const onboarding = hash === "welcome" && isAdmin && !sample;
+			const networkOnboarding = hash === "network-setup" && isAdmin && !sample;
 			setWelcome(onboarding);
+			setNetworkSetup(networkOnboarding);
 			const deviceRoute = parseDevicesHash(hash);
-			if (onboarding) {
-				setPage("connections");
-				setPanel(undefined);
+			if (onboarding || networkOnboarding) {
+				setPage(onboarding ? "overview" : "connections");
+				setSelectedDeviceId(undefined);
+				setPanel(nextPanel);
 				window.scrollTo(0, 0);
 				return;
 			}
@@ -498,7 +838,7 @@ function Workspace({
 				setSelectedDeviceId(undefined);
 				setDeviceSource("devices");
 			}
-			setPanel(undefined);
+			setPanel(nextPanel);
 			window.scrollTo(0, 0);
 		}
 		navigate();
@@ -508,34 +848,36 @@ function Workspace({
 
 	const [wizardError, setWizardError] = useState(false);
 	const [savingWizard, setSavingWizard] = useState(false);
+	const [wizardLoading, setWizardLoading] = useState(true);
 	useEffect(() => {
-		if (sample || !isAdmin || window.location.hash === "#welcome") return;
+		if (sample || !isAdmin) return;
 		let cancelled = false;
-		void sessionRequest<{ enabled: boolean }>("/api/setup?wizard").then(
-			({ enabled }) => {
-				if (!cancelled && enabled) window.location.hash = "welcome";
-			},
-			() => {
+		void readWizard()
+			.then((snapshot) => {
+				if (cancelled) return;
+				setWizardError(false);
+				if (shouldAutoOpenWelcome(snapshot, window.location.hash))
+					window.location.hash = "welcome";
+			})
+			.catch(() => {
 				if (!cancelled) setWizardError(true);
-			},
-		);
+			})
+			.finally(() => {
+				if (!cancelled) setWizardLoading(false);
+			});
 		return () => {
 			cancelled = true;
 		};
 	}, [isAdmin, sample]);
 
-	async function toggleWizard(enabled: boolean) {
+	async function resumeSetup() {
 		if (savingWizard) return;
 		setSavingWizard(true);
 		setWizardError(false);
 		try {
-			const result = await sessionRequest<{ enabled: boolean }>(
-				"/api/setup?wizard",
-				{ enabled },
-			);
-			if (result.enabled !== enabled) throw new Error();
-			if (enabled) window.location.hash = "welcome";
-			else go("overview");
+			const result = await resumeWizard();
+			if (!result.enabled) throw new Error();
+			window.location.hash = "welcome";
 		} catch {
 			setWizardError(true);
 		} finally {
@@ -543,13 +885,139 @@ function Workspace({
 		}
 	}
 
-	function go(next: Page) {
-		setPanel(undefined);
+	async function exitSetup(outcome: GettingStartedOutcome) {
+		if (savingWizard) return;
+		setSavingWizard(true);
+		setWizardError(false);
+		try {
+			const result = await exitWizard(outcome);
+			if (result.enabled) throw new Error();
+			go("overview");
+		} catch {
+			setWizardError(true);
+		} finally {
+			setSavingWizard(false);
+		}
+	}
+
+	useEffect(() => {
+		const syncViewport = () => {
+			const next = resolveNavViewport();
+			setNavViewport(next);
+			if (next !== "tablet") {
+				overlayCloseFocus.current = null;
+				setTabletExpanded(false);
+			}
+		};
+		syncViewport();
+		if (typeof window.matchMedia !== "function") return;
+		const tabletQuery = window.matchMedia(TABLET_MEDIA_QUERY);
+		const desktopQuery = window.matchMedia(DESKTOP_MEDIA_QUERY);
+		tabletQuery.addEventListener("change", syncViewport);
+		desktopQuery.addEventListener("change", syncViewport);
+		return () => {
+			tabletQuery.removeEventListener("change", syncViewport);
+			desktopQuery.removeEventListener("change", syncViewport);
+		};
+	}, []);
+
+	const tabletOverlayOpen = navViewport === "tablet" && tabletExpanded;
+
+	useEffect(() => {
+		if (tabletOverlayOpen) {
+			const rail = railRef.current;
+			const target =
+				rail?.querySelector<HTMLElement>('nav button[aria-current="page"]') ??
+				rail?.querySelector<HTMLElement>("nav button") ??
+				railToggleRef.current;
+			target?.focus();
+			return;
+		}
+		const pending = overlayCloseFocus.current;
+		overlayCloseFocus.current = null;
+		if (pending === "toggle") railToggleRef.current?.focus();
+		else if (pending === "main") main.current?.focus({ preventScroll: true });
+	}, [tabletOverlayOpen]);
+
+	useEffect(() => {
+		if (!tabletOverlayOpen || panel) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				event.preventDefault();
+				overlayCloseFocus.current = "toggle";
+				setTabletExpanded(false);
+				return;
+			}
+			if (event.key !== "Tab") return;
+			const rail = railRef.current;
+			if (!rail) return;
+			const focusables = Array.from(
+				rail.querySelectorAll<HTMLElement>(
+					'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+				),
+			);
+			if (!focusables.length) return;
+			const first = focusables[0];
+			const last = focusables[focusables.length - 1];
+			const active = document.activeElement;
+			if (!rail.contains(active)) {
+				event.preventDefault();
+				(event.shiftKey ? last : first).focus();
+			} else if (event.shiftKey && active === first) {
+				event.preventDefault();
+				last.focus();
+			} else if (!event.shiftKey && active === last) {
+				event.preventDefault();
+				first.focus();
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [tabletOverlayOpen, panel]);
+
+	const railCompact =
+		navViewport === "tablet"
+			? !tabletExpanded
+			: navViewport === "desktop"
+				? desktopCollapsed
+				: false;
+
+	function closeTabletOverlay(focusTarget: "toggle" | "main" = "toggle") {
+		if (!tabletOverlayOpen) return;
+		overlayCloseFocus.current = focusTarget;
+		setTabletExpanded(false);
+	}
+
+	function toggleRail() {
+		if (navViewport === "tablet") {
+			if (tabletExpanded) {
+				closeTabletOverlay("toggle");
+			} else {
+				setTabletExpanded(true);
+			}
+			return;
+		}
+		setDesktopCollapsed((prev) => {
+			const next = !prev;
+			writeDesktopNavCollapsed(next);
+			return next;
+		});
+	}
+
+	function go(next: Page, initialPanel?: Panel) {
+		const closingOverlay = tabletOverlayOpen;
+		if (closingOverlay) closeTabletOverlay("main");
+		const nextHash = `#${next}`;
+		pendingPanel.current =
+			initialPanel !== undefined && window.location.hash !== nextHash
+				? { hash: next, panel: initialPanel }
+				: undefined;
+		setPanel(initialPanel);
 		setSelectedDeviceId(undefined);
 		setDeviceSource("devices");
-		window.location.hash = next;
+		if (window.location.hash !== nextHash) window.location.hash = next;
 		window.scrollTo(0, 0);
-		main.current?.focus({ preventScroll: true });
+		if (!closingOverlay) main.current?.focus({ preventScroll: true });
 	}
 
 	const inspect: Inspect = (title, fields) => setPanel({ title, fields });
@@ -586,26 +1054,6 @@ function Workspace({
 				["Monitoring", sample ? "Online · example" : "Inventory only"],
 			],
 		});
-	}
-
-	function navItem(name: Page, mobile = false) {
-		const [label, Icon] = pages[name];
-		const active = page === name || (name === "more" && !tabs.includes(page));
-		return (
-			<button
-				type="button"
-				key={name}
-				aria-current={active ? "page" : undefined}
-				onClick={() => go(name)}
-			>
-				<Icon aria-hidden />
-				{mobile && name === "overview"
-					? "Home"
-					: mobile && name === "downloads"
-						? "Queue"
-						: label}
-			</button>
-		);
 	}
 
 	function searchResults() {
@@ -733,7 +1181,9 @@ function Workspace({
 							View all
 						</button>
 					) : (
-						<span className="hub-caption">{items.length} items</span>
+						<span className="hub-caption">
+							{countLabel(items.length, "item")}
+						</span>
 					)}
 				</header>
 				<div className={overview ? "service-grid" : "service-grid all"}>
@@ -820,13 +1270,21 @@ function Workspace({
 		switch (page) {
 			case "knowledge":
 				return (
-					<KnowledgeExplorer
-						archive={sample ? sampleData : privateArchive}
-						sample={sample}
-						canManage={isAdmin}
-						onArchive={onArchive}
-						onUnauthorized={onUnauthorized}
-					/>
+					<Suspense
+						fallback={
+							<section className="hub-card" aria-busy="true" aria-live="polite">
+								<p className="hub-caption">Loading knowledge base…</p>
+							</section>
+						}
+					>
+						<KnowledgeExplorer
+							archive={sample ? sampleData : privateArchive}
+							sample={sample}
+							canManage={isAdmin}
+							onArchive={onArchive}
+							onUnauthorized={onUnauthorized}
+						/>
+					</Suspense>
 				);
 			case "connections":
 				if (sample)
@@ -852,33 +1310,88 @@ function Workspace({
 					);
 				return (
 					<>
-						{wizardError && (
-							<p role="alert">
-								Could not confirm the setup setting. Check your connection and
-								try again.
-							</p>
-						)}
-						{!welcome && (
+						{networkSetup ? (
+							<>
+								<section className="hub-card space-y-3">
+									<p className="auth-eyebrow">Network setup</p>
+									<h1 className="hub-title">Connect your network</h1>
+									<p className="hub-caption">
+										Review the saved network profile and add private ingress
+										when you are ready. Existing DNS, proxies and devices stay
+										unchanged until you approve a separate action.
+									</p>
+									<Button
+										type="button"
+										className="h-11"
+										onClick={() => go("connections")}
+									>
+										Return to connections
+									</Button>
+								</section>
+								{networkCard}
+							</>
+						) : (
 							<Button
 								type="button"
 								variant="outline"
-								disabled={savingWizard}
-								onClick={() => void toggleWizard(true)}
+								onClick={() => {
+									window.location.hash = "network-setup";
+								}}
 							>
 								Run network setup again
 							</Button>
 						)}
-						<Connections
-							model={connections}
-							onboarding={
-								welcome
-									? {
-											network: networkCard,
-											finish: () => void toggleWizard(false),
-										}
-									: undefined
-							}
-						/>
+						<Connections model={connections} />
+						{!networkSetup && (
+							<Suspense
+								fallback={
+									<section
+										className="hub-card"
+										aria-busy="true"
+										aria-live="polite"
+									>
+										<p className="hub-caption">Loading source suggestions…</p>
+									</section>
+								}
+							>
+								<SourceSuggestions
+									userId={session.user.id}
+									providers={connections.providers}
+									inventory={inventory}
+									sample={sample}
+									isAdmin={isAdmin}
+									busy={connections.busy}
+									failed={connections.failed}
+									notice={connections.notice}
+									onInspect={inspect}
+									onInspectHost={device}
+									onInspectService={service}
+									onReviewDevice={(suggestion) => {
+										if (suggestion.deviceDraft)
+											setPanel({
+												title: `Review ${suggestion.title}`,
+												addDevice: suggestion.deviceDraft,
+											});
+									}}
+									onReviewService={(suggestion) => {
+										if (suggestion.dockerSuggestion)
+											setPanel({
+												title: "Link service",
+												addService: suggestion.dockerSuggestion,
+											});
+										else if (suggestion.serviceDraft)
+											setPanel({
+												title: `Review ${suggestion.title}`,
+												addServiceDraft: suggestion.serviceDraft,
+											});
+									}}
+									onRefreshProvider={(id) =>
+										void connections.change({ action: "poll", id })
+									}
+									onReloadConnections={() => void connections.load()}
+								/>
+							</Suspense>
+						)}
 					</>
 				);
 			case "ai":
@@ -887,6 +1400,7 @@ function Workspace({
 						sample={sample}
 						signedIn={!!session}
 						isAdmin={isAdmin}
+						draft={askDraft}
 						onSample={onSample}
 						onKnowledge={() => go("knowledge")}
 						onApproved={refreshArchive}
@@ -948,9 +1462,62 @@ function Workspace({
 						<AgentKeys />
 					</div>
 				);
-			case "overview":
+			case "routines":
+				return (
+					<Routines model={routines} sample={sample} onSample={onSample} />
+				);
+			case "overview": {
+				const setupGuide =
+					!sample && session && isAdmin ? (
+						<GettingStarted
+							userId={session.user.id}
+							archive={privateArchive}
+							providers={connections.providers}
+							sample={sample}
+							isAdmin={isAdmin}
+							expanded={welcome}
+							saving={savingWizard || wizardLoading}
+							error={wizardError}
+							onOpen={() => void resumeSetup()}
+							onNavigate={(destination) =>
+								go(destination, destination === "devices" ? "add" : undefined)
+							}
+							onSkip={() => void exitSetup("skipped")}
+							onFinish={() => void exitSetup("completed")}
+							onUnauthorized={onUnauthorized}
+						/>
+					) : null;
+				if (welcome && setupGuide) return setupGuide;
 				return (
 					<>
+						{setupGuide}
+						<Briefing
+							briefing={routines.data?.briefing}
+							sample={sample}
+							canManage={!sample && !!routines.data?.canManage}
+							busy={routines.busy}
+							notice={
+								routines.notice ||
+								(routines.failed
+									? "The briefing could not load. It will retry shortly."
+									: "")
+							}
+							onAsk={canAsk ? ask : () => go("routines")}
+							onRun={() =>
+								routines.send(
+									{ action: "run" },
+									"Checks ran. The briefing is up to date.",
+								)
+							}
+							onAcknowledge={(item) =>
+								routines.send({
+									action: "acknowledge",
+									fingerprints: [item.fingerprint],
+								})
+							}
+							onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
+							onRoutines={() => go("routines")}
+						/>
 						<div className="hub-top">
 							{storage}
 							{sample ? <Traffic /> : networkCard}
@@ -962,6 +1529,11 @@ function Workspace({
 							) : (
 								<section className="hub-card">
 									<h2 className="hub-heading">Operational notes</h2>
+									{!facts.length && (
+										<p className="hub-caption">
+											No operational notes recorded.
+										</p>
+									)}
 									{facts.slice(0, 3).map((f) => (
 										<button
 											className="hub-row w-full justify-between border-b py-2 last:border-b-0"
@@ -1005,6 +1577,7 @@ function Workspace({
 						)}
 					</>
 				);
+			}
 			case "devices": {
 				if (selectedDeviceId !== undefined) {
 					const activeHost = hosts.find((h) => h.id === selectedDeviceId);
@@ -1260,12 +1833,20 @@ function Workspace({
 		}
 	}
 
-	const subtitle = sample
-		? `Home lab　·　${containers.length} containers　·　2 active streams`
-		: `${hosts.length} devices　·　${services.length} services　·　${facts.length} facts`;
+	const subtitle = overviewSubtitle({
+		sample,
+		hosts: hosts.length,
+		services: services.length,
+		facts: facts.length,
+		containers: containers.length,
+	});
 	const workspaceAction = () => {
-		if (sample) onSample(false);
-		else go("settings");
+		if (sample) {
+			closeTabletOverlay("main");
+			onSample(false);
+		} else {
+			go("settings");
+		}
 	};
 	function openNotifications() {
 		if (!sample && session) {
@@ -1286,9 +1867,17 @@ function Workspace({
 			["Source", sample ? "Sample data" : "Knowledge base snapshot"],
 		]);
 	}
+	const deviceDraft =
+		panel && typeof panel === "object" && "addDevice" in panel
+			? panel.addDevice
+			: undefined;
 	const linkDraft =
 		panel && typeof panel === "object" && "addService" in panel
 			? panel.addService
+			: undefined;
+	const serviceDraft =
+		panel && typeof panel === "object" && "addServiceDraft" in panel
+			? panel.addServiceDraft
 			: undefined;
 	const serviceHostId =
 		panel && typeof panel === "object" && "addServiceHostId" in panel
@@ -1297,7 +1886,9 @@ function Workspace({
 	const widePanel =
 		panel === "add" ||
 		panel === "add-service" ||
+		!!deviceDraft ||
 		!!linkDraft ||
+		!!serviceDraft ||
 		!!serviceHostId ||
 		(panel && typeof panel === "object" && "routeSetup" in panel);
 	const selectedHost =
@@ -1305,41 +1896,41 @@ function Workspace({
 			? hosts.find((h) => h.id === selectedDeviceId)
 			: undefined;
 	return (
-		<div className="anchor-hub">
-			<aside className="hub-rail">
-				<button type="button" className="brand" onClick={() => go("overview")}>
-					<Logo />
-				</button>
-				<nav aria-label="Home lab">
-					{navigation.map((name) => navItem(name))}
-				</nav>
+		<div
+			className="anchor-hub"
+			data-desktop-nav={desktopCollapsed ? "collapsed" : "expanded"}
+			data-tablet-nav={tabletOverlayOpen ? "expanded" : "collapsed"}
+		>
+			{tabletOverlayOpen && (
 				<button
 					type="button"
-					className="hub-row owner-control"
-					onClick={workspaceAction}
-				>
-					<span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
-						{sample ? (
-							<LogIn aria-hidden className="size-4" />
-						) : (
-							owner.slice(0, 2).toUpperCase()
-						)}
-					</span>
-					<span className="min-w-0">
-						<strong className="block truncate">
-							{sample ? (session ? "Sample dashboard" : "Sign in") : owner}
-						</strong>
-						<span className="hub-caption block truncate">
-							{sample
-								? session
-									? "Return to my hub"
-									: "Owner access"
-								: "Account and security"}
-						</span>
-					</span>
-				</button>
-			</aside>
-			<main ref={main} tabIndex={-1} className="hub-main">
+					className="hub-rail-backdrop"
+					aria-label="Collapse navigation"
+					tabIndex={-1}
+					onClick={() => closeTabletOverlay("toggle")}
+				/>
+			)}
+			<HubNavRail
+				items={navigation}
+				activePage={page}
+				compact={railCompact}
+				overlay={tabletOverlayOpen}
+				sample={sample}
+				signedIn={!!session}
+				owner={owner}
+				railRef={railRef}
+				toggleRef={railToggleRef}
+				onNavigate={go}
+				onToggle={toggleRail}
+				onWorkspaceAction={workspaceAction}
+			/>
+			<main
+				ref={main}
+				tabIndex={-1}
+				className="hub-main"
+				inert={tabletOverlayOpen}
+				aria-hidden={tabletOverlayOpen || undefined}
+			>
 				<header className="hub-toolbar">
 					<button
 						type="button"
@@ -1428,6 +2019,8 @@ function Workspace({
 					</button>
 				</header>
 				{!(
+					welcome ||
+					networkSetup ||
 					["knowledge", "ai", "settings", "admin"].includes(page) ||
 					(page === "devices" && selectedDeviceId !== undefined)
 				) && (
@@ -1466,11 +2059,19 @@ function Workspace({
 						)}
 					</div>
 				)}
+				{canAsk && page !== "ai" && !welcome && !networkSetup && (
+					<AskBar
+						onAsk={ask}
+						placeholder={
+							page === "overview"
+								? "Ask Ancharr about your home hub"
+								: `Ask Ancharr about ${title.toLowerCase()}`
+						}
+					/>
+				)}
 				<div className="hub-body">{content()}</div>
 			</main>
-			<nav className="hub-tabs" aria-label="Main tabs">
-				{tabs.map((name) => navItem(name, true))}
-			</nav>
+			<HubMobileTabs activePage={page} onNavigate={go} />
 			<Dialog.Root
 				open={!!panel}
 				onOpenChange={(open) => {
@@ -1513,8 +2114,11 @@ function Workspace({
 							/>
 						) : panel === "search" ? (
 							searchResults()
-						) : panel === "add" ? (
+						) : panel === "add" ||
+							(typeof panel === "object" && "addDevice" in panel) ? (
 							<AddDevice
+								key={deviceDraft?.key ?? "blank"}
+								draft={deviceDraft}
 								inventory={inventory}
 								sample={sample}
 								onUnauthorized={onUnauthorized}
@@ -1564,10 +2168,18 @@ function Workspace({
 							/>
 						) : panel === "add-service" ||
 							(typeof panel === "object" &&
-								("addService" in panel || "addServiceHostId" in panel)) ? (
+								("addService" in panel ||
+									"addServiceDraft" in panel ||
+									"addServiceHostId" in panel)) ? (
 							<AddService
-								key={linkDraft?.key ?? serviceHostId ?? "blank"}
+								key={
+									linkDraft?.key ??
+									serviceDraft?.key ??
+									serviceHostId ??
+									"blank"
+								}
 								suggestion={linkDraft}
+								draft={serviceDraft}
 								hostId={serviceHostId}
 								inventory={inventory}
 								sample={sample}

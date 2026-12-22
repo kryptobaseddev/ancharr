@@ -134,3 +134,55 @@ it("prefills a Docker suggestion but still asks for the device", () => {
 	expect(html).toContain("does not match the Docker connector address");
 	expect(html).not.toContain('aria-pressed="true"');
 });
+
+it("prefills safe observed values from a service draft and still confirms host choice on step one", () => {
+	const matchedHostHtml = renderToStaticMarkup(
+		<AddService
+			inventory={inventory}
+			sample={false}
+			draft={{
+				key: "npm:1:proxy:1",
+				sourceName: "Home Proxy",
+				driverLabel: "NGINX Proxy Manager",
+				name: "radarr",
+				hostId: "nas",
+				port: "7878",
+				scheme: "http",
+				label: "radarr",
+				note: "From saved check of Home Proxy (NGINX Proxy Manager): route radarr.lab.example → http://192.0.2.42:7878.",
+				caveats: [],
+			}}
+			onSaved={async () => {}}
+			onView={() => {}}
+			onUnauthorized={() => {}}
+		/>,
+	);
+	expect(matchedHostHtml).toContain("Where does it run?");
+	expect(matchedHostHtml).toContain('id="service-suggestion"');
+	expect(matchedHostHtml).toContain('aria-pressed="true"');
+	expect(matchedHostHtml).toContain("does not probe or auto-save");
+
+	const ambiguousHtml = renderToStaticMarkup(
+		<AddService
+			inventory={inventory}
+			sample={false}
+			draft={{
+				key: "caddy:1:route:0",
+				sourceName: "Edge Caddy",
+				driverLabel: "Caddy",
+				name: "books",
+				note: "From saved check of Edge Caddy (Caddy): route books.lab.example.",
+				caveats: [
+					"Caddy route lists the matched hostname only — upstream host and port are not included in this reading.",
+				],
+			}}
+			onSaved={async () => {}}
+			onView={() => {}}
+			onUnauthorized={() => {}}
+		/>,
+	);
+	expect(ambiguousHtml).toContain("Where does it run?");
+	expect(ambiguousHtml).toContain('id="service-suggestion"');
+	expect(ambiguousHtml).toContain("upstream host and port are not included");
+	expect(ambiguousHtml).not.toContain('aria-pressed="true"');
+});
