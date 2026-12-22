@@ -84,3 +84,14 @@ jobs:
 
       - name: Build the application
         run: pnpm build
+
+      - name: Check the container's server-rendered stylesheets
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- Dockerfile .dockerignore src/routes/__root.tsx src/styles.css vite.config.ts scripts/check-styles.mjs scripts/smoke-container.sh .github/workflows/release.yml; then
+            docker build -t localhost/ancharr:pr .
+            bash scripts/smoke-container.sh localhost/ancharr:pr
+          fi
