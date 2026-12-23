@@ -1339,7 +1339,13 @@ function Workspace({
 				? event.metaKey && !event.ctrlKey
 				: event.ctrlKey && !event.metaKey;
 			if (!mod) return;
-			const key = event.key.toLowerCase();
+			// Match the key or, on non-Latin layouts, its physical position.
+			const key =
+				event.code === "KeyK"
+					? "k"
+					: event.code === "KeyA"
+						? "a"
+						: event.key.toLowerCase();
 			if (key === "k" && !event.shiftKey) {
 				event.preventDefault();
 				setPanel((previous) => (previous === "add" ? previous : "search"));
