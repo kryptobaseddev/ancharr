@@ -61,9 +61,6 @@ importers:
       '@tanstack/react-form':
         specifier: 1.33.6
         version: 1.33.6(@tanstack/react-start@1.170.1(@types/react@19.3.4)(esbuild@0.28.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rolldown@1.5.1)(supports-color@10.2.2)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@tanstack/react-hotkeys':
-        specifier: 1.0.1
-        version: 1.0.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-pacer':
         specifier: 0.24.1
         version: 0.24.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -2213,10 +2210,6 @@ packages:
     resolution: {integrity: sha512-w1+YvwmTkwt5n8yUqEH3IWZ9DsmorCZW/EQ3KYHnqEgIkOZpH54NvW6/Epq3Dzb8H0ifIeYX8PExvrNLIH5FIA==}
     engines: {node: '>=20.19'}
 
-  '@tanstack/hotkeys@1.0.1':
-    resolution: {integrity: sha512-x3jkEZb9TipvEPQDxQPMZrUPxHWyHa2uYUlt09yDf1MpY54CUQPzOGUocB5fBWTPyV1s5icPs+a0qxuVVupJ9g==}
-    engines: {node: '>=20'}
-
   '@tanstack/intent@0.5.7':
     resolution: {integrity: sha512-d20Ra+ejIe7VH4hYmxtPKpsODHVi96102spYwf87zVA5VxfVj9tFMik4EN6e5IJQNaQyLHRo+LBNxQa4BYt2Mw==}
     engines: {node: '>=20.12.0'}
@@ -2273,13 +2266,6 @@ packages:
     peerDependenciesMeta:
       '@tanstack/react-start':
         optional: true
-
-  '@tanstack/react-hotkeys@1.0.1':
-    resolution: {integrity: sha512-0O+GXd4iayOkP/FaljwKjvuNM93YwukwSqz97fafWBYhClkwHdp9CnJhna3nSvz4obthSJio3Dw8//lN2/z+7g==}
-    engines: {node: '>=20'}
-    peerDependencies:
-      react: '>=18.0.0'
-      react-dom: '>=18.0.0'
 
   '@tanstack/react-pacer@0.24.1':
     resolution: {integrity: sha512-VjztEJmrNtLVdRrRaIsqx/+uX5qLHLp57dk19gVC/wLEu8ykU9twq6SKzhHSsajDEpNMauo7+bsFWAgjd+7Uiw==}
@@ -6337,8 +6323,6 @@ snapshots:
 
   '@tanstack/history@1.162.5': {}
 
-  '@tanstack/hotkeys@1.0.1': {}
-
   '@tanstack/intent@0.5.7': {}
 
   '@tanstack/markdown@1.2.3(react@19.3.1)':
@@ -6407,12 +6391,6 @@ snapshots:
     transitivePeerDependencies:
       - '@types/react'
       - react-dom
-
-  '@tanstack/react-hotkeys@1.0.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
-    dependencies:
-      '@tanstack/hotkeys': 1.0.1
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
 
   '@tanstack/react-pacer@0.24.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:

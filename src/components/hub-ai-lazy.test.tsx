@@ -62,6 +62,7 @@ it("defers off-Overview surfaces so they stay out of the first-load bundle", () 
 		"tailscale-tagging",
 		"add-device",
 		"add-service",
+		"inventory-table",
 	]) {
 		expect(hubSource).not.toMatch(eagerSurfaceImport(module));
 		expect(hubSource).toContain(`import("./${module}")`);

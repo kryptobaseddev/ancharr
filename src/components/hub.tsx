@@ -1,4 +1,3 @@
-import { useHotkey } from "@tanstack/react-hotkeys";
 import {
 	type QueryClient,
 	useQuery,
@@ -119,7 +118,6 @@ import {
 	StoragePanel,
 	Traffic,
 } from "./hub-panels";
-import { InventoryTable } from "./inventory-table";
 import { NetworkProfileSetup } from "./network-profile";
 import { NotificationCenter } from "./notifications";
 import type { RouteTarget } from "./route-setup-plan";
@@ -741,6 +739,11 @@ const ServiceHostChart = lazy(() =>
 		default: module.ServiceHostChart,
 	})),
 );
+const InventoryTable = lazy(() =>
+	import("./inventory-table").then((module) => ({
+		default: module.InventoryTable,
+	})),
+);
 const SourceSuggestions = lazy(() =>
 	import("./source-suggestions").then((module) => ({
 		default: module.SourceSuggestions,
@@ -1326,18 +1329,29 @@ function Workspace({
 	const moreGroups = mobileMoreGroups(navAccess);
 	const title = PAGE_LABELS[page];
 
-	useHotkey(
-		"Mod+K",
-		() => {
-			setPanel((previous) => (previous === "add" ? previous : "search"));
-			setQuery("");
-		},
-		{ meta: { name: "Search dashboard", group: "Workspace" } },
-	);
-	useHotkey("Mod+Shift+A", () => setPanel("add"), {
-		enabled: (sample || isAdmin) && (page === "overview" || page === "devices"),
-		meta: { name: "Add device", group: "Workspace" },
-	});
+	const canAddDevice =
+		(sample || isAdmin) && (page === "overview" || page === "devices");
+	useEffect(() => {
+		// Two shortcuts only: a local listener keeps the hotkeys library out of first load.
+		function onKey(event: KeyboardEvent) {
+			if (event.repeat || event.altKey) return;
+			const mod = /Mac|iPhone|iPad/.test(navigator.platform)
+				? event.metaKey && !event.ctrlKey
+				: event.ctrlKey && !event.metaKey;
+			if (!mod) return;
+			const key = event.key.toLowerCase();
+			if (key === "k" && !event.shiftKey) {
+				event.preventDefault();
+				setPanel((previous) => (previous === "add" ? previous : "search"));
+				setQuery("");
+			} else if (key === "a" && event.shiftKey && canAddDevice) {
+				event.preventDefault();
+				setPanel("add");
+			}
+		}
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [canAddDevice]);
 
 	const workspaceScope = `${session?.user.id ?? "signed-out"}:${sample ? "sample" : "private"}`;
 	const lastWorkspaceScope = useRef(workspaceScope);
@@ -2351,12 +2365,24 @@ function Workspace({
 							manage={manageConnections}
 							inspect={inspect}
 						/>
-						<InventoryTable
-							hosts={hosts}
-							services={services}
-							selectDevice={device}
-							selectService={service}
-						/>
+						<Suspense
+							fallback={
+								<section
+									className="hub-card"
+									aria-busy="true"
+									aria-live="polite"
+								>
+									<p className="hub-caption">Loading inventory…</p>
+								</section>
+							}
+						>
+							<InventoryTable
+								hosts={hosts}
+								services={services}
+								selectDevice={device}
+								selectService={service}
+							/>
+						</Suspense>
 					</>
 				);
 			}
