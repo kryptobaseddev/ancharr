@@ -45,10 +45,6 @@ import {
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
-import { AccountSettings } from "./account-settings";
-import { AddDevice } from "./add-device";
-import { AddService } from "./add-service";
-import { AgentKeys } from "./agent-keys";
 import { AuthScreen } from "./auth-screen";
 import { Briefing } from "./briefing";
 import {
@@ -58,7 +54,6 @@ import {
 	providersQueryRoot,
 	useConnections,
 } from "./connections";
-import { ContainerInventory } from "./container-inventory";
 import type { ServiceSuggestion } from "./container-inventory-model";
 import {
 	DeviceDetail,
@@ -122,23 +117,17 @@ import {
 	Traffic,
 } from "./hub-panels";
 import { InventoryTable } from "./inventory-table";
-import { MediaRequests } from "./media-requests";
 import { NetworkProfileSetup } from "./network-profile";
-import { NetworkTopology } from "./network-topology";
 import { NotificationCenter } from "./notifications";
-import { RouteSetup } from "./route-setup";
 import type { RouteTarget } from "./route-setup-plan";
 import { Routines, useRoutines } from "./routines";
-import { SmartHome } from "./smart-home";
 import type {
 	DeviceSuggestionDraft,
 	ServiceSuggestionDraft,
 } from "./source-suggestions-model";
-import { TailscaleTagging } from "./tailscale-tagging";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { UserAdmin } from "./user-admin";
 
 type Page = HubPage;
 type IconComponent = typeof House;
@@ -679,6 +668,61 @@ export function HubMobileTabs({
 		</nav>
 	);
 }
+const AccountSettings = lazy(() =>
+	import("./account-settings").then((module) => ({
+		default: module.AccountSettings,
+	})),
+);
+const AgentKeys = lazy(() =>
+	import("./agent-keys").then((module) => ({
+		default: module.AgentKeys,
+	})),
+);
+const UserAdmin = lazy(() =>
+	import("./user-admin").then((module) => ({
+		default: module.UserAdmin,
+	})),
+);
+const NetworkTopology = lazy(() =>
+	import("./network-topology").then((module) => ({
+		default: module.NetworkTopology,
+	})),
+);
+const ContainerInventory = lazy(() =>
+	import("./container-inventory").then((module) => ({
+		default: module.ContainerInventory,
+	})),
+);
+const SmartHome = lazy(() =>
+	import("./smart-home").then((module) => ({
+		default: module.SmartHome,
+	})),
+);
+const MediaRequests = lazy(() =>
+	import("./media-requests").then((module) => ({
+		default: module.MediaRequests,
+	})),
+);
+const RouteSetup = lazy(() =>
+	import("./route-setup").then((module) => ({
+		default: module.RouteSetup,
+	})),
+);
+const TailscaleTagging = lazy(() =>
+	import("./tailscale-tagging").then((module) => ({
+		default: module.TailscaleTagging,
+	})),
+);
+const AddDevice = lazy(() =>
+	import("./add-device").then((module) => ({
+		default: module.AddDevice,
+	})),
+);
+const AddService = lazy(() =>
+	import("./add-service").then((module) => ({
+		default: module.AddService,
+	})),
+);
 const HubAI = lazy(() =>
 	import("./hub-ai").then((module) => ({
 		default: module.HubAI,
@@ -2696,7 +2740,17 @@ function Workspace({
 						onSampleAction={sample ? workspaceAction : undefined}
 					/>
 				)}
-				<div className="hub-body">{content()}</div>
+				<div className="hub-body">
+					<Suspense
+						fallback={
+							<section className="hub-card" aria-busy="true" aria-live="polite">
+								<p className="hub-caption">Loading…</p>
+							</section>
+						}
+					>
+						{content()}
+					</Suspense>
+				</div>
 			</main>
 			<HubMobileTabs
 				tabs={mobileTabs}
@@ -2738,175 +2792,187 @@ function Workspace({
 									? "Sample data · Changes stay in this tab"
 									: "Signed-in workspace · Private knowledge base"}
 						</Dialog.Description>
-						{panel === "notifications" ? (
-							<NotificationCenter
-								warnings={warnings}
-								onClose={() => setPanel(undefined)}
-							/>
-						) : panel === "search" ? (
-							searchResults()
-						) : panel === "add" ||
-							(typeof panel === "object" && "addDevice" in panel) ? (
-							<AddDevice
-								key={deviceDraft?.key ?? "blank"}
-								draft={deviceDraft}
-								inventory={inventory}
-								sample={sample}
-								onUnauthorized={onUnauthorized}
-								onSaved={async (host) => {
-									if (sample)
-										setSampleData({
-											...sampleData,
-											inventory: { ...inventory, hosts: [...hosts, host] },
-										});
-									else await refreshArchive();
-								}}
-								onSetupRoute={
-									canPreviewRoutes
-										? (host) =>
+						<Suspense
+							fallback={
+								<p
+									className="hub-caption mt-4"
+									aria-busy="true"
+									aria-live="polite"
+								>
+									Loading…
+								</p>
+							}
+						>
+							{panel === "notifications" ? (
+								<NotificationCenter
+									warnings={warnings}
+									onClose={() => setPanel(undefined)}
+								/>
+							) : panel === "search" ? (
+								searchResults()
+							) : panel === "add" ||
+								(typeof panel === "object" && "addDevice" in panel) ? (
+								<AddDevice
+									key={deviceDraft?.key ?? "blank"}
+									draft={deviceDraft}
+									inventory={inventory}
+									sample={sample}
+									onUnauthorized={onUnauthorized}
+									onSaved={async (host) => {
+										if (sample)
+											setSampleData({
+												...sampleData,
+												inventory: { ...inventory, hosts: [...hosts, host] },
+											});
+										else await refreshArchive();
+									}}
+									onSetupRoute={
+										canPreviewRoutes
+											? (host) =>
+													setPanel({
+														title: "Private route setup",
+														routeSetup: {
+															targetType: "host",
+															targetId: host.id,
+														},
+													})
+											: undefined
+									}
+									onTagNas={
+										!sample && isAdmin
+											? (host) =>
+													setPanel({
+														title: "Tailscale tag:nas",
+														tagNas: host,
+													})
+											: undefined
+									}
+									onView={(host) =>
+										host ? device(host, "onboarding") : go("devices")
+									}
+									onEnableAlerts={
+										!sample && session ? openNotifications : undefined
+									}
+									providers={
+										sample ||
+										connections.failed ||
+										(connections.busy && !connections.providers.length)
+											? undefined
+											: connections.providers
+									}
+									onConnections={sample ? undefined : manageConnections}
+								/>
+							) : panel === "add-service" ||
+								(typeof panel === "object" &&
+									("addService" in panel ||
+										"addServiceDraft" in panel ||
+										"addServiceHostId" in panel)) ? (
+								<AddService
+									key={
+										linkDraft?.key ??
+										serviceDraft?.key ??
+										serviceHostId ??
+										"blank"
+									}
+									suggestion={linkDraft}
+									draft={serviceDraft}
+									hostId={serviceHostId}
+									inventory={inventory}
+									sample={sample}
+									onUnauthorized={onUnauthorized}
+									onSaved={async (service) => {
+										if (sample)
+											setSampleData({
+												...sampleData,
+												inventory: {
+													...inventory,
+													services: [...services, service],
+												},
+											});
+										else await refreshArchive();
+									}}
+									onSetupRoute={
+										canPreviewRoutes
+											? (service) =>
+													setPanel({
+														title: "Private route setup",
+														routeSetup: {
+															targetType: "service",
+															targetId: service.id,
+														},
+													})
+											: undefined
+									}
+									onView={() => go("services")}
+								/>
+							) : panel && "routeSetup" in panel ? (
+								<RouteSetup
+									inventory={inventory}
+									target={panel.routeSetup}
+									providers={connections.providers}
+									connectionsBusy={connections.busy}
+									connectionsFailed={connections.failed}
+									sample={sample}
+									isAdmin={isAdmin}
+									onReloadConnections={connections.load}
+									onManageConnections={() => go("connections")}
+									onCompleted={refreshArchive}
+									onUnauthorized={onUnauthorized}
+									onClose={() => setPanel(undefined)}
+								/>
+							) : panel && "tagNas" in panel ? (
+								<TailscaleTagging
+									host={panel.tagNas}
+									userId={session?.user.id}
+									providers={connections.providers}
+									connectionsBusy={connections.busy}
+									connectionsFailed={connections.failed}
+									sample={sample}
+									isAdmin={isAdmin}
+									onReloadConnections={connections.load}
+									onManageConnections={() => go("connections")}
+									onUnauthorized={onUnauthorized}
+									onClose={() => setPanel(undefined)}
+								/>
+							) : panel ? (
+								<>
+									<Details fields={panel.fields} />
+									{panel.route && (
+										<Button
+											type="button"
+											variant="outline"
+											className="mt-4 h-11 w-full"
+											onClick={() =>
 												setPanel({
 													title: "Private route setup",
-													routeSetup: {
-														targetType: "host",
-														targetId: host.id,
-													},
+													routeSetup: panel.route,
 												})
-										: undefined
-								}
-								onTagNas={
-									!sample && isAdmin
-										? (host) =>
-												setPanel({
-													title: "Tailscale tag:nas",
-													tagNas: host,
-												})
-										: undefined
-								}
-								onView={(host) =>
-									host ? device(host, "onboarding") : go("devices")
-								}
-								onEnableAlerts={
-									!sample && session ? openNotifications : undefined
-								}
-								providers={
-									sample ||
-									connections.failed ||
-									(connections.busy && !connections.providers.length)
-										? undefined
-										: connections.providers
-								}
-								onConnections={sample ? undefined : manageConnections}
-							/>
-						) : panel === "add-service" ||
-							(typeof panel === "object" &&
-								("addService" in panel ||
-									"addServiceDraft" in panel ||
-									"addServiceHostId" in panel)) ? (
-							<AddService
-								key={
-									linkDraft?.key ??
-									serviceDraft?.key ??
-									serviceHostId ??
-									"blank"
-								}
-								suggestion={linkDraft}
-								draft={serviceDraft}
-								hostId={serviceHostId}
-								inventory={inventory}
-								sample={sample}
-								onUnauthorized={onUnauthorized}
-								onSaved={async (service) => {
-									if (sample)
-										setSampleData({
-											...sampleData,
-											inventory: {
-												...inventory,
-												services: [...services, service],
-											},
-										});
-									else await refreshArchive();
-								}}
-								onSetupRoute={
-									canPreviewRoutes
-										? (service) =>
-												setPanel({
-													title: "Private route setup",
-													routeSetup: {
-														targetType: "service",
-														targetId: service.id,
-													},
-												})
-										: undefined
-								}
-								onView={() => go("services")}
-							/>
-						) : panel && "routeSetup" in panel ? (
-							<RouteSetup
-								inventory={inventory}
-								target={panel.routeSetup}
-								providers={connections.providers}
-								connectionsBusy={connections.busy}
-								connectionsFailed={connections.failed}
-								sample={sample}
-								isAdmin={isAdmin}
-								onReloadConnections={connections.load}
-								onManageConnections={() => go("connections")}
-								onCompleted={refreshArchive}
-								onUnauthorized={onUnauthorized}
-								onClose={() => setPanel(undefined)}
-							/>
-						) : panel && "tagNas" in panel ? (
-							<TailscaleTagging
-								host={panel.tagNas}
-								userId={session?.user.id}
-								providers={connections.providers}
-								connectionsBusy={connections.busy}
-								connectionsFailed={connections.failed}
-								sample={sample}
-								isAdmin={isAdmin}
-								onReloadConnections={connections.load}
-								onManageConnections={() => go("connections")}
-								onUnauthorized={onUnauthorized}
-								onClose={() => setPanel(undefined)}
-							/>
-						) : panel ? (
-							<>
-								<Details fields={panel.fields} />
-								{panel.route && (
-									<Button
-										type="button"
-										variant="outline"
-										className="mt-4 h-11 w-full"
-										onClick={() =>
-											setPanel({
-												title: "Private route setup",
-												routeSetup: panel.route,
-											})
-										}
-									>
-										Set up private route (optional)
-									</Button>
-								)}
-								{panel.tagNasHost && (
-									<Button
-										type="button"
-										variant="outline"
-										className="mt-4 h-11 w-full"
-										data-tag-nas-open={panel.tagNasHost.id}
-										onClick={() => {
-											const host = panel.tagNasHost;
-											if (host)
-												setPanel({
-													title: "Tailscale tag:nas",
-													tagNas: host,
-												});
-										}}
-									>
-										Tag NAS with Tailscale (optional)
-									</Button>
-								)}
-							</>
-						) : null}
+											}
+										>
+											Set up private route (optional)
+										</Button>
+									)}
+									{panel.tagNasHost && (
+										<Button
+											type="button"
+											variant="outline"
+											className="mt-4 h-11 w-full"
+											data-tag-nas-open={panel.tagNasHost.id}
+											onClick={() => {
+												const host = panel.tagNasHost;
+												if (host)
+													setPanel({
+														title: "Tailscale tag:nas",
+														tagNas: host,
+													});
+											}}
+										>
+											Tag NAS with Tailscale (optional)
+										</Button>
+									)}
+								</>
+							) : null}
+						</Suspense>
 						<Dialog.Close asChild>
 							<Button
 								aria-label="Close"

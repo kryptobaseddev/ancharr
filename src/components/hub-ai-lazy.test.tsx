@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { expect, it } from "vitest";
 import { HubAIView } from "./hub";
@@ -33,4 +35,29 @@ it("renders an accessible Suspense fallback for the private admin Hub AI", () =>
 	expect(html).toContain('aria-busy="true"');
 	expect(html).toContain('aria-live="polite"');
 	expect(html).toContain("Loading Hub AI…");
+});
+
+it("defers off-Overview surfaces so they stay out of the first-load bundle", () => {
+	const source = readFileSync(
+		resolve(process.cwd(), "src/components/hub.tsx"),
+		"utf8",
+	);
+	for (const module of [
+		"account-settings",
+		"agent-keys",
+		"user-admin",
+		"network-topology",
+		"container-inventory",
+		"smart-home",
+		"media-requests",
+		"route-setup",
+		"tailscale-tagging",
+		"add-device",
+		"add-service",
+	]) {
+		expect(source).not.toMatch(
+			new RegExp(`^import [^;]* from "\\./${module}";`, "m"),
+		);
+		expect(source).toContain(`import("./${module}")`);
+	}
 });
