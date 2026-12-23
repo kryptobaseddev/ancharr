@@ -12,6 +12,8 @@ const config = defineConfig({
 	plugins: [
 		devtools(),
 		nitro({
+			// Serve precompressed br/gzip copies of hashed assets (about 4x fewer bytes).
+			compressPublicAssets: { gzip: true, brotli: true },
 			rollupConfig: { external: [/^@sentry\//] },
 			plugins: [
 				"./src/server/provider-freshness.ts",
