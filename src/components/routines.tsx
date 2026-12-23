@@ -54,6 +54,28 @@ export interface RoutinesData {
 }
 
 export const routinesQueryRoot = ["routines"] as const;
+/** Exact private routines cache key for one account. */
+export const routinesQueryKey = (userId: string) =>
+	[...routinesQueryRoot, userId] as const;
+
+/** Load private routines with Query cancellation and scoped unauthorized handling. */
+export async function requestRoutines(
+	signal: AbortSignal,
+	onUnauthorized: () => void,
+): Promise<RoutinesData> {
+	try {
+		return await sessionRequest<RoutinesData>(
+			"/api/routines",
+			undefined,
+			signal,
+		);
+	} catch (error) {
+		if (error instanceof Response && error.status === 401 && !signal.aborted)
+			onUnauthorized();
+		throw error;
+	}
+}
+
 const intervals = [
 	[15, "Every 15 minutes"],
 	[60, "Every hour"],
@@ -115,19 +137,12 @@ export function useRoutines({
 	onUnauthorized: () => void;
 }) {
 	const queryClient = useQueryClient();
-	const key = [...routinesQueryRoot, userId ?? "anonymous"];
+	const key = routinesQueryKey(userId ?? "anonymous");
 	const query = useQuery({
 		queryKey: key,
 		enabled: !sample && !!userId,
 		refetchInterval: 60_000,
-		queryFn: async () => {
-			try {
-				return await sessionRequest<RoutinesData>("/api/routines");
-			} catch (error) {
-				if (error instanceof Response && error.status === 401) onUnauthorized();
-				throw error;
-			}
-		},
+		queryFn: ({ signal }) => requestRoutines(signal, onUnauthorized),
 	});
 	const sampleData = useMemo(
 		() => (sample ? sampleRoutines(archive) : undefined),
@@ -142,7 +157,7 @@ export function useRoutines({
 		try {
 			await sessionRequest("/api/routines", command);
 			if (done) setNotice(done);
-			await queryClient.invalidateQueries({ queryKey: routinesQueryRoot });
+			await queryClient.invalidateQueries({ queryKey: key, exact: true });
 			return true;
 		} catch (error) {
 			if (error instanceof Response && error.status === 401) onUnauthorized();

@@ -10,9 +10,11 @@ type ApiPath =
 export async function sessionRequest<T>(
 	path: ApiPath,
 	data?: unknown,
+	signal?: AbortSignal,
 ): Promise<T> {
 	const response = await fetch(path, {
 		credentials: "same-origin",
+		signal,
 		headers:
 			data === undefined ? undefined : { "Content-Type": "application/json" },
 		method: data === undefined ? "GET" : "POST",

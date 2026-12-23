@@ -273,6 +273,43 @@ it("streams the live KB with server tools and records a proposal without mutatin
 	expect(sqlite.prepare("SELECT * FROM kb_facts").all()).toHaveLength(0);
 });
 
+it("does not emit private AI devtools events outside development", async () => {
+	const events: unknown[] = [];
+	const target = new EventTarget();
+	for (const name of ["tanstack-connect", "tanstack-dispatch-event"])
+		target.addEventListener(name, (event) => events.push(event));
+	target.addEventListener("tanstack-connect", () => {
+		target.dispatchEvent(new CustomEvent("tanstack-connect-success"));
+	});
+	vi.stubGlobal("__TANSTACK_EVENT_TARGET__", target);
+	const clientKey = Symbol.for("tanstack.ai.devtools.eventClient");
+	const previousClient = Reflect.get(globalThis, clientKey);
+	Reflect.set(globalThis, clientKey, undefined);
+	onTestFinished(() => {
+		Reflect.set(globalThis, clientKey, previousClient);
+	});
+	const { fake, chat } = await hub();
+	// An explicit environment choice of local Ollama counts as chosen.
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	fake.setResponses([{ text: "Ready" }]);
+	const response = await chat();
+	const output = await response.text();
+	const chunks = output
+		.split("\n")
+		.filter((line) => line.startsWith("data: "))
+		.map(
+			(line) => JSON.parse(line.slice(6)) as { type: string; delta?: string },
+		);
+	expect(
+		chunks
+			.filter((chunk) => chunk.type === "TEXT_MESSAGE_CONTENT")
+			.map((chunk) => chunk.delta)
+			.join(""),
+	).toBe("Ready");
+	expect(chunks.some((chunk) => chunk.type === "RUN_FINISHED")).toBe(true);
+	expect(events).toEqual([]);
+});
+
 it("redacts provider failures that occur after SSE headers were sent", async () => {
 	const { fake, chat } = await hub();
 	// An explicit environment choice of local Ollama counts as chosen.

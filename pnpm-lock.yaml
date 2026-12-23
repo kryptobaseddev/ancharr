@@ -7,6 +7,7 @@ settings:
 overrides:
   '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12
   '@tailwindcss/typography@0.5.20>postcss-selector-parser': 6.1.6
+  '@tanstack/ai-event-client@1.2.0>@tanstack/devtools-event-client': 0.5.2
 
 importers:
 
@@ -2186,11 +2187,6 @@ packages:
   '@tanstack/devtools-event-bus@0.4.3':
     resolution: {integrity: sha512-NeegBt5/n2E5q4DbrXHqECBq42+kDi6JBOp8/+RNqkIE+P4hJpbM36kGyjnGQFMWOoku31qhMyX9/48VuTTdmg==}
     engines: {node: '>=18'}
-
-  '@tanstack/devtools-event-client@0.4.4':
-    resolution: {integrity: sha512-6T5Yop/793YI+H+5J8Hsyj4kCih9sl4t3ElLgKioW5hk3ocn+ZdSJ94tT7vL7uabxSugWYBZlOTMPzEw2puvQw==}
-    engines: {node: '>=18'}
-    hasBin: true
 
   '@tanstack/devtools-event-client@0.5.2':
     resolution: {integrity: sha512-FKOQ6l5f8W7NtV2E+lrzI3cShSP4zYGTjypI1Zf1dQChD0txt6i7/qpdS3q05Fcfqff29VD/WNFPnVO6lvxX4g==}
@@ -6187,7 +6183,7 @@ snapshots:
 
   '@tanstack/ai-event-client@1.2.0':
     dependencies:
-      '@tanstack/devtools-event-client': 0.4.4
+      '@tanstack/devtools-event-client': 0.5.2
 
   '@tanstack/ai-gemini@1.7.0(@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.9)(supports-color@10.2.2)(zod@4.6.7))(@tanstack/ai@1.15.0(@opentelemetry/api@1.10.0)(zod@4.6.7))(supports-color@10.2.2)':
     dependencies:
@@ -6303,8 +6299,6 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
-
-  '@tanstack/devtools-event-client@0.4.4': {}
 
   '@tanstack/devtools-event-client@0.5.2': {}
 

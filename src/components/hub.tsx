@@ -1,5 +1,9 @@
 import { useHotkey } from "@tanstack/react-hotkeys";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	type QueryClient,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	Bell,
 	BookOpen,
@@ -51,7 +55,6 @@ import {
 	Connections,
 	ProviderReadings,
 	providersQueryKey,
-	providersQueryRoot,
 	useConnections,
 } from "./connections";
 import type { ServiceSuggestion } from "./container-inventory-model";
@@ -120,7 +123,7 @@ import { InventoryTable } from "./inventory-table";
 import { NetworkProfileSetup } from "./network-profile";
 import { NotificationCenter } from "./notifications";
 import type { RouteTarget } from "./route-setup-plan";
-import { Routines, useRoutines } from "./routines";
+import { Routines, routinesQueryKey, useRoutines } from "./routines";
 import type {
 	DeviceSuggestionDraft,
 	ServiceSuggestionDraft,
@@ -830,6 +833,24 @@ function AuthLoading({
 	);
 }
 
+/** Cancel and remove every private query belonging to one workspace account. */
+export async function removeWorkspaceQueries(
+	queryClient: QueryClient,
+	userId: string,
+): Promise<void> {
+	const archiveKey = workspaceSnapshotQuery(userId).queryKey;
+	const providerKey = providersQueryKey(userId);
+	const routineKey = routinesQueryKey(userId);
+	await Promise.all([
+		queryClient.cancelQueries({ queryKey: archiveKey }),
+		queryClient.cancelQueries({ queryKey: providerKey }),
+		queryClient.cancelQueries({ queryKey: routineKey, exact: true }),
+	]);
+	queryClient.removeQueries({ queryKey: archiveKey });
+	queryClient.removeQueries({ queryKey: providerKey });
+	queryClient.removeQueries({ queryKey: routineKey, exact: true });
+}
+
 /** Private records and sample interactions are discarded when switching workspaces. */
 export function Hub() {
 	const sessionState = authClient.useSession();
@@ -857,7 +878,7 @@ export function Hub() {
 				? "Could not load your private knowledge base. Check hub health and try again."
 				: "";
 	const activeUserId = useRef(userId);
-	const previousSessionUserId = useRef(userId);
+	const previousWorkspace = useRef({ userId, sample: showSample });
 	activeUserId.current = userId;
 
 	const loadSetup = useCallback(async () => {
@@ -890,28 +911,21 @@ export function Hub() {
 	}, [loadSetup]);
 
 	const removeArchive = useCallback(
-		async (id: string) => {
-			const archiveKey = workspaceSnapshotQuery(id).queryKey;
-			const providerKey = providersQueryKey(id);
-			await Promise.all([
-				queryClient.cancelQueries({ queryKey: archiveKey }),
-				queryClient.cancelQueries({ queryKey: providerKey }),
-			]);
-			queryClient.removeQueries({ queryKey: archiveKey });
-			queryClient.removeQueries({ queryKey: providerKey });
-		},
+		async (id: string) => removeWorkspaceQueries(queryClient, id),
 		[queryClient],
 	);
 	const expireSession = useCallback(() => {
+		const expiredUserId = userId;
+		if (activeUserId.current !== expiredUserId) return;
 		setShowSample(false);
 		void (async () => {
-			if (userId) await removeArchive(userId);
-			queryClient.removeQueries({ queryKey: providersQueryRoot });
+			if (expiredUserId) await removeArchive(expiredUserId);
 			await clearBrowserPush().catch(() => undefined);
+			if (activeUserId.current !== expiredUserId) return;
 			await authClient.signOut();
-			await refetch();
+			if (activeUserId.current === expiredUserId) await refetch();
 		})();
-	}, [userId, removeArchive, queryClient, refetch]);
+	}, [userId, removeArchive, refetch]);
 
 	useEffect(() => {
 		if (archiveQuery.error instanceof WorkspaceUnauthorizedError)
@@ -924,13 +938,16 @@ export function Hub() {
 	}, [signedOutConfirmed]);
 
 	useEffect(() => {
-		const previous = previousSessionUserId.current;
-		if (previous && previous !== userId) {
-			void removeArchive(previous);
+		const previous = previousWorkspace.current;
+		if (
+			previous.userId &&
+			(previous.userId !== userId || (!previous.sample && showSample))
+		)
+			void removeArchive(previous.userId);
+		if (previous.userId && previous.userId !== userId)
 			void clearBrowserPush().catch(() => undefined);
-		}
-		previousSessionUserId.current = userId;
-	}, [userId, removeArchive]);
+		previousWorkspace.current = { userId, sample: showSample };
+	}, [userId, showSample, removeArchive]);
 
 	const refreshArchive = useCallback(async () => {
 		if (userId) await archiveQuery.refetch();
@@ -949,7 +966,6 @@ export function Hub() {
 
 	async function signOut() {
 		if (userId) await removeArchive(userId);
-		queryClient.removeQueries({ queryKey: providersQueryRoot });
 		await clearBrowserPush().catch(() => undefined);
 		const result = await authClient.signOut();
 		if (result.error) throw new Error(result.error.message);
@@ -1113,6 +1129,22 @@ function Workspace({
 	const main = useRef<HTMLElement>(null);
 	const railRef = useRef<HTMLElement>(null);
 	const railToggleRef = useRef<HTMLButtonElement>(null);
+	const dialogContent = useRef<HTMLDivElement>(null);
+	const dialogClose = useRef<HTMLButtonElement>(null);
+	const dialogInteracted = useRef(false);
+	const focusLoadedDialogControl = useCallback(
+		(marker: HTMLSpanElement | null) => {
+			if (!marker || dialogInteracted.current) return;
+			const content = dialogContent.current;
+			if (!content || document.activeElement !== dialogClose.current) return;
+			content
+				.querySelector<HTMLElement>(
+					'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+				)
+				?.focus();
+		},
+		[],
+	);
 	const overlayCloseFocus = useRef<"toggle" | "main" | null>(null);
 	const pendingPanel = useRef<{ hash: Page; panel: Panel } | undefined>(
 		undefined,
@@ -2370,32 +2402,56 @@ function Workspace({
 						>
 							<ServiceHostChart hosts={hosts} services={services} />
 						</Suspense>
-						<NetworkTopology
-							inventory={inventory}
-							inspect={inspect}
-							selectDevice={device}
-							selectService={service}
-						/>
+						<Suspense
+							fallback={
+								<section
+									className="hub-card"
+									aria-busy="true"
+									aria-live="polite"
+								>
+									<p className="hub-caption">Loading network topology…</p>
+								</section>
+							}
+						>
+							<NetworkTopology
+								inventory={inventory}
+								inspect={inspect}
+								selectDevice={device}
+								selectService={service}
+							/>
+						</Suspense>
 					</>
 				);
 			case "containers":
 				return (
 					<>
-						<ContainerInventory
-							model={connections}
-							services={services}
-							manage={manageConnections}
-							inspect={inspect}
-							onLink={
-								!sample && isAdmin
-									? (suggestion) =>
-											setPanel({
-												title: "Link service",
-												addService: suggestion,
-											})
-									: undefined
+						<Suspense
+							fallback={
+								<section
+									className="hub-card"
+									aria-busy="true"
+									aria-live="polite"
+								>
+									<p className="hub-caption">Loading container inventory…</p>
+								</section>
 							}
-						/>
+						>
+							<ContainerInventory
+								model={connections}
+								services={services}
+								manage={manageConnections}
+								inspect={inspect}
+								onLink={
+									!sample && isAdmin
+										? (suggestion) =>
+												setPanel({
+													title: "Link service",
+													addService: suggestion,
+												})
+										: undefined
+								}
+							/>
+						</Suspense>
 						{serviceGrid(containers)}
 					</>
 				);
@@ -2430,10 +2486,22 @@ function Workspace({
 					return (
 						<>
 							{page === "requests" && isAdmin && (
-								<MediaRequests
-									onUnauthorized={onUnauthorized}
-									openDownloads={() => go("downloads")}
-								/>
+								<Suspense
+									fallback={
+										<section
+											className="hub-card"
+											aria-busy="true"
+											aria-live="polite"
+										>
+											<p className="hub-caption">Loading media requests…</p>
+										</section>
+									}
+								>
+									<MediaRequests
+										onUnauthorized={onUnauthorized}
+										openDownloads={() => go("downloads")}
+									/>
+								</Suspense>
 							)}
 							<ProviderReadings
 								view={page}
@@ -2766,6 +2834,16 @@ function Workspace({
 				<Dialog.Portal>
 					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
 					<Dialog.Content
+						ref={dialogContent}
+						onOpenAutoFocus={() => {
+							dialogInteracted.current = false;
+						}}
+						onPointerDownCapture={() => {
+							dialogInteracted.current = true;
+						}}
+						onKeyDownCapture={() => {
+							dialogInteracted.current = true;
+						}}
 						className={
 							panel === "notifications"
 								? "hub-dialog notification-dialog"
@@ -2972,9 +3050,11 @@ function Workspace({
 									)}
 								</>
 							) : null}
+							<span ref={focusLoadedDialogControl} hidden />
 						</Suspense>
 						<Dialog.Close asChild>
 							<Button
+								ref={dialogClose}
 								aria-label="Close"
 								variant="ghost"
 								size="icon"

@@ -14,6 +14,18 @@ const props = {
 	onUnauthorized: () => undefined,
 };
 
+const hubSource = readFileSync(
+	resolve(process.cwd(), "src/components/hub.tsx"),
+	"utf8",
+);
+
+function eagerSurfaceImport(module: string): RegExp {
+	return new RegExp(
+		`^(?:import|export)\\s+(?!type\\b)[^;]*?(?:from\\s*)?["'](?:\\./|#/components/)${module}(?:\\.[jt]sx?)?["'];`,
+		"m",
+	);
+}
+
 it("keeps sample and member Hub AI states outside the lazy boundary", () => {
 	const sample = renderToStaticMarkup(
 		<HubAIView {...props} sample isAdmin={false} signedIn={false} />,
@@ -38,10 +50,6 @@ it("renders an accessible Suspense fallback for the private admin Hub AI", () =>
 });
 
 it("defers off-Overview surfaces so they stay out of the first-load bundle", () => {
-	const source = readFileSync(
-		resolve(process.cwd(), "src/components/hub.tsx"),
-		"utf8",
-	);
 	for (const module of [
 		"account-settings",
 		"agent-keys",
@@ -55,9 +63,42 @@ it("defers off-Overview surfaces so they stay out of the first-load bundle", () 
 		"add-device",
 		"add-service",
 	]) {
-		expect(source).not.toMatch(
-			new RegExp(`^import [^;]* from "\\./${module}";`, "m"),
-		);
-		expect(source).toContain(`import("./${module}")`);
+		expect(hubSource).not.toMatch(eagerSurfaceImport(module));
+		expect(hubSource).toContain(`import("./${module}")`);
+	}
+});
+
+it("detects eager aliases, side-effect imports, and re-exports", () => {
+	for (const statement of [
+		'import { AddDevice } from "./add-device";',
+		'import "./add-device";',
+		'import { AddDevice } from "#/components/add-device";',
+		'export { AddDevice } from "./add-device";',
+		'export * from "#/components/add-device";',
+	]) {
+		expect(statement).toMatch(eagerSurfaceImport("add-device"));
+	}
+	for (const statement of [
+		'import type { AddDeviceProps } from "./add-device";',
+		'const AddDevice = lazy(() => import("./add-device"));',
+	]) {
+		expect(statement).not.toMatch(eagerSurfaceImport("add-device"));
+	}
+});
+
+it("gives lazy page surfaces accessible local fallbacks", () => {
+	for (const [component, label] of [
+		["NetworkTopology", "network topology"],
+		["ContainerInventory", "container inventory"],
+		["MediaRequests", "media requests"],
+	]) {
+		const componentStart = hubSource.indexOf(`<${component}\n`);
+		const boundaryStart = hubSource.lastIndexOf("<Suspense", componentStart);
+		expect(componentStart).toBeGreaterThan(-1);
+		expect(boundaryStart).toBeGreaterThan(-1);
+		const fallback = hubSource.slice(boundaryStart, componentStart);
+		expect(fallback).toContain(`Loading ${label}…`);
+		expect(fallback).toContain('aria-busy="true"');
+		expect(fallback).toContain('aria-live="polite"');
 	}
 });
