@@ -303,7 +303,8 @@ it("keeps agent reads side-effect free and leaves running routines to signed-in 
 		);
 	const listed = await (await rpc(1, "tools/list", {})).text();
 	expect(listed).toContain("hub_briefing");
-	expect(listed).not.toContain("routines_run");
+	// Agents may only propose a run (routines_run_propose); the direct run stays admin-only.
+	expect(listed).not.toContain('"name":"routines_run"');
 	await rpc(2, "tools/call", { name: "routines_run", arguments: {} });
 	expect(state()).toEqual(before);
 

@@ -51,7 +51,7 @@ function DemoHome({ onMedia }: { onMedia?: () => void }) {
 	return (
 		<section className="smart-home" aria-labelledby="demo-home-title">
 			<header>
-				<h2 id="demo-home-title" className="hub-title">
+				<h2 id="demo-home-title" className="hub-heading">
 					Living room
 				</h2>
 				<p className="hub-caption mt-2">
@@ -211,7 +211,7 @@ export function SmartHome({
 		<section className="smart-home" aria-labelledby="smart-home-title">
 			<header className="flex flex-wrap items-start justify-between gap-3">
 				<div>
-					<h2 id="smart-home-title" className="hub-title">
+					<h2 id="smart-home-title" className="hub-heading">
 						Home Assistant readings
 					</h2>
 					<p className="hub-caption mt-2">

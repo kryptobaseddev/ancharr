@@ -4,7 +4,9 @@ import {
 	Bell,
 	BookOpen,
 	Box,
+	Check,
 	ChevronRight,
+	ChevronsUpDown,
 	Cpu,
 	Download,
 	House,
@@ -25,7 +27,7 @@ import {
 	Workflow,
 	X,
 } from "lucide-react";
-import { Dialog, Tooltip } from "radix-ui";
+import { Dialog, DropdownMenu, Tooltip } from "radix-ui";
 import {
 	lazy,
 	type ReactElement,
@@ -48,7 +50,7 @@ import { AddDevice } from "./add-device";
 import { AddService } from "./add-service";
 import { AgentKeys } from "./agent-keys";
 import { AuthScreen } from "./auth-screen";
-import { AskBar, Briefing } from "./briefing";
+import { Briefing } from "./briefing";
 import {
 	Connections,
 	ProviderReadings,
@@ -62,7 +64,6 @@ import {
 	DeviceDetail,
 	type DeviceDetailSource,
 	deviceDetailHash,
-	parseDevicesHash,
 } from "./device-detail";
 import { GettingStarted } from "./getting-started";
 import {
@@ -73,12 +74,45 @@ import {
 	shouldAutoOpenWelcome,
 } from "./getting-started-model";
 import {
+	type AssistantHandoff,
+	type AssistantManualActionId,
+	type AssistantReturnTarget,
+	type AssistantSetupPath,
+	buildAssistantContext,
+	contextualManualActions,
+	HubAssistantBar,
+	isValidReturnTarget,
+	resolveAssistantHandoff,
+	setupPathsForAccess,
+	stripContextualPrefix,
+} from "./hub-assistant";
+import {
 	type HubHost,
 	type HubService,
 	needsAttention,
 	sampleArchive,
 } from "./hub-data";
 import { NowPlaying, Queue, RequestReview } from "./hub-media";
+import {
+	type AccountPage,
+	activeMobileTab,
+	canAccessPage,
+	type DesktopPage,
+	groupForPage,
+	type HubPage,
+	localSubnavForPage,
+	type MobileTab,
+	mobileMoreGroups,
+	type NavAccess,
+	PAGE_LABELS,
+	type PrimaryGroup,
+	type PrimaryGroupId,
+	resolveHashRoute,
+	visibleAccountPages,
+	visibleDesktopPages,
+	visibleMobileTabs,
+	visiblePrimaryGroups,
+} from "./hub-navigation";
 import {
 	Details,
 	type Fields,
@@ -101,34 +135,53 @@ import type {
 	ServiceSuggestionDraft,
 } from "./source-suggestions-model";
 import { TailscaleTagging } from "./tailscale-tagging";
+import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { UserAdmin } from "./user-admin";
 
-const pages = {
-	overview: ["Overview", House],
-	devices: ["Devices", Server],
-	network: ["Network", Network],
-	containers: ["Containers", Box],
-	services: ["Services", Layers],
-	smart: ["Smart home", Lightbulb],
-	media: ["Media", MonitorPlay],
-	downloads: ["Downloads", Download],
-	requests: ["Requests", Bell],
-	routines: ["Routines", Workflow],
-	knowledge: ["Knowledge base", BookOpen],
-	connections: ["Connections", Plug],
-	ai: ["Hub AI and MCP", Cpu],
-	settings: ["Account", Settings],
-	admin: ["Admin settings", ShieldCheck],
-	more: ["More", Menu],
-} as const;
+type Page = HubPage;
+type IconComponent = typeof House;
 
-type Page = keyof typeof pages;
-const desktop = Object.keys(pages).filter(
-	(name): name is Page => name !== "more",
-);
-const tabs: Page[] = ["overview", "media", "downloads", "network", "more"];
+const PAGE_ICONS: Record<HubPage, IconComponent> = {
+	overview: House,
+	routines: Workflow,
+	devices: Server,
+	network: Network,
+	containers: Box,
+	services: Layers,
+	smart: Lightbulb,
+	media: MonitorPlay,
+	downloads: Download,
+	requests: Bell,
+	knowledge: BookOpen,
+	connections: Plug,
+	ai: Cpu,
+	settings: Settings,
+	admin: ShieldCheck,
+	more: Menu,
+};
+
+const GROUP_ICONS: Record<PrimaryGroupId, IconComponent> = {
+	overview: House,
+	infrastructure: Server,
+	smart: Lightbulb,
+	media: MonitorPlay,
+	knowledge: BookOpen,
+	connections: Plug,
+	ai: Cpu,
+};
+
+const ACCOUNT_DESCRIPTIONS: Record<AccountPage, string> = {
+	settings: "Profile, sign-in and sessions",
+	admin: "Users and scoped agent keys",
+};
+
+const MORE_GROUP_DESCRIPTIONS: Partial<Record<PrimaryGroupId, string>> = {
+	smart: "Home Assistant readings and scenes",
+	knowledge: "Notes, inventory context and export",
+	connections: "Saved providers and network setup",
+};
 
 const DESKTOP_NAV_STORAGE_KEY = "ancharr.desktopNavCollapsed";
 const TABLET_MEDIA_QUERY = "(min-width: 768px) and (max-width: 1023.98px)";
@@ -193,9 +246,164 @@ function RailTooltip({
 	);
 }
 
-/** Adaptive side rail supporting tablet icon mode and collapsible desktop navigation. */
+/** Accessible avatar menu exposing Account and, for admins, Admin settings. */
+export function HubAccountMenu({
+	owner,
+	accountPages,
+	activePage,
+	placement,
+	compact = false,
+	onNavigate,
+	onOpenChange,
+}: {
+	owner: string;
+	accountPages: readonly AccountPage[];
+	activePage: HubPage;
+	placement: "rail" | "toolbar";
+	compact?: boolean;
+	onNavigate: (page: AccountPage) => void;
+	onOpenChange?: (open: boolean) => void;
+}): ReactElement {
+	const [menuOpen, setMenuOpen] = useState(false);
+	const [tooltipOpen, setTooltipOpen] = useState(false);
+	const navigatingRef = useRef(false);
+	const isAdmin = accountPages.includes("admin");
+	const accountActive = activePage === "settings" || activePage === "admin";
+	const initials = owner.trim().slice(0, 2).toUpperCase() || "OW";
+	const subtitle = isAdmin ? "Account & admin" : "Account & security";
+	const triggerLabel = `${owner} — ${isAdmin ? "Account and admin menu" : "Account menu"}`;
+
+	function handleOpenChange(next: boolean) {
+		setMenuOpen(next);
+		if (next) {
+			navigatingRef.current = false;
+			setTooltipOpen(false);
+		}
+		onOpenChange?.(next);
+	}
+
+	const trigger =
+		placement === "rail" ? (
+			<button
+				type="button"
+				className="hub-row owner-control"
+				aria-label={triggerLabel}
+				data-active={accountActive ? "true" : undefined}
+			>
+				<span aria-hidden="true" className="hub-avatar-badge size-10 text-sm">
+					{initials}
+				</span>
+				<span className="hub-owner-text min-w-0 flex-1">
+					<strong className="block truncate">{owner}</strong>
+					<span className="hub-caption block truncate">{subtitle}</span>
+				</span>
+				<ChevronsUpDown
+					aria-hidden="true"
+					className="hub-owner-caret size-4 shrink-0 text-muted-foreground"
+				/>
+			</button>
+		) : (
+			<button
+				type="button"
+				className="hub-avatar-trigger md:hidden"
+				aria-label={triggerLabel}
+				data-active={accountActive ? "true" : undefined}
+			>
+				<span aria-hidden="true" className="hub-avatar-badge size-8 text-xs">
+					{initials}
+				</span>
+			</button>
+		);
+
+	return (
+		<DropdownMenu.Root open={menuOpen} onOpenChange={handleOpenChange}>
+			{placement === "rail" && compact ? (
+				<Tooltip.Root
+					open={!menuOpen && tooltipOpen}
+					onOpenChange={(next) => setTooltipOpen(menuOpen ? false : next)}
+				>
+					<Tooltip.Trigger asChild>
+						<DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
+					</Tooltip.Trigger>
+					<Tooltip.Portal>
+						<Tooltip.Content
+							side="right"
+							sideOffset={10}
+							collisionPadding={8}
+							className="hub-tooltip"
+						>
+							{triggerLabel}
+						</Tooltip.Content>
+					</Tooltip.Portal>
+				</Tooltip.Root>
+			) : (
+				<DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
+			)}
+			<DropdownMenu.Portal>
+				<DropdownMenu.Content
+					className="hub-menu-content"
+					side={placement === "toolbar" ? "bottom" : compact ? "right" : "top"}
+					align={placement === "toolbar" ? "end" : compact ? "end" : "start"}
+					sideOffset={10}
+					collisionPadding={8}
+					onCloseAutoFocus={(event) => {
+						if (navigatingRef.current) {
+							navigatingRef.current = false;
+							event.preventDefault();
+						}
+					}}
+				>
+					<DropdownMenu.Label className="hub-menu-header">
+						<strong className="block truncate text-sm font-semibold">
+							{owner}
+						</strong>
+						<span className="hub-caption block truncate">
+							{isAdmin ? "Administrator" : "Member"}
+						</span>
+					</DropdownMenu.Label>
+					<DropdownMenu.Separator className="hub-menu-sep" />
+					{accountPages.map((pageId) => {
+						const Icon = PAGE_ICONS[pageId];
+						const current = activePage === pageId;
+						return (
+							<DropdownMenu.Item
+								key={pageId}
+								className="hub-menu-item"
+								data-current={current ? "page" : undefined}
+								aria-current={current ? "page" : undefined}
+								onSelect={() => {
+									navigatingRef.current = true;
+									onNavigate(pageId);
+								}}
+							>
+								<Icon aria-hidden="true" className="size-4 shrink-0" />
+								<span className="min-w-0 flex-1">
+									<span className="block truncate font-medium">
+										{PAGE_LABELS[pageId]}
+									</span>
+									<span className="hub-caption block truncate">
+										{ACCOUNT_DESCRIPTIONS[pageId]}
+									</span>
+								</span>
+								{current && (
+									<Check
+										aria-hidden="true"
+										className="size-4 shrink-0 text-primary"
+									/>
+								)}
+							</DropdownMenu.Item>
+						);
+					})}
+				</DropdownMenu.Content>
+			</DropdownMenu.Portal>
+		</DropdownMenu.Root>
+	);
+}
+
+/** Adaptive side rail with up to seven primary destinations and pinned avatar menu. */
 export function HubNavRail({
-	items,
+	groups,
+	accountPages,
 	activePage,
 	compact,
 	overlay = false,
@@ -207,8 +415,10 @@ export function HubNavRail({
 	onNavigate,
 	onToggle,
 	onWorkspaceAction,
+	onAccountMenuOpenChange,
 }: {
-	items: readonly Page[];
+	groups: readonly PrimaryGroup[];
+	accountPages: readonly AccountPage[];
 	activePage: Page;
 	compact: boolean;
 	overlay?: boolean;
@@ -220,7 +430,9 @@ export function HubNavRail({
 	onNavigate: (page: Page) => void;
 	onToggle: () => void;
 	onWorkspaceAction: () => void;
+	onAccountMenuOpenChange?: (open: boolean) => void;
 }): ReactElement {
+	const activeGroupId = groupForPage(activePage)?.id;
 	const ownerTitle = sample
 		? signedIn
 			? "Sample dashboard"
@@ -290,84 +502,177 @@ export function HubNavRail({
 					</RailTooltip>
 				</div>
 				<nav aria-label="Home lab">
-					{items.map((name) => {
-						const [label, Icon] = pages[name];
-						const active = activePage === name;
+					{groups.map((group) => {
+						const Icon = GROUP_ICONS[group.id];
+						const active = activeGroupId === group.id;
 						return (
-							<RailTooltip key={name} label={label} enabled={compact}>
+							<RailTooltip key={group.id} label={group.label} enabled={compact}>
 								<button
 									type="button"
+									data-group={group.id}
 									aria-current={active ? "page" : undefined}
-									aria-label={label}
-									onClick={() => onNavigate(name)}
+									aria-label={group.label}
+									onClick={() => onNavigate(group.defaultPage)}
 								>
 									<Icon aria-hidden="true" className="shrink-0" />
-									<span className="hub-nav-label">{label}</span>
+									<span className="hub-nav-label">{group.label}</span>
 								</button>
 							</RailTooltip>
 						);
 					})}
 				</nav>
 				<div className="hub-rail-footer">
-					<RailTooltip label={ownerLabel} enabled={compact}>
-						<button
-							type="button"
-							className="hub-row owner-control"
-							aria-label={ownerLabel}
-							onClick={onWorkspaceAction}
-						>
-							<span
-								aria-hidden="true"
-								className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-sm font-semibold text-primary-foreground"
+					{!sample && signedIn && accountPages.length > 0 ? (
+						<HubAccountMenu
+							owner={owner}
+							accountPages={accountPages}
+							activePage={activePage}
+							placement="rail"
+							compact={compact}
+							onNavigate={onNavigate}
+							onOpenChange={onAccountMenuOpenChange}
+						/>
+					) : (
+						<RailTooltip label={ownerLabel} enabled={compact}>
+							<button
+								type="button"
+								className="hub-row owner-control"
+								aria-label={ownerLabel}
+								onClick={onWorkspaceAction}
 							>
-								{sample ? (
-									<LogIn aria-hidden="true" className="size-4" />
-								) : (
-									owner.slice(0, 2).toUpperCase()
-								)}
-							</span>
-							<span className="hub-owner-text min-w-0">
-								<strong className="block truncate">{ownerTitle}</strong>
-								<span className="hub-caption block truncate">
-									{ownerSubtitle}
+								<span
+									aria-hidden="true"
+									className="hub-avatar-badge size-10 text-sm"
+								>
+									{sample ? (
+										<LogIn aria-hidden="true" className="size-4" />
+									) : (
+										owner.slice(0, 2).toUpperCase()
+									)}
 								</span>
-							</span>
-						</button>
-					</RailTooltip>
+								<span className="hub-owner-text min-w-0">
+									<strong className="block truncate">{ownerTitle}</strong>
+									<span className="hub-caption block truncate">
+										{ownerSubtitle}
+									</span>
+								</span>
+							</button>
+						</RailTooltip>
+					)}
 				</div>
 			</aside>
 		</Tooltip.Provider>
 	);
 }
 
-/** Mobile bottom tab bar shown on phone viewports. */
-export function HubMobileTabs({
+/** Local subnavigation shown only for the current multi-view primary group. */
+export function HubSubnav({
+	group,
+	pages,
 	activePage,
 	onNavigate,
 }: {
+	group: PrimaryGroup;
+	pages: readonly DesktopPage[];
 	activePage: Page;
 	onNavigate: (page: Page) => void;
 }): ReactElement {
 	return (
-		<nav className="hub-tabs" aria-label="Main tabs">
-			{tabs.map((name) => {
-				const [label, Icon] = pages[name];
-				const active =
-					activePage === name ||
-					(name === "more" && !tabs.includes(activePage));
+		<nav
+			className="hub-subnav"
+			aria-label={`${group.label} views`}
+			data-group={group.id}
+		>
+			{pages.map((name) => {
+				const active = activePage === name;
 				return (
 					<button
-						type="button"
 						key={name}
+						type="button"
+						className="hub-subnav-tab"
 						aria-current={active ? "page" : undefined}
 						onClick={() => onNavigate(name)}
 					>
+						{PAGE_LABELS[name]}
+					</button>
+				);
+			})}
+		</nav>
+	);
+}
+
+/** Secondary navigation index rendered for the mobile More destination. */
+export function HubMoreView({
+	groups,
+	onNavigate,
+}: {
+	groups: readonly PrimaryGroup[];
+	onNavigate: (page: Page) => void;
+}): ReactElement {
+	return (
+		<div className="hub-more-groups">
+			<section className="hub-card hub-more-group" aria-label="More views">
+				<div className="hub-more-list">
+					{groups.map((group) => {
+						const Icon = GROUP_ICONS[group.id];
+						const description = MORE_GROUP_DESCRIPTIONS[group.id];
+						return (
+							<button
+								type="button"
+								className="hub-row w-full border-b py-3 last:border-b-0"
+								key={group.id}
+								onClick={() => onNavigate(group.defaultPage)}
+							>
+								<span className="hub-icon text-primary">
+									<Icon aria-hidden="true" />
+								</span>
+								<span className="min-w-0 flex-1">
+									<span className="block truncate font-medium">
+										{group.label}
+									</span>
+									{description && (
+										<span className="hub-caption block truncate">
+											{description}
+										</span>
+									)}
+								</span>
+								<ChevronRight
+									aria-hidden="true"
+									className="ml-auto size-4 shrink-0 text-muted-foreground"
+								/>
+							</button>
+						);
+					})}
+				</div>
+			</section>
+		</div>
+	);
+}
+
+/** Mobile bottom tab bar shown on phone viewports. */
+export function HubMobileTabs({
+	tabs,
+	activeTab,
+	onNavigate,
+}: {
+	tabs: readonly MobileTab[];
+	activeTab?: HubPage;
+	onNavigate: (page: Page) => void;
+}): ReactElement {
+	return (
+		<nav className="hub-tabs" aria-label="Main tabs">
+			{tabs.map((tab) => {
+				const Icon = PAGE_ICONS[tab.id];
+				const active = activeTab === tab.id;
+				return (
+					<button
+						type="button"
+						key={tab.id}
+						aria-current={active ? "page" : undefined}
+						onClick={() => onNavigate(tab.id)}
+					>
 						<Icon aria-hidden="true" />
-						{name === "overview"
-							? "Home"
-							: name === "downloads"
-								? "Queue"
-								: label}
+						{tab.label}
 					</button>
 				);
 			})}
@@ -653,17 +958,27 @@ export function HubAIView({
 	signedIn,
 	isAdmin,
 	draft,
+	handoff,
 	onSample,
 	onKnowledge,
+	onReturnToSource,
+	onAdminKeys,
+	onConsumeHandoff,
+	onClearContext,
 	onApproved,
 	onUnauthorized,
 }: {
 	sample: boolean;
 	draft?: string;
+	handoff?: AssistantHandoff;
 	signedIn: boolean;
 	isAdmin: boolean;
 	onSample: (show: boolean) => void;
 	onKnowledge: () => void;
+	onReturnToSource?: (target: AssistantReturnTarget) => void;
+	onAdminKeys?: () => void;
+	onConsumeHandoff?: () => void;
+	onClearContext?: () => void;
 	onApproved: () => Promise<void>;
 	onUnauthorized: () => void;
 }) {
@@ -696,7 +1011,14 @@ export function HubAIView({
 			}
 		>
 			<HubAI
-				draft={draft}
+				draft={handoff?.draft ?? draft}
+				draftId={handoff?.id}
+				context={handoff?.context}
+				initialView={handoff?.initialView}
+				onReturnToSource={onReturnToSource}
+				onAdminKeys={onAdminKeys}
+				onConsumeHandoff={onConsumeHandoff}
+				onClearContext={onClearContext}
 				onKnowledge={onKnowledge}
 				onApproved={onApproved}
 				onUnauthorized={onUnauthorized}
@@ -735,13 +1057,15 @@ function Workspace({
 	const [query, setQuery] = useState("");
 	const [paused, setPaused] = useState<string[]>([]);
 	const [approved, setApproved] = useState(false);
-	const [askDraft, setAskDraft] = useState("");
+	const [assistantHandoff, setAssistantHandoff] = useState<AssistantHandoff>();
+	const handoffSeq = useRef(0);
 	const [navViewport, setNavViewport] =
 		useState<NavViewport>(resolveNavViewport);
 	const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(
 		readDesktopNavCollapsed,
 	);
 	const [tabletExpanded, setTabletExpanded] = useState(false);
+	const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 	const main = useRef<HTMLElement>(null);
 	const railRef = useRef<HTMLElement>(null);
 	const railToggleRef = useRef<HTMLButtonElement>(null);
@@ -749,6 +1073,7 @@ function Workspace({
 	const pendingPanel = useRef<{ hash: Page; panel: Panel } | undefined>(
 		undefined,
 	);
+	const pendingHandoff = useRef<AssistantHandoff | undefined>(undefined);
 	const { inventory, facts } = sample ? sampleData : privateArchive;
 	const { hosts = [], services = [], network, domain } = inventory;
 	const warnings = hosts.filter(needsAttention);
@@ -776,9 +1101,138 @@ function Workspace({
 	});
 	// Hub AI is admin-only; the sample shows the bar so visitors see the flow.
 	const canAsk = sample || isAdmin;
+	const selectedHost =
+		page === "devices" && selectedDeviceId !== undefined
+			? hosts.find((h) => h.id === selectedDeviceId)
+			: undefined;
+	const navAccess: NavAccess = {
+		sample,
+		signedIn: !!session,
+		isAdmin,
+	};
+	const assistantContext = buildAssistantContext({
+		page,
+		device: selectedHost
+			? { id: selectedHost.id, name: selectedHost.name }
+			: undefined,
+		deviceSource,
+		access: navAccess,
+	});
+	const assistantManualActions = contextualManualActions({
+		page,
+		sample,
+		isAdmin,
+		canManageRoutines: !sample && !!routines.data?.canManage,
+		device: selectedHost
+			? {
+					id: selectedHost.id,
+					name: selectedHost.name,
+					nasEligible: tagNasHostEligible(selectedHost),
+				}
+			: undefined,
+	});
+	const assistantSetupPaths = setupPathsForAccess(navAccess);
+	function clearAssistantHandoff() {
+		pendingHandoff.current = undefined;
+		setAssistantHandoff(undefined);
+	}
+	function openAssistantHandoff(handoff: Omit<AssistantHandoff, "id">) {
+		handoffSeq.current += 1;
+		const next: AssistantHandoff = { ...handoff, id: handoffSeq.current };
+		pendingHandoff.current = next;
+		setAssistantHandoff(next);
+		go("ai", undefined, { keepHandoff: true });
+	}
 	function ask(question: string) {
-		setAskDraft(question);
-		go("ai");
+		openAssistantHandoff({
+			draft: question,
+			context: assistantContext,
+			initialView: "chat",
+		});
+	}
+	function returnFromAssistant(target: AssistantReturnTarget) {
+		if (!isValidReturnTarget(target, navAccess)) return;
+		clearAssistantHandoff();
+		if (target.kind === "device") {
+			const match = hosts.find((h) => h.id === target.deviceId);
+			if (match) {
+				device(match, target.from);
+				return;
+			}
+			setPanel(undefined);
+			setPage("devices");
+			setSelectedDeviceId(target.deviceId);
+			setDeviceSource(target.from);
+			if (window.location.hash !== target.hash)
+				window.location.hash = target.hash;
+			window.scrollTo(0, 0);
+			main.current?.focus({ preventScroll: true });
+			return;
+		}
+		go(target.page);
+	}
+	function runAssistantAction(actionId: AssistantManualActionId) {
+		switch (actionId) {
+			case "search":
+				setPanel("search");
+				setQuery("");
+				break;
+			case "run-checks":
+				if (!sample && routines.data?.canManage) {
+					void routines.send(
+						{ action: "run" },
+						"Checks ran. The briefing is up to date.",
+					);
+				}
+				break;
+			case "add-device":
+				if (sample || isAdmin) setPanel("add");
+				break;
+			case "add-service":
+				if (sample || isAdmin) setPanel("add-service");
+				break;
+			case "add-device-service":
+				if ((sample || isAdmin) && selectedHost) {
+					setPanel({
+						title: `Add service on ${selectedHost.name}`,
+						addServiceHostId: selectedHost.id,
+					});
+				}
+				break;
+			case "route-setup":
+				if (!sample && isAdmin) {
+					setPanel({
+						title: "Private route setup",
+						routeSetup: selectedHost
+							? { targetType: "host", targetId: selectedHost.id }
+							: undefined,
+					});
+				}
+				break;
+			case "tag-nas":
+				if (!sample && isAdmin && selectedHost) {
+					setPanel({
+						title: "Tailscale tag:nas",
+						tagNas: selectedHost,
+					});
+				}
+				break;
+			case "notifications":
+				openNotifications();
+				break;
+		}
+	}
+	function runAssistantSetupPath(pathId: AssistantSetupPath["id"]) {
+		if (sample || !isAdmin) return;
+		if (pathId === "open-admin-keys") {
+			if (canAccessPage("admin", navAccess)) go("admin");
+			return;
+		}
+		openAssistantHandoff({
+			draft: "",
+			context: assistantContext,
+			initialView: "settings",
+		});
 	}
 	const canPreviewRoutes =
 		!sample &&
@@ -786,15 +1240,15 @@ function Workspace({
 		connections.providers.some((item) =>
 			["technitium", "pihole"].includes(item.driver),
 		);
-	const navigation = desktop.filter(
-		(name) =>
-			(!sample ||
-				(name !== "settings" && name !== "admin" && name !== "connections")) &&
-			(name !== "admin" || isAdmin) &&
-			(name !== "connections" || isAdmin) &&
-			(sample || name !== "ai" || isAdmin),
-	);
-	const title = pages[page][0];
+	const primaryGroups = visiblePrimaryGroups(navAccess);
+	const accountPages = visibleAccountPages(navAccess);
+	const searchablePages = visibleDesktopPages(navAccess);
+	const activeGroup = groupForPage(page);
+	const subnav = localSubnavForPage(page, navAccess);
+	const mobileTabs = visibleMobileTabs(navAccess);
+	const currentMobileTab = activeMobileTab(page, navAccess);
+	const moreGroups = mobileMoreGroups(navAccess);
+	const title = PAGE_LABELS[page];
 
 	useHotkey(
 		"Mod+K",
@@ -809,35 +1263,32 @@ function Workspace({
 		meta: { name: "Add device", group: "Workspace" },
 	});
 
+	const workspaceScope = `${session?.user.id ?? "signed-out"}:${sample ? "sample" : "private"}`;
+	const lastWorkspaceScope = useRef(workspaceScope);
+	useEffect(() => {
+		if (lastWorkspaceScope.current === workspaceScope) return;
+		lastWorkspaceScope.current = workspaceScope;
+		pendingHandoff.current = undefined;
+		setAssistantHandoff(undefined);
+	}, [workspaceScope]);
+
 	useEffect(() => {
 		function navigate() {
 			const hash = window.location.hash.slice(1);
 			const nextPanel = resolveNavigationPanel(hash, pendingPanel.current);
 			pendingPanel.current = undefined;
-			const onboarding = hash === "welcome" && isAdmin && !sample;
-			const networkOnboarding = hash === "network-setup" && isAdmin && !sample;
-			setWelcome(onboarding);
-			setNetworkSetup(networkOnboarding);
-			const deviceRoute = parseDevicesHash(hash);
-			if (onboarding || networkOnboarding) {
-				setPage(onboarding ? "overview" : "connections");
-				setSelectedDeviceId(undefined);
-				setPanel(nextPanel);
-				window.scrollTo(0, 0);
-				return;
-			}
-			if (deviceRoute.isDevices) {
-				setPage("devices");
-				setSelectedDeviceId(deviceRoute.deviceId);
-				setDeviceSource(deviceRoute.from ?? "devices");
-			} else {
-				const next =
-					[...desktop, "more" as const].find((name) => name === hash) ??
-					"overview";
-				setPage(next);
-				setSelectedDeviceId(undefined);
-				setDeviceSource("devices");
-			}
+			const resolved = resolveHashRoute(hash, { isAdmin, sample });
+			const nextHandoff = resolveAssistantHandoff(
+				resolved.page,
+				pendingHandoff.current,
+			);
+			pendingHandoff.current = undefined;
+			setWelcome(resolved.welcome);
+			setNetworkSetup(resolved.networkSetup);
+			setPage(resolved.page);
+			setSelectedDeviceId(resolved.deviceId);
+			setDeviceSource(resolved.deviceSource);
+			setAssistantHandoff(nextHandoff);
 			setPanel(nextPanel);
 			window.scrollTo(0, 0);
 		}
@@ -940,7 +1391,7 @@ function Workspace({
 	}, [tabletOverlayOpen]);
 
 	useEffect(() => {
-		if (!tabletOverlayOpen || panel) return;
+		if (!tabletOverlayOpen || panel || accountMenuOpen) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
@@ -973,7 +1424,7 @@ function Workspace({
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [tabletOverlayOpen, panel]);
+	}, [tabletOverlayOpen, panel, accountMenuOpen]);
 
 	const railCompact =
 		navViewport === "tablet"
@@ -1004,10 +1455,15 @@ function Workspace({
 		});
 	}
 
-	function go(next: Page, initialPanel?: Panel) {
+	function go(
+		next: Page,
+		initialPanel?: Panel,
+		options?: { keepHandoff?: boolean },
+	) {
 		const closingOverlay = tabletOverlayOpen;
 		if (closingOverlay) closeTabletOverlay("main");
 		const nextHash = `#${next}`;
+		if (!options?.keepHandoff) clearAssistantHandoff();
 		pendingPanel.current =
 			initialPanel !== undefined && window.location.hash !== nextHash
 				? { hash: next, panel: initialPanel }
@@ -1029,6 +1485,7 @@ function Workspace({
 				: page === "network"
 					? "network"
 					: "devices");
+		clearAssistantHandoff();
 		setPanel(undefined);
 		setPage("devices");
 		setSelectedDeviceId(h.id);
@@ -1058,8 +1515,8 @@ function Workspace({
 
 	function searchResults() {
 		const matches = [
-			...navigation.map((name) => ({
-				label: pages[name][0],
+			...searchablePages.map((name) => ({
+				label: PAGE_LABELS[name],
 				type: "View",
 				action: () => go(name),
 			})),
@@ -1263,8 +1720,11 @@ function Workspace({
 	const mediaServices = services.filter((s) =>
 		/media|download|automation|request/i.test(s.category),
 	);
-	const mediaPage =
-		page === "downloads" || page === "media" || page === "requests";
+	const emptyOverview =
+		!sample &&
+		hosts.length === 0 &&
+		services.length === 0 &&
+		facts.length === 0;
 
 	function content() {
 		switch (page) {
@@ -1310,7 +1770,7 @@ function Workspace({
 					);
 				return (
 					<>
-						{networkSetup ? (
+						{networkSetup && (
 							<>
 								<section className="hub-card space-y-3">
 									<p className="auth-eyebrow">Network setup</p>
@@ -1330,16 +1790,6 @@ function Workspace({
 								</section>
 								{networkCard}
 							</>
-						) : (
-							<Button
-								type="button"
-								variant="outline"
-								onClick={() => {
-									window.location.hash = "network-setup";
-								}}
-							>
-								Run network setup again
-							</Button>
 						)}
 						<Connections model={connections} />
 						{!networkSetup && (
@@ -1400,9 +1850,36 @@ function Workspace({
 						sample={sample}
 						signedIn={!!session}
 						isAdmin={isAdmin}
-						draft={askDraft}
+						handoff={assistantHandoff}
 						onSample={onSample}
 						onKnowledge={() => go("knowledge")}
+						onReturnToSource={returnFromAssistant}
+						onAdminKeys={
+							!sample && isAdmin && canAccessPage("admin", navAccess)
+								? () => go("admin")
+								: undefined
+						}
+						onConsumeHandoff={() => {
+							pendingHandoff.current = undefined;
+							setAssistantHandoff((current) =>
+								current ? { ...current, draft: "" } : undefined,
+							);
+						}}
+						onClearContext={() => {
+							pendingHandoff.current = undefined;
+							setAssistantHandoff((current) =>
+								current
+									? {
+											...current,
+											context: undefined,
+											draft: stripContextualPrefix(
+												current.draft,
+												current.context,
+											),
+										}
+									: undefined,
+							);
+						}}
 						onApproved={refreshArchive}
 						onUnauthorized={onUnauthorized}
 					/>
@@ -1488,6 +1965,152 @@ function Workspace({
 						/>
 					) : null;
 				if (welcome && setupGuide) return setupGuide;
+				if (emptyOverview) {
+					return (
+						<>
+							{setupGuide}
+							<Briefing
+								briefing={routines.data?.briefing}
+								sample={sample}
+								canManage={!sample && !!routines.data?.canManage}
+								busy={routines.busy}
+								notice={
+									routines.notice ||
+									(routines.failed
+										? "The briefing could not load. It will retry shortly."
+										: "")
+								}
+								onAsk={canAsk ? ask : undefined}
+								onRun={() =>
+									routines.send(
+										{ action: "run" },
+										"Checks ran. The briefing is up to date.",
+									)
+								}
+								onAcknowledge={(item) =>
+									routines.send({
+										action: "acknowledge",
+										fingerprints: [item.fingerprint],
+									})
+								}
+								onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
+								onRoutines={() => go("routines")}
+							/>
+							<div className="hub-top">
+								<section className="hub-card hub-empty-workspace">
+									<header className="space-y-1">
+										<h2 className="hub-heading">Start your inventory</h2>
+										<p className="hub-caption">
+											Manual-first setup · Record devices, services, and notes
+											at your own pace.
+										</p>
+									</header>
+									<div className="hub-empty-actions">
+										<button
+											type="button"
+											className="hub-row w-full border-b py-3"
+											onClick={() =>
+												isAdmin ? setPanel("add") : go("devices")
+											}
+										>
+											<span className="hub-icon text-primary">
+												<Server aria-hidden="true" />
+											</span>
+											<span className="min-w-0 flex-1">
+												<strong className="block truncate">
+													{isAdmin ? "Add your first device" : "Devices"}
+												</strong>
+												<span className="hub-caption block truncate">
+													Record a server, NAS, router, or workstation
+												</span>
+											</span>
+											<ChevronRight
+												aria-hidden="true"
+												className="size-4 shrink-0 text-muted-foreground"
+											/>
+										</button>
+										<button
+											type="button"
+											className="hub-row w-full border-b py-3"
+											onClick={() =>
+												isAdmin ? setPanel("add-service") : go("services")
+											}
+										>
+											<span className="hub-icon text-primary">
+												<Layers aria-hidden="true" />
+											</span>
+											<span className="min-w-0 flex-1">
+												<strong className="block truncate">
+													{isAdmin ? "Add a local service" : "Services"}
+												</strong>
+												<span className="hub-caption block truncate">
+													Track apps, ports, containers, and local URLs
+												</span>
+											</span>
+											<ChevronRight
+												aria-hidden="true"
+												className="size-4 shrink-0 text-muted-foreground"
+											/>
+										</button>
+										<button
+											type="button"
+											className="hub-row w-full border-b py-3 last:border-b-0"
+											onClick={() => go("knowledge")}
+										>
+											<span className="hub-icon text-primary">
+												<BookOpen aria-hidden="true" />
+											</span>
+											<span className="min-w-0 flex-1">
+												<strong className="block truncate">
+													Open knowledge base
+												</strong>
+												<span className="hub-caption block truncate">
+													Import a snapshot or write operational notes
+												</span>
+											</span>
+											<ChevronRight
+												aria-hidden="true"
+												className="size-4 shrink-0 text-muted-foreground"
+											/>
+										</button>
+										{isAdmin && (
+											<button
+												type="button"
+												className="hub-row w-full py-3"
+												onClick={() => go("connections")}
+											>
+												<span className="hub-icon text-primary">
+													<Plug aria-hidden="true" />
+												</span>
+												<span className="min-w-0 flex-1">
+													<strong className="block truncate">
+														Connect optional sources
+													</strong>
+													<span className="hub-caption block truncate">
+														{connections.providers.length
+															? `${countLabel(connections.providers.length, "connection")} saved`
+															: "Pair read-only providers when you are ready"}
+													</span>
+												</span>
+												<ChevronRight
+													aria-hidden="true"
+													className="size-4 shrink-0 text-muted-foreground"
+												/>
+											</button>
+										)}
+									</div>
+								</section>
+								{networkCard}
+							</div>
+							<ProviderReadings
+								view="overview"
+								model={connections}
+								manage={manageConnections}
+								inspect={inspect}
+							/>
+						</>
+					);
+				}
 				return (
 					<>
 						{setupGuide}
@@ -1796,40 +2419,7 @@ function Workspace({
 					</>
 				);
 			case "more":
-				return (
-					<section className="hub-card">
-						{(sample ? navigation.concat("connections") : navigation)
-							.filter((name) => !tabs.includes(name))
-							.map((name) => {
-								const [label, Icon] = pages[name];
-								return (
-									<button
-										type="button"
-										className="hub-row w-full border-b py-3 last:border-b-0"
-										key={name}
-										onClick={() => go(name)}
-									>
-										<span className="hub-icon text-primary">
-											<Icon aria-hidden />
-										</span>
-										{name === "connections" ? "Adapters" : label}
-										<ChevronRight aria-hidden className="ml-auto size-4" />
-									</button>
-								);
-							})}
-						<button
-							type="button"
-							className="hub-row w-full border-b py-3 last:border-b-0"
-							onClick={openNotifications}
-						>
-							<span className="hub-icon text-primary">
-								<Bell aria-hidden />
-							</span>
-							Notifications
-							<ChevronRight aria-hidden className="ml-auto size-4" />
-						</button>
-					</section>
-				);
+				return <HubMoreView groups={moreGroups} onNavigate={go} />;
 		}
 	}
 
@@ -1891,10 +2481,6 @@ function Workspace({
 		!!serviceDraft ||
 		!!serviceHostId ||
 		(panel && typeof panel === "object" && "routeSetup" in panel);
-	const selectedHost =
-		page === "devices" && selectedDeviceId !== undefined
-			? hosts.find((h) => h.id === selectedDeviceId)
-			: undefined;
 	return (
 		<div
 			className="anchor-hub"
@@ -1911,7 +2497,8 @@ function Workspace({
 				/>
 			)}
 			<HubNavRail
-				items={navigation}
+				groups={primaryGroups}
+				accountPages={accountPages}
 				activePage={page}
 				compact={railCompact}
 				overlay={tabletOverlayOpen}
@@ -1923,6 +2510,7 @@ function Workspace({
 				onNavigate={go}
 				onToggle={toggleRail}
 				onWorkspaceAction={workspaceAction}
+				onAccountMenuOpenChange={setAccountMenuOpen}
 			/>
 			<main
 				ref={main}
@@ -1935,12 +2523,16 @@ function Workspace({
 					<button
 						type="button"
 						className="md:hidden"
+						aria-label="Ancharr — Overview"
 						onClick={() => go("overview")}
 					>
 						<Logo />
 					</button>
-					<div className="hidden min-w-0 items-center gap-3 text-[15px] md:flex">
-						<House aria-hidden className="size-5 text-(--ancharr-secondary)" />
+					<div className="hidden min-w-0 items-center gap-2 text-[14px] md:flex">
+						<House
+							aria-hidden
+							className="size-4 shrink-0 text-(--ancharr-secondary)"
+						/>
 						<button
 							type="button"
 							className="shrink-0 font-medium hover:text-primary"
@@ -1949,6 +2541,18 @@ function Workspace({
 							Home lab
 						</button>
 						<span className="text-muted-foreground">/</span>
+						{activeGroup && activeGroup.label !== title && (
+							<>
+								<button
+									type="button"
+									className="shrink-0 text-(--ancharr-secondary) hover:text-primary"
+									onClick={() => go(activeGroup.defaultPage)}
+								>
+									{activeGroup.label}
+								</button>
+								<span className="text-muted-foreground">/</span>
+							</>
+						)}
 						{page === "devices" && selectedDeviceId !== undefined ? (
 							<>
 								<button
@@ -1969,54 +2573,61 @@ function Workspace({
 							</span>
 						)}
 					</div>
-					<button
-						type="button"
-						className="hub-workspace ml-auto"
-						title={
-							sample
-								? session
-									? "Return to my private hub"
-									: "Sign in to your private hub"
-								: "Open account settings"
-						}
-						onClick={workspaceAction}
-					>
-						{sample ? (
-							<>
-								<LogIn aria-hidden className="size-4" />
-								{session ? "Sample · My hub" : "Sample · Sign in"}
-							</>
-						) : (
-							<>
-								<Settings aria-hidden className="size-4" />
-								Account
-							</>
+					<div className="hub-toolbar-actions ml-auto">
+						{sample && (
+							<button
+								type="button"
+								className="hub-workspace"
+								aria-label={
+									session
+										? "Return to my private hub"
+										: "Sign in to your private hub"
+								}
+								title={
+									session
+										? "Return to my private hub"
+										: "Sign in to your private hub"
+								}
+								onClick={workspaceAction}
+							>
+								<LogIn aria-hidden className="size-4 shrink-0" />
+								<span>{session ? "Sample · My hub" : "Sample · Sign in"}</span>
+							</button>
 						)}
-					</button>
-					<button
-						type="button"
-						className="hub-search"
-						aria-label="Search dashboard"
-						aria-keyshortcuts="Meta+k Control+k"
-						onClick={() => {
-							setPanel("search");
-							setQuery("");
-						}}
-					>
-						<Search aria-hidden className="size-5" />
-						<span className="hidden text-sm md:inline">Search</span>
-						<kbd className="hidden text-xs text-muted-foreground md:inline">
-							⌘ K
-						</kbd>
-					</button>
-					<button
-						type="button"
-						aria-label="Notifications"
-						className="grid size-11 place-items-center hover:text-primary"
-						onClick={openNotifications}
-					>
-						<Bell aria-hidden className="size-5" />
-					</button>
+						<button
+							type="button"
+							className="hub-search"
+							aria-label="Search dashboard"
+							aria-keyshortcuts="Meta+k Control+k"
+							onClick={() => {
+								setPanel("search");
+								setQuery("");
+							}}
+						>
+							<Search aria-hidden className="size-5" />
+							<span className="hidden text-sm md:inline">Search</span>
+							<kbd className="hidden text-xs text-muted-foreground md:inline">
+								⌘ K
+							</kbd>
+						</button>
+						<button
+							type="button"
+							aria-label="Notifications"
+							className="grid size-11 place-items-center rounded-lg hover:text-primary"
+							onClick={openNotifications}
+						>
+							<Bell aria-hidden className="size-5" />
+						</button>
+						{!sample && session && accountPages.length > 0 && (
+							<HubAccountMenu
+								owner={owner}
+								accountPages={accountPages}
+								activePage={page}
+								placement="toolbar"
+								onNavigate={go}
+							/>
+						)}
+					</div>
 				</header>
 				{!(
 					welcome ||
@@ -2024,54 +2635,74 @@ function Workspace({
 					["knowledge", "ai", "settings", "admin"].includes(page) ||
 					(page === "devices" && selectedDeviceId !== undefined)
 				) && (
-					<div className="hub-page-title">
-						<div>
-							<h1 className="hub-title">{title}</h1>
-							{page === "overview" && (
-								<p className="mt-1 hidden text-[15px] text-(--ancharr-secondary) md:block">
-									{subtitle}
-								</p>
-							)}
-						</div>
-						{(page === "overview" || page === "devices") &&
-							(sample || isAdmin) &&
-							addButton}
-						{(page === "services" ||
-							page === "containers" ||
-							page === "network") &&
-							(sample || isAdmin) && (
+					<div className="hub-page-header">
+						<div className="hub-page-title">
+							<div className="min-w-0">
+								<h1 className="hub-title">{title}</h1>
+								{page === "overview" && (
+									<p className="mt-1 hidden text-[14px] text-(--ancharr-secondary) md:block">
+										{subtitle}
+									</p>
+								)}
+							</div>
+							{(page === "overview" || page === "devices") &&
+								(sample || isAdmin) &&
+								addButton}
+							{(page === "services" ||
+								page === "containers" ||
+								page === "network") &&
+								(sample || isAdmin) && (
+									<Button
+										className="hub-add"
+										onClick={() => setPanel("add-service")}
+									>
+										<Plus aria-hidden />
+										Add service
+									</Button>
+								)}
+							{page === "connections" && !sample && isAdmin && (
 								<Button
-									className="hub-add"
-									onClick={() => setPanel("add-service")}
+									type="button"
+									variant="outline"
+									className="h-11 shrink-0"
+									onClick={() => {
+										window.location.hash = "network-setup";
+									}}
 								>
-									<Plus aria-hidden />
-									Add service
+									Run network setup again
 								</Button>
 							)}
-						{mediaPage && page !== "requests" && (
-							<Button
-								className="h-11"
-								variant="outline"
-								onClick={() => go("requests")}
-							>
-								Requests
-							</Button>
+						</div>
+						{subnav && (
+							<HubSubnav
+								group={subnav.group}
+								pages={subnav.pages}
+								activePage={page}
+								onNavigate={go}
+							/>
 						)}
 					</div>
 				)}
 				{canAsk && page !== "ai" && !welcome && !networkSetup && (
-					<AskBar
-						onAsk={ask}
-						placeholder={
-							page === "overview"
-								? "Ask Ancharr about your home hub"
-								: `Ask Ancharr about ${title.toLowerCase()}`
-						}
+					<HubAssistantBar
+						context={assistantContext}
+						manualActions={assistantManualActions}
+						setupPaths={assistantSetupPaths}
+						sample={sample}
+						signedIn={!!session}
+						onDraftHandoff={openAssistantHandoff}
+						onRunAction={runAssistantAction}
+						onSetupPath={runAssistantSetupPath}
+						onSampleAction={sample ? workspaceAction : undefined}
 					/>
 				)}
 				<div className="hub-body">{content()}</div>
 			</main>
-			<HubMobileTabs activePage={page} onNavigate={go} />
+			<HubMobileTabs
+				tabs={mobileTabs}
+				activeTab={currentMobileTab}
+				onNavigate={go}
+			/>
 			<Dialog.Root
 				open={!!panel}
 				onOpenChange={(open) => {

@@ -56,21 +56,51 @@ For container deployments, see [Docker self-hosting](#docker-self-hosting). Set 
 
 KB, action, AI, provider and push endpoints require a signed-in session cookie; bearer tokens are not accepted there. Members can read KB snapshots/search and provider readings, and manage their own browser push subscriptions. KB markdown/export and writes, provider mutations/checks, and action and AI administration require the admin role. Private writes must come from the configured origin (`BETTER_AUTH_URL`), so cross-site requests are refused. Push enrollment and tests are explicit user actions; their QA uses mock transport only, with live push-service delivery not yet exercised.
 
+### Navigation and workspace layout
+
+Ancharr organizes the workspace into a compact shell so every view stays reachable in at most two choices on desktop, tablet, and phone:
+
+- **Desktop and tablet rail (up to 7 primary groups):** **Overview** (with local subnavigation for **Routines**), **Infrastructure** (**Devices**, **Network**, **Containers**, **Services**), **Smart home**, **Media** (**Media**, **Downloads**, **Requests**), **Knowledge**, **Connections** (admin only), and **Hub AI** (admin or sample). Desktop remembers whether the rail is collapsed; tablet defaults to a compact icon rail with a keyboard-accessible overlay.
+- **Account and admin menu:** Open the avatar menu (sidebar footer on desktop/tablet, top toolbar on phone) for **Account** (passkeys, authenticator, sessions) and, for admins, **Admin settings** (people and scoped MCP keys).
+- **Phone bottom tabs:** Mirrors desktop with **Home**, **Devices**, **Media**, **Hub AI** (admin or sample only), and **More**. Local segments switch between **Overview/Routines**, **Devices/Network/Containers/Services**, and **Media/Downloads/Requests**, while **More** lists only the remaining distinct groups (**Smart home**, **Knowledge**, and for admins **Connections**).
+- **Role boundaries:** Signed-in **members** never see **Connections**, **Hub AI**, or **Admin settings** in desktop, mobile, or search navigation.
+
 ### Accounts and roles
 
 1. Open the exact `BETTER_AUTH_URL` in a browser. Use `http://localhost:3077` on the hub or your configured private HTTPS hostname on another device.
 2. Choose a username and sign-in email, confirm a password of 12–128 characters, then optionally configure network services. The owner gets the **admin** role. [The wizard](INSTALL.md#create-the-first-owner) keeps its progress in the data volume. Trusted LAN installs can authorize initial enrollment through their proxy. Other installs require the one-time code from the server. Creating the first owner permanently closes enrollment.
-3. Public sign-up is disabled. Admins add people under **People**, choose a role and share a temporary password privately:
+3. Public sign-up is disabled. Admins add people under **Avatar menu → Admin settings → People**, choose a role and share a temporary password privately:
    - **Admin**: manages provider settings and checks, approves proposals, exports or imports the KB, issues machine keys and makes changes.
-   - **Member**: views inventory and provider readings read-only, and manages their own browser notification subscriptions.
+   - **Member**: views inventory, routines, smart home, media, knowledge and saved provider readings read-only, and manages their own account and browser notification subscriptions.
 4. **Disable** signs a person out everywhere and blocks sign-in. **Sign out** ends their sessions only. Ancharr refuses any change that would leave no active admin.
-5. In your account settings, add a **Passkey** and an **Authenticator** app (TOTP). Turning on the authenticator shows recovery codes once: store them offline. Each recovery code works once. After that, password sign-in asks for a code from the app or a recovery code.
+5. In **Avatar menu → Account**, add a **Passkey** and an **Authenticator** app (TOTP). Turning on the authenticator shows recovery codes once: store them offline. Each recovery code works once. After that, password sign-in asks for a code from the app or a recovery code.
 6. Repeated sign-in and two-factor attempts are rate limited for a short time.
 7. **Push notifications** are off until you explicitly enable them in a supported secure browser. You can choose event categories, send a test, or unsubscribe that browser. Notifications contain only a general alert, not inventory, user or device details.
 
+### Supported systems, agent tools and boundaries
+
+Read-only connections cover eight hub areas (every driver maps to one area in `hub_domain_status`):
+
+| Area | Supported systems |
+|---|---|
+| **Network** | Technitium DNS, Pi-hole, NGINX Proxy Manager, Caddy, Tailscale |
+| **Containers** | Docker Engine |
+| **Media** | Plex, Tautulli |
+| **Media automation** | Radarr, Sonarr, Lidarr, Bazarr, Prowlarr |
+| **Requests** | Overseerr |
+| **Downloads** | SABnzbd, NZBGet |
+| **Storage** | Synology NAS, UGREEN NAS (local export reader) |
+| **Smart home** | Home Assistant |
+
+Hub AI and MCP share one versioned action registry and the same boundaries:
+
+- **Read & status lookup (`read` or `propose` scope):** `hub_briefing`, `findings_list`, `finding_evidence`, `routines_list`, `hub_domain_status`, `connections_readings` (paged with `offset`, `limit`, `totalItems` and `nextOffset`), `kb_get_context_pack`, `kb_revision`, `kb_search`, `kb_list_hosts`, `kb_list_services`, `kb_list_facts`, `onboard_device_plan`, `dns_list_records`, `proxy_list_routes`, `arr_list_services`, `overseerr_list_requests`, and `proposals_status` (answers only the proposal IDs you pass, scoped to the issuing MCP key or Hub AI surface). Saved readings always report their age and are never treated as live probes.
+- **Proposal-only writes (`propose` scope):** `kb_record_fact`, `kb_add_device`, `kb_add_service`, `kb_set_network`, `custom_check_propose`, `routine_configure_propose`, `findings_acknowledge_propose`, `routines_run_propose`, and `overseerr_review_request`. Each returns a pending proposal ID that an admin must approve in **Hub AI** before any change takes effect.
+- **Human-only in Ancharr (never exposed to Hub AI, MCP, or the CLI):** first-run setup, adding/editing connections and credentials, running live provider checks, direct routine runs, user and role management, issuing/revoking MCP keys, AI provider and BYOK key settings, private DNS/proxy route creation, Tailscale NAS tagging, approving proposals, and knowledge imports.
+
 ### Machine keys for agents (MCP)
 
-Admins issue agent credentials in the app under **Scoped MCP keys → Issue MCP key**. The key is shown once; copy it straight into the agent's configuration. Keys start with `ak_`, expire after 1 to 365 days (30 by default) and allow 120 requests per minute.
+Admins issue agent credentials in the app under **Avatar menu → Admin settings → Scoped MCP keys → Issue MCP key**. The key is shown once; copy it straight into the agent's configuration. Keys start with `ak_`, expire after 1 to 365 days (30 by default) and allow 120 requests per minute.
 
 - **read**: `ancharr://kb/*` resources and read-only tools.
 - **propose**: read, plus proposals that an admin must approve in **Hub AI**.
@@ -78,6 +108,64 @@ Admins issue agent credentials in the app under **Scoped MCP keys → Issue MCP 
 No key can approve proposals, change settings, sign in or reach the owner endpoints above. Revoke a key under **Active keys**. A key stops working immediately when it is revoked or expires, or when the admin who issued it is disabled, demoted or removed. Agents send the key to `POST /mcp` as `Authorization: Bearer <key>` or `x-api-key: <key>`. Only give a key to a client you trust to read the entire KB.
 
 `/mcp` accepts only these keys. The former shared `ANCHARR_MCP_TOKEN` and `ANCHARR_MCP_LEGACY_SCOPE` environment variables are ignored: issue a scoped key for each agent instead.
+
+### Command line for humans and agents
+
+`scripts/ancharr.mjs` exposes precisely the MCP tools and resources advertised for the supplied key's scope. It adds no local shell access, owner endpoint access, credential fallback or implicit approval. Read tools return existing data. Proposal tools create pending changes that an admin must review and approve in **Hub AI**.
+
+Run `pnpm install --frozen-lockfile` once before any CLI command, including help, because the executable loads MCP protocol constants from the existing SDK.
+
+Set `ANCHARR_MCP_URL` to the full MCP endpoint and `ANCHARR_MCP_KEY` to an existing scoped key through your shell or secret manager. The CLI accepts credentials only from that environment variable and never prints, logs or stores them. HTTPS is required except for loopback URLs. Redirects are refused so the key cannot be forwarded to another endpoint.
+
+```bash
+export ANCHARR_MCP_URL=https://ancharr.home.example/mcp
+export ANCHARR_MCP_KEY
+
+# Help works without credentials.
+node scripts/ancharr.mjs help
+
+# Discover operations and inspect the server-provided input schema.
+node scripts/ancharr.mjs tools list
+node scripts/ancharr.mjs tools inspect kb_list_hosts
+
+# Tool arguments are one JSON object on stdin.
+printf '%s\n' '{}' | node scripts/ancharr.mjs tools call kb_list_hosts
+printf '%s\n' '{}' | node scripts/ancharr.mjs tools call hub_briefing
+
+# List resources and read the compiled KB context pack.
+node scripts/ancharr.mjs resources list
+node scripts/ancharr.mjs resources read ancharr://kb/context
+```
+
+A key with **propose** scope also advertises proposal tools. Here is a complete step-by-step workflow from a saved reading through a proposed custom check to a reviewed result (using synthetic names):
+
+```bash
+# 1. Inspect saved container area status and page saved readings (never contacts live providers).
+printf '%s\n' '{"domain":"containers"}' | node scripts/ancharr.mjs tools call hub_domain_status
+printf '%s\n' '{"kind":"container","limit":50,"offset":0}' | node scripts/ancharr.mjs tools call connections_readings
+
+# 2. Propose a custom check over those saved readings (returns a pending proposal id).
+printf '%s\n' '{"title":"Media container stopped","severity":"warning","match":{"driver":"docker","kind":"container","name":"plex"},"when":{"field":"status","op":"not-equals","value":"running"}}' | node scripts/ancharr.mjs tools call custom_check_propose
+
+# 3. An admin reviews the exact plan in Hub AI -> Needs your approval and selects Approve and apply.
+#    No CLI or MCP key can approve its own proposal.
+
+# 4. Check the reviewed result by the returned proposal id (scoped to this issuing key only).
+printf '%s\n' '{"ids":["00000000-0000-4000-8000-000000000001"]}' | node scripts/ancharr.mjs tools call proposals_status
+
+# 5. Propose running local routines over saved data or read the updated briefing and evidence.
+printf '%s\n' '{}' | node scripts/ancharr.mjs tools call hub_briefing
+```
+
+You can also propose a knowledge-base fact with the same review flow:
+
+```bash
+printf '%s\n' '{"title":"Backup verification","category":"runbook","summary":"Check the offline archive","content":"Verify the offline archive before replacing the NAS pool."}' | node scripts/ancharr.mjs tools call kb_record_fact
+```
+
+Successful commands write `{ "result": ... }` to stdout. Tool calls that return `result.isError` still write that result and exit 1. Local and MCP failures write `{ "error": { "code": ..., "message": ... } }` to stderr. Exit 0 means success, exit 1 means an MCP request or tool failed, and exit 2 means local usage, configuration, JSON input or tool discovery failed. Unknown or unadvertised tool names are never sent to `tools/call`.
+
+Each HTTP request has a 20-second deadline. Tool input must be piped or redirected as one JSON object of at most 256 KiB, matching the server's request-body limit. Interactive stdin without an object is rejected immediately. Streaming input decodes UTF-8 across chunk boundaries.
 
 ### Reaching the hub from other devices
 
@@ -166,7 +254,9 @@ docker buildx build \
 - Keep `ANCHARR_MASTER_KEY` in a separate backup from the database (see **Configure Hub AI**).
 - Nobody supporting Ancharr needs your secrets, keys, recovery codes or database. Never paste them into issues, chats or AI conversations.
 
-### Configure Hub AI
+### Configure Hub AI (BYOK and no-key mode)
+
+Built-in routines, evidence inspection, and quick manual actions work locally with no AI provider or API key configured. When you want conversational assistance:
 
 1. For local chat, start Ollama at `http://127.0.0.1:11434` and install `llama3.2` or select another installed model in **Hub AI → Provider settings**. Set `OLLAMA_BASE_URL` to the server origin when running on another host. Use a trusted local endpoint and a local model to keep the inventory on the hub.
 2. To save provider keys, generate a separate 64-character hexadecimal `ANCHARR_MASTER_KEY` with `openssl rand -hex 32` and restart Ancharr. SQLite stores the saved keys encrypted with AES-256-GCM. Back up the master key separately from the database. Restore the original key with the database, or re-enter provider credentials after replacing the master key.

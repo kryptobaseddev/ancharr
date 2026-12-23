@@ -1,0 +1,571 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { drivers } from "#/lib/adapters/providers";
+import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
+});
+
+/** Isolated temp DB and KB with synthetic readings; fetch rejects so nothing leaves the process. */
+async function setup() {
+	vi.resetModules();
+	stubAuth();
+	const fetch = vi.fn(() => Promise.reject(new Error("network disabled")));
+	vi.stubGlobal("fetch", fetch);
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-coverage-"));
+	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
+	vi.stubEnv("ANCHARR_KB_DIR", join(dir, "kb"));
+	const { db, sqlite } = await import("#/db");
+	const schema = await import("#/db/schema");
+	const tools = await import("./tools");
+	const engine = await import("#/lib/routines/engine.server");
+	const kb = await import("#/lib/kb/engine.server");
+	const { handleMcpRequest } = await import("#/utils/mcp-handler");
+	onTestFinished(() => {
+		sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const rpc = async (method: string, params: unknown, token: string) => {
+		const headers = sessionHeaders(token);
+		headers.set("Authorization", `Bearer ${token}`);
+		const response = await handleMcpRequest(
+			new Request("https://hub.example.org/mcp", {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ jsonrpc: "2.0", id: 7, method, params }),
+			}),
+		);
+		return { status: response.status, body: await response.json() };
+	};
+	const call = async (
+		name: string,
+		args: unknown,
+		token: string = testMcpKeys.propose,
+	) => {
+		const { status, body } = await rpc(
+			"tools/call",
+			{ name, arguments: args },
+			token,
+		);
+		const text = body.result?.content?.[0]?.text;
+		let value: unknown = text;
+		try {
+			value = text ? JSON.parse(text) : undefined;
+		} catch {
+			// Tool errors carry a plain message.
+		}
+		// biome-ignore lint/suspicious/noExplicitAny: test reads loose JSON-RPC payloads
+		return { status, body, value: value as any };
+	};
+	const job = (id: string) => {
+		const row = db
+			.select()
+			.from(schema.jobs)
+			.all()
+			.find((entry) => entry.id === id);
+		if (!row) throw new Error("Expected a proposal");
+		return row;
+	};
+	return { db, schema, tools, engine, kb, rpc, call, fetch, job };
+}
+
+it("gives Hub AI and every MCP key scope the same tools, descriptions and model schemas", async () => {
+	const { tools, rpc } = await setup();
+	const agent = tools.agentActions;
+	const ai = tools.createAncharrAiTools();
+	expect(ai.map((tool) => tool.name)).toEqual(
+		agent.map((action) => action.name),
+	);
+	for (const tool of ai) {
+		const action = agent.find((entry) => entry.name === tool.name);
+		expect(tool.description).toBe(action?.description);
+		expect(tool.inputSchema).toBe(action?.input);
+	}
+	const propose = (await rpc("tools/list", {}, testMcpKeys.propose)).body.result
+		.tools;
+	const read = (await rpc("tools/list", {}, testMcpKeys.read)).body.result
+		.tools;
+	expect(propose.map((tool: { name: string }) => tool.name).sort()).toEqual(
+		agent.map((action) => action.name).sort(),
+	);
+	expect(read.map((tool: { name: string }) => tool.name).sort()).toEqual(
+		agent
+			.filter((action) => action.risk === "read")
+			.map((action) => action.name)
+			.sort(),
+	);
+	for (const tool of propose) {
+		const action = agent.find((entry) => entry.name === tool.name);
+		expect(tool.description).toBe(action?.description);
+		const expected = z.toJSONSchema(action?.input as z.ZodObject, {
+			io: "input",
+		}) as Record<string, unknown>;
+		expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(
+			Object.keys((expected.properties as object) ?? {}).sort(),
+		);
+	}
+	const names = agent.map((action) => action.name);
+	for (const name of [
+		"proposals_status",
+		"kb_revision",
+		"hub_domain_status",
+		"routines_run_propose",
+		"routine_configure_propose",
+		"findings_acknowledge_propose",
+	])
+		expect(names).toContain(name);
+	// Human-only work never becomes an agent tool.
+	for (const name of [
+		"routines_run",
+		"provision_private_route",
+		"tag_tailscale_nas",
+	])
+		expect(names).not.toContain(name);
+	expect(
+		names.some((name) => /approve|import|credential|key|user|setup/.test(name)),
+	).toBe(false);
+	const mcpInstructions = (
+		await rpc(
+			"initialize",
+			{
+				protocolVersion: "2025-06-18",
+				capabilities: {},
+				clientInfo: { name: "t", version: "1" },
+			},
+			testMcpKeys.read,
+		)
+	).body.result.instructions;
+	expect(mcpInstructions).toBe(tools.agentGuidance);
+});
+
+it("maps every connection driver to exactly one hub area and reports unknown areas honestly", async () => {
+	const { tools, db, schema, call, fetch } = await setup();
+	const owned = Object.values(tools.domainDrivers).flat();
+	expect([...owned].sort()).toEqual([...drivers].sort());
+	expect(new Set(owned).size).toBe(owned.length);
+
+	const empty = (await call("hub_domain_status", {}, testMcpKeys.read)).value;
+	expect(empty.map((area: { domain: string }) => area.domain)).toEqual(
+		tools.hubDomains,
+	);
+	for (const area of empty)
+		expect(area.unknown).toMatch(/No connection reports on this yet/);
+
+	const checkedAt = new Date(Date.now() - 30 * 60_000).toISOString();
+	for (const [index, driver] of drivers.entries())
+		db.insert(schema.providers)
+			.values({
+				id: `p-${driver}`,
+				kind: "media",
+				driver,
+				name: `Synthetic ${driver}`,
+				baseUrl: `http://192.0.2.${index + 1}:80`,
+				configJson: JSON.stringify(
+					driver === "docker"
+						? {}
+						: {
+								reading: {
+									ok: true,
+									checkedAt,
+									detail: "ok",
+									items: [
+										{ id: "a", name: "A", kind: "service", status: "running" },
+										{ id: "b", name: "B", kind: "service", status: "stopped" },
+									],
+								},
+							},
+				),
+			})
+			.run();
+	const all = (await call("hub_domain_status", {}, testMcpKeys.read)).value;
+	for (const area of all) {
+		const expected: readonly string[] =
+			tools.domainDrivers[area.domain as keyof typeof tools.domainDrivers];
+		expect(
+			area.connections.map((entry: { driver: string }) => entry.driver).sort(),
+		).toEqual([...expected].sort());
+	}
+	const containers = all.find(
+		(area: { domain: string }) => area.domain === "containers",
+	);
+	expect(containers.connections[0]).toMatchObject({
+		checkedAt: null,
+		ageMinutes: null,
+		detail: "Never checked",
+	});
+	expect(containers.unknown).toMatch(/never checked/);
+	const media = (
+		await call("hub_domain_status", { domain: "media" }, testMcpKeys.read)
+	).value;
+	expect(media).toHaveLength(1);
+	expect(media[0].unknown).toBeNull();
+	expect(media[0].connections[0]).toMatchObject({
+		items: 2,
+		byStatus: { running: 1, stopped: 1 },
+	});
+	expect(media[0].connections[0].ageMinutes).toBeGreaterThanOrEqual(29);
+	expect(JSON.stringify(all)).not.toMatch(/credential|password|token|apiKey/i);
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it("routine and finding proposals need proposal scope, owner approval and fail stale", async () => {
+	const { tools, engine, call, schema, db, job } = await setup();
+	const denied = await call(
+		"routine_configure_propose",
+		{ id: "stale-checks", enabled: false },
+		testMcpKeys.read,
+	);
+	expect(denied.status).toBe(403);
+	expect(
+		db
+			.select()
+			.from(schema.auditLog)
+			.all()
+			.some(
+				(row) =>
+					row.action === "routine_configure_propose" &&
+					row.outcome === "denied",
+			),
+	).toBe(true);
+
+	const proposed = await call("routine_configure_propose", {
+		id: "stale-checks",
+		intervalMinutes: 360,
+	});
+	expect(proposed.value).toMatchObject({
+		status: "pending",
+		target: "routine:stale-checks",
+	});
+	expect(
+		engine.listRoutines().find((r) => r.id === "stale-checks")?.intervalMinutes,
+	).not.toBe(360);
+	const pending = job(proposed.value.id);
+	await tools.approveProposal(pending.id, pending.planHash);
+	expect(
+		engine.listRoutines().find((r) => r.id === "stale-checks")?.intervalMinutes,
+	).toBe(360);
+	expect(
+		(
+			await call("routine_configure_propose", {
+				id: "stale-checks",
+				intervalMinutes: 360,
+			})
+		).body.result.isError,
+	).toBe(true);
+
+	// A proposal goes stale when the routine changes before approval.
+	const late = await call("routine_configure_propose", {
+		id: "storage-capacity",
+		enabled: false,
+	});
+	engine.configureRoutine("storage-capacity", { intervalMinutes: 15 });
+	const lateJob = job(late.value.id);
+	await expect(
+		tools.approveProposal(lateJob.id, lateJob.planHash),
+	).rejects.toThrow();
+	expect(job(late.value.id).status).toBe("stale");
+
+	const none = await call("findings_acknowledge_propose", {
+		fingerprints: ["missing"],
+	});
+	expect(none.body.result.isError).toBe(true);
+});
+
+it("answers proposal status only for ids the same surface holds, with no targets or inputs", async () => {
+	const { tools, call, job } = await setup();
+	const mcpId = (
+		await call("routine_configure_propose", {
+			id: "stale-checks",
+			enabled: false,
+		})
+	).value.id;
+	const otherMcpId = (
+		await call("routine_configure_propose", {
+			id: "storage-capacity",
+			enabled: false,
+		})
+	).value.id;
+	const hubAi = await tools.invokeAction(
+		"routine_configure_propose",
+		{ id: "inventory-drift", enabled: false },
+		"hub-ai",
+	);
+	const ui = await tools.invokeAction(
+		"routine_configure_propose",
+		{ id: "inventory-hygiene", enabled: false },
+		"ui",
+	);
+	const hubAiId = hubAi.job?.id as string;
+	const uiId = ui.job?.id as string;
+
+	// No listing: an id is required, and unknown or other surfaces' ids are left out.
+	expect((await call("proposals_status", {})).body.result.isError).toBe(true);
+	const mine = (
+		await call("proposals_status", {
+			ids: [mcpId, hubAiId, uiId, crypto.randomUUID()],
+		})
+	).value;
+	expect(mine.map((row: { id: string }) => row.id)).toEqual([mcpId]);
+	expect(Object.keys(mine[0]).sort()).toEqual([
+		"action",
+		"createdAt",
+		"expiresAt",
+		"id",
+		"status",
+		"steps",
+	]);
+	const pending = job(mcpId);
+	const text = JSON.stringify(mine);
+	for (const hidden of [
+		pending.target,
+		pending.planHash,
+		pending.revision,
+		pending.idempotencyKey,
+		pending.inputJson,
+	])
+		expect(text).not.toContain(hidden);
+	expect(text).not.toContain(otherMcpId);
+
+	const fromHubAi = (
+		await tools.invokeAction(
+			"proposals_status",
+			{ ids: [mcpId, hubAiId] },
+			"hub-ai",
+		)
+	).result as { id: string }[];
+	expect(fromHubAi.map((row) => row.id)).toEqual([hubAiId]);
+
+	await tools.approveProposal(pending.id, pending.planHash);
+	const after = (await call("proposals_status", { ids: [mcpId] })).value;
+	expect(after[0].status).toBe("succeeded");
+	expect(after[0].steps.map((s: { name: string }) => s.name)).toEqual([
+		"preview",
+		"approval",
+		"apply",
+		"verify",
+	]);
+});
+
+it("pages saved readings past the per-call limit up to the stored 200-item reading", async () => {
+	const { db, schema, call } = await setup();
+	db.insert(schema.providers)
+		.values({
+			id: "big",
+			kind: "docker",
+			driver: "docker",
+			name: "Synthetic Docker",
+			baseUrl: "http://192.0.2.50:2375",
+			configJson: JSON.stringify({
+				reading: {
+					ok: true,
+					checkedAt: new Date().toISOString(),
+					detail: "ok",
+					items: Array.from({ length: 200 }, (_, i) => ({
+						id: `c${i}`,
+						name: `container-${i}`,
+						kind: "container",
+						status: i % 3 ? "running" : "exited",
+					})),
+				},
+			}),
+		})
+		.run();
+	const seen: string[] = [];
+	let offset: number | null = 0;
+	let pages = 0;
+	while (offset !== null && pages < 10) {
+		const [page]: {
+			items: { id: string }[];
+			totalItems: number;
+			nextOffset: number | null;
+		}[] = (
+			await call(
+				"connections_readings",
+				{ providerId: "big", kind: "container", limit: 75, offset },
+				testMcpKeys.read,
+			)
+		).value;
+		seen.push(...page.items.map((item: { id: string }) => item.id));
+		expect(page.totalItems).toBe(200);
+		offset = page.nextOffset;
+		pages += 1;
+	}
+	expect(pages).toBe(3);
+	expect(new Set(seen).size).toBe(200);
+	expect(seen.at(-1)).toBe("c199");
+});
+
+it("reports the same knowledge revision the export carries", async () => {
+	const { kb, call } = await setup();
+	await kb.ensureKnowledgeBaseLoaded();
+	const { value } = await call("kb_revision", {}, testMcpKeys.read);
+	expect(value.revision).toBe(
+		kb.knowledgeRevision(await kb.exportKnowledgeBase()),
+	);
+});
+
+it("runs routines only after the owner approves an agent's run proposal", async () => {
+	const { tools, engine, call, job, fetch } = await setup();
+	const before = engine.listRuns(50).length;
+	const proposed = await call("routines_run_propose", {
+		routines: ["stale-checks", "inventory-hygiene"],
+	});
+	expect(proposed.value).toMatchObject({
+		status: "pending",
+		target: "routines:inventory-hygiene,stale-checks",
+	});
+	expect(engine.listRuns(50)).toHaveLength(before);
+	expect(
+		(await call("routines_run_propose", {}, testMcpKeys.read)).status,
+	).toBe(403);
+	const pending = job(proposed.value.id);
+	const settled = await tools.approveProposal(pending.id, pending.planHash);
+	expect(settled.status).toBe("succeeded");
+	expect(engine.listRuns(50).length).toBeGreaterThan(before);
+	expect(
+		(await tools.approveProposal(pending.id, pending.planHash)).status,
+	).toBe("succeeded");
+	const [status] = (await call("proposals_status", { ids: [pending.id] }))
+		.value;
+	expect(
+		status.steps.map(
+			(s: { name: string; status: string }) => `${s.name}:${s.status}`,
+		),
+	).toEqual([
+		"preview:pending",
+		"approval:approved",
+		"apply:running",
+		"apply:accepted",
+		"verify:succeeded",
+	]);
+	engine.configureRoutine("stale-checks", { enabled: false });
+	engine.configureRoutine("inventory-hygiene", { enabled: false });
+	expect(
+		(await call("routines_run_propose", { routines: ["stale-checks"] })).body
+			.result.isError,
+	).toBe(true);
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it("binds MCP proposals and their status to the issuing key without exposing it", async () => {
+	const { tools, call, job, db, schema } = await setup();
+	const input = { id: "stale-checks", enabled: false };
+	const first = (await call("routine_configure_propose", input)).value;
+	const again = (await call("routine_configure_propose", input)).value;
+	const other = (
+		await call("routine_configure_propose", input, testMcpKeys.proposeOther)
+	).value;
+	expect(again.id).toBe(first.id);
+	expect(other.id).not.toBe(first.id);
+	expect(job(first.id).agentKeyId).toBe("key-propose");
+	expect(job(other.id).agentKeyId).toBe("key-proposeOther");
+
+	const ids = { ids: [first.id, other.id] };
+	expect(
+		(await call("proposals_status", ids)).value.map(
+			(r: { id: string }) => r.id,
+		),
+	).toEqual([first.id]);
+	expect(
+		(await call("proposals_status", ids, testMcpKeys.proposeOther)).value.map(
+			(r: { id: string }) => r.id,
+		),
+	).toEqual([other.id]);
+	expect((await call("proposals_status", ids, testMcpKeys.read)).value).toEqual(
+		[],
+	);
+	// A server-side caller without a key id sees nothing rather than every MCP proposal.
+	expect(
+		(await tools.invokeAction("proposals_status", ids, "mcp")).result,
+	).toEqual([]);
+
+	// The admin review path approves each one; the other goes stale because the state changed.
+	const approved = await tools.approveProposal(
+		first.id,
+		job(first.id).planHash,
+	);
+	expect(approved.status).toBe("succeeded");
+	expect(JSON.stringify(approved)).not.toMatch(/key-propose|agentKeyId/);
+	expect(
+		(await tools.approveProposal(first.id, job(first.id).planHash)).status,
+	).toBe("succeeded");
+	await expect(
+		tools.approveProposal(other.id, job(other.id).planHash),
+	).rejects.toMatchObject({ status: 409 });
+	expect(job(other.id).status).toBe("stale");
+	const listed = JSON.stringify(
+		db
+			.select()
+			.from(schema.jobs)
+			.all()
+			.map((row) => row.id),
+	);
+	expect(listed).toContain(first.id);
+	const { listJobs } = await import("#/lib/actions/journal.server");
+	expect(JSON.stringify(listJobs())).not.toMatch(/key-propose|agentKeyId/);
+});
+
+it("runs only the approved routines even when a run is already in flight", async () => {
+	const { tools, engine, call, job } = await setup();
+	engine.configureRoutine("pending-approvals", { enabled: false });
+	const proposed = (await call("routines_run_propose", {})).value;
+	expect(proposed.target).not.toContain("pending-approvals");
+	const pending = job(proposed.id);
+	const inflight = engine.runRoutines("all", "manual");
+	const approval = tools.approveProposal(pending.id, pending.planHash);
+	engine.configureRoutine("pending-approvals", { enabled: true });
+	await inflight;
+	const settled = await approval;
+	const result = settled.result as { ran: string[] };
+	expect(result.ran).not.toContain("pending-approvals");
+	expect(result.ran.sort()).toEqual(
+		proposed.target.slice("routines:".length).split(",").sort(),
+	);
+});
+
+it("upgrades an older jobs table in place and still approves its pending rows", async () => {
+	const first = await setup();
+	const legacy = await first.tools.invokeAction(
+		"routine_configure_propose",
+		{ id: "stale-checks", enabled: false },
+		"ui",
+	);
+	const legacyId = legacy.job?.id as string;
+	const { sqlite } = await import("#/db");
+	sqlite.exec("ALTER TABLE jobs DROP COLUMN agent_key_id");
+	expect(
+		sqlite
+			.prepare(
+				"SELECT 1 FROM pragma_table_info('jobs') WHERE name='agent_key_id'",
+			)
+			.get(),
+	).toBeUndefined();
+	const path = sqlite.name;
+	sqlite.close();
+
+	vi.resetModules();
+	stubAuth();
+	vi.stubEnv("DATABASE_URL", path);
+	const db2 = await import("#/db");
+	const tools2 = await import("./tools");
+	const schema2 = await import("#/db/schema");
+	onTestFinished(() => {
+		db2.sqlite.close();
+	});
+	const row = db2.db
+		.select()
+		.from(schema2.jobs)
+		.all()
+		.find((entry) => entry.id === legacyId);
+	expect(row).toMatchObject({ status: "pending", agentKeyId: null });
+	const approved = await tools2.approveProposal(
+		legacyId,
+		row?.planHash as string,
+	);
+	expect(approved.status).toBe("succeeded");
+});

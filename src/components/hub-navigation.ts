@@ -1,0 +1,291 @@
+import { type DeviceDetailSource, parseDevicesHash } from "./device-detail";
+
+/** Every signed-in workspace destination, excluding the mobile More index. */
+export type DesktopPage =
+	| "overview"
+	| "routines"
+	| "devices"
+	| "network"
+	| "containers"
+	| "services"
+	| "smart"
+	| "media"
+	| "downloads"
+	| "requests"
+	| "knowledge"
+	| "connections"
+	| "ai"
+	| "settings"
+	| "admin";
+
+/** All navigable hub views, including the mobile More index. */
+export type HubPage = DesktopPage | "more";
+
+/** Account and administration destinations housed in the avatar menu. */
+export type AccountPage = "settings" | "admin";
+
+/** The seven primary navigation groups exposed in the compact shell. */
+export type PrimaryGroupId =
+	| "overview"
+	| "infrastructure"
+	| "smart"
+	| "media"
+	| "knowledge"
+	| "connections"
+	| "ai";
+
+/** Workspace role context controlling which destinations appear in navigation. */
+export interface NavAccess {
+	sample: boolean;
+	signedIn: boolean;
+	isAdmin: boolean;
+}
+
+/** Primary navigation group definition with default landing route and child views. */
+export interface PrimaryGroup {
+	id: PrimaryGroupId;
+	label: string;
+	defaultPage: DesktopPage;
+	pages: readonly DesktopPage[];
+	mobileLabel?: string;
+}
+
+/** Mobile bottom tab definition. */
+export interface MobileTab {
+	id: HubPage;
+	label: string;
+}
+
+/** Parsed result for `window.location.hash` navigation. */
+export interface ResolvedHashRoute {
+	page: HubPage;
+	welcome: boolean;
+	networkSetup: boolean;
+	deviceId?: string;
+	deviceSource: DeviceDetailSource;
+}
+
+/** Canonical human-readable labels keyed by route slug. */
+export const PAGE_LABELS: Readonly<Record<HubPage, string>> = {
+	overview: "Overview",
+	routines: "Routines",
+	devices: "Devices",
+	network: "Network",
+	containers: "Containers",
+	services: "Services",
+	smart: "Smart home",
+	media: "Media",
+	downloads: "Downloads",
+	requests: "Requests",
+	knowledge: "Knowledge",
+	connections: "Connections",
+	ai: "Hub AI",
+	settings: "Account",
+	admin: "Admin settings",
+	more: "More",
+};
+
+/** Single source of truth for the seven primary navigation groups and mobile tabs. */
+export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
+	{
+		id: "overview",
+		label: "Overview",
+		mobileLabel: "Home",
+		defaultPage: "overview",
+		pages: ["overview", "routines"],
+	},
+	{
+		id: "infrastructure",
+		label: "Infrastructure",
+		mobileLabel: "Devices",
+		defaultPage: "devices",
+		pages: ["devices", "network", "containers", "services"],
+	},
+	{
+		id: "smart",
+		label: "Smart home",
+		defaultPage: "smart",
+		pages: ["smart"],
+	},
+	{
+		id: "media",
+		label: "Media",
+		mobileLabel: "Media",
+		defaultPage: "media",
+		pages: ["media", "downloads", "requests"],
+	},
+	{
+		id: "knowledge",
+		label: "Knowledge",
+		defaultPage: "knowledge",
+		pages: ["knowledge"],
+	},
+	{
+		id: "connections",
+		label: "Connections",
+		defaultPage: "connections",
+		pages: ["connections"],
+	},
+	{
+		id: "ai",
+		label: "Hub AI",
+		mobileLabel: "Hub AI",
+		defaultPage: "ai",
+		pages: ["ai"],
+	},
+];
+
+const ACCOUNT_PAGES: readonly AccountPage[] = ["settings", "admin"];
+
+/** Canonical list of all 15 signed-in desktop routes, derived from groups and account views. */
+export const DESKTOP_PAGES: readonly DesktopPage[] = [
+	...PRIMARY_GROUPS.flatMap((group) => group.pages),
+	...ACCOUNT_PAGES,
+];
+
+const PAGE_TO_GROUP = new Map<HubPage, PrimaryGroup>(
+	PRIMARY_GROUPS.flatMap((group) =>
+		group.pages.map((page) => [page, group] as const),
+	),
+);
+
+/** Whether a route is exposed in navigation for the current role/workspace. */
+export function canAccessPage(page: DesktopPage, access: NavAccess): boolean {
+	if (page === "settings") return !access.sample && access.signedIn;
+	if (page === "admin" || page === "connections")
+		return !access.sample && access.signedIn && access.isAdmin;
+	if (page === "ai")
+		return access.sample || (access.signedIn && access.isAdmin);
+	return true;
+}
+
+/** Primary rail groups visible to the current role/workspace. */
+export function visiblePrimaryGroups(access: NavAccess): PrimaryGroup[] {
+	const result: PrimaryGroup[] = [];
+	for (const group of PRIMARY_GROUPS) {
+		const pages = group.pages.filter((page) => canAccessPage(page, access));
+		if (!pages.length) continue;
+		result.push({
+			...group,
+			defaultPage: pages.includes(group.defaultPage)
+				? group.defaultPage
+				: pages[0],
+			pages,
+		});
+	}
+	return result;
+}
+
+/** Account and administration pages exposed in the accessible avatar menu. */
+export function visibleAccountPages(access: NavAccess): AccountPage[] {
+	return ACCOUNT_PAGES.filter((page) => canAccessPage(page, access));
+}
+
+/** All desktop routes accessible to the current role/workspace (for search). */
+export function visibleDesktopPages(access: NavAccess): DesktopPage[] {
+	return DESKTOP_PAGES.filter((page) => canAccessPage(page, access));
+}
+
+/** Resolve the owning primary group for a hub page, if any. */
+export function groupForPage(page: HubPage): PrimaryGroup | undefined {
+	return PAGE_TO_GROUP.get(page);
+}
+
+/**
+ * Local subnavigation for the active page's group.
+ * Returns `undefined` for single-view groups, account/admin views, and `more`.
+ */
+export function localSubnavForPage(
+	page: HubPage,
+	access: NavAccess,
+): { group: PrimaryGroup; pages: DesktopPage[] } | undefined {
+	const group = groupForPage(page);
+	if (!group) return undefined;
+	const pages = group.pages.filter((item) => canAccessPage(item, access));
+	if (pages.length <= 1) return undefined;
+	return { group, pages };
+}
+
+/**
+ * Mobile bottom tabs mirroring desktop groups:
+ * Home / Devices / Media / Hub AI (admin or sample) / More.
+ */
+export function visibleMobileTabs(access: NavAccess): MobileTab[] {
+	const tabs: MobileTab[] = [];
+	for (const group of visiblePrimaryGroups(access)) {
+		if (!group.mobileLabel) continue;
+		tabs.push({ id: group.defaultPage, label: group.mobileLabel });
+	}
+	tabs.push({ id: "more", label: PAGE_LABELS.more });
+	return tabs;
+}
+
+/**
+ * Remaining distinct primary groups shown inside mobile `More`.
+ * Never duplicates bottom-bar groups, subnav segments, or avatar-menu items.
+ */
+export function mobileMoreGroups(access: NavAccess): PrimaryGroup[] {
+	return visiblePrimaryGroups(access).filter((group) => !group.mobileLabel);
+}
+
+/**
+ * Resolve which mobile bottom tab should carry `aria-current="page"`.
+ * Mirrors desktop group highlighting and avoids falsely lighting up More on account or restricted views.
+ */
+export function activeMobileTab(
+	activePage: HubPage,
+	access: NavAccess,
+): HubPage | undefined {
+	if (activePage === "more") return "more";
+	if (activePage === "settings" || activePage === "admin") return undefined;
+	if (!canAccessPage(activePage, access)) return undefined;
+	const group = groupForPage(activePage);
+	if (!group) return undefined;
+	return group.mobileLabel ? group.defaultPage : "more";
+}
+
+/** Resolve legacy `#hash` routes, wizard deep links, and device detail hashes. */
+export function resolveHashRoute(
+	rawHash: string,
+	access: Pick<NavAccess, "isAdmin" | "sample">,
+): ResolvedHashRoute {
+	const hash = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
+	const welcome = hash === "welcome" && access.isAdmin && !access.sample;
+	const networkSetup =
+		hash === "network-setup" && access.isAdmin && !access.sample;
+	if (welcome || networkSetup) {
+		return {
+			page: welcome ? "overview" : "connections",
+			welcome,
+			networkSetup,
+			deviceSource: "devices",
+		};
+	}
+	const deviceRoute = parseDevicesHash(hash);
+	if (deviceRoute.isDevices) {
+		return {
+			page: "devices",
+			welcome: false,
+			networkSetup: false,
+			deviceId: deviceRoute.deviceId,
+			deviceSource: deviceRoute.from ?? "devices",
+		};
+	}
+	if (hash === "infrastructure") {
+		return {
+			page: "devices",
+			welcome: false,
+			networkSetup: false,
+			deviceSource: "devices",
+		};
+	}
+	const matched = Object.hasOwn(PAGE_LABELS, hash)
+		? (hash as HubPage)
+		: ("overview" as HubPage);
+	return {
+		page: matched,
+		welcome: false,
+		networkSetup: false,
+		deviceSource: "devices",
+	};
+}

@@ -4,6 +4,8 @@ import { vi } from "vitest";
 export const testMcpKeys = {
 	read: "ak_test-read-key",
 	propose: "ak_test-propose-key",
+	/** A second proposal-scope key, to prove proposals stay bound to their issuer. */
+	proposeOther: "ak_test-propose-key-other",
 } as const;
 
 /** Origin every synthetic request claims; the only one the stub trusts. */
@@ -56,7 +58,9 @@ export function stubAuth(): void {
 									name: scope,
 									referenceId: users.admin.id,
 									permissions: {
-										mcp: scope === "propose" ? ["read", "propose"] : ["read"],
+										mcp: scope.startsWith("propose")
+											? ["read", "propose"]
+											: ["read"],
 									},
 								},
 							}

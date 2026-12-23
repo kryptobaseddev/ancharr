@@ -5,16 +5,16 @@ import {
 } from "@tanstack/ai-react";
 import {
 	ArrowUp,
-	BookOpen,
 	Check,
 	ChevronRight,
 	CircleCheck,
 	Cpu,
+	KeyRound,
 	Layers,
 	RefreshCw,
 	Square,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	ActionJournal,
 	agentTools,
@@ -28,6 +28,15 @@ import {
 	modelSetupState,
 } from "#/components/ai-setup";
 import { AssistantMessage } from "#/components/hub-ai-message";
+import {
+	type AssistantContext,
+	AssistantContextBanner,
+	type AssistantReturnTarget,
+	contextualDrafts,
+	formatContextualQuestion,
+	HubAIReplyFollowThrough,
+	stripContextualPrefix,
+} from "#/components/hub-assistant";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
 import {
@@ -77,6 +86,20 @@ export function providerSettingsSummary(
 type Props = {
 	/** A question drafted elsewhere (Ask bar, "Ask about this"); the owner still sends it. */
 	draft?: string;
+	/** Monotonic handoff token so repeated drafts or view requests sync cleanly. */
+	draftId?: number;
+	/** Short visible page or device context carried from the originating screen. */
+	context?: AssistantContext;
+	/** Optional initial Hub AI sub-view when jumping directly to provider or MCP setup. */
+	initialView?: "chat" | "settings" | "mcp";
+	/** Return to the validated originating page or selected device. */
+	onReturnToSource?: (target: AssistantReturnTarget) => void;
+	/** Jump to Admin settings to issue or revoke scoped MCP agent keys. */
+	onAdminKeys?: () => void;
+	/** Clear the handed-off draft once it has been sent so reopening `#ai` stays clean. */
+	onConsumeHandoff?: () => void;
+	/** Clear active handoff context when the user clicks Clear in Hub AI. */
+	onClearContext?: () => void;
 	onKnowledge: () => void;
 	onApproved?: () => Promise<void>;
 	onUnauthorized: () => void;
@@ -85,16 +108,54 @@ type Props = {
 /** Authenticated provider selection, tool access, proposals and chat. */
 export function HubAI({
 	draft,
+	draftId,
+	context,
+	initialView,
+	onReturnToSource,
+	onAdminKeys,
+	onConsumeHandoff,
+	onClearContext,
 	onKnowledge,
 	onApproved,
 	onUnauthorized,
 }: Props) {
-	const [view, setView] = useState<"chat" | "settings" | "mcp">("chat");
+	const [view, setView] = useState<"chat" | "settings" | "mcp">(
+		initialView ?? "chat",
+	);
 	const [settings, setSettings] = useState<AISettings>();
 	const [catalog, setCatalog] = useState<Catalog>();
 	const [notice, setNotice] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [skippedSetup, setSkippedSetup] = useState(false);
+	const [contextCleared, setContextCleared] = useState(false);
+	const [clearedContext, setClearedContext] = useState<
+		{ seq: number; context: AssistantContext } | undefined
+	>();
+
+	useEffect(() => {
+		if (initialView) setView(initialView);
+		if (draftId !== undefined) {
+			setContextCleared(false);
+			setClearedContext(undefined);
+		}
+	}, [draftId, initialView]);
+
+	const activeContext = contextCleared ? undefined : context;
+	const displayDraft =
+		contextCleared && draft
+			? stripContextualPrefix(draft, clearedContext?.context ?? context)
+			: draft;
+	function handleClearContext() {
+		const previous = activeContext;
+		setContextCleared(true);
+		if (previous) {
+			setClearedContext((current) => ({
+				seq: (current?.seq ?? 0) + 1,
+				context: previous,
+			}));
+		}
+		onClearContext?.();
+	}
 	const refresh = useCallback(async () => {
 		try {
 			const [config, actions] = await Promise.all([
@@ -145,9 +206,6 @@ export function HubAI({
 		}
 	}
 
-	const remote =
-		settings &&
-		needsConsent(settings.provider, settings.model, settings.ollamaOrigin);
 	const pending = catalog ? approvableJobs(catalog) : [];
 	const back = (
 		<Button
@@ -198,6 +256,13 @@ export function HubAI({
 				<output className="block text-sm text-[var(--ancharr-warning)]">
 					{notice}
 				</output>
+			)}
+			{activeContext && (
+				<AssistantContextBanner
+					context={activeContext}
+					onReturnToSource={onReturnToSource}
+					onClear={view === "chat" ? handleClearContext : undefined}
+				/>
 			)}
 			{catalog && view !== "settings" && <ActionJournal jobs={catalog.jobs} />}
 			{view === "settings" ? (
@@ -251,6 +316,17 @@ export function HubAI({
 									}
 									lastRead={settings.lastMcpRead}
 								/>
+							)}
+							{onAdminKeys && (
+								<Button
+									type="button"
+									variant="outline"
+									className="min-h-11 w-full"
+									onClick={onAdminKeys}
+								>
+									<KeyRound aria-hidden />
+									Open Admin settings for scoped MCP keys
+								</Button>
 							)}
 							{settings && catalog && (
 								<>
@@ -310,42 +386,59 @@ export function HubAI({
 					) : (
 						<>
 							{settings &&
-								!skippedSetup &&
 								!["local-ready", "cloud-ready"].includes(
 									modelSetupState(settings),
 								) && (
-									<ModelSetupGuide
-										settings={settings}
-										onOpenSettings={() => setView("settings")}
-										onSkip={() => setSkippedSetup(true)}
-									/>
+									<>
+										{!skippedSetup && (
+											<ModelSetupGuide
+												settings={settings}
+												onOpenSettings={() => setView("settings")}
+												onSkip={() => setSkippedSetup(true)}
+											/>
+										)}
+										{modelSetupState(settings) === "unchosen" &&
+											skippedSetup && (
+												<p className="hub-card">
+													Hub AI is off until you choose a model in Provider
+													settings.
+												</p>
+											)}
+										{modelSetupState(settings) !== "unchosen" &&
+											skippedSetup && (
+												<p className="hub-card">
+													Open provider settings to configure a key and review
+													context sharing before chatting.
+												</p>
+											)}
+										{displayDraft?.trim() && (
+											<div className="hub-card space-y-1 text-sm">
+												<p className="hub-caption">
+													Saved draft (not sent · configure a model to ask):
+												</p>
+												<p className="whitespace-pre-wrap">
+													{displayDraft.trim()}
+												</p>
+											</div>
+										)}
+									</>
 								)}
 							{settings &&
-								modelSetupState(settings) === "unchosen" &&
-								skippedSetup && (
-									<p className="hub-card">
-										Hub AI is off until you choose a model in Provider settings.
-									</p>
-								)}
-							{settings &&
-								modelSetupState(settings) !== "unchosen" &&
-								((remote && !settings.cloudContextAllowed) ||
-								(settings.provider !== "ollama" &&
-									settings.keys[settings.provider] === "none") ? (
-									skippedSetup ? (
-										<p className="hub-card">
-											Open provider settings to configure a key and review
-											context sharing before chatting.
-										</p>
-									) : null
-								) : (
+								["local-ready", "cloud-ready"].includes(
+									modelSetupState(settings),
+								) && (
 									<Conversation
 										refresh={refresh}
-										draft={draft}
+										draft={displayDraft}
+										draftId={draftId}
+										context={activeContext}
+										clearedContext={clearedContext}
+										onConsumeHandoff={onConsumeHandoff}
+										onReturnToSource={onReturnToSource}
 										onKnowledge={onKnowledge}
 										key={settings.provider + settings.model}
 									/>
-								))}
+								)}
 							<h2 className="hub-heading">Connected tools</h2>
 							<div className="hub-card divide-y">
 								<button
@@ -400,9 +493,27 @@ export function HubAI({
 function Conversation({
 	refresh,
 	draft,
+	draftId,
+	context,
+	clearedContext,
+	onConsumeHandoff,
+	onReturnToSource,
 	onKnowledge,
-}: Pick<Props, "onKnowledge" | "draft"> & { refresh: () => void }) {
+}: Pick<
+	Props,
+	| "onKnowledge"
+	| "draft"
+	| "draftId"
+	| "context"
+	| "onReturnToSource"
+	| "onConsumeHandoff"
+> & {
+	refresh: () => void;
+	clearedContext?: { seq: number; context: AssistantContext };
+}) {
 	const [input, setInput] = useState(draft ?? "");
+	const lastDraftId = useRef<number | undefined>(draftId);
+	const inputRef = useRef<HTMLInputElement>(null);
 	const [threadId] = useState(generateMessageId);
 	const { messages, sendMessage, error, isLoading, stop } = useChat({
 		threadId,
@@ -411,24 +522,51 @@ function Conversation({
 		}),
 		onFinish: refresh,
 	});
+	useEffect(() => {
+		if (
+			draftId !== undefined &&
+			draftId !== lastDraftId.current &&
+			draft !== undefined
+		) {
+			lastDraftId.current = draftId;
+			setInput(draft);
+		}
+	}, [draft, draftId]);
+	useEffect(() => {
+		if (!clearedContext) return;
+		setInput((current) =>
+			stripContextualPrefix(current, clearedContext.context),
+		);
+	}, [clearedContext]);
+
+	const starters = contextualDrafts(context);
+	const hasReply = messages.some(
+		(message) =>
+			message.role === "assistant" &&
+			message.parts.some(
+				(part) => part.type === "text" && part.content.trim().length > 0,
+			),
+	);
+
 	return (
 		<section className="space-y-4">
 			<div role="log" className="space-y-4">
 				{!messages.length && (
-					<div className="grid gap-2 sm:grid-cols-2">
-						{[
-							"What needs my attention today?",
-							"How much space is left for media?",
-							"Which containers aren't in my inventory yet?",
-							"Suggest a custom check for my downloads.",
-						].map((prompt) => (
+					<div className="grid gap-2 sm:grid-cols-3">
+						{starters.map((item) => (
 							<button
-								key={prompt}
+								key={item.id}
 								type="button"
-								className="hub-card w-full text-left"
-								onClick={() => setInput(prompt)}
+								className="hub-card w-full text-left text-sm"
+								onClick={() => {
+									setInput(formatContextualQuestion(item.prompt, context));
+									inputRef.current?.focus();
+								}}
 							>
-								{prompt}
+								<strong className="block font-medium">{item.label}</strong>
+								{item.prompt !== item.label && (
+									<span className="hub-caption mt-1 block">{item.prompt}</span>
+								)}
 							</button>
 						))}
 					</div>
@@ -463,15 +601,22 @@ function Conversation({
 				className="flex items-center gap-2"
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (!input.trim() || isLoading) return;
-					void sendMessage(input.trim());
+					const outgoing = input.trim();
+					if (!outgoing || isLoading) return;
+					void sendMessage(outgoing);
 					setInput("");
+					onConsumeHandoff?.();
 				}}
 			>
 				<Input
+					ref={inputRef}
 					className="h-12"
 					aria-label="Question"
-					placeholder="Ask about your network"
+					placeholder={
+						context
+							? `Ask about ${context.scopeLabel}`
+							: "Ask about your network"
+					}
 					value={input}
 					onChange={(event) => setInput(event.target.value)}
 				/>
@@ -495,14 +640,17 @@ function Conversation({
 					</Button>
 				)}
 			</form>
-			<Button
-				variant="outline"
-				className="min-h-11 w-full"
-				onClick={onKnowledge}
-			>
-				<BookOpen aria-hidden />
-				Source · Knowledge base
-			</Button>
+			<HubAIReplyFollowThrough
+				context={context}
+				hasReply={hasReply}
+				isLoading={isLoading}
+				onPickFollowUp={(prompt) => {
+					setInput(formatContextualQuestion(prompt, context));
+					inputRef.current?.focus();
+				}}
+				onReturnToSource={hasReply ? onReturnToSource : undefined}
+				onKnowledge={onKnowledge}
+			/>
 		</section>
 	);
 }

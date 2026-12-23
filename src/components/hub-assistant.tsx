@@ -1,0 +1,916 @@
+import {
+	ArrowLeft,
+	ArrowUp,
+	BookOpen,
+	Cpu,
+	KeyRound,
+	SlidersHorizontal,
+	Sparkles,
+	X,
+} from "lucide-react";
+import { Dialog } from "radix-ui";
+import { type ReactElement, useEffect, useRef, useState } from "react";
+import { type DeviceDetailSource, deviceDetailHash } from "./device-detail";
+import {
+	canAccessPage,
+	DESKTOP_PAGES,
+	type DesktopPage,
+	type HubPage,
+	type NavAccess,
+	PAGE_LABELS,
+} from "./hub-navigation";
+import { Button } from "./ui/button";
+import { Textarea } from "./ui/textarea";
+
+const MAX_LABEL_LEN = 48;
+const DESKTOP_SET = new Set<DesktopPage>(DESKTOP_PAGES);
+const DEVICE_SOURCES = new Set<DeviceDetailSource>([
+	"devices",
+	"overview",
+	"network",
+	"onboarding",
+]);
+
+/** Minimal device reference for visible labels and canonical device hashes. */
+export interface AssistantDeviceRef {
+	id: string;
+	name: string;
+	nasEligible?: boolean;
+}
+
+/** Validated canonical destination for returning from Hub AI to its source view or device. */
+export type AssistantReturnTarget =
+	| { kind: "page"; page: DesktopPage; label: string; hash: string }
+	| {
+			kind: "device";
+			deviceId: string;
+			deviceName: string;
+			from: DeviceDetailSource;
+			label: string;
+			hash: string;
+	  };
+
+/** User-facing context carried between a workspace screen and Hub AI. */
+export interface AssistantContext {
+	page: HubPage;
+	/** Short visible label only (e.g. "Media NAS" or "Containers"), never opaque IDs. */
+	label: string;
+	/** Short breadcrumb label (e.g. "Devices · Media NAS" or "Network"). */
+	scopeLabel: string;
+	/** Single validated canonical return target. */
+	returnTarget: AssistantReturnTarget;
+}
+
+/** Editable handoff from any workspace screen into Hub AI; never auto-sends. */
+export interface AssistantHandoff {
+	id: number;
+	draft: string;
+	context?: AssistantContext;
+	initialView?: "chat" | "settings" | "mcp";
+}
+
+/** High-value manual actions executable without any configured AI model or key. */
+export type AssistantManualActionId =
+	| "search"
+	| "run-checks"
+	| "add-device"
+	| "add-service"
+	| "add-device-service"
+	| "route-setup"
+	| "tag-nas"
+	| "notifications";
+
+/** Single manual action shown in the contextual launcher dialog. */
+export interface AssistantManualAction {
+	id: AssistantManualActionId;
+	label: string;
+	description: string;
+}
+
+/** Editable question starter or post-reply follow-up draft. */
+export interface AssistantDraftSuggestion {
+	id: string;
+	label: string;
+	prompt: string;
+}
+
+/** Direct optional setup link for local/BYOK models or scoped MCP keys. */
+export interface AssistantSetupPath {
+	id: "open-provider-settings" | "open-admin-keys";
+	label: string;
+	description: string;
+	hash: string;
+}
+
+const SHARED_PROMPTS: readonly AssistantDraftSuggestion[] = [
+	{
+		id: "evidence-briefing",
+		label: "What needs attention today?",
+		prompt: "What needs my attention today from the latest briefing?",
+	},
+	{
+		id: "evidence-stale",
+		label: "Which sources are stale or unverified?",
+		prompt: "Which sources or readings are stale or still unverified?",
+	},
+];
+
+const PAGE_PROMPTS: Record<DesktopPage, string> = {
+	overview: "Suggest a custom check for a gap in my routines.",
+	routines: "Summarize open briefing findings and their evidence.",
+	devices: "Which recorded devices have warnings or missing details?",
+	network: "Check my network profile, routes, and DNS notes for caveats.",
+	containers: "Which containers are unlinked or have stale readings?",
+	services: "Which services have stale readings, caveats, or missing hosts?",
+	smart: "Summarize smart home readings and flag anything stale.",
+	media: "Summarize media services, storage headroom, and findings.",
+	downloads: "Are any downloads stalled in findings, and what links them?",
+	requests: "Summarize pending media requests and linked download findings.",
+	knowledge: "Which recorded operational notes or caveats need review?",
+	connections: "Which saved connections have stale readings or errors?",
+	ai: "Propose a read-only custom check I can review and approve.",
+	settings: "Review hub access or alert notes in my knowledge base.",
+	admin:
+		"Which checks can a read-only agent key run, and which changes need my approval?",
+};
+
+const ACTION_META: Record<
+	AssistantManualActionId,
+	{
+		label: string;
+		description: string;
+		edit?: boolean;
+		admin?: boolean;
+		routines?: boolean;
+	}
+> = {
+	search: {
+		label: "Search dashboard",
+		description: "Jump to devices, services, and notes",
+	},
+	"run-checks": {
+		label: "Run routine checks",
+		description: "Refresh local briefing findings without a model",
+		admin: true,
+		routines: true,
+	},
+	"add-device": {
+		label: "Add device",
+		description: "Record a server, NAS, router, or workstation",
+		edit: true,
+	},
+	"add-service": {
+		label: "Add service",
+		description: "Record an app, port, container, or local URL",
+		edit: true,
+	},
+	"add-device-service": {
+		label: "Add service on this device",
+		description: "Record an app or container on this host",
+		edit: true,
+	},
+	"route-setup": {
+		label: "Set up private route",
+		description: "Preview optional DNS and ingress changes",
+		admin: true,
+	},
+	"tag-nas": {
+		label: "Tag NAS with Tailscale",
+		description: "Review optional tag:nas plan for this host",
+		admin: true,
+	},
+	notifications: {
+		label: "Open notifications",
+		description: "Review warnings and browser alerts",
+	},
+};
+
+const PAGE_ACTIONS: Partial<
+	Record<HubPage, readonly AssistantManualActionId[]>
+> = {
+	overview: ["run-checks", "add-device", "search"],
+	routines: ["run-checks", "notifications", "search"],
+	devices: ["add-device", "add-service", "search"],
+	network: ["route-setup", "add-service", "search"],
+	containers: ["add-service", "search"],
+	services: ["add-service", "search"],
+	knowledge: ["search", "add-device"],
+};
+
+const DEFAULT_ACTIONS: readonly AssistantManualActionId[] = [
+	"search",
+	"notifications",
+];
+
+function sanitizeLabel(raw: string | undefined, fallback: string): string {
+	const cleaned = (raw ?? "")
+		.replace(/[\r\n\t]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!cleaned) return fallback;
+	return cleaned.length > MAX_LABEL_LEN
+		? `${cleaned.slice(0, MAX_LABEL_LEN - 1).trimEnd()}…`
+		: cleaned;
+}
+
+const deviceHash = (id: string, from: DeviceDetailSource): string =>
+	`#${deviceDetailHash(id, from)}`;
+
+/** Build short visible context and a single validated canonical return target. */
+export function buildAssistantContext({
+	page,
+	device,
+	deviceSource = "devices",
+	access,
+}: {
+	page: HubPage;
+	device?: Pick<AssistantDeviceRef, "id" | "name">;
+	deviceSource?: DeviceDetailSource;
+	access: NavAccess;
+}): AssistantContext {
+	const from: DeviceDetailSource = DEVICE_SOURCES.has(deviceSource)
+		? deviceSource
+		: "devices";
+	if (page === "devices" && device?.id.trim()) {
+		const deviceName = sanitizeLabel(device.name, "Device");
+		return {
+			page: "devices",
+			label: deviceName,
+			scopeLabel: `Devices · ${deviceName}`,
+			returnTarget: {
+				kind: "device",
+				deviceId: device.id,
+				deviceName,
+				from,
+				label: `Back to ${deviceName}`,
+				hash: deviceHash(device.id, from),
+			},
+		};
+	}
+	const canonical: DesktopPage =
+		page !== "more" && DESKTOP_SET.has(page) && canAccessPage(page, access)
+			? page
+			: "overview";
+	const label = PAGE_LABELS[canonical];
+	return {
+		page: canonical,
+		label,
+		scopeLabel: label,
+		returnTarget: {
+			kind: "page",
+			page: canonical,
+			label: `Back to ${label}`,
+			hash: `#${canonical}`,
+		},
+	};
+}
+
+/** Stable primitive identity for the active page or selected device context. */
+export function assistantContextKey(context: AssistantContext): string {
+	return context.returnTarget.hash;
+}
+
+/** Preserve an in-progress dialog draft across same-context rerenders and isolate across page/device switches. */
+export function reconcileDialogDraft({
+	draft,
+	previousKey,
+	nextKey,
+}: {
+	draft: string;
+	previousKey: string;
+	nextKey: string;
+}): string {
+	return previousKey === nextKey ? draft : "";
+}
+
+/** Preserve a pending assistant handoff only when navigation lands on `#ai` from an active launcher handoff. */
+export function resolveAssistantHandoff(
+	page: HubPage,
+	pending: AssistantHandoff | undefined,
+): AssistantHandoff | undefined {
+	return page === "ai" ? pending : undefined;
+}
+
+/** Remove an auto-added `On <context>:` prefix from an editable draft when the user clears context. */
+export function stripContextualPrefix(
+	draft: string,
+	context?: AssistantContext,
+): string {
+	const trimmed = draft.trim();
+	if (!trimmed || !context) return trimmed;
+	const candidates = [
+		context.returnTarget.kind === "device" ? context.scopeLabel : context.label,
+		context.scopeLabel,
+		context.label,
+	].filter(Boolean);
+	const lower = trimmed.toLowerCase();
+	for (const prefixLabel of candidates) {
+		const prefix = `on ${prefixLabel.toLowerCase()}:`;
+		if (lower.startsWith(prefix)) {
+			return trimmed.slice(prefix.length).trimStart();
+		}
+	}
+	return trimmed;
+}
+
+/** Validate a return target against canonical routes and role permissions. */
+export function isValidReturnTarget(
+	target: AssistantReturnTarget,
+	access: NavAccess,
+): boolean {
+	if (target.kind === "device") {
+		return (
+			Boolean(target.deviceId.trim()) &&
+			DEVICE_SOURCES.has(target.from) &&
+			canAccessPage("devices", access) &&
+			target.hash === deviceHash(target.deviceId, target.from)
+		);
+	}
+	return (
+		DESKTOP_SET.has(target.page) &&
+		canAccessPage(target.page, access) &&
+		target.hash === `#${target.page}`
+	);
+}
+
+/** Contextual placeholder for the compact Ask bar. */
+export function assistantPlaceholder(context: AssistantContext): string {
+	if (context.returnTarget.kind === "device")
+		return `Ask Ancharr about ${context.label}`;
+	if (context.page === "overview") return "Ask Ancharr about your home hub";
+	const name =
+		context.label === "Hub AI" ? context.label : context.label.toLowerCase();
+	return `Ask Ancharr about ${name}`;
+}
+
+/** Thread short visible context into a freeform question while keeping it editable. */
+export function formatContextualQuestion(
+	question: string,
+	context?: AssistantContext,
+): string {
+	const trimmed = question.trim();
+	if (!trimmed || !context || /\(Finding [^)]+\)/.test(trimmed)) return trimmed;
+	const lower = trimmed.toLowerCase();
+	if (context.label && lower.includes(context.label.toLowerCase()))
+		return trimmed;
+	const prefix =
+		context.returnTarget.kind === "device" ? context.scopeLabel : context.label;
+	return lower.startsWith(`on ${prefix.toLowerCase()}:`)
+		? trimmed
+		: `On ${prefix}: ${trimmed}`;
+}
+
+/** One short task-specific prompt for the page or device plus shared evidence prompts. */
+export function contextualDrafts(
+	context?: AssistantContext,
+): readonly AssistantDraftSuggestion[] {
+	if (context?.returnTarget.kind === "device") {
+		const prompt = `What findings, linked services, or caveats mention ${context.label}?`;
+		return [{ id: "device-context", label: prompt, prompt }, ...SHARED_PROMPTS];
+	}
+	const key: DesktopPage =
+		context && context.page !== "more" && DESKTOP_SET.has(context.page)
+			? context.page
+			: "overview";
+	const prompt = PAGE_PROMPTS[key];
+	return [{ id: `page-${key}`, label: prompt, prompt }, ...SHARED_PROMPTS];
+}
+
+/** Concise evidence-based follow-up drafts shown after a Hub AI reply. */
+export function contextualFollowUps(
+	context?: AssistantContext,
+): readonly AssistantDraftSuggestion[] {
+	const next: AssistantDraftSuggestion =
+		context?.returnTarget.kind === "device"
+			? {
+					id: "followup-next",
+					label: `Next check on ${context.label}`,
+					prompt: `What should I verify manually on ${context.label} before changing anything?`,
+				}
+			: {
+					id: "followup-next",
+					label: "Draft a custom check",
+					prompt:
+						"Draft a read-only custom check proposal for this so I can review it.",
+				};
+	return [
+		{
+			id: "followup-sources",
+			label: "Show exact sources",
+			prompt:
+				"Cite the exact sources, readings, and timestamps behind that answer.",
+		},
+		{
+			id: "followup-unknowns",
+			label: "What is still unverified?",
+			prompt: "What is still unknown, stale, or unverified?",
+		},
+		next,
+	];
+}
+
+/** Declarative lookup of real manual actions that work without a model. */
+export function contextualManualActions({
+	page,
+	sample,
+	isAdmin,
+	canManageRoutines,
+	device,
+}: {
+	page: HubPage;
+	sample: boolean;
+	isAdmin: boolean;
+	canManageRoutines: boolean;
+	device?: AssistantDeviceRef;
+}): readonly AssistantManualAction[] {
+	const canEdit = sample || isAdmin;
+	const privateAdmin = !sample && isAdmin;
+	const ids: readonly AssistantManualActionId[] =
+		page === "devices" && device?.id.trim()
+			? [
+					"add-device-service",
+					"route-setup",
+					...(device.nasEligible ? (["tag-nas"] as const) : []),
+					"search",
+				]
+			: (PAGE_ACTIONS[page] ?? DEFAULT_ACTIONS);
+	const deviceName = device ? sanitizeLabel(device.name, "Device") : undefined;
+	const result: AssistantManualAction[] = [];
+	for (const id of ids) {
+		const spec = ACTION_META[id];
+		if (
+			(spec.edit && !canEdit) ||
+			(spec.admin && !privateAdmin) ||
+			(spec.routines && !canManageRoutines)
+		)
+			continue;
+		result.push({
+			id,
+			label:
+				id === "add-device-service" && deviceName
+					? `Add service on ${deviceName}`
+					: spec.label,
+			description: spec.description,
+		});
+		if (result.length >= 3) break;
+	}
+	return result;
+}
+
+/** Direct optional setup paths to local/BYOK models and scoped MCP keys (private admins only). */
+export function setupPathsForAccess(
+	access: NavAccess,
+): readonly AssistantSetupPath[] {
+	if (access.sample || !access.signedIn || !access.isAdmin) return [];
+	return [
+		{
+			id: "open-provider-settings",
+			label: "Local or BYOK model",
+			description: "Pick Ollama or bring your own key · No silent calls",
+			hash: "#ai",
+		},
+		{
+			id: "open-admin-keys",
+			label: "Scoped MCP keys",
+			description: "Issue read-only or propose-only keys in Admin settings",
+			hash: "#admin",
+		},
+	];
+}
+
+interface LauncherCommonProps {
+	context: AssistantContext;
+	manualActions: readonly AssistantManualAction[];
+	setupPaths: readonly AssistantSetupPath[];
+	sample: boolean;
+	signedIn: boolean;
+	onRunAction: (id: AssistantManualActionId) => void;
+	onSetupPath: (id: AssistantSetupPath["id"]) => void;
+	onSampleAction?: () => void;
+}
+
+function LauncherRows({
+	items,
+	onSelect,
+}: {
+	items: readonly {
+		id: string;
+		label: string;
+		description?: string;
+		icon?: ReactElement;
+	}[];
+	onSelect: (id: string) => void;
+}) {
+	return (
+		<div className="divide-y divide-border">
+			{items.map((item) => (
+				<button
+					key={item.id}
+					type="button"
+					className="hub-row w-full gap-3 py-2.5 text-sm"
+					onClick={() => onSelect(item.id)}
+				>
+					{item.icon && (
+						<span className="hub-icon text-primary">{item.icon}</span>
+					)}
+					<span className="min-w-0 flex-1">
+						<strong className="block truncate">{item.label}</strong>
+						{item.description && (
+							<span className="hub-caption block truncate">
+								{item.description}
+							</span>
+						)}
+					</span>
+				</button>
+			))}
+		</div>
+	);
+}
+
+/** Dialog body for the compact contextual launcher; exported for direct behavior tests. */
+export function HubAssistantDialogContent({
+	context,
+	manualActions,
+	drafts,
+	setupPaths,
+	sample,
+	signedIn,
+	draftValue,
+	onDraftChange,
+	onRunAction,
+	onOpenDraft,
+	onSetupPath,
+	onSampleAction,
+}: LauncherCommonProps & {
+	drafts: readonly AssistantDraftSuggestion[];
+	draftValue: string;
+	onDraftChange: (value: string) => void;
+	onOpenDraft: (draft: string) => void;
+}): ReactElement {
+	return (
+		<div className="mt-4 space-y-4">
+			{manualActions.length > 0 && (
+				<section
+					className="assistant-section"
+					aria-labelledby="assistant-manual-heading"
+				>
+					<h3 id="assistant-manual-heading" className="assistant-section-title">
+						Manual actions · No model needed
+					</h3>
+					<LauncherRows
+						items={manualActions}
+						onSelect={(id) => onRunAction(id as AssistantManualActionId)}
+					/>
+				</section>
+			)}
+			<section
+				className="assistant-section"
+				aria-labelledby="assistant-drafts-heading"
+			>
+				<h3 id="assistant-drafts-heading" className="assistant-section-title">
+					Draft for Hub AI · Editable before sending
+				</h3>
+				<LauncherRows
+					items={drafts}
+					onSelect={(id) => {
+						const match = drafts.find((item) => item.id === id);
+						if (match)
+							onDraftChange(formatContextualQuestion(match.prompt, context));
+					}}
+				/>
+				<form
+					className="assistant-draft-box"
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (!draftValue.trim()) return;
+						onOpenDraft(formatContextualQuestion(draftValue, context));
+					}}
+				>
+					<label htmlFor="assistant-draft-input" className="sr-only">
+						Edit question for Hub AI
+					</label>
+					<Textarea
+						id="assistant-draft-input"
+						rows={2}
+						maxLength={500}
+						value={draftValue}
+						placeholder={assistantPlaceholder(context)}
+						onChange={(event) => onDraftChange(event.target.value)}
+					/>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="hub-caption">
+							Nothing is sent until you confirm in Hub AI.
+						</span>
+						<Button
+							type="submit"
+							size="sm"
+							className="min-h-11"
+							disabled={!draftValue.trim()}
+						>
+							Review in Hub AI
+						</Button>
+					</div>
+				</form>
+			</section>
+			{setupPaths.length > 0 ? (
+				<section
+					className="assistant-section"
+					aria-labelledby="assistant-setup-heading"
+				>
+					<h3 id="assistant-setup-heading" className="assistant-section-title">
+						Model &amp; agent setup · Optional
+					</h3>
+					<LauncherRows
+						items={setupPaths.map((item) => ({
+							...item,
+							icon:
+								item.id === "open-provider-settings" ? (
+									<Cpu aria-hidden />
+								) : (
+									<KeyRound aria-hidden />
+								),
+						}))}
+						onSelect={(id) => onSetupPath(id as AssistantSetupPath["id"])}
+					/>
+				</section>
+			) : (
+				sample &&
+				onSampleAction && (
+					<section className="assistant-section space-y-2">
+						<p className="hub-caption">
+							Sample mode uses example inventory only. Sign in to configure a
+							local or BYOK model or scoped MCP keys.
+						</p>
+						<Button
+							type="button"
+							variant="outline"
+							className="min-h-11 w-full"
+							onClick={onSampleAction}
+						>
+							{signedIn ? "Return to my hub" : "Sign in to your hub"}
+						</Button>
+					</section>
+				)
+			)}
+		</div>
+	);
+}
+
+/** One compact context-aware Ancharr entry point shown for admin and sample workspaces. */
+export function HubAssistantBar({
+	context,
+	manualActions,
+	setupPaths,
+	sample,
+	signedIn,
+	onDraftHandoff,
+	onRunAction,
+	onSetupPath,
+	onSampleAction,
+}: LauncherCommonProps & {
+	onDraftHandoff: (handoff: Omit<AssistantHandoff, "id">) => void;
+}): ReactElement {
+	const [question, setQuestion] = useState("");
+	const [dialogOpen, setDialogOpen] = useState(false);
+	const [dialogDraft, setDialogDraft] = useState("");
+	const contextKey = assistantContextKey(context);
+	const lastContextKey = useRef(contextKey);
+
+	useEffect(() => {
+		const previousKey = lastContextKey.current;
+		if (previousKey === contextKey) return;
+		lastContextKey.current = contextKey;
+		setDialogDraft((current) =>
+			reconcileDialogDraft({
+				draft: current,
+				previousKey,
+				nextKey: contextKey,
+			}),
+		);
+	}, [contextKey]);
+
+	function handleDialogOpenChange(nextOpen: boolean) {
+		if (nextOpen && !dialogOpen) {
+			setDialogDraft(
+				question.trim() ? formatContextualQuestion(question, context) : "",
+			);
+		}
+		setDialogOpen(nextOpen);
+	}
+
+	return (
+		<>
+			<form
+				className="ask-bar"
+				onSubmit={(event) => {
+					event.preventDefault();
+					if (!question.trim()) return;
+					onDraftHandoff({
+						draft: formatContextualQuestion(question, context),
+						context,
+						initialView: "chat",
+					});
+					setQuestion("");
+				}}
+			>
+				<Sparkles aria-hidden className="ask-bar-icon" />
+				<input
+					aria-label="Ask Ancharr"
+					placeholder={assistantPlaceholder(context)}
+					value={question}
+					maxLength={500}
+					onChange={(event) => setQuestion(event.target.value)}
+				/>
+				<button
+					type="button"
+					className="ask-bar-trigger"
+					aria-haspopup="dialog"
+					aria-expanded={dialogOpen}
+					aria-label={`Context actions and drafts for ${context.scopeLabel}`}
+					onClick={() => handleDialogOpenChange(true)}
+				>
+					<SlidersHorizontal aria-hidden />
+					<span className="ask-bar-trigger-label">Actions</span>
+				</button>
+				<button type="submit" className="ask-bar-submit" aria-label="Ask">
+					<ArrowUp aria-hidden />
+				</button>
+			</form>
+			<Dialog.Root open={dialogOpen} onOpenChange={handleDialogOpenChange}>
+				<Dialog.Portal>
+					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
+					<Dialog.Content className="hub-dialog">
+						<Dialog.Title className="hub-heading pr-12">
+							{context.scopeLabel}
+						</Dialog.Title>
+						<Dialog.Description className="hub-caption mt-1">
+							{sample
+								? "Sample data · Manual actions work without a model"
+								: "Works without a model · Drafts stay editable until you send them"}
+						</Dialog.Description>
+						<HubAssistantDialogContent
+							context={context}
+							manualActions={manualActions}
+							drafts={contextualDrafts(context)}
+							setupPaths={setupPaths}
+							sample={sample}
+							signedIn={signedIn}
+							draftValue={dialogDraft}
+							onDraftChange={setDialogDraft}
+							onRunAction={(id) => {
+								setDialogOpen(false);
+								onRunAction(id);
+							}}
+							onOpenDraft={(draft) => {
+								setDialogOpen(false);
+								setQuestion("");
+								onDraftHandoff({ draft, context, initialView: "chat" });
+							}}
+							onSetupPath={(id) => {
+								setDialogOpen(false);
+								onSetupPath(id);
+							}}
+							onSampleAction={
+								onSampleAction
+									? () => {
+											setDialogOpen(false);
+											onSampleAction();
+										}
+									: undefined
+							}
+						/>
+						<Dialog.Close asChild>
+							<Button
+								aria-label="Close"
+								variant="ghost"
+								size="icon"
+								className="absolute top-3 right-3 size-11"
+							>
+								<X aria-hidden />
+							</Button>
+						</Dialog.Close>
+					</Dialog.Content>
+				</Dialog.Portal>
+			</Dialog.Root>
+		</>
+	);
+}
+
+/** Single compact context strip inside Hub AI with one clear return-to-source button. */
+export function AssistantContextBanner({
+	context,
+	onReturnToSource,
+	onClear,
+}: {
+	context: AssistantContext;
+	onReturnToSource?: (target: AssistantReturnTarget) => void;
+	onClear?: () => void;
+}): ReactElement {
+	return (
+		<section className="assistant-context-bar" aria-label="Context">
+			<span className="min-w-0 flex-1 text-sm font-medium">
+				Context · {context.scopeLabel}
+			</span>
+			<div className="flex flex-wrap items-center gap-2">
+				{onReturnToSource && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						className="min-h-11"
+						onClick={() => onReturnToSource(context.returnTarget)}
+					>
+						<ArrowLeft aria-hidden />
+						{context.returnTarget.label}
+					</Button>
+				)}
+				{onClear && (
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						className="min-h-11"
+						onClick={onClear}
+					>
+						Clear
+					</Button>
+				)}
+			</div>
+		</section>
+	);
+}
+
+/** Concise post-reply evidence follow-ups and single return-to-source link in Hub AI. */
+export function HubAIReplyFollowThrough({
+	context,
+	hasReply,
+	isLoading,
+	onPickFollowUp,
+	onReturnToSource,
+	onKnowledge,
+}: {
+	context?: AssistantContext;
+	hasReply: boolean;
+	isLoading: boolean;
+	onPickFollowUp: (prompt: string) => void;
+	onReturnToSource?: (target: AssistantReturnTarget) => void;
+	onKnowledge: () => void;
+}): ReactElement {
+	const followUps = hasReply && !isLoading ? contextualFollowUps(context) : [];
+	const alreadyKnowledge =
+		context?.returnTarget.kind === "page" &&
+		context.returnTarget.page === "knowledge";
+	return (
+		<div className="space-y-3">
+			{followUps.length > 0 && (
+				<section
+					className="assistant-followups"
+					aria-labelledby="assistant-followups-heading"
+				>
+					<p
+						id="assistant-followups-heading"
+						className="assistant-section-title"
+					>
+						Evidence-based follow-ups · Click to edit before sending
+					</p>
+					<div className="grid gap-2 sm:grid-cols-3">
+						{followUps.map((item) => (
+							<button
+								key={item.id}
+								type="button"
+								className="hub-card w-full p-3 text-left text-sm"
+								onClick={() => onPickFollowUp(item.prompt)}
+							>
+								{item.label}
+							</button>
+						))}
+					</div>
+				</section>
+			)}
+			<div className="assistant-actions-row">
+				{context && onReturnToSource && (
+					<Button
+						type="button"
+						variant="outline"
+						className="min-h-11"
+						onClick={() => onReturnToSource(context.returnTarget)}
+					>
+						<ArrowLeft aria-hidden />
+						{context.returnTarget.label}
+					</Button>
+				)}
+				{!alreadyKnowledge && (
+					<Button
+						type="button"
+						variant="outline"
+						className="min-h-11"
+						onClick={onKnowledge}
+					>
+						<BookOpen aria-hidden />
+						Source · Knowledge base
+					</Button>
+				)}
+			</div>
+		</div>
+	);
+}

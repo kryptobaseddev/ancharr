@@ -96,9 +96,11 @@ On a headless NAS you can use your permanent HTTPS address from the first visit.
 
 ## Connect other services
 
-In the overview, open **Local network**. Review and save your private DNS zone and, if available, the proxy’s private IPv4 address. This step records the network profile without contacting any provider. You can add the proxy address later.
+In **Overview**, open **Local network**. Review and save your private DNS zone and, if available, the proxy’s private IPv4 address. This step records the network profile without contacting any provider. You can add the proxy address later.
 
-Pair Technitium and NGINX Proxy Manager under **Connections**. Add a device or service, choose **Set up private route**, and review the DNS and HTTPS changes before approving. Existing conflicting records are preserved. See [private route requirements](README.md#create-a-private-route). Tailscale is optional and does not configure DNS or publish the hub.
+Pair supported read-only connections (DNS, reverse proxy, Docker, media, `*arr`, downloads, storage export, Home Assistant, or Tailscale) under **Connections** (on phone, **More → Connections**). Add a device or service from **Infrastructure → Devices** or **Services**, choose **Set up private route**, and review the DNS and HTTPS changes before approving. Existing conflicting records are preserved. See [private route requirements](README.md#create-a-private-route). Tailscale is optional and does not configure DNS or publish the hub.
+
+Manage accounts and scoped MCP agent keys under **Avatar menu → Admin settings**, and configure optional local Ollama or BYOK cloud chat under **Hub AI** (built-in routines and quick actions run locally without an AI key). See [command line and supported systems](README.md#supported-systems-agent-tools-and-boundaries) for MCP CLI usage and boundaries.
 
 ## Persistent data
 

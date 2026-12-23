@@ -184,7 +184,8 @@ sqlite.exec(`
     status TEXT NOT NULL DEFAULT 'pending',
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    result_json TEXT
+    result_json TEXT,
+    agent_key_id TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS jobs_pending_key ON jobs(idempotency_key) WHERE status = 'pending';
 
@@ -288,6 +289,16 @@ sqlite
 				.get()
 		) {
 			sqlite.exec("ALTER TABLE audit_log ADD COLUMN user_id TEXT");
+		}
+		// Older proposals keep a null issuer and their original approval hashes.
+		if (
+			!sqlite
+				.prepare(
+					"SELECT 1 FROM pragma_table_info('jobs') WHERE name='agent_key_id'",
+				)
+				.get()
+		) {
+			sqlite.exec("ALTER TABLE jobs ADD COLUMN agent_key_id TEXT");
 		}
 	})
 	.immediate();

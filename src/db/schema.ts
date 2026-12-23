@@ -261,6 +261,8 @@ export const jobs = sqliteTable(
 		createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 		expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 		resultJson: text("result_json"),
+		/** Issuing MCP key; server-set, never returned to tools or approvals. Null for older rows. */
+		agentKeyId: text("agent_key_id"),
 	},
 	(table) => [
 		uniqueIndex("jobs_pending_key")

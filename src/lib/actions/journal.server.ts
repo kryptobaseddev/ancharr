@@ -19,6 +19,8 @@ export interface WritePlan {
 	input: unknown;
 	current: unknown;
 	execute: (verified: (resourceId: string, result: unknown) => void) => void;
+	/** Issuing MCP key, set by the server from the authenticated principal, never from input. */
+	issuer?: string;
 }
 
 /** Errors with public messages and no rejected inputs. */
@@ -47,6 +49,14 @@ function digest(value: unknown) {
 	return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+/** Deduplication is per issuing key; rows without one keep the original key, so old approvals still match. */
+function idempotencyOf(
+	operation: ReturnType<typeof identity>,
+	issuer: string | null | undefined,
+) {
+	return issuer ? digest({ operation, issuer }) : digest(operation);
+}
+
 function identity(plan: WritePlan) {
 	const { action, version, actor, target, input, current } = plan;
 	return {
@@ -60,7 +70,13 @@ function identity(plan: WritePlan) {
 }
 
 function receipt(row: Job, steps: (typeof jobSteps.$inferSelect)[]) {
-	const { inputJson, resultJson, idempotencyKey: _key, ...details } = row;
+	const {
+		inputJson,
+		resultJson,
+		idempotencyKey: _key,
+		agentKeyId: _issuer,
+		...details
+	} = row;
 	return {
 		...details,
 		input: JSON.parse(inputJson) as unknown,
@@ -138,6 +154,72 @@ export function listJobs() {
 	);
 }
 
+/**
+ * Status of proposals the caller already holds references to. A caller passes the random IDs it
+ * got back when proposing and sees only those made by the same actor: no listing, no targets, no
+ * arguments, results, plan hash or revision, so nothing here can approve, replay or reveal input.
+ */
+export function readProposalStatus(
+	actor: ActionActor,
+	ids: readonly string[],
+	issuer?: string,
+) {
+	expire();
+	// An MCP caller sees only proposals its own key issued; without a key id it sees none.
+	if (actor === "mcp" && !issuer) return [];
+	const rows = ids.length
+		? db
+				.select({
+					id: jobs.id,
+					action: jobs.action,
+					status: jobs.status,
+					createdAt: jobs.createdAt,
+					expiresAt: jobs.expiresAt,
+				})
+				.from(jobs)
+				.where(
+					and(
+						eq(jobs.actor, actor),
+						inArray(jobs.id, [...ids]),
+						actor === "mcp" && issuer ? eq(jobs.agentKeyId, issuer) : undefined,
+					),
+				)
+				.all()
+		: [];
+	const steps = rows.length
+		? db
+				.select({
+					jobId: jobSteps.jobId,
+					name: jobSteps.name,
+					status: jobSteps.status,
+				})
+				.from(jobSteps)
+				.where(
+					inArray(
+						jobSteps.jobId,
+						rows.map((row) => row.id),
+					),
+				)
+				.orderBy(jobSteps.id)
+				.all()
+		: [];
+	return ids.flatMap((id) => {
+		const row = rows.find((entry) => entry.id === id);
+		return row
+			? [
+					{
+						...row,
+						createdAt: row.createdAt.toISOString(),
+						expiresAt: row.expiresAt.toISOString(),
+						steps: steps
+							.filter((step) => step.jobId === row.id)
+							.map(({ name, status }) => ({ name, status })),
+					},
+				]
+			: [];
+	});
+}
+
 /** Duplicate proposals share a single short-lived approval. */
 export function proposeAction(plan: WritePlan) {
 	assertSafeKnowledge(plan.input);
@@ -145,7 +227,7 @@ export function proposeAction(plan: WritePlan) {
 		() => {
 			expire();
 			const operation = identity(plan);
-			const idempotencyKey = digest(operation);
+			const idempotencyKey = idempotencyOf(operation, plan.issuer);
 			const previous = db
 				.select()
 				.from(jobs)
@@ -170,6 +252,7 @@ export function proposeAction(plan: WritePlan) {
 					expiresAt,
 					planHash,
 					idempotencyKey,
+					agentKeyId: plan.issuer ?? null,
 				})
 				.returning()
 				.get();
@@ -207,7 +290,7 @@ export function approveAction(
 					operation.revision !== row.revision ||
 					operation.version !== row.version ||
 					digest({ id, operation, expiresAt }) !== planHash ||
-					digest(operation) !== row.idempotencyKey
+					idempotencyOf(operation, row.agentKeyId) !== row.idempotencyKey
 				)
 					return close("stale");
 				// A savepoint rolls back the write and receipts together if read-back or mirroring fails.
@@ -299,7 +382,7 @@ export function claimAction(
 					operation.revision !== row.revision ||
 					operation.version !== row.version ||
 					digest({ id, operation, expiresAt }) !== planHash ||
-					digest(operation) !== row.idempotencyKey
+					idempotencyOf(operation, row.agentKeyId) !== row.idempotencyKey
 				)
 					return closeJob(id, "stale");
 			} catch (error) {
