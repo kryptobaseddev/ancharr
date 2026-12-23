@@ -696,6 +696,8 @@ describe("HubNavRail, HubSubnav, HubAccountMenu, HubMobileTabs, and HubMoreView"
 		expect(adminHtml).toContain(">Smart home<");
 		expect(adminHtml).toContain(">Knowledge<");
 		expect(adminHtml).toContain(">Connections<");
+		expect(adminHtml).toContain("break-words");
+		expect(adminHtml).not.toContain("truncate");
 		expect(adminHtml.match(/<button/g)).toHaveLength(3);
 		for (const excluded of [
 			">Overview<",

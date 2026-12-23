@@ -89,7 +89,12 @@ describe("contextual assistant model across all canonical pages and selected dev
 			hash: "#devices/opaque-host-uuid-9876?from=network",
 		});
 		expect(isValidReturnTarget(ctx.returnTarget, adminAccess)).toBe(true);
-		expect(assistantPlaceholder(ctx)).toBe("Ask Ancharr about Media NAS");
+		expect(assistantPlaceholder(ctx)).toBe("Ask about Media NAS");
+		expect(
+			assistantPlaceholder(
+				buildAssistantContext({ page: "overview", access: adminAccess }),
+			),
+		).toBe("Ask about your hub");
 
 		// Visible labels and starter prompts never leak opaque host identifiers.
 		expect(ctx.scopeLabel).not.toContain("opaque-host-uuid-9876");
@@ -273,7 +278,7 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 
 		expect(html).toContain('class="ask-bar"');
 		expect(html).toContain('aria-label="Ask Ancharr"');
-		expect(html).toContain('placeholder="Ask Ancharr about Media NAS"');
+		expect(html).toContain('placeholder="Ask about Media NAS"');
 		expect(html).toContain('aria-haspopup="dialog"');
 		expect(html).toContain(
 			'aria-label="Context actions and drafts for Devices · Media NAS"',
@@ -424,13 +429,98 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 		expect(knowledgeFooter).not.toContain("Source · Knowledge base");
 	});
 
-	it("preserves compact 320px CSS contracts for the Ask bar and assistant panels", () => {
+	it("wraps long assistant dialog prompts, device labels, and captions without clipping Review in Hub AI", () => {
+		const adminCtx = buildAssistantContext({
+			page: "admin",
+			access: adminAccess,
+		});
+		const adminDialogHtml = renderToStaticMarkup(
+			<HubAssistantDialogContent
+				context={adminCtx}
+				manualActions={contextualManualActions({
+					page: "admin",
+					sample: false,
+					isAdmin: true,
+					canManageRoutines: true,
+				})}
+				drafts={contextualDrafts(adminCtx)}
+				setupPaths={setupPathsForAccess(adminAccess)}
+				sample={false}
+				signedIn
+				draftValue=""
+				onDraftChange={noop}
+				onRunAction={noop}
+				onOpenDraft={noop}
+				onSetupPath={noop}
+			/>,
+		);
+		expect(adminDialogHtml).toContain(
+			"Which checks can a read-only agent key run, and which changes need my approval?",
+		);
+		expect(adminDialogHtml).toContain("Review in Hub AI");
+		expect(adminDialogHtml).toContain("break-words");
+		expect(adminDialogHtml).not.toContain("truncate");
+
+		const longDeviceCtx = buildAssistantContext({
+			page: "devices",
+			device: {
+				id: "nas-long",
+				name: "Primary Homelab Storage NAS Chassis 8-Bay",
+			},
+			deviceSource: "devices",
+			access: adminAccess,
+		});
+		const deviceDialogHtml = renderToStaticMarkup(
+			<HubAssistantDialogContent
+				context={longDeviceCtx}
+				manualActions={contextualManualActions({
+					page: "devices",
+					sample: false,
+					isAdmin: true,
+					canManageRoutines: true,
+					device: {
+						id: "nas-long",
+						name: "Primary Homelab Storage NAS Chassis 8-Bay",
+						nasEligible: true,
+					},
+				})}
+				drafts={contextualDrafts(longDeviceCtx)}
+				setupPaths={setupPathsForAccess(adminAccess)}
+				sample={false}
+				signedIn
+				draftValue=""
+				onDraftChange={noop}
+				onRunAction={noop}
+				onOpenDraft={noop}
+				onSetupPath={noop}
+			/>,
+		);
+		expect(deviceDialogHtml).toContain("Review in Hub AI");
+		expect(deviceDialogHtml).not.toContain("truncate");
+
 		const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 		expect(css).toContain(".ask-bar .ask-bar-trigger");
 		expect(css).toContain(".ask-bar-trigger-label { display: none; }");
 		expect(css).toContain(".assistant-context-bar");
 		expect(css).toContain(".assistant-actions-row");
 		expect(css).toContain("overflow-wrap: anywhere;");
+		expect(css).toMatch(
+			/\.assistant-section\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+		);
+		expect(css).toMatch(
+			/\.assistant-draft-box\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+		);
+		expect(css).not.toMatch(/\.hub-dialog\s*\{[^}]*overflow-x:\s*hidden/);
+
+		// Hub AI starter cards keep item.prompt for onClick without rendering duplicate subtitles.
+		const hubAiSource = readFileSync(
+			resolve(process.cwd(), "src/components/hub-ai.tsx"),
+			"utf8",
+		);
+		expect(hubAiSource).toContain(
+			"setInput(formatContextualQuestion(item.prompt, context))",
+		);
+		expect(hubAiSource).not.toContain("{item.prompt !== item.label &&");
 	});
 
 	it("clears stale assistant handoff when leaving AI or reopening #ai via nav without a pending handoff", () => {

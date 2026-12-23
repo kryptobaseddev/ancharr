@@ -627,11 +627,11 @@ export function HubMoreView({
 									<Icon aria-hidden="true" />
 								</span>
 								<span className="min-w-0 flex-1">
-									<span className="block truncate font-medium">
+									<span className="block break-words font-medium">
 										{group.label}
 									</span>
 									{description && (
-										<span className="hub-caption block truncate">
+										<span className="hub-caption block break-words">
 											{description}
 										</span>
 									)}

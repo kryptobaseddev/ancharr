@@ -64,14 +64,13 @@ const actionsPath = "/api/actions";
 
 /** Header summary for Hub AI; never displays the built-in Ollama fallback before a model is chosen. */
 export function hubAiHeaderSummary(settings: AISettings): string {
-	if (modelSetupState(settings) === "unchosen")
-		return "No model chosen  ·  Read only";
+	if (modelSetupState(settings) === "unchosen") return "No model chosen";
 	const remote = needsConsent(
 		settings.provider,
 		settings.model,
 		settings.ollamaOrigin,
 	);
-	return `${names[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Read only`;
+	return `${names[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Changes need approval`;
 }
 
 /** Provider settings row summary; shows "No model chosen" when only the built-in default exists. */
@@ -564,9 +563,6 @@ function Conversation({
 								}}
 							>
 								<strong className="block font-medium">{item.label}</strong>
-								{item.prompt !== item.label && (
-									<span className="hub-caption mt-1 block">{item.prompt}</span>
-								)}
 							</button>
 						))}
 					</div>

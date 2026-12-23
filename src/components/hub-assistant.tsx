@@ -333,14 +333,14 @@ export function isValidReturnTarget(
 	);
 }
 
-/** Contextual placeholder for the compact Ask bar. */
+/** Contextual placeholder for the compact Ask bar; concise so it fits 320px viewports. */
 export function assistantPlaceholder(context: AssistantContext): string {
 	if (context.returnTarget.kind === "device")
-		return `Ask Ancharr about ${context.label}`;
-	if (context.page === "overview") return "Ask Ancharr about your home hub";
+		return `Ask about ${context.label}`;
+	if (context.page === "overview") return "Ask about your hub";
 	const name =
 		context.label === "Hub AI" ? context.label : context.label.toLowerCase();
-	return `Ask Ancharr about ${name}`;
+	return `Ask about ${name}`;
 }
 
 /** Thread short visible context into a freeform question while keeping it editable. */
@@ -502,21 +502,23 @@ function LauncherRows({
 	onSelect: (id: string) => void;
 }) {
 	return (
-		<div className="divide-y divide-border">
+		<div className="min-w-0 divide-y divide-border">
 			{items.map((item) => (
 				<button
 					key={item.id}
 					type="button"
-					className="hub-row w-full gap-3 py-2.5 text-sm"
+					className="hub-row w-full items-start gap-3 py-2.5 text-sm"
 					onClick={() => onSelect(item.id)}
 				>
 					{item.icon && (
 						<span className="hub-icon text-primary">{item.icon}</span>
 					)}
 					<span className="min-w-0 flex-1">
-						<strong className="block truncate">{item.label}</strong>
+						<strong className="block break-words leading-snug">
+							{item.label}
+						</strong>
 						{item.description && (
-							<span className="hub-caption block truncate">
+							<span className="hub-caption block break-words">
 								{item.description}
 							</span>
 						)}
@@ -548,7 +550,7 @@ export function HubAssistantDialogContent({
 	onOpenDraft: (draft: string) => void;
 }): ReactElement {
 	return (
-		<div className="mt-4 space-y-4">
+		<div className="mt-4 min-w-0 space-y-4">
 			{manualActions.length > 0 && (
 				<section
 					className="assistant-section"
@@ -597,14 +599,14 @@ export function HubAssistantDialogContent({
 						placeholder={assistantPlaceholder(context)}
 						onChange={(event) => onDraftChange(event.target.value)}
 					/>
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<span className="hub-caption">
+					<div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+						<span className="hub-caption min-w-0 flex-1 basis-40">
 							Nothing is sent until you confirm in Hub AI.
 						</span>
 						<Button
 							type="submit"
 							size="sm"
-							className="min-h-11"
+							className="min-h-11 max-w-full shrink-0 whitespace-normal"
 							disabled={!draftValue.trim()}
 						>
 							Review in Hub AI
@@ -740,7 +742,7 @@ export function HubAssistantBar({
 				<Dialog.Portal>
 					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
 					<Dialog.Content className="hub-dialog">
-						<Dialog.Title className="hub-heading pr-12">
+						<Dialog.Title className="hub-heading break-words pr-12">
 							{context.scopeLabel}
 						</Dialog.Title>
 						<Dialog.Description className="hub-caption mt-1">

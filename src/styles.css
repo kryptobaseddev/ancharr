@@ -367,7 +367,7 @@
     font-weight: 600;
   }
   .hub-more-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
-  .hub-more-group { display: grid; gap: 4px; padding: 14px 16px; }
+  .hub-more-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 14px 16px; min-width: 0; }
   .hub-more-heading {
     font-size: 12px;
     font-weight: 600;
@@ -375,7 +375,8 @@
     text-transform: uppercase;
     color: var(--ancharr-muted);
   }
-  .hub-more-list { display: grid; min-width: 0; }
+  .hub-more-list { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+  .hub-more-list > * { min-width: 0; }
   .hub-empty-workspace { display: grid; align-content: start; gap: 6px; }
   .hub-empty-actions { display: grid; min-width: 0; }
   .hub-add { border-radius: 13px; min-height: 44px; font-size: 16px; font-weight: 600; min-width: min(144px, 40vw); }
@@ -1054,6 +1055,7 @@
   .auth-button-row > * { flex: 1 1 136px; }
 
   @media (max-width: 380px) {
+    .hub-dialog { padding: 18px; }
     .auth-card { padding: 18px; border-radius: 16px; }
     .auth-sample { padding: 12px 14px; }
     .auth-sample > button { width: 100%; }
@@ -1117,11 +1119,13 @@
   }
   .assistant-section {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     padding-top: 12px;
     border-top: 1px solid var(--border);
     min-width: 0;
   }
+  .assistant-section > * { min-width: 0; }
   .assistant-section:first-child { padding-top: 0; border-top: 0; }
   .assistant-section-title {
     font-size: 12px;
@@ -1130,8 +1134,10 @@
     text-transform: uppercase;
     color: var(--ancharr-muted);
   }
-  .assistant-draft-box { display: grid; gap: 10px; margin-top: 6px; min-width: 0; }
-  .assistant-followups { display: grid; gap: 8px; min-width: 0; }
+  .assistant-draft-box { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 6px; min-width: 0; }
+  .assistant-draft-box > * { min-width: 0; }
+  .assistant-followups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+  .assistant-followups > * { min-width: 0; }
   .assistant-actions-row { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 
   .briefing { --tone: var(--ancharr-accent); display: grid; gap: 12px; margin-bottom: 16px; padding: 16px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--border)); background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--tone) 14%, transparent), transparent 55%), var(--card); }

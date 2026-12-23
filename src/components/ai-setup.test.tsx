@@ -87,15 +87,25 @@ it("starts agents read only with a placeholder key and confirms only a real firs
 	expect(done).toContain('dateTime="2030-01-01T00:00:00.000Z"');
 });
 
-it('shows "No model chosen" in Hub AI header and provider row when source is default', () => {
+it('shows "No model chosen" when unchosen and "Changes need approval" once configured', () => {
 	const unchosen: AISettings = { ...base, source: "default" };
-	expect(hubAiHeaderSummary(unchosen)).toBe("No model chosen  ·  Read only");
+	expect(hubAiHeaderSummary(unchosen)).toBe("No model chosen");
 	expect(hubAiHeaderSummary(unchosen)).not.toContain("Ollama");
+	expect(hubAiHeaderSummary(unchosen)).not.toContain("Read only");
 	expect(providerSettingsSummary(unchosen)).toBe("No model chosen");
 	expect(providerSettingsSummary(unchosen)).not.toContain("Ollama");
 	expect(providerSettingsSummary(unchosen)).not.toContain("llama3.2");
 
-	expect(hubAiHeaderSummary(base)).toBe("Ollama  ·  On this hub  ·  Read only");
+	expect(hubAiHeaderSummary(base)).toBe(
+		"Ollama  ·  On this hub  ·  Changes need approval",
+	);
+	expect(
+		hubAiHeaderSummary({
+			...base,
+			provider: "openai",
+			model: "gpt-4o-mini",
+		}),
+	).toBe("OpenAI  ·  External context  ·  Changes need approval");
 	expect(providerSettingsSummary(base)).toBe("Ollama · llama3.2");
 	expect(providerSettingsSummary(undefined)).toBe("Local and cloud models");
 });
