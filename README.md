@@ -13,7 +13,7 @@ Ancharr is an open-source, mobile-first PWA built from the ground up on **TanSta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.3.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.3.1` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
