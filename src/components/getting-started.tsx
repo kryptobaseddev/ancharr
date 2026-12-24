@@ -605,7 +605,8 @@ export function GettingStarted({
 					<h1 className="hub-title">How would you like to set up your hub?</h1>
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<p className="hub-caption">
-							You can switch paths at any step. Your saved work stays on the hub.
+							You can switch paths at any step. Your saved work stays on the
+							hub.
 						</p>
 						{skip}
 					</div>
