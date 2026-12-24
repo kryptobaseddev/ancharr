@@ -13,7 +13,7 @@ Ancharr is an open-source, mobile-first PWA built from the ground up on **TanSta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.2.2` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.3.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -194,7 +194,7 @@ docker compose up -d --build
 ```
 
 - Use a hostname for passkeys. For direct local HTTP, match the port in `BETTER_AUTH_URL` to `ANCHARR_PORT`.
-- Persist `/data` (`ancharr.db`, auto-generated `.better-auth-secret`, and optional `.web-push-vapid.json`) and `/kb` (`compiled-context.md` and optional local files). Named volumes are required for `scripts/upgrade-local.sh`'s non-destructive versioned-volume rollback.
+- Persist `/data` (`ancharr.db`, the akb knowledge store `akb.db`, auto-generated `.better-auth-secret`, and optional `.web-push-vapid.json`) and `/kb` (`compiled-context.md` and optional local files). Named volumes are required for `scripts/upgrade-local.sh`'s non-destructive versioned-volume rollback.
 - Keep `ANCHARR_MASTER_KEY` out of the `/data` volume and back it up separately.
 
 #### First-owner setup
@@ -249,7 +249,7 @@ docker buildx build \
 ### Secrets and backups
 
 - Better Auth creates its tables in the same SQLite database on start. Without `BETTER_AUTH_SECRET`, Ancharr generates a random secret once and saves it beside the database as `.better-auth-secret` (readable only by its owner).
-- Back up the database (`data/ancharr.db` by default, with its `-wal` file, or use `sqlite3 data/ancharr.db ".backup <file>"`) together with `.better-auth-secret`. Store both privately, encrypted, and never in Git or chat. Replacing the secret signs everyone out and invalidates two-factor recovery data.
+- Back up the whole data folder, or at least the database (`data/ancharr.db` by default) and the akb knowledge store (`data/akb.db`), each with its `-wal` file (or use `sqlite3 <file> ".backup <copy>"`), together with `.better-auth-secret`. Ancharr rebuilds `akb.db` from the knowledge base if it is missing or unreadable. Store them privately, encrypted, and never in Git or chat. Replacing the secret signs everyone out and invalidates two-factor recovery data.
 - Unless `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are supplied, Ancharr generates `.web-push-vapid.json` beside the database with owner-only permissions. Back it up privately with the database; replacing the keys requires browsers to enroll again.
 - Keep `ANCHARR_MASTER_KEY` in a separate backup from the database (see **Configure Hub AI**).
 - Nobody supporting Ancharr needs your secrets, keys, recovery codes or database. Never paste them into issues, chats or AI conversations.
@@ -390,7 +390,7 @@ Keep `tanstackStart()` before `viteReact()` in `vite.config.ts`, and generate `s
 
 ### Configure the environment and dependency hooks
 
-Copy `.env.example` to `.env.local` and keep real values out of Git. `BETTER_AUTH_URL` must be the exact sign-in origin. `DATABASE_URL` and `ANCHARR_KB_DIR` default to `./data/ancharr.db` and `./kb/local`. Set a persistent `BETTER_AUTH_SECRET` for deployed environments. `ANCHARR_MASTER_KEY` is required only for saving encrypted provider credentials. Local Ollama doesn't require a provider API key.
+Copy `.env.example` to `.env.local` and keep real values out of Git. `BETTER_AUTH_URL` must be the exact sign-in origin. `DATABASE_URL` and `ANCHARR_KB_DIR` default to `./data/ancharr.db` and `./kb/local`, and the akb knowledge store is always `akb.db` beside the database. Set a persistent `BETTER_AUTH_SECRET` for deployed environments. `ANCHARR_MASTER_KEY` is required only for saving encrypted provider credentials. Local Ollama doesn't require a provider API key.
 
 Keep the tracked `.npmrc` and `pnpm-workspace.yaml`. The `allowBuilds` list permits lifecycle scripts for `esbuild`, `lightningcss`, `better-sqlite3`, `@google/genai`, and `protobufjs`. Review a package's script and source before adding another entry, and keep the approval in tracked configuration.
 

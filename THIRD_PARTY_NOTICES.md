@@ -21,3 +21,9 @@ Ancharr's original code uses [AGPL-3.0-only](LICENSE). Third-party materials ret
 - Upstream project: <https://github.com/drizzle-team/drizzle-orm>
 - License source revision: `4f11155bd6e72462225af12771befb0b81a56e77`.
 - Project license: Apache License 2.0. The upstream license text is in `public/drizzle-LICENSE.txt`.
+
+## akb-core
+
+- Vendored package: `vendor/akb-core-0.2.2.tgz` (SHA-256 `25c2ddc54abe2e1d58cc12f3c18c6994e2388cdf83c0d779dc300c58d434cddc`, also recorded in `vendor/SHA256SUMS`).
+- Source: <https://github.com/kryptobaseddev/akb-core> (release v0.2.2).
+- License: MIT. The complete notice is the `LICENSE` file inside the package, installed at `node_modules/akb-core/LICENSE`.

@@ -185,6 +185,16 @@
     .pwa-panel { right: 20px; bottom: 20px; left: auto; width: min(560px, calc(100% - 40px)); }
   }
 
+  /* Keep install prompts and mobile tabs clear of setup controls. */
+  body:has(.auth-shell, .setup-guide) .pwa-panel:has(.pwa-item:only-child .pwa-primary) {
+    position: static;
+    margin: 14px auto calc(96px + env(safe-area-inset-bottom));
+    width: calc(100% - 28px);
+  }
+  @media (max-width: 767px) {
+    .setup-guide :is(button, input, a) { scroll-margin-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  }
+
   .anchor-hub {
     overflow-x: clip;
   }

@@ -61,7 +61,16 @@ it("offers local, bring-your-own-key or skip, and never claims the model is reac
 	const ready = renderToStaticMarkup(
 		<ModelSetupGuide settings={base} onOpenSettings={noop} />,
 	);
-	expect(ready).toContain("confirmed by your first question");
+	expect(ready).toContain("open the setup guide from Overview");
+	expect(ready).not.toContain("connection check passed");
+	const checked = renderToStaticMarkup(
+		<ModelSetupGuide
+			settings={{ ...base, checked: true }}
+			onOpenSettings={noop}
+		/>,
+	);
+	expect(checked).toContain("last connection check passed");
+	expect(checked).toContain("read-only hub briefing");
 	expect(ready).not.toContain("Skip for now");
 	expect(ready).not.toMatch(/connected|reachable now|online/i);
 });

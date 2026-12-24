@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.2.2) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.3.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.2.2 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.3.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.2.2' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.3.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 

@@ -2,6 +2,8 @@ type ApiPath =
 	| "/api/setup?wizard"
 	| "/api/agent-keys"
 	| "/api/ai/settings"
+	| "/api/ai/settings?check"
+	| "/api/ai/settings?setup"
 	| "/api/actions"
 	| "/api/providers"
 	| "/api/routines";

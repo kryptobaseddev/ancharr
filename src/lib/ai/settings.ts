@@ -3,9 +3,9 @@ export const providers = ["ollama", "anthropic", "openai", "gemini"] as const;
 export type ByokProvider = (typeof providers)[number];
 export const defaultModels = {
 	ollama: "llama3.2",
-	anthropic: "claude-sonnet-4-5",
-	openai: "gpt-4o-mini",
-	gemini: "gemini-2.5-flash",
+	anthropic: "claude-haiku-5-5",
+	openai: "gpt-5.4-mini",
+	gemini: "gemini-4-neon",
 };
 
 export interface AISettings {
@@ -18,6 +18,8 @@ export interface AISettings {
 		"saved" | "environment" | "none"
 	>;
 	canSaveKey: boolean;
+	/** A live model and read-only tool check passed for this configuration. */
+	checked?: boolean;
 	/** "default": no owner choice yet, only the built-in fallback. */
 	source: "saved" | "environment" | "default";
 	/** Latest successful read-only MCP tool call, from the audit log. */
@@ -30,7 +32,7 @@ export interface AISettings {
 	}[];
 }
 
-/** Configuration state of Hub AI: reachability is only known after a real question. */
+/** Configuration state of Hub AI, independent of the live connection check. */
 export type ModelSetupState =
 	| "unchosen"
 	| "needs-key"
@@ -53,7 +55,7 @@ export function needsConsent(
 	);
 }
 
-/** Configuration only: whether the model answers is known after a real question. */
+/** Classify the settings without contacting a provider. */
 export function modelSetupState(settings: AISettings): ModelSetupState {
 	if (settings.source === "default") return "unchosen";
 	const remote = needsConsent(

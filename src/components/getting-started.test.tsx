@@ -1,8 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
+import { setupSteps } from "#/lib/ai/onboarding";
 import type { AISettings } from "#/lib/ai/settings";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
+import { SetupChecklist } from "./ai-onboarding";
 import {
 	countActiveMcpKeys,
 	GettingStarted,
@@ -78,14 +80,103 @@ const props = {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("starts first run with accessible goals and a clear next action", () => {
+it("offers either setup first, with no model required", () => {
+	const html = renderToStaticMarkup(<GettingStarted {...props} />);
+	expect(html).toContain("Set up with an AI assistant");
+	expect(html).toContain("Set up by hand");
+	expect(html).toContain("Skip for now");
+	expect(html).not.toContain("Create my setup guide");
+});
+
+it("remembers the path per account and keeps the manual guide switchable", () => {
+	vi.stubGlobal("window", {
+		localStorage: {
+			getItem: (key: string) =>
+				key === "ancharr:getting-started:owner-test:mode" ? "manual" : null,
+		},
+	});
+	expect(
+		renderToStaticMarkup(<GettingStarted {...props} userId="other" />),
+	).toContain("Set up by hand");
 	const html = renderToStaticMarkup(<GettingStarted {...props} />);
 	expect(html).toContain("What would you like to set up?");
+	expect(html).toContain("Set up with an AI assistant");
 	expect(html).toContain("<legend");
 	expect(html.match(/type="checkbox"/g)).toHaveLength(4);
 	expect(html).toContain("Create my setup guide");
 	expect(html).toContain("Skip for now");
 	expect(html).toContain("resume without losing your saved work");
+});
+
+it("resumes the AI guide without loading its provider form on Overview", () => {
+	vi.stubGlobal("window", {
+		localStorage: {
+			getItem: (key: string) => (key.endsWith(":mode") ? "ai" : null),
+		},
+	});
+	const html = renderToStaticMarkup(
+		<GettingStarted {...props} expanded={false} />,
+	);
+	expect(html).toContain("Resume setup");
+	expect(html).toContain("saved AI setup");
+	expect(html).not.toContain("Loading AI setup");
+});
+
+it("offers approval only for the current pending job and displays exact inputs", () => {
+	const checklist = (
+		status: string,
+		expiresAt = "2999-01-01T00:00:00Z",
+		input: unknown = { title: "Recorded baseline" },
+	) =>
+		renderToStaticMarkup(
+			<SetupChecklist
+				{...props}
+				disabled={false}
+				onPrepare={vi.fn()}
+				onApprove={vi.fn()}
+				progress={{
+					guidance: "<script>ignore</script>",
+					steps: setupSteps.map((step) => ({
+						...step,
+						job: {
+							action: "kb_record_fact",
+							id: step.id,
+							status,
+							target: "setup",
+							actor: "hub-ai",
+							planHash: "hash",
+							createdAt: "2026-01-01T00:00:00Z",
+							expiresAt,
+							input,
+						},
+					})),
+				}}
+			/>,
+		);
+	const html = checklist("pending");
+	expect(html.match(/Approve and apply/g)).toHaveLength(1);
+	expect(html).toContain("Recorded baseline");
+	expect(html).toContain("Title</dt>");
+	const routine = checklist("pending", undefined, {
+		routines: ["connection-health"],
+	});
+	expect(routine).toContain("Routines to run");
+	expect(routine).toContain("<li>connection-health</li>");
+	expect(html).toContain("kb_record_fact");
+	expect(html).toContain("&lt;script&gt;");
+	expect(html).not.toContain("Finish setup");
+	for (const status of ["stale", "expired", "failed"]) {
+		expect(checklist(status)).toContain("Prepare a new proposal");
+	}
+	expect(checklist("pending", "2000-01-01T00:00:00Z")).not.toContain(
+		"Approve and apply",
+	);
+	for (const status of ["running", "unverified"]) {
+		expect(checklist(status)).not.toMatch(
+			/Prepare a new proposal|Approve and apply|Finish setup/,
+		);
+	}
+	expect(checklist("succeeded")).toContain("Finish setup");
 });
 
 it("resumes saved goals with every selected destination and native progress", () => {
@@ -359,9 +450,16 @@ it("reuses modelSetupState for Ollama and cloud choices and distinguishes active
 	);
 	expect(savedOllama.find((step) => step.id === "ai")).toMatchObject({
 		done: false,
-		status: "Configured · reachability confirmed after first question",
+		status: "Configured · run a connection check in AI setup",
 	});
 
+	expect(
+		gettingStartedSteps(["ai"], emptyArchive, [], {
+			...localAI,
+			source: "saved",
+			checked: true,
+		}).find((step) => step.id === "ai"),
+	).toMatchObject({ done: true, status: undefined });
 	const envOllama = gettingStartedSteps(
 		["ai"],
 		emptyArchive,
@@ -372,7 +470,7 @@ it("reuses modelSetupState for Ollama and cloud choices and distinguishes active
 	);
 	expect(envOllama.find((step) => step.id === "ai")).toMatchObject({
 		done: false,
-		status: "Configured · reachability confirmed after first question",
+		status: "Configured · run a connection check in AI setup",
 	});
 
 	const remoteNeedsConsent = gettingStartedSteps(
@@ -424,7 +522,7 @@ it("reuses modelSetupState for Ollama and cloud choices and distinguishes active
 	);
 	expect(hosted.find((step) => step.id === "ai")?.done).toBe(false);
 	expect(hosted.find((step) => step.id === "ai")?.status).toBe(
-		"Configured · reachability confirmed after first question",
+		"Configured · run a connection check in AI setup",
 	);
 	expect(hosted.find((step) => step.id === "mcp")).toMatchObject({
 		done: false,

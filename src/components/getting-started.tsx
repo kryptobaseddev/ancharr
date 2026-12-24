@@ -14,7 +14,7 @@ import {
 	Plug,
 	Server,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
 import { type AISettings, modelSetupState } from "#/lib/ai/settings";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
@@ -28,6 +28,19 @@ import {
 	saveWizardGoals,
 } from "./getting-started-model";
 import { Button } from "./ui/button";
+
+const AIOnboarding = lazy(() => import("./ai-onboarding"));
+
+type SetupMode = "ai" | "manual";
+
+function savedMode(userId: string): SetupMode | undefined {
+	try {
+		const mode = window.localStorage.getItem(`${storageKey(userId)}:mode`);
+		if (mode === "ai" || mode === "manual") return mode;
+	} catch {
+		// The hub still keeps the goals and proposals when storage is unavailable.
+	}
+}
 
 const goalOptions = [
 	{
@@ -156,7 +169,9 @@ function aiProgressStatus(
 	switch (modelSetupState(settings)) {
 		case "local-ready":
 		case "cloud-ready":
-			return "Configured · reachability confirmed after first question";
+			return settings.checked
+				? undefined
+				: "Configured · run a connection check in AI setup";
 		case "needs-key":
 			return "Provider chosen · API key needed";
 		case "needs-consent":
@@ -303,7 +318,7 @@ export function gettingStartedSteps(
 				description:
 					"Review local Ollama or BYOK in Hub AI. Defaults and saved keys are choices, not proof that a model is reachable.",
 				icon: Cpu,
-				done: false,
+				done: settings?.checked === true,
 				status: aiProgressStatus(settings),
 				actions: [{ label: "Choose an AI provider", page: "ai" }],
 			},
@@ -359,6 +374,15 @@ export function GettingStarted({
 	onFinish: () => void;
 	onUnauthorized: () => void;
 }) {
+	const [mode, setMode] = useState(() => savedMode(userId));
+	function chooseMode(next: SetupMode) {
+		setMode(next);
+		try {
+			window.localStorage.setItem(`${storageKey(userId)}:mode`, next);
+		} catch {
+			// The choice still works for the current visit.
+		}
+	}
 	const [goals, setGoals] = useState<GettingStartedGoal[]>(() =>
 		readLegacyGoals(userId),
 	);
@@ -420,7 +444,7 @@ export function GettingStarted({
 	}, [expanded, isAdmin, onUnauthorized, sample]);
 
 	useEffect(() => {
-		if (sample || !isAdmin) return;
+		if (sample || !isAdmin || mode === "ai" || !goals.includes("ai")) return;
 		let active = true;
 		setProgressError(false);
 		void Promise.all([
@@ -444,7 +468,7 @@ export function GettingStarted({
 		return () => {
 			active = false;
 		};
-	}, [isAdmin, onUnauthorized, sample]);
+	}, [goals, isAdmin, mode, onUnauthorized, sample]);
 
 	if (sample || !isAdmin) return null;
 
@@ -513,14 +537,18 @@ export function GettingStarted({
 									? "Setup completed"
 									: outcome === "skipped"
 										? "Setup paused"
-										: goals.length > 0 && complete === steps.length
+										: mode !== "ai" &&
+												goals.length > 0 &&
+												complete === steps.length
 											? "Your setup guide is complete"
 											: "Finish connecting your hub"}
 							</h2>
 							<p className="hub-caption">
-								{goals.length
-									? `${complete} of ${steps.length} steps complete · Progress comes from your saved hub state.`
-									: "Choose your goals and build a guided checklist."}
+								{mode === "ai"
+									? "Review your saved AI setup steps and proposals."
+									: goals.length
+										? `${complete} of ${steps.length} steps complete · Progress comes from your saved hub state.`
+										: "Choose your goals or set up with an AI assistant."}
 							</p>
 						</div>
 					</div>
@@ -533,7 +561,7 @@ export function GettingStarted({
 					>
 						{outcome === "completed"
 							? "Review setup"
-							: goals.length
+							: goals.length || mode
 								? "Resume setup"
 								: "Open setup guide"}
 						<ArrowRight aria-hidden />
@@ -543,10 +571,101 @@ export function GettingStarted({
 			</section>
 		);
 
+	const switchMode = (
+		<Button
+			type="button"
+			variant="outline"
+			className="h-11"
+			disabled={busy}
+			onClick={() => chooseMode(mode === "ai" ? "manual" : "ai")}
+		>
+			{mode === "ai" ? "Set up by hand" : "Set up with an AI assistant"}
+		</Button>
+	);
+	const skip = (
+		<Button
+			type="button"
+			variant="ghost"
+			className="h-11"
+			disabled={busy}
+			onClick={onSkip}
+		>
+			Skip for now
+		</Button>
+	);
+
+	if (!mode && !goals.length)
+		return (
+			<section
+				className="setup-guide hub-card mx-auto max-w-3xl space-y-6"
+				aria-busy={busy}
+			>
+				<header className="space-y-2">
+					<p className="auth-eyebrow">Welcome to Ancharr</p>
+					<h1 className="hub-title">How would you like to set up your hub?</h1>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<p className="hub-caption">
+							You can switch paths at any step. Your saved work stays on the hub.
+						</p>
+						{skip}
+					</div>
+				</header>
+				<div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+					<div className="flex flex-col items-start gap-2 rounded-xl border bg-background p-3 sm:gap-3 sm:p-4">
+						<Cpu aria-hidden className="hidden text-primary sm:block" />
+						{switchMode}
+						<p className="flex-1 text-sm leading-6">
+							Choose a model and review five proposed steps. You approve each
+							change.
+						</p>
+					</div>
+					<div className="flex flex-col items-start gap-2 rounded-xl border bg-background p-3 sm:gap-3 sm:p-4">
+						<ListChecks aria-hidden className="hidden text-primary sm:block" />
+						<Button
+							type="button"
+							className="h-11"
+							disabled={busy}
+							onClick={() => chooseMode("manual")}
+						>
+							Set up by hand
+						</Button>
+						<p className="flex-1 text-sm leading-6">
+							Choose your goals and follow a checklist at your own pace. No AI
+							or API key required.
+						</p>
+					</div>
+				</div>
+				{feedback}
+			</section>
+		);
+
+	if (mode === "ai")
+		return (
+			<section className="setup-guide hub-card mx-auto max-w-3xl space-y-5">
+				<header className="flex flex-wrap items-center justify-between gap-3">
+					<h1 className="hub-title">AI setup</h1>
+					<div className="flex flex-wrap gap-2">
+						{switchMode}
+						{skip}
+					</div>
+				</header>
+				{feedback}
+				<Suspense fallback={<output>Loading AI setup…</output>}>
+					<AIOnboarding
+						userId={userId}
+						onUnauthorized={onUnauthorized}
+						onFinish={onFinish}
+						onNavigate={onNavigate}
+						saving={busy}
+					/>
+				</Suspense>
+			</section>
+		);
+
 	if (!goals.length)
 		return (
 			<section
-				className="hub-card mx-auto max-w-3xl space-y-6"
+				className="setup-guide hub-card mx-auto max-w-3xl space-y-6"
 				aria-busy={busy}
 			>
 				<header className="space-y-2">
@@ -598,22 +717,17 @@ export function GettingStarted({
 						>
 							Create my setup guide <ArrowRight aria-hidden />
 						</Button>
-						<Button
-							type="button"
-							variant="ghost"
-							className="h-11"
-							disabled={busy}
-							onClick={onSkip}
-						>
-							Skip for now
-						</Button>
+						<div className="flex flex-wrap gap-2">
+							{switchMode}
+							{skip}
+						</div>
 					</div>
 				</form>
 			</section>
 		);
 
 	return (
-		<section className="hub-card space-y-5" aria-busy={busy}>
+		<section className="setup-guide hub-card space-y-5" aria-busy={busy}>
 			<header className="flex flex-wrap items-start justify-between gap-3">
 				<div className="space-y-2">
 					<p className="auth-eyebrow">Getting started</p>
@@ -623,15 +737,10 @@ export function GettingStarted({
 						and MCP keys. Leave at any time and resume from Overview.
 					</p>
 				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					className="h-11"
-					disabled={busy}
-					onClick={onSkip}
-				>
-					Skip for now
-				</Button>
+				<div className="flex flex-wrap gap-2">
+					{switchMode}
+					{skip}
+				</div>
 			</header>
 			<div className="space-y-2">
 				<div className="flex items-center justify-between gap-3 text-sm">

@@ -20,6 +20,9 @@ public/drizzle.svg
 !src
 !src/**
 
+!vendor
+!vendor/*.tgz
+
 # Exclude test files and test-only auth helpers from production image builds.
 src/**/*.test.ts
 src/**/*.test.tsx

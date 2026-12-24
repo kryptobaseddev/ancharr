@@ -1,0 +1,136 @@
+# Ancharr's knowledge base schema (akb-core 0.2.2): akb-core plus the homelab kinds.
+# Identity uses stable ids, never addresses. Field names follow src/lib/kb/archive.ts so the
+# archive converts field for field (see mapping.ts). Provider readings stay in Ancharr's own
+# tables; only conclusions drawn from them come here, as core facts or articles.
+akb: "1.0"
+name: ancharr
+version: 1.0.0
+extends: akb-core
+
+kinds:
+  network:
+    description: The home network profile, gateway and DNS.
+    identity: [name]
+    required: [name]
+    fields:
+      name: { type: string, description: "Stable network id: primary for the home LAN" }
+      owner: { type: string }
+      domain: { type: string }
+      subnet: { type: string }
+      gateway:
+        type: object
+        additionalProperties: false
+        properties:
+          ip: { type: string }
+          device: { type: string }
+          dhcpPool: { type: string }
+          portForwards:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [external, target, service]
+              properties:
+                external: { type: integer, minimum: 1, maximum: 65535 }
+                target: { type: string }
+                service: { type: string }
+      dns:
+        type: object
+        additionalProperties: false
+        properties:
+          primary: { type: string }
+          secondary: { type: string }
+          provider: { type: string }
+          wildcardTarget: { type: string }
+          sslCert: { type: string }
+  host:
+    description: A physical or virtual machine on the network.
+    identity: [hostname]
+    required: [hostname, name, role, ip]
+    fields:
+      hostname: { type: string, description: "The host's stable Ancharr id" }
+      name: { type: string }
+      role: { type: string }
+      ip: { type: string }
+      alias_ips: { type: array, items: { type: string } }
+      mac: { type: string }
+      os: { type: string }
+      hardware: { type: object }
+      probe: { type: object }
+      url: { type: string }
+      ssh: { type: string }
+      volumes: { type: array, items: { type: object } }
+      drives: { type: array, items: { type: object } }
+  service:
+    description: An app or container a host serves.
+    identity: [host, name]
+    required: [service_id, name, category, ip, port, url]
+    fields:
+      service_id: { type: string, description: "The service's stable Ancharr id" }
+      name: { type: string }
+      category: { type: string }
+      host: { type: string, description: hostname of its host entry }
+      container: { type: string }
+      ip: { type: string }
+      port: { type: integer, minimum: 1, maximum: 65535 }
+      domain: { type: string }
+      url: { type: string }
+      probe: { type: object }
+      desc: { type: string }
+  route:
+    description: A private DNS name, and the proxy host behind it, verified by provider read-back.
+    identity: [fqdn]
+    required: [fqdn, record_ip, target_type, target]
+    fields:
+      fqdn: { type: string }
+      record_ip: { type: string }
+      upstream: { type: string }
+      proxied: { type: boolean }
+      target_type: { enum: [host, service] }
+      target: { type: string, description: hostname or service_id }
+  routine:
+    description: A recurring check Ancharr runs, and what it looks for.
+    identity: [routine_id]
+    required: [routine_id, title, interval_minutes]
+    fields:
+      routine_id: { type: string }
+      title: { type: string }
+      interval_minutes: { type: integer, minimum: 1 }
+      enabled: { type: boolean }
+      checks:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [check_id, title, severity]
+          properties:
+            check_id: { type: string }
+            title: { type: string }
+            severity: { type: string }
+            match: { type: object }
+            when: { type: object }
+  link:
+    description: A connection between two hosts.
+    identity: [from, to, type]
+    required: [from, to, label, type]
+    fields:
+      from: { type: string }
+      to: { type: string }
+      label: { type: string }
+      type: { type: string }
+  # Ancharr's operational facts are prose, so they are articles with their category, provenance and
+  # scope. Trust is akb's own (verified_at), and live host status stays in monitoring data.
+  article:
+    fields:
+      category: { enum: [topology, hardware, storage, network, runbook, decision, caveat, planned] }
+      source: { enum: [seed, user, agent, autodiscovery] }
+      host: { type: string }
+      service: { type: string }
+
+policy:
+  # Members and read-only keys read but never write.
+  - when: { role: [reader] }
+    then: { deny: true }
+  # Agents only propose shared knowledge; the owner approves.
+  - when: { actor: [agent], space: [main] }
+    then: { review: 1, by: [owner] }

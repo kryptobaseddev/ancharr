@@ -22,6 +22,7 @@ RUN for bin in pnpm pn pnpx pnx; do \
 	done \
 	&& pnpm --version
 COPY .npmrc package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY vendor ./vendor
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 	pnpm install --frozen-lockfile
 

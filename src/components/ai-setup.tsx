@@ -28,8 +28,7 @@ const copy: Record<ModelSetupState, string> = {
 };
 
 /**
- * First-run model choice: local, bring your own key, or skip. Opening settings
- * never contacts a provider; nothing is sent until the owner asks a question.
+ * Opening settings never contacts a provider. The setup check is explicit.
  */
 export function ModelSetupGuide({
 	settings,
@@ -54,8 +53,9 @@ export function ModelSetupGuide({
 			</p>
 			{ready && (
 				<p className="hub-caption">
-					Reachability is confirmed by your first question. Ancharr does not
-					contact the model before then.
+					{settings.checked
+						? "The last connection check passed for this model and the read-only hub briefing."
+						: "To check this model, open the setup guide from Overview and choose AI setup."}
 				</p>
 			)}
 			{!ready && (

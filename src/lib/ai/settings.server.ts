@@ -1,12 +1,17 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { chat } from "@tanstack/ai";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "#/db";
 import { aiSettings, auditLog } from "#/db/schema";
+import { auditAction } from "#/lib/actions/journal.server";
 import { auditUserId, runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import { readJson } from "#/lib/json.server";
+import { invokeAction } from "#/lib/mcp/tools";
+import { limitActionRequest } from "#/lib/rate-limit.server";
 import { hasMasterKey, openSecret, sealSecret } from "#/lib/secrets.server";
-import type { ByokConfig } from "./provider.server";
+import { type ByokConfig, resolveByokAdapter } from "./provider.server";
 import {
 	type AISettings,
 	type ByokProvider,
@@ -120,6 +125,147 @@ export function chatConfig(): ByokConfig {
 	return { provider, model, cloudContextAllowed, ollamaOrigin: origin, apiKey };
 }
 
+function latestModelEvent() {
+	return db
+		.select({
+			id: auditLog.id,
+			action: auditLog.action,
+			outcome: auditLog.outcome,
+			target: auditLog.target,
+		})
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.actor, "ui"),
+				inArray(auditLog.action, ["ai.settings", "ai.check"]),
+			),
+		)
+		.orderBy(desc(auditLog.id))
+		.limit(1)
+		.get();
+}
+
+// A changed environment key or Ollama origin also invalidates a saved check.
+function modelRevision(config: ByokConfig): string {
+	return createHash("sha256").update(JSON.stringify(config)).digest("hex");
+}
+
+/** A fresh save or failed check supersedes any previous success. */
+export function isModelChecked(): boolean {
+	const last = latestModelEvent();
+	if (last?.action !== "ai.check" || last.outcome !== "ok") return false;
+	try {
+		return last.target === modelRevision(chatConfig());
+	} catch {
+		return false;
+	}
+}
+
+class ModelUnavailable extends Error {}
+
+/** One server-authored prompt without a conversation, system context or tools. */
+export async function setupModelReply(
+	config: ByokConfig,
+	prompt: string,
+	signal: AbortSignal,
+	maxTokens: number,
+): Promise<string> {
+	const abortController = new AbortController();
+	const abort = () => abortController.abort();
+	const timer = setTimeout(abort, 25_000);
+	signal.addEventListener("abort", abort, { once: true });
+	try {
+		signal.throwIfAborted();
+		const modelOptions = {
+			anthropic: { max_tokens: maxTokens },
+			openai: { max_output_tokens: maxTokens },
+			gemini: { maxOutputTokens: maxTokens },
+			ollama: { options: { num_predict: maxTokens } },
+		}[config.provider];
+		const { text } = await Promise.race([
+			chat({
+				adapter: resolveByokAdapter(config),
+				threadId: randomUUID(),
+				messages: [{ role: "user", content: prompt }],
+				modelOptions,
+				stream: false,
+				abortController,
+				debug: false,
+			}),
+			// Some adapters may not settle immediately on cancellation.
+			new Promise<never>((_, reject) => {
+				abortController.signal.addEventListener(
+					"abort",
+					() => reject(new Error()),
+					{ once: true },
+				);
+			}),
+		]);
+		if (!text.trim()) throw new Error();
+		return text.trim();
+	} catch {
+		throw new ModelUnavailable(
+			abortController.signal.aborted || signal.aborted
+				? "The model check timed out or was cancelled. Try again."
+				: "The model did not answer. Check the model name, provider key and connection.",
+		);
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", abort);
+	}
+}
+
+async function checkModel(request: Request): Promise<Response> {
+	if (request.method !== "POST")
+		return new Response(null, { status: 405, headers });
+	const userId = auditUserId();
+	if (!userId) return new Response(null, { status: 403, headers });
+	const limited = limitActionRequest(userId);
+	if (limited) return limited;
+	if (!z.strictObject({}).safeParse(await readJson(request, 1024)).success)
+		return Response.json(
+			{ ok: false, error: "Invalid check request" },
+			{ status: 400, headers },
+		);
+
+	const before = latestModelEvent()?.id;
+	let revision: string | undefined;
+	let error: string | undefined;
+	try {
+		const config = chatConfig();
+		revision = modelRevision(config);
+		await setupModelReply(config, "Reply with OK.", request.signal, 128);
+		// Keep the read on the hub. Its result never reaches the model.
+		await invokeAction("hub_briefing", {}, "hub-ai");
+	} catch (reason) {
+		if (reason instanceof ModelUnavailable) error = reason.message;
+		else if (revision)
+			error =
+				"The model answered, but the hub briefing could not be read. Check hub health.";
+		else
+			error =
+				reason instanceof Response
+					? (await reason.json()).error
+					: "Could not load the saved model or key. Review provider settings.";
+	}
+	return db.transaction(
+		() => {
+			const stale = before !== latestModelEvent()?.id;
+			if (stale)
+				error =
+					"Provider settings or check status changed. Refresh and try again.";
+			auditAction(
+				"ui",
+				stale ? "ai.check.stale" : "ai.check",
+				error ? "error" : "ok",
+				revision,
+			);
+			return Response.json({ ok: !error, error }, { headers });
+		},
+		{ behavior: "immediate" },
+	);
+}
+
 function publicSettings(): AISettings {
 	const { active, provider, model, cloudContextAllowed, origin, savedKey } =
 		selection();
@@ -150,6 +296,7 @@ function publicSettings(): AISettings {
 			gemini: status("gemini"),
 		},
 		canSaveKey: hasMasterKey(),
+		checked: isModelChecked(),
 		source: active
 			? "saved"
 			: process.env.ANCHARR_AI_PROVIDER?.trim()
@@ -246,6 +393,14 @@ export async function handleAISettings(request: Request): Promise<Response> {
 
 async function respond(request: Request): Promise<Response> {
 	try {
+		const query = new URL(request.url).searchParams;
+		if (query.has("setup")) {
+			if (query.has("check"))
+				return new Response(null, { status: 400, headers });
+			const { handleAISetup } = await import("./onboarding.server");
+			return await handleAISetup(request);
+		}
+		if (query.has("check")) return await checkModel(request);
 		if (request.method === "POST") {
 			const parsed = updateSchema.safeParse(await readJson(request, 16 * 1024));
 			if (!parsed.success)

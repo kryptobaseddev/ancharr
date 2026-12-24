@@ -15,6 +15,7 @@ import {
 	services,
 } from "#/db/schema";
 import { auditUserId } from "#/lib/audit-context.server";
+import type { MirrorStatus } from "./akb/mirror.server";
 import {
 	assertSafeKnowledge,
 	type KnowledgeArchive,
@@ -493,7 +494,16 @@ export async function importKnowledgeBase(input: unknown, expected?: string) {
 		)
 			throw new KnowledgeChangedError();
 	});
-	return counts();
+	// The mirror finishes in the background; the import reports it only if it settles quickly.
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const akbMirror = await Promise.race([
+		akbMirrorSettled(),
+		new Promise<"queued">((done) => {
+			timer = setTimeout(done, 2000, "queued");
+		}),
+	]);
+	clearTimeout(timer);
+	return { ...counts(), akbMirror };
 }
 
 /** Compact homelab briefing for the Hub AI and MCP context resource. */
@@ -789,6 +799,35 @@ function mergeKnowledge(
 		// Transactions never await, so the outer one has settled before this runs.
 		queueMicrotask(settleMirrors);
 	}
+	// Every write and every cold start mirrors into akb, in the background (T062).
+	void mirrorToAkb();
+}
+
+let akbMirror: Promise<MirrorStatus> = Promise.resolve("ok");
+
+/** akb mirrors the committed archive, one run at a time, while the archive stays the record. */
+function mirrorToAkb(): Promise<MirrorStatus> {
+	const read = () => toArchive(readKnowledgeSnapshotFromDb());
+	akbMirror = akbMirror
+		.then(() => import("./akb/mirror.server"))
+		.then((m) => m.mirrorArchive(read))
+		.catch(() => {
+			// The mirror module did not load; akb's stale revision makes the next run retry.
+			console.error("akb mirror failed: load");
+			return "failed" as const;
+		});
+	return akbMirror;
+}
+
+/** Owner-only: whether akb is current and which entries it left out. */
+export async function akbMirrorStatus() {
+	const archive = await exportKnowledgeBase();
+	return (await import("./akb/mirror.server")).mirrorStatus(archive);
+}
+
+/** Settles once every queued akb mirror has run. */
+export function akbMirrorSettled(): Promise<MirrorStatus> {
+	return akbMirror;
 }
 
 /** Search the hydrated network with an optional inventory scope. */

@@ -5,7 +5,8 @@ set -euo pipefail
 # rollback for single-host Ancharr Docker Compose deployments.
 #
 # Single-writer SQLite constraint:
-# Ancharr uses SQLite (better-sqlite3) in WAL mode at /data/ancharr.db. Two containers
+# Ancharr uses SQLite (better-sqlite3) in WAL mode at /data/ancharr.db, plus the akb knowledge
+# store at /data/akb.db; the backup archives all of /data, so both go with their -wal files. Two containers
 # must never write to the same SQLite volume simultaneously. Builds and disposable smoke
 # checks run zero-downtime first; cutover stops the single writer, snapshots into gitignored
 # ./data/backups/ancharr, seeds fresh versioned candidate volumes while keeping original
@@ -226,23 +227,29 @@ backup_original_volumes() {
 	chmod 0700 "$backup_dir"
 
 	log "Running SQLite WAL checkpoint and quick_check on stopped original volume (${src_data_vol})..."
+	# akb.db is the akb knowledge store; Ancharr rebuilds it from the archive if it is unreadable,
+	# so a failed check there is reported without blocking the upgrade.
 	ANCHARR_IMAGE="$helper_image" \
 	ANCHARR_DATA_VOLUME="$src_data_vol" \
 	ANCHARR_KB_VOLUME="$src_kb_vol" \
 	compose run --rm -T --no-deps --pull never --entrypoint node "$SERVICE" -e '
 		const fs = require("node:fs");
 		const { createRequire } = require("node:module");
-		const dbFile = "/data/ancharr.db";
-		if (!fs.existsSync(dbFile)) process.exit(0);
 		const req = createRequire("/app/.output/server/package.json");
 		const Database = req("better-sqlite3");
-		const db = new Database(dbFile);
-		try {
-			db.pragma("wal_checkpoint(TRUNCATE)");
-			const check = db.pragma("quick_check", { simple: true });
-			if (check !== "ok") process.exit(1);
-		} finally {
-			db.close();
+		for (const [dbFile, required] of [["/data/ancharr.db", true], ["/data/akb.db", false]]) {
+			if (!fs.existsSync(dbFile)) continue;
+			let db;
+			try {
+				db = new Database(dbFile);
+				db.pragma("wal_checkpoint(TRUNCATE)");
+				if (db.pragma("quick_check", { simple: true }) !== "ok") throw new Error("quick_check");
+			} catch (error) {
+				if (required) process.exit(1);
+				console.error(dbFile + " failed its check; Ancharr rebuilds it on start");
+			} finally {
+				db?.close();
+			}
 		}
 	'
 

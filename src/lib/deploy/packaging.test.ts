@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
 const root = process.cwd();
@@ -92,9 +94,17 @@ case "$*" in
 		;;
 	*"compose"*"run"*"--entrypoint node"*)
 		if [[ "$fail_on" == "backup" ]]; then exit 1; fi
+		# With MOCK_DATA_DIR the real checkpoint script runs against that folder as /data.
+		if [[ -n "\${MOCK_DATA_DIR:-}" ]]; then
+			node -e "$(printf '%s' "\${@: -1}" | sed -e "s#/app/.output/server/package.json#${root}/package.json#g" -e "s#/data/#\${MOCK_DATA_DIR}/#g")"
+		fi
 		exit 0
 		;;
 	*"compose"*"run"*"tar -czf -"*)
+		if [[ -n "\${MOCK_DATA_DIR:-}" && "$*" == *"-C /data ."* ]]; then
+			tar -czf - -C "\${MOCK_DATA_DIR}" .
+			exit 0
+		fi
 		printf 'mock-tar'
 		exit 0
 		;;
@@ -236,6 +246,15 @@ describe("T011 Docker packaging contract", () => {
 		const runnerStage =
 			dockerfile.split(/FROM node:\$\{NODE_VERSION\} AS runner/)[1] ?? "";
 		expect(runnerStage).not.toMatch(/\b(python3|g\+\+|make)\b/);
+	});
+
+	it("vendors the akb-core tarball package.json names, matching vendor/SHA256SUMS", () => {
+		const [sum, name] = read("vendor/SHA256SUMS").trim().split(/\s+/);
+		const tarball = readFileSync(path.join(root, "vendor", name));
+		expect(createHash("sha256").update(tarball).digest("hex")).toBe(sum);
+		expect(JSON.parse(read("package.json")).dependencies["akb-core"]).toBe(
+			`file:vendor/${name}`,
+		);
 	});
 
 	it("uses a strict allowlist .dockerignore that blocks secrets, local state, and tests", () => {
@@ -421,6 +440,58 @@ describe("T011 upgrade-local.sh mock-Docker safety and rollback paths", () => {
 		expect(activeEnv).toContain("ANCHARR_DATA_VOLUME=ancharr_data");
 		expect(activeEnv).toContain("ANCHARR_PORT=4077");
 		expect(activeEnv).toContain("BETTER_AUTH_URL=http://localhost:4077");
+	});
+
+	it("backs up akb.db with ancharr.db, checkpointing writes still in its WAL", () => {
+		const env = createMockEnv({});
+		const data = path.join(env.dir, "data");
+		mkdirSync(data);
+		const main = new Database(path.join(data, "ancharr.db"));
+		main.exec("CREATE TABLE t (v TEXT)");
+		main.close();
+		// A live connection with autocheckpoint off leaves the row only in akb.db-wal.
+		const akb = new Database(path.join(data, "akb.db"));
+		akb.pragma("journal_mode = WAL");
+		akb.pragma("wal_autocheckpoint = 0");
+		akb.exec(
+			"CREATE TABLE akb_entry (key TEXT); INSERT INTO akb_entry VALUES ('host.nas')",
+		);
+		try {
+			expect(runUpgrade(env, { MOCK_DATA_DIR: data }).status).toBe(0);
+		} finally {
+			akb.close();
+		}
+		const backupName = readdirSync(env.backupRoot).find(
+			(name) => !name.endsWith(".env"),
+		);
+		const archive = path.join(env.backupRoot, backupName ?? "", "data.tar.gz");
+		const listing = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
+		expect(listing.stdout.split("\n")).toEqual(
+			expect.arrayContaining(["./ancharr.db", "./akb.db"]),
+		);
+		const restored = path.join(env.dir, "restored");
+		mkdirSync(restored);
+		spawnSync("tar", ["-xzf", archive, "-C", restored, "./akb.db"]);
+		const copy = new Database(path.join(restored, "akb.db"), {
+			readonly: true,
+		});
+		expect(copy.prepare("SELECT key FROM akb_entry").all()).toEqual([
+			{ key: "host.nas" },
+		]);
+		copy.close();
+	});
+
+	it("warns about an unreadable akb.db and still upgrades, since Ancharr rebuilds it", () => {
+		const env = createMockEnv({});
+		const data = path.join(env.dir, "data");
+		mkdirSync(data);
+		new Database(path.join(data, "ancharr.db")).close();
+		writeFileSync(path.join(data, "akb.db"), "not a database");
+		const res = runUpgrade(env, { MOCK_DATA_DIR: data });
+		expect(res.status).toBe(0);
+		expect(res.stderr).toContain(
+			"akb.db failed its check; Ancharr rebuilds it on start",
+		);
 	});
 
 	it("restores prior service on intact original volumes with --pull never if stopped-state backup or candidate up fails", () => {

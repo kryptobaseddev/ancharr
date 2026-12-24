@@ -5,6 +5,7 @@ import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import { readJson } from "#/lib/json.server";
 import {
+	akbMirrorStatus,
 	compileAgentContextPack,
 	ensureKnowledgeBaseLoaded,
 	exportKnowledgeBase,
@@ -76,6 +77,12 @@ async function readKnowledge(url: URL): Promise<Response> {
 				},
 			});
 		}
+		// Admin-only and read-only, like export: the akb mirror's state (T062).
+		case "akb":
+			return Response.json(
+				{ ok: true, akbMirror: await akbMirrorStatus() },
+				{ headers: noStore },
+			);
 		case "json": {
 			const { query, scope } = params.data;
 			const snapshot =

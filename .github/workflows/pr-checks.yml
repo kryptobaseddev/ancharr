@@ -22,6 +22,7 @@ on:
       - "src/**"
       - "tsconfig.json"
       - "tsr.config.json"
+      - "vendor/**"
       - "vite.config.ts"
       - "vitest.config.ts"
 
@@ -74,7 +75,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- Dockerfile .dockerignore compose.yaml scripts/upgrade-local.sh .github/workflows/release.yml; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- Dockerfile .dockerignore compose.yaml scripts/upgrade-local.sh .github/workflows/release.yml vendor package.json; then
             pnpm exec vitest run src/lib/deploy/packaging.test.ts
           fi
 
