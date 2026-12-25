@@ -8,6 +8,7 @@ import {
 	dockerDaemonPorts,
 	type OriginPin,
 	pinnedOrigin,
+	type SeenCertificate,
 } from "./named-origin";
 import {
 	allowedMethodsForDriver,
@@ -53,20 +54,25 @@ export function connectionOrigin(
 		: validateProviderOrigin(driver, rawUrl);
 }
 
-/** SHA-256 of a peer's public key as SPKI DER, the same for RSA and EC certificates. */
-export function peerKeySha256(socket: tls.TLSSocket): string | null {
-	const key = socket.getPeerX509Certificate()?.publicKey;
-	return key
-		? createHash("sha256")
-				.update(key.export({ type: "spki", format: "der" }))
-				.digest("hex")
-		: null;
+/** What the peer's certificate says. Read once: Node 22 hands it out only once per connection. */
+function readPeer(
+	socket: tls.TLSSocket,
+): Pick<SeenCertificate, "keySha256" | "expiresAt"> {
+	const certificate = socket.getPeerX509Certificate();
+	const ends = new Date(certificate?.validTo ?? "");
+	return {
+		keySha256: certificate
+			? createHash("sha256")
+					.update(certificate.publicKey.export({ type: "spki", format: "der" }))
+					.digest("hex")
+			: null,
+		expiresAt: Number.isNaN(ends.getTime()) ? null : ends.toISOString(),
+	};
 }
 
-function endDate(socket: tls.TLSSocket): string | null {
-	const date = new Date(socket.getPeerX509Certificate()?.validTo ?? "");
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
+/** SHA-256 of a peer's public key as SPKI DER, the same for RSA and EC certificates. */
+export const peerKeySha256 = (socket: tls.TLSSocket): string | null =>
+	readPeer(socket).keySha256;
 
 /** Node's own verdict on the chain, the dates and the identity, or null when all are good. */
 function certificateProblem(socket: tls.TLSSocket): CertificateProblem | null {
@@ -137,9 +143,8 @@ function openSocket(
 				try {
 					const peer = socket as tls.TLSSocket;
 					const next = acceptCertificate(pin, {
-						keySha256: peerKeySha256(peer),
+						...readPeer(peer),
 						problem: certificateProblem(peer),
-						expiresAt: endDate(peer),
 					});
 					if (!next) throw new ProviderError(502, CERTIFICATE_CHANGED);
 					if (next !== pin) remember(next);

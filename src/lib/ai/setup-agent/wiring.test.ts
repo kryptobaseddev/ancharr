@@ -1522,6 +1522,8 @@ it.each([
 				),
 			20_000,
 		);
+		// The run goes on after the connection; it ends before the database closes.
+		await settled("completed");
 	},
 );
 
