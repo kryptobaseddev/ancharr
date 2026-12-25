@@ -1,23 +1,49 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, like } from "drizzle-orm";
-import { db } from "#/db";
+import { and, desc, eq, gt, gte, inArray, like } from "drizzle-orm";
+import { db, sqlite } from "#/db";
 import {
+	auditLog,
 	findings as findingsTable,
-	hosts,
 	jobs,
 	routineChecks,
 	routineRuns,
 	routineSettings,
-	services,
 } from "#/db/schema";
+import {
+	type AssistantReport,
+	assistantChangeNames,
+} from "#/lib/actions/assistant-changes";
 import { ActionFailure } from "#/lib/actions/journal.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
-import { exportKnowledgeBase } from "#/lib/kb/engine.server";
 import {
+	attemptsSince,
+	openQuestions,
+	readState,
+} from "#/lib/curator/store.server";
+import { curatorSummary } from "#/lib/curator/summary.server";
+import {
+	type CuratorJob,
+	type CuratorSummary,
+	isCuratorJob,
+	thresholds,
+} from "#/lib/curator/types";
+import { NOTES_PER_DAY, newNotesToday } from "#/lib/kb/akb/chat-saves.server";
+import { primaryCounts, primarySnapshot } from "#/lib/kb/akb/runtime.server";
+import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
+import {
+	ensureKnowledgeBaseLoaded,
+	exportKnowledgeBase,
+	exportMarked,
+} from "#/lib/kb/engine.server";
+import { FROM_CHAT, isUnconfirmed } from "#/lib/kb/unconfirmed";
+import { checksDown, checksRun } from "./alive";
+import {
+	AGENT_CHECK,
 	type Briefing,
 	builtinRoutines,
 	type CustomCheck,
 	composeBriefing,
+	curatorRoutines,
 	evaluateAll,
 	type Finding,
 	type FindingSubject,
@@ -26,7 +52,6 @@ import {
 	sortFindings,
 } from "./catalog";
 import { buildFindingEvidence, type FindingEvidence } from "./evidence";
-
 /** Custom checks share one schedule entry. */
 export const CUSTOM = "custom";
 export type ScheduleId = RoutineId | typeof CUSTOM;
@@ -47,6 +72,8 @@ export interface RoutineStatus {
 	lastRunAt: string | null;
 	nextAt: string | null;
 	open: number;
+	/** Its last run ended with an error. */
+	failed: boolean;
 }
 
 export interface StoredFinding extends Finding {
@@ -69,7 +96,7 @@ const defaults: Record<
 	ScheduleId,
 	{ title: string; description: string; category: string; interval: number }
 > = Object.fromEntries([
-	...builtinRoutines.map((routine) => [
+	...[...builtinRoutines, ...curatorRoutines].map((routine) => [
 		routine.id,
 		{
 			title: routine.title,
@@ -150,7 +177,7 @@ function toFinding(row: typeof findingsTable.$inferSelect): StoredFinding {
 	};
 }
 
-function enabledIds(): Set<ScheduleId> {
+export function enabledIds(): Set<ScheduleId> {
 	const settings = settingsMap();
 	return new Set(scheduleIds.filter((id) => settings.get(id)?.enabled ?? true));
 }
@@ -179,12 +206,18 @@ export function listFindings(
 export function listRoutines(): RoutineStatus[] {
 	const settings = settingsMap();
 	const open = new Map<string, number>();
+	const fingerprints = new Set<string>();
 	for (const row of db
-		.select({ routine: findingsTable.routine })
+		.select({
+			routine: findingsTable.routine,
+			fingerprint: findingsTable.fingerprint,
+		})
 		.from(findingsTable)
 		.where(eq(findingsTable.status, "open"))
-		.all())
+		.all()) {
 		open.set(row.routine, (open.get(row.routine) ?? 0) + 1);
+		fingerprints.add(row.fingerprint);
+	}
 	return scheduleIds.map((id) => {
 		const base = defaults[id];
 		const row = settings.get(id);
@@ -199,11 +232,14 @@ export function listRoutines(): RoutineStatus[] {
 			lastRunAt: iso(row?.lastRunAt),
 			nextAt: iso(row?.nextAt),
 			open: open.get(id) ?? 0,
+			failed: fingerprints.has(failedKey(id)),
 		};
 	});
 }
 
 export function pendingApprovals(now = new Date()) {
+	// The briefing shows the curator's own proposals as questions, so they are not counted twice.
+	const asked = new Set(openQuestions().map(({ jobId }) => jobId));
 	return db
 		.select({
 			id: jobs.id,
@@ -214,16 +250,68 @@ export function pendingApprovals(now = new Date()) {
 		.from(jobs)
 		.where(and(eq(jobs.status, "pending"), gt(jobs.expiresAt, now)))
 		.all()
+		.filter(({ id }) => !asked.has(id))
 		.map((job) => ({ ...job, expiresAt: job.expiresAt.toISOString() }));
 }
 
+/**
+ * What a network finding that is open right now already explains. Read from the findings
+ * themselves, so one that closed, or whose routine is off, can never hide a connection problem.
+ */
+function coveredNow(now: Date): Set<string> {
+	const covers = readState<Record<string, string[]>>("covers", {});
+	// A watched device missed an answer and is being checked. One outage is one notice, so its
+	// connections wait for that check, which takes minutes. After that they speak for themselves.
+	const held = readState<{ at: number; covers: string[] }>("held", {
+		at: 0,
+		covers: [],
+	});
+	return new Set([
+		...listFindings({ status: "open" }).flatMap(
+			({ fingerprint }) => covers[fingerprint] ?? [],
+		),
+		...(Math.abs(now.getTime() - held.at) < 15 * 60_000 ? held.covers : []),
+	]);
+}
+
+/** Connections whose latest save was an assistant's, so their name is its wording. */
+export function namedByAssistant(): Set<string> {
+	const latest = sqlite
+		.prepare<[], { target: string; actor: string }>(
+			"SELECT target, actor, MAX(rowid) FROM audit_log WHERE action='provider.save' AND outcome='ok' GROUP BY target",
+		)
+		.all();
+	return new Set(
+		latest.filter(({ actor }) => actor === "hub-ai").map((row) => row.target),
+	);
+}
+
 export async function gatherState(now = new Date()): Promise<HubState> {
-	return {
+	const state = {
 		now,
-		archive: await exportKnowledgeBase(),
 		providers: listPublicProviders(),
 		approvals: pendingApprovals(now),
+		covered: coveredNow(now),
+		namedByAssistant: namedByAssistant(),
 	};
+	try {
+		const archive = await exportKnowledgeBase();
+		const { hosts, services } = primarySnapshot();
+		return {
+			...state,
+			archive,
+			unconfirmed: new Set(
+				[...hosts, ...services].filter(isUnconfirmed).map(({ id }) => id),
+			),
+		};
+	} catch (error) {
+		if (!(error instanceof KnowledgeUnavailable)) throw error;
+		return {
+			...state,
+			archive: { version: 1, inventory: {}, facts: [] },
+			knowledgeProblem: error.message,
+		};
+	}
 }
 
 export interface HubBriefing extends Briefing {
@@ -231,6 +319,53 @@ export interface HubBriefing extends Briefing {
 	lastRunAt: string | null;
 	approvals: number;
 	routines: { enabled: number; total: number };
+	/** What the curator noticed and did, and what it asks. */
+	changes: CuratorSummary;
+	/** What the assistant changed by itself in the last day. Its targets are its own words. */
+	assistant: AssistantReport & { label: string };
+}
+
+/** What the assistant did without asking, from the journal's own record of who approved it. */
+function assistantReport(now = Date.now()): HubBriefing["assistant"] {
+	const rows = db
+		.selectDistinct({
+			id: jobs.id,
+			action: jobs.action,
+			target: jobs.target,
+			createdAt: jobs.createdAt,
+		})
+		.from(jobs)
+		.innerJoin(
+			auditLog,
+			and(
+				eq(auditLog.target, jobs.id),
+				eq(auditLog.action, "actions.approve"),
+				eq(auditLog.actor, "hub-ai"),
+				eq(auditLog.outcome, "ok"),
+			),
+		)
+		.where(
+			and(
+				eq(jobs.status, "succeeded"),
+				gte(jobs.createdAt, new Date(now - 24 * 60 * 60_000)),
+			),
+		)
+		.orderBy(desc(jobs.createdAt))
+		.all();
+	return {
+		label: FROM_CHAT,
+		changes: rows.slice(0, 10).map(({ id, action, target, createdAt }) => ({
+			id,
+			text: assistantChangeNames[action] ?? action,
+			target,
+			at: createdAt.toISOString(),
+		})),
+		total: rows.length,
+		limit:
+			newNotesToday(now) >= NOTES_PER_DAY
+				? `The assistant reached its limit of ${NOTES_PER_DAY} new notes a day.`
+				: null,
+	};
 }
 
 /** Evidence behind one finding, from saved readings and the inventory only. */
@@ -247,7 +382,7 @@ export async function readFindingEvidence(
 	return buildFindingEvidence(
 		toFinding(row),
 		listPublicProviders(),
-		await exportKnowledgeBase(),
+		await exportMarked(),
 	);
 }
 
@@ -262,6 +397,10 @@ export function readBriefing(): HubBriefing {
 	return {
 		...composeBriefing(open),
 		...(open.length === 0 && uncheckedHeadline(last)),
+		...(!checksRun() && {
+			headline: checksDown,
+			...(open.length === 0 && { status: "unchecked" as const }),
+		}),
 		findings: open,
 		lastRunAt: last ?? null,
 		approvals: pendingApprovals().length,
@@ -269,16 +408,30 @@ export function readBriefing(): HubBriefing {
 			enabled: routines.filter((routine) => routine.enabled).length,
 			total: routines.length,
 		},
+		changes: curatorSummary(),
+		assistant: assistantReport(),
 	};
+}
+
+/** The briefing for a request, which may be the first to need the knowledge base. */
+export async function currentBriefing(): Promise<HubBriefing> {
+	// The briefing itself says when knowledge is unavailable.
+	await ensureKnowledgeBaseLoaded().catch(() => undefined);
+	return readBriefing();
 }
 
 /** With no findings, "All clear" needs a run over something real: a reading or the inventory. */
 function uncheckedHeadline(
 	lastRunAt: string | undefined,
 ): Pick<HubBriefing, "status" | "headline"> | undefined {
-	const hasInventory =
-		db.select({ id: hosts.id }).from(hosts).limit(1).get() !== undefined ||
-		db.select({ id: services.id }).from(services).limit(1).get() !== undefined;
+	let hasInventory: boolean;
+	try {
+		const { hostsCount, servicesCount } = primaryCounts();
+		hasInventory = hostsCount > 0 || servicesCount > 0;
+	} catch {
+		// Unread knowledge has no verified counts.
+		return { status: "unchecked", headline: "Knowledge base is unavailable" };
+	}
 	const hasReading = listPublicProviders().some(
 		(provider) => provider.reading?.ok === true,
 	);
@@ -296,6 +449,8 @@ function settle(
 	routine: ScheduleId,
 	current: Finding[],
 	now: Date,
+	/** The routine failed, so what it found before is neither confirmed nor over. */
+	keep = false,
 ): { opened: number; resolved: number } {
 	let opened = 0;
 	let resolved = 0;
@@ -349,7 +504,7 @@ function settle(
 			.run();
 	}
 	for (const [fingerprint, row] of existing) {
-		if (row.status !== "open" || seen.has(fingerprint)) continue;
+		if (keep || row.status !== "open" || seen.has(fingerprint)) continue;
 		resolved++;
 		db.update(findingsTable)
 			.set({ status: "resolved", resolvedAt: now })
@@ -383,11 +538,173 @@ export function dueRoutines(now: Date): ScheduleId[] {
 	return scheduleIds.filter((id) => {
 		const row = settings.get(id);
 		if (row && !row.enabled) return false;
-		return !row?.nextAt || row.nextAt.getTime() <= now.getTime();
+		if (!row?.nextAt) return true;
+		const wait = row.nextAt.getTime() - now.getTime();
+		// No schedule reaches that far ahead: the clock was wrong when it was set.
+		return (
+			wait <= 0 || wait > row.intervalMinutes * 60_000 + 2 * 24 * 3_600_000
+		);
 	});
 }
 
-let running: Promise<RunSummary> | undefined;
+/** Set when a routine runs next: after its own interval, or after `inMs`. `sooner` never delays it. */
+export function scheduleRoutine(
+	id: ScheduleId,
+	now: Date,
+	inMs?: number,
+	sooner = false,
+): void {
+	db.transaction(
+		() => {
+			const row = settingsMap().get(id);
+			const interval = row?.intervalMinutes ?? defaults[id].interval;
+			const nextAt = new Date(now.getTime() + (inMs ?? interval * 60_000));
+			if (sooner && row?.nextAt && row.nextAt <= nextAt) return;
+			upsertSettings(id, { nextAt });
+		},
+		{ behavior: "immediate" },
+	);
+}
+
+/** Open, update and resolve the findings of these routines together. */
+export function settleFindings(
+	results: readonly {
+		routine: ScheduleId;
+		findings: Finding[];
+		/** It ended with an error. */
+		failed?: true;
+	}[],
+	trigger: RunTrigger,
+	now: Date,
+	started = Date.now(),
+): { found: number; opened: number; resolved: number } {
+	const total = { found: 0, opened: 0, resolved: 0 };
+	db.transaction(
+		() => {
+			// Read here again: the owner may have turned one off while it was evaluated.
+			const enabled = enabledIds();
+			for (const { routine: id, findings, failed } of results) {
+				if (!enabled.has(id)) continue;
+				const change = settle(id, findings, now, failed);
+				total.found += findings.length;
+				total.opened += change.opened;
+				total.resolved += change.resolved;
+				upsertSettings(id, { lastRunAt: now });
+				// Quiet scheduled passes are not recorded, so history stays meaningful.
+				if (trigger !== "scheduled" || change.opened || change.resolved)
+					db.insert(routineRuns)
+						.values({
+							routine: id,
+							trigger,
+							startedAt: now,
+							durationMs: Date.now() - started,
+							found: findings.length,
+							opened: change.opened,
+							resolved: change.resolved,
+							ok: !failed,
+						})
+						.run();
+			}
+		},
+		{ behavior: "immediate" },
+	);
+	return total;
+}
+
+/**
+ * Hand the curator its jobs. They run on their own, so a scan never delays the routines here. Only
+ * the schedule, or an administrator who names one, starts them: "run all" stays local.
+ */
+async function startCuratorJobs(
+	jobs: readonly CuratorJob[],
+	trigger: RunTrigger,
+	now: Date,
+): Promise<CuratorJob[]> {
+	if (!jobs.length) return [];
+	const { startCurator } = await import("#/lib/curator/runner.server");
+	return jobs.filter((job) => {
+		if (startCurator(job, trigger, now)) return true;
+		// Busy with another job, or setup is open: an asked-for run comes at the next tick.
+		if (trigger !== "scheduled") scheduleRoutine(job, now, 0, true);
+		return false;
+	});
+}
+
+// The server build loads this module twice, for plugins and for routes. Both must see one pass.
+const passKey = Symbol.for("ancharr.routinePass");
+const shared = globalThis as { [passKey]?: Promise<RunSummary> };
+
+const failedKey = (id: ScheduleId) => `${id}:failed`;
+
+/** Evaluate and settle one routine on its own, so that one that fails is told of and stops no other. */
+function runOne(
+	id: Exclude<ScheduleId, CuratorJob>,
+	state: HubState,
+	trigger: RunTrigger,
+	now: Date,
+) {
+	const started = Date.now();
+	try {
+		const findings = evaluateAll(state, {
+			enabled: (other) => other === id,
+			checks: id === CUSTOM ? listChecks().slice(0, MAX_CHECKS) : [],
+		}).flatMap((result) => result.findings);
+		return {
+			routine: id,
+			findings,
+			...settleFindings([{ routine: id, findings }], trigger, now, started),
+		};
+	} catch {
+		// The ID only: an exception can carry what a connection reported.
+		console.error("[ancharr] A routine failed:", id);
+		const { title } = defaults[id];
+		const findings: Finding[] = [
+			{
+				fingerprint: failedKey(id),
+				routine: id,
+				severity: "warning",
+				title: `${title} could not finish`,
+				detail:
+					"Ancharr tries again at its next time. What it found before may be out of date.",
+				subject: { type: "host", id: "ancharr-checks", name: "Ancharr" },
+				source: "Ancharr",
+				ask: `The routine "${title}" could not finish. What can I check?`,
+			},
+		];
+		return {
+			routine: id,
+			findings,
+			...settleFindings(
+				[{ routine: id, findings, failed: true }],
+				trigger,
+				now,
+				started,
+			),
+		};
+	}
+}
+
+/** Gathering what they compare is all that routines ever wait for. Then each only computes. */
+const gatherLimitMs = 2 * 60_000;
+
+/** A pass that waits longer ends here and settles nothing, so the next one can run. */
+async function inTime<T>(work: Promise<T>): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			work,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error("Routines waited too long")),
+					gatherLimitMs,
+				);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * Evaluate routines against local state and settle their findings. Passes never
@@ -397,79 +714,74 @@ export async function runRoutines(
 	which: ScheduleId[] | "due" | "all",
 	trigger: RunTrigger,
 	now = new Date(),
+	/** An administrator asked for exactly these, so the ones that look at the network may run. */
+	look = false,
 ): Promise<RunSummary> {
-	while (running) await running.catch(() => undefined);
-	running = (async () => {
+	while (shared[passKey]) await shared[passKey].catch(() => undefined);
+	const pass = (async () => {
 		const enabled = enabledIds();
-		const ids = (
+		const wanted = (
 			which === "due" ? dueRoutines(now) : which === "all" ? scheduleIds : which
 		).filter((id) => enabled.has(id));
+		// The small jobs come first: whether a device is alive matters more than a long scan.
+		if (which === "due" && trigger === "scheduled")
+			(await import("#/lib/curator/runner.server")).startQuietJob(now);
+		const handed =
+			which === "due" || (look && which !== "all")
+				? await startCuratorJobs(wanted.filter(isCuratorJob), trigger, now)
+				: [];
+		const ids = wanted.filter(
+			(id): id is Exclude<ScheduleId, CuratorJob> => !isCuratorJob(id),
+		);
 		if (!ids.length)
 			return {
-				ran: [],
+				ran: handed,
 				found: 0,
 				opened: 0,
 				resolved: 0,
 				briefing: readBriefing(),
 			};
-		const state = await gatherState(now);
-		const checks = ids.includes(CUSTOM)
-			? listChecks().slice(0, MAX_CHECKS)
-			: [];
-		const started = Date.now();
-		const results = evaluateAll(state, {
-			enabled: (id) => ids.includes(id),
-			checks,
-		});
-		if (ids.includes(CUSTOM) && !checks.length)
-			results.push({ routine: "custom", findings: [] });
-		let found = 0;
-		let opened = 0;
-		let resolved = 0;
-		db.transaction(
-			() => {
-				for (const result of results) {
-					const id = result.routine as ScheduleId;
-					const change = settle(id, result.findings, now);
-					found += result.findings.length;
-					opened += change.opened;
-					resolved += change.resolved;
-					const interval =
-						settingsMap().get(id)?.intervalMinutes ?? defaults[id].interval;
-					upsertSettings(id, {
-						lastRunAt: now,
-						nextAt: new Date(now.getTime() + interval * 60_000),
-					});
-					// Quiet scheduled passes are not recorded, so history stays meaningful.
-					if (trigger !== "scheduled" || change.opened || change.resolved)
-						db.insert(routineRuns)
-							.values({
-								routine: id,
-								trigger,
-								startedAt: now,
-								durationMs: Date.now() - started,
-								found: result.findings.length,
-								opened: change.opened,
-								resolved: change.resolved,
-								ok: true,
-							})
-							.run();
-				}
-			},
-			{ behavior: "immediate" },
-		);
+		const state = await inTime(gatherState(now));
+		const settled = ids
+			// Without knowledge there is nothing to compare, so earlier drift findings stay open.
+			.filter((id) => !(state.knowledgeProblem && id === "inventory-drift"))
+			.map((id) => {
+				// First of all, so that not even one that cannot be told of comes at every tick.
+				scheduleRoutine(id, now);
+				return runOne(id, state, trigger, now);
+			});
+		const sum = (key: "found" | "opened" | "resolved") =>
+			settled.reduce((all, one) => all + one[key], 0);
+		const total = {
+			found: sum("found"),
+			opened: sum("opened"),
+			resolved: sum("resolved"),
+		};
+		// A connection that fails may be a device that is down: look now, not within the hour.
+		// Only the schedule or an administrator starts a look, so a model's run does not cause one.
+		if (
+			(trigger === "scheduled" || look) &&
+			settled.some(
+				({ routine, findings }) =>
+					routine === "connection-health" &&
+					findings.some(({ severity }) => severity === "critical"),
+			) &&
+			total.opened > 0 &&
+			attemptsSince(new Date(now.getTime() - 60 * 60_000)) <
+				thresholds.looksPerHour
+		)
+			scheduleRoutine("device-check", now, 0, true);
 		return {
-			ran: results.map((result) => result.routine as ScheduleId),
-			found,
-			opened,
-			resolved,
+			ran: [...settled.map(({ routine }) => routine), ...handed],
+			...total,
 			briefing: readBriefing(),
 		};
 	})();
+	shared[passKey] = pass;
 	try {
-		return await running;
+		return await pass;
 	} finally {
-		running = undefined;
+		shared[passKey] = undefined;
 	}
 }
 
@@ -498,6 +810,15 @@ export function configureRoutine(
 					nextAt: now,
 				}),
 			});
+			// A model may propose a setting, but a setting never starts a look: the next one
+			// comes a full interval later.
+			if (isCuratorJob(id) && change.enabled !== false) {
+				const row = settingsMap().get(id);
+				const interval = row?.intervalMinutes ?? defaults[id].interval;
+				upsertSettings(id, {
+					nextAt: new Date(now.getTime() + interval * 60_000),
+				});
+			}
 			if (change.enabled === false)
 				db.update(findingsTable)
 					.set({ status: "resolved", resolvedAt: now })
@@ -569,7 +890,7 @@ export function prepareCustomCheck(
 	input: Omit<CustomCheck, "id">,
 	actor: string,
 ) {
-	const id = `agent-${createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16)}`;
+	const id = `${AGENT_CHECK}${createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16)}`;
 	const current = {
 		existing:
 			db.select().from(routineChecks).where(eq(routineChecks.id, id)).get() ??

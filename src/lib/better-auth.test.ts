@@ -81,6 +81,18 @@ const cookieOf = (response: Response) =>
 		.map((c) => c.split(";")[0])
 		.join("; ");
 
+it("gives Better Auth's own limiter Ancharr's address and leaves Ancharr's paths to Ancharr", async () => {
+	const { mod } = await openAuth();
+	const { advanced, rateLimit } = mod.auth.options;
+	expect(advanced?.ipAddress?.ipAddressHeaders).toEqual(["x-ancharr-client"]);
+	expect(rateLimit?.customRules).toEqual({
+		"/sign-in/email": false,
+		"/two-factor/verify-totp": false,
+		"/two-factor/verify-backup-code": false,
+		"/two-factor/verify-otp": false,
+	});
+});
+
 it("enrolls exactly one local owner, then signs in and out with a SQLite session", async () => {
 	const { dir, mod, setup, withCode, call } = await openAuth();
 	expect(mod.authOrigin).toBe(origin);

@@ -31,10 +31,12 @@ const copy: Record<ModelSetupState, string> = {
  * Opening settings never contacts a provider. The setup check is explicit.
  */
 export function ModelSetupGuide({
+	heading: Heading = "h2",
 	settings,
 	onOpenSettings,
 	onSkip,
 }: {
+	heading?: "h2" | "h4";
 	settings: AISettings;
 	onOpenSettings: () => void;
 	onSkip?: () => void;
@@ -43,9 +45,9 @@ export function ModelSetupGuide({
 	const ready = state === "local-ready" || state === "cloud-ready";
 	return (
 		<section className="hub-card space-y-3" aria-labelledby="model-setup">
-			<h2 id="model-setup" className="hub-heading">
+			<Heading id="model-setup" className="hub-heading">
 				{ready ? "Model" : "Choose how Hub AI runs"}
-			</h2>
+			</Heading>
 			<p className="text-sm">
 				{state === "unchosen"
 					? copy.unchosen
@@ -55,7 +57,7 @@ export function ModelSetupGuide({
 				<p className="hub-caption">
 					{settings.checked
 						? "The last connection check passed for this model and the read-only hub briefing."
-						: "To check this model, open the setup guide from Overview and choose AI setup."}
+						: "To check this model, open Provider settings and select Save and test."}
 				</p>
 			)}
 			{!ready && (
@@ -99,9 +101,11 @@ export function ModelSetupGuide({
  * never a real key, and confirms the first read from the audit log.
  */
 export function McpFirstRead({
+	heading: Heading = "h2",
 	origin,
 	lastRead,
 }: {
+	heading?: "h2" | "h4";
 	origin: string;
 	lastRead: AISettings["lastMcpRead"];
 }) {
@@ -112,9 +116,9 @@ export function McpFirstRead({
 				<span className="hub-icon text-primary">
 					<Layers aria-hidden />
 				</span>
-				<h2 id="mcp-first-read" className="hub-heading">
+				<Heading id="mcp-first-read" className="hub-heading">
 					Connect an agent, read only first
-				</h2>
+				</Heading>
 			</div>
 			<ol className="list-decimal space-y-2 pl-5 text-sm">
 				<li>

@@ -3,7 +3,9 @@ type ApiPath =
 	| "/api/agent-keys"
 	| "/api/ai/settings"
 	| "/api/ai/settings?check"
-	| "/api/ai/settings?setup"
+	| "/api/ai/settings?test"
+	| "/api/ai/settings?models"
+	| `/api/ai/settings?agent${string}`
 	| "/api/actions"
 	| "/api/providers"
 	| "/api/routines";

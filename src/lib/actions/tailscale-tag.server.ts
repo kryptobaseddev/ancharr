@@ -9,7 +9,7 @@ import {
 	decodeCredentials,
 	parseStoredConfig,
 } from "#/lib/adapters/registry.server";
-import { auditUserId } from "#/lib/audit-context.server";
+import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
 import {
 	ensureKnowledgeBaseLoaded,
 	readKnowledgeSnapshotFromDb,
@@ -64,7 +64,29 @@ export const tailscaleTagInputSchema = z.strictObject({
 	acknowledgeOwnership: z.literal(true),
 	confirmName: z.string().min(1).max(253),
 });
-type TagInput = z.output<typeof tailscaleTagInputSchema>;
+
+/** The assistant may propose a preview. Only the owner types the name and accepts the effects. */
+export const tailscaleTagProposalSchema = z.strictObject({
+	...ids,
+	revision: z.string().regex(/^[0-9a-f]{64}$/),
+});
+/** What such a proposal stores: the server adds what the owner needs to see before approving. */
+const storedProposalSchema = tailscaleTagProposalSchema.extend({
+	shown: z.strictObject({
+		device: z.string(),
+		replacesUser: z.string(),
+		tag: z.literal(NAS_TAG),
+	}),
+});
+type TagInput = z.output<
+	typeof tailscaleTagInputSchema | typeof storedProposalSchema
+>;
+
+/** The owner's typed confirmation of a proposal the assistant made. */
+export const tailscaleTagConfirmSchema = tailscaleTagInputSchema.pick({
+	acknowledgeOwnership: true,
+	confirmName: true,
+});
 
 /** Injected transport for synthetic tests. Production uses global fetch to the fixed origin only. */
 export interface TailscaleTagDeps {
@@ -76,8 +98,9 @@ function requireEnabled() {
 		throw new ActionFailure(404, "Unknown action");
 }
 
-function requireSignedIn(): string {
-	const userId = auditUserId();
+/** The administrator themselves, or the one whose chat the assistant is previewing for. */
+function requireSignedIn(actor: ActionActor = "ui"): string {
+	const userId = actor === "hub-ai" ? auditUserId() : signedInUserId();
 	if (!userId) throw new ActionFailure(403, "Admin role required");
 	return userId;
 }
@@ -299,8 +322,8 @@ function refusal(node: NodeState): string | undefined {
 	return undefined;
 }
 
-function local(input: PreviewInput) {
-	const userId = requireSignedIn();
+function local(input: PreviewInput, actor: ActionActor = "ui") {
+	const userId = requireSignedIn(actor);
 	return {
 		actor: userId,
 		host: loadHost(input.hostId),
@@ -319,9 +342,13 @@ function material(l: Local, node: NodeState) {
 	};
 }
 
-async function buildPreview(input: PreviewInput, deps?: TailscaleTagDeps) {
+async function buildPreview(
+	input: PreviewInput,
+	deps?: TailscaleTagDeps,
+	actor?: ActionActor,
+) {
 	await ensureKnowledgeBaseLoaded();
-	const l = local(input);
+	const l = local(input, actor);
 	const device = await readDevice(input.nodeId, openToken(l.connection), deps);
 	const node = nodeState(device);
 	const reason = refusal(node);
@@ -367,13 +394,14 @@ async function buildPreview(input: PreviewInput, deps?: TailscaleTagDeps) {
 export async function previewTailscaleTag(
 	raw: unknown,
 	deps?: TailscaleTagDeps,
+	actor: ActionActor = "ui",
 ) {
 	requireEnabled();
-	requireSignedIn();
+	requireSignedIn(actor);
 	const input = parse(tailscaleTagPreviewInputSchema, raw);
-	const { preview } = await buildPreview(input, deps);
+	const { preview } = await buildPreview(input, deps, actor);
 	auditAction(
-		"ui",
+		actor,
 		"tailscale.tag.preview",
 		"ok",
 		`tailscale-node:${input.nodeId}`,
@@ -381,11 +409,16 @@ export async function previewTailscaleTag(
 	return { preview };
 }
 
-function plan(input: TagInput, l: Local, node: NodeState): WritePlan {
+function plan(
+	input: TagInput,
+	l: Local,
+	node: NodeState,
+	actor: ActionActor,
+): WritePlan {
 	return {
 		action: TAILSCALE_TAG_ACTION,
 		version: VERSION,
-		actor: "ui",
+		actor,
 		target: `tailscale-node:${input.nodeId}`,
 		input,
 		current: material(l, node),
@@ -395,18 +428,22 @@ function plan(input: TagInput, l: Local, node: NodeState): WritePlan {
 	};
 }
 
-/** Store a pending plan bound to the preview revision, ownership acknowledgement and typed name. */
+/**
+ * Store a pending plan bound to the preview revision. The owner's own plan carries the ownership
+ * acknowledgement and typed name; the assistant's waits for them until the owner approves it.
+ */
 export async function proposeTailscaleTag(
 	raw: unknown,
 	actor: ActionActor,
 	deps?: TailscaleTagDeps,
 ) {
 	requireEnabled();
-	if (actor !== "ui") throw new ActionFailure(404, "Unknown action");
-	requireSignedIn();
-	const input = parse(tailscaleTagInputSchema, raw);
+	if (actor === "mcp") throw new ActionFailure(404, "Unknown action");
+	requireSignedIn(actor);
+	const confirmed = actor === "ui" ? parse(tailscaleTagInputSchema, raw) : null;
+	const input = confirmed ?? parse(tailscaleTagProposalSchema, raw);
 	try {
-		const { preview, l, node } = await buildPreview(input, deps);
+		const { preview, l, node } = await buildPreview(input, deps, actor);
 		if (preview.revision !== input.revision)
 			throw new ActionFailure(
 				409,
@@ -414,13 +451,18 @@ export async function proposeTailscaleTag(
 			);
 		if (!preview.canApply)
 			throw new ActionFailure(409, preview.reason ?? "Device cannot be tagged");
-		if (input.confirmName !== node.name)
+		if (confirmed && confirmed.confirmName !== node.name)
 			throw new ActionFailure(409, "Typed device name does not match");
-		const job = proposeAction(plan(input, l, node));
-		auditAction(actor, TAILSCALE_TAG_ACTION, "ok", job.id);
+		const stored: TagInput = confirmed ?? {
+			...input,
+			shown: { device: node.name, replacesUser: node.user, tag: NAS_TAG },
+		};
+		const job = proposeAction(plan(stored, l, node, actor));
+		// The action registry records the assistant's own calls.
+		if (actor === "ui") auditAction(actor, TAILSCALE_TAG_ACTION, "ok", job.id);
 		return { job };
 	} catch (error) {
-		auditAction(actor, TAILSCALE_TAG_ACTION, "denied");
+		if (actor === "ui") auditAction(actor, TAILSCALE_TAG_ACTION, "denied");
 		throw error;
 	}
 }
@@ -482,6 +524,7 @@ export async function approveTailscaleTag(
 	planHash: string,
 	job: { inputJson: string; status: string },
 	deps?: TailscaleTagDeps,
+	confirm?: z.output<typeof tailscaleTagConfirmSchema>,
 ) {
 	requireSignedIn();
 	if (job.status !== "pending") {
@@ -490,9 +533,17 @@ export async function approveTailscaleTag(
 		refuse();
 	}
 	requireEnabled();
-	const parsed = tailscaleTagInputSchema.safeParse(JSON.parse(job.inputJson));
+	const parsed = z
+		.union([tailscaleTagInputSchema, storedProposalSchema])
+		.safeParse(JSON.parse(job.inputJson));
 	if (!parsed.success) throw new ActionFailure(409, "Approval does not match");
 	const input = parsed.data;
+	const confirmed = "confirmName" in input ? input : confirm;
+	if (
+		!confirmed?.acknowledgeOwnership ||
+		("shown" in input && confirmed.confirmName !== input.shown.device)
+	)
+		throw new ActionFailure(400, "Type the device name to confirm this change");
 	const target = `tailscale-node:${input.nodeId}`;
 
 	// 1. Fresh read outside any transaction. A failed read leaves the plan pending.
@@ -504,7 +555,7 @@ export async function approveTailscaleTag(
 
 	// 2. One-shot claim under the SQLite write lock, re-deriving local state.
 	const claim = claimAction(id, planHash, (name, storedInput, actor) => {
-		if (name !== TAILSCALE_TAG_ACTION || actor !== "ui")
+		if (name !== TAILSCALE_TAG_ACTION || actor === "mcp")
 			throw new ActionFailure(409, "Approval does not match");
 		if (JSON.stringify(storedInput) !== JSON.stringify(input))
 			throw new ActionFailure(409, "Approval does not match");
@@ -513,9 +564,9 @@ export async function approveTailscaleTag(
 				409,
 				"Another change for this device was just attempted",
 			);
-		if (refusal(before) || input.confirmName !== before.name)
+		if (refusal(before) || confirmed.confirmName !== before.name)
 			throw new ActionFailure(409, "Device changed");
-		return plan(input, local(input), before);
+		return plan(input, local(input), before, actor);
 	});
 	if ("replay" in claim) return claim.replay;
 

@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.3.1) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.4.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.3.1 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.4.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.3.1' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.4.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -51,7 +51,7 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 
 1. Open the [private HTTPS address](#enable-remote-https-access) on the same network, or open `http://localhost:3077` directly on the Docker host.
 2. Choose a username and an email address. The email address is your sign-in ID. Enter your password twice. It can be a long phrase of 12–128 characters.
-3. Review the local network and connect any services you use. Choose **Skip for now** to go straight to the dashboard.
+3. Ancharr opens the [setup of your network](README.md#set-up-your-network). Select **Start setup**, or **Skip for now** to go straight to the dashboard.
 
 With LAN enrollment configured, you do not need to copy a secret. Any client on the allowed network can claim an unowned hub. Use this only on a trusted network. Other installations require proof of access to the Docker host. In a private container terminal the owner can run `cat /data/.setup-code` or from the host use `docker compose exec ancharr cat /data/.setup-code`. Keep the code out of chat and logs. Successful owner creation closes enrollment immediately and deletes the code.
 
@@ -77,13 +77,13 @@ sudo bash scripts/enable-lan-discovery.sh npm "$(docker compose ps -q ancharr)"
 
 Open `http://ancharr.local/` on the same network. The helper checks that the shortcut redirects to your existing HTTPS address before advertising it. Enter credentials only on that HTTPS site. If your network filters multicast or the name is already taken, use the HTTPS address directly. Discovery does not grant enrollment rights, issue certificates or modify public DNS.
 
-To remove the shortcut, disable and stop `ancharr-local.service`, remove the helper's unit from `/etc/systemd/system` and run `systemctl daemon-reload`. Remove only the unchanged helper-created `http.conf` inside NPM. Check `nginx -t` before reloading NPM. Repeat setup if the host address changes.
+To remove the shortcut, disable and stop `ancharr-local.service`, remove the helper's unit from `/etc/systemd/system` and run `systemctl daemon-reload`. Remove only the unchanged helper-created `http.conf` inside NPM. Check `nginx -t` before reloading NPM. If the host address changes, remove the shortcut this way first and then run the helper again; it refuses to replace an existing one.
 
 ### Resume or repeat setup
 
-The default for a new installation is `ANCHARR_FIRST_RUN=true`. It is read only when creating `/data/wizard.json`. Existing hubs with an owner start with the wizard off. An interrupted wizard survives container restarts. Finishing or skipping writes `{"enabled":false}` to that private file.
+The default for a new installation is `ANCHARR_FIRST_RUN=true`. It is read only when creating `/data/wizard.json`. Existing hubs with an owner start with the wizard off. An interrupted wizard survives container restarts. Finishing or skipping sets `"enabled"` to `false` in that private file.
 
-An admin can choose **Connections → Run network setup again**. Alternatively save `{"enabled":true}` in `/data/wizard.json` and refresh the browser. Set it to false to turn the wizard off. An existing owner must sign in before network setup. This setting never deletes an account, resets a password or enables a second owner.
+An admin can open setup again under **Connections → Open setup and its report**, and change the saved DNS zone and proxy address with **Connections → Run network setup again**. Alternatively set `"enabled"` to `true` in `/data/wizard.json`, keep the rest of the file, and refresh the browser. Set it to false to turn the wizard off. An existing owner must sign in before network setup. This setting never deletes an account, resets a password or enables a second owner.
 
 ## Enable remote HTTPS access
 
@@ -91,7 +91,7 @@ On a headless NAS you can use your permanent HTTPS address from the first visit.
 
 1. Point a private DNS name at your reverse proxy. Set `BETTER_AUTH_URL=https://ancharr.home.example` in the Compose `.env` file, replacing the example with that exact hostname and any nonstandard HTTPS port.
 2. If already running, apply the change with `docker compose up -d --no-build --pull never`.
-3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces.
+3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces. Set `ANCHARR_TRUSTED_PROXIES` to the one address the proxy's requests arrive from, not a whole network range, and let the proxy append the client to `X-Forwarded-For`, as NPM does; failed sign-ins are then counted per browser. Through the loopback port that is the gateway of Ancharr's Compose network, often `172.18.0.1` rather than `172.17.0.1`: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}' "$(docker compose ps -q ancharr)"`. Over a shared Docker network it is the proxy container's own address: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <proxy container>`. Until it is set, Admin sees a notice naming the gateway or saved proxy it found.
 4. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
 
 ## Connect other services
@@ -112,9 +112,35 @@ The host needs Bash, Docker Compose v2, `curl` and Node.js. Keep the existing se
 
 The upgrade script does not read the Compose `.env` file. Before a first upgrade, set the current `ANCHARR_IMAGE`, `ANCHARR_PORT` and `BETTER_AUTH_URL` in the shell when they differ from the defaults. Afterward, the script loads and updates `./data/backups/ancharr/active-volumes.env`, which records the active image, volume names, port and origin. Explicit shell values take precedence, so keep them current.
 
+### Before you upgrade to 0.4.0
+
+Version 0.4.0 moves all your knowledge into one new knowledge base. This happens once, by itself, on the first start of 0.4.0, and it only goes one way: once your records are in the new knowledge base (AKB), the old tables are removed.
+
+- **Update this checkout first.** Run the upgrade script that comes with 0.4.0. The one from 0.3 does not notice when your knowledge could not be imported, and cannot say why.
+- **Your way back.** The upgrade script leaves your old volumes as they are and also saves a backup archive of them. Keep both. Its `rollback` command starts 0.3 again on the old volumes. Ancharr itself has no way back.
+- **Restore both databases together.** From 0.4.0 on, `ancharr.db` and `akb-primary.db` belong together. Always restore them from the same backup. If only the knowledge base is older, Ancharr opens it and tells administrators from when on changes are missing. If the two went separate ways, Ancharr refuses the knowledge base and changes nothing.
+- **Free disk space.** The import first saves a copy of your current database in a new, dated folder under `knowledge-backups` in the data folder, checks that the copy holds every record, and only then imports. It needs free space of about three times the size of `ancharr.db` and its `-wal` file together, plus 8 MiB. The upgrade script also needs room for the backup archive and for a second set of volumes. Ancharr never replaces or removes the copy that the import made.
+- **If the import cannot finish,** nothing is changed. The upgrade script notices it, says why and what to do, and starts your previous version again on the old volumes. For example, it names the file in `/kb` that could not be read. Correct such a file before anything else, because version 0.3 may not start with it either. If the script gives no reason, check free space and the files in `/kb` before you try again. If you upgraded without the script, 0.4.0 keeps running: Ancharr shows *Knowledge is not available* and **Try again**, and connections, routines and settings still work. Only administrators see the reason and can try again; members read that an administrator has to look at it. The reasons are: not enough free disk space; knowledge files that cannot be read; a database and knowledge base that come from different backups; a knowledge base file that this database has never used; a knowledge base made by another version that needs a conversion; another Ancharr opening the same data folder; or an import that could not be verified.
+- **Notices after the import** appear to administrators on the Knowledge page until they dismiss them, and the most important one also shows as a line on the briefing. Dismissing one keeps its records and the backup. The cards about imported records and records left out name the backup folder, for example *The full backup is in your data folder under `knowledge-backups/…`*.
+  - *The knowledge base is from an earlier backup*: only `akb-primary.db` was put back, so later changes are missing. The card gives both times. To get the changes back, stop Ancharr and restore both databases from the same backup, before you change anything else.
+  - *Your knowledge from 0.3 was imported*: every record was imported and checked, and nothing was left out. Your knowledge is now in the new knowledge base (AKB), with history and undo. If some records had extra details with no place in the new knowledge base, the card says so; those details are only in the backup.
+  - *N records could not be imported*: each line names one cause, for example that an address is not valid or that a device was not in the old database, with up to three of the records it kept out, the most first; the rest are counted. Names are shown as they were stored, but a name that looks like a password is hidden. If nothing at all could be imported, the card says *No records from this import were added.* **Download file** saves `ancharr-kept-records.json` with the records in full; add them again with the right details.
+  - *N records were imported without a damaged detail*: everything else about them was imported. The downloaded file has the original text of what was left out. Here too, if nothing was added, the card says *No records from this import were added.*
+  - *An older version of Ancharr changed N records*: an older version ran on this data after the import, so its changes were kept apart. **Review changes** shows them, and you decide whether to import them.
+  - *An unused knowledge file was kept*: it did not match this database, so Ancharr moved it into the data folder's backups and did not use it.
+  - *The data folder is on a network share*: stop Ancharr and move the data folder to a local disk. NFS and SMB do not keep the file locks the databases need reliably.
+  - *The data folder is on a combined folder*: this works on most systems, but a direct path is safer. On Unraid, use a path on the cache or on one disk, such as `/mnt/cache/appdata`, instead of `/mnt/user`.
+
 ### Upgrade a GHCR installation
 
-Use the same Compose project and directory. Check that `docker compose ps` shows the existing running instance. Select the new release's published manifest digest. Use a unique local deployment tag for this installation, including on rollback. Set the current port and origin in the shell if customized.
+Use the same Compose project and directory. Update the checkout to the new release first; replace the marked value with its tag. Your private `.env` and `./data/backups` stay in place. If you downloaded the release source instead of cloning, extract the new one over the old files in the same directory.
+
+```sh
+git fetch --depth 1 origin tag REPLACE_WITH_RELEASE_TAG &&
+  git checkout REPLACE_WITH_RELEASE_TAG
+```
+
+Check that `docker compose ps` shows the existing running instance. Select the new release's published manifest digest. Use a unique local deployment tag for this installation, including on rollback. Set the current port and origin in the shell if customized.
 
 ```sh
 IMAGE=ghcr.io/kryptobaseddev/ancharr@sha256:REPLACE_WITH_RELEASE_DIGEST
@@ -138,15 +164,17 @@ Preview the local staged upgrade, then run it:
 
 The script checks for a local Docker context, verifies the selected port and auth origin, smoke-tests the candidate, stops the single writer for cutover, and stores private backups under `./data/backups/ancharr/<timestamp>`. It retains the original volumes and attempts automatic restoration if cutover fails.
 
-Rollback restores the original volumes to their cutover state. It does not merge later writes from candidate volumes. Export or back up any post-cutover changes you need before a manual rollback.
+Rollback starts the previous version again on the volumes it used before that upgrade. It does not merge later writes from the newer volumes. Export or back up any changes you need before a manual rollback.
 
-To restore a specific backup, replace the marked value with its directory name. The existence check must pass before the quoted rollback invocation runs:
+To go back to the state before a specific upgrade, replace the marked value with its directory name. The existence check must pass before the quoted rollback invocation runs:
 
 ```sh
 BACKUP_DIR="./data/backups/ancharr/REPLACE_WITH_TIMESTAMP"
 test -f "$BACKUP_DIR/rollback.env" &&
   ./scripts/upgrade-local.sh rollback "$BACKUP_DIR"
 ```
+
+Rollback needs the old volumes and the old image, so do not remove them while you may want to go back. It does not unpack the archives. `data.tar.gz` and `kb.tar.gz` in the backup directory are a second copy of both volumes for the case that a volume is lost; no command restores them for you.
 
 ### Keep Compose on the active image and volumes
 

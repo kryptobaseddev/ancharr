@@ -316,6 +316,82 @@ it("persists idempotent user-bound subscriptions, preferences and deletion witho
 	expect(remaining.subscriptions).toEqual([]);
 });
 
+it("lets an alarm wait a day, with its time and a topic that tells the push service nothing", async () => {
+	const {
+		ownerCookie,
+		memberCookie,
+		ownerId,
+		sqlite,
+		transport,
+		api,
+		sendPushEvent,
+	} = await setup();
+	for (const [cookie, endpoint] of [
+		[ownerCookie, ownerEndpoint],
+		[memberCookie, memberEndpoint],
+	])
+		await api("POST", {
+			cookie,
+			body: {
+				subscription: subscription(endpoint),
+				events: ["service-status"],
+			},
+		});
+	const { id: memberId } = sqlite
+		.prepare('SELECT id FROM "user" WHERE email = ?')
+		.get(memberAccount.email) as { id: string };
+	const { generateRequestDetails } = await import("web-push");
+	const at = new Date("2026-06-01T16:11:00.000Z");
+	const send = async (
+		news: "device" | "connection-failed" | "connection-back",
+		problem: string,
+		userId = ownerId,
+	) => {
+		await sendPushEvent(userId, "service-status", transport, {
+			news,
+			problem,
+			at,
+		});
+		const [to, payload, options] = transport.mock
+			.lastCall as Parameters<PushTransport>;
+		// The headers as the library really sends them. It cannot encrypt for a made-up browser key.
+		const { headers } = generateRequestDetails(to, null, options);
+		return {
+			sent: JSON.parse(payload),
+			headers: headers as Record<string, unknown>,
+		};
+	};
+	const nas = "device-check:host:nas-192.168.1.10:silent";
+	const first = await send("device", nas);
+	expect(first.headers).toMatchObject({ TTL: 86_400, Urgency: "high" });
+	expect(first.headers.Topic).toMatch(/^[\w-]{32}$/);
+	expect(first.sent).toEqual({
+		title: "Ancharr",
+		body: "A device you rely on stopped answering. Open Ancharr for details.",
+		tag: first.headers.Topic,
+		at: at.toISOString(),
+		data: { url: "/" },
+	});
+	expect(JSON.stringify(transport.mock.lastCall)).not.toMatch(/192\.168|nas-/);
+	// The same problem replaces it. Another problem, or another browser, has its own topic.
+	expect((await send("device", nas)).headers.Topic).toBe(first.headers.Topic);
+	const failed = await send("connection-failed", "provider:one");
+	const member = await send("device", nas, memberId);
+	expect(
+		new Set([first, failed, member].map(({ headers }) => headers.Topic)).size,
+	).toBe(3);
+	const back = await send("connection-back", "provider:one");
+	expect(back.headers).toMatchObject({
+		TTL: 86_400,
+		Urgency: "normal",
+		Topic: failed.headers.Topic,
+	});
+	expect(back.sent).toMatchObject({
+		body: "A connection works again.",
+		at: at.toISOString(),
+	});
+});
+
 it("uses mock delivery for explicit tests and per-account event choices, cleaning 404/410 subscriptions", async () => {
 	const {
 		sqlite,
@@ -377,6 +453,10 @@ it("uses mock delivery for explicit tests and per-account event choices, cleanin
 		failed: 0,
 	});
 	expect(transport.mock.calls[1][0].endpoint).toBe(secondOwnerEndpoint);
+	expect(transport.mock.calls[1][2]).toMatchObject({
+		TTL: 300,
+		urgency: "normal",
+	});
 
 	const tested = await api("POST", {
 		cookie: ownerCookie,

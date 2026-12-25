@@ -10,11 +10,12 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
-import { type DeviceDetailSource, deviceDetailHash } from "./device-detail";
 import {
 	canAccessPage,
 	DESKTOP_PAGES,
 	type DesktopPage,
+	type DeviceDetailSource,
+	deviceDetailHash,
 	type HubPage,
 	type NavAccess,
 	PAGE_LABELS,
@@ -128,7 +129,7 @@ const PAGE_PROMPTS: Record<DesktopPage, string> = {
 	requests: "Summarize pending media requests and linked download findings.",
 	knowledge: "Which recorded operational notes or caveats need review?",
 	connections: "Which saved connections have stale readings or errors?",
-	ai: "Propose a read-only custom check I can review and approve.",
+	ai: "Suggest a custom check for my home, and add it once I agree.",
 	settings: "Review hub access or alert notes in my knowledge base.",
 	admin:
 		"Which checks can a read-only agent key run, and which changes need my approval?",
@@ -291,6 +292,27 @@ export function resolveAssistantHandoff(
 	return page === "ai" ? pending : undefined;
 }
 
+/**
+ * Move an open conversation to the page the owner went to. Only its label changes, for the next
+ * question. On Hub AI itself it keeps the page it came from, and a cleared context stays cleared.
+ */
+export function followPage(
+	handoff: AssistantHandoff | undefined,
+	context: AssistantContext,
+): AssistantHandoff | undefined {
+	if (!handoff?.context || context.page === "ai") return handoff;
+	return { ...handoff, context };
+}
+
+/** The control to return focus to after Ask closes; a dialog that is closing gives its trigger. */
+export function askOpener(
+	active: Element | null,
+	dialogTrigger: () => Element | null,
+): Element | null {
+	if (!active || active.tagName === "BODY") return null;
+	return active.closest('[role="dialog"]') ? dialogTrigger() : active;
+}
+
 /** Remove an auto-added `On <context>:` prefix from an editable draft when the user clears context. */
 export function stripContextualPrefix(
 	draft: string,
@@ -311,6 +333,16 @@ export function stripContextualPrefix(
 		}
 	}
 	return trimmed;
+}
+
+/** Move an unsent draft's auto-added prefix to the page the owner is on now; other text stays. */
+export function followDraft(
+	draft: string,
+	previous: AssistantContext | undefined,
+	next: AssistantContext | undefined,
+): string {
+	const bare = stripContextualPrefix(draft, previous);
+	return bare === draft.trim() ? draft : formatContextualQuestion(bare, next);
 }
 
 /** Validate a return target against canonical routes and role permissions. */
@@ -390,8 +422,7 @@ export function contextualFollowUps(
 			: {
 					id: "followup-next",
 					label: "Draft a custom check",
-					prompt:
-						"Draft a read-only custom check proposal for this so I can review it.",
+					prompt: "Suggest a custom check for this, and add it once I agree.",
 				};
 	return [
 		{
@@ -665,11 +696,14 @@ export function HubAssistantBar({
 	setupPaths,
 	sample,
 	signedIn,
+	onIntent,
 	onDraftHandoff,
 	onRunAction,
 	onSetupPath,
 	onSampleAction,
 }: LauncherCommonProps & {
+	/** Somebody is about to ask, so the conversation can start loading. */
+	onIntent?: () => void;
 	onDraftHandoff: (handoff: Omit<AssistantHandoff, "id">) => void;
 }): ReactElement {
 	const [question, setQuestion] = useState("");
@@ -677,6 +711,7 @@ export function HubAssistantBar({
 	const [dialogDraft, setDialogDraft] = useState("");
 	const contextKey = assistantContextKey(context);
 	const lastContextKey = useRef(contextKey);
+	const handingOff = useRef(false);
 
 	useEffect(() => {
 		const previousKey = lastContextKey.current;
@@ -704,6 +739,7 @@ export function HubAssistantBar({
 		<>
 			<form
 				className="ask-bar"
+				onFocus={onIntent}
 				onSubmit={(event) => {
 					event.preventDefault();
 					if (!question.trim()) return;
@@ -734,14 +770,26 @@ export function HubAssistantBar({
 					<SlidersHorizontal aria-hidden />
 					<span className="ask-bar-trigger-label">Actions</span>
 				</button>
-				<button type="submit" className="ask-bar-submit" aria-label="Ask">
+				<button
+					type="submit"
+					className="ask-bar-submit"
+					aria-label="Ask"
+					onPointerEnter={onIntent}
+				>
 					<ArrowUp aria-hidden />
 				</button>
 			</form>
 			<Dialog.Root open={dialogOpen} onOpenChange={handleDialogOpenChange}>
 				<Dialog.Portal>
 					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
-					<Dialog.Content className="hub-dialog">
+					<Dialog.Content
+						className="hub-dialog"
+						onCloseAutoFocus={(event) => {
+							// Ask takes focus itself once it has the question.
+							if (handingOff.current) event.preventDefault();
+							handingOff.current = false;
+						}}
+					>
 						<Dialog.Title className="hub-heading break-words pr-12">
 							{context.scopeLabel}
 						</Dialog.Title>
@@ -764,6 +812,7 @@ export function HubAssistantBar({
 								onRunAction(id);
 							}}
 							onOpenDraft={(draft) => {
+								handingOff.current = true;
 								setDialogOpen(false);
 								setQuestion("");
 								onDraftHandoff({ draft, context, initialView: "chat" });

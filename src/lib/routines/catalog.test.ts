@@ -303,6 +303,14 @@ describe("built-in routines", () => {
 		]);
 	});
 
+	it("reports only that knowledge is unavailable, never hygiene over an empty archive", () => {
+		const reason = "There is not enough free disk space.";
+		expect(
+			run("inventory-hygiene", state({ knowledgeProblem: reason })),
+		).toMatchObject([{ severity: "warning", detail: reason }]);
+		expect(run("inventory-hygiene", state({}))).toEqual([]);
+	});
+
 	it("detects inventory drift against Docker both ways, only with a working Docker reading", () => {
 		const archive: KnowledgeArchive = {
 			version: 1,

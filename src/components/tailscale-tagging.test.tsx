@@ -11,6 +11,11 @@ import {
 	tailscaleTaggingCapabilityQueryKey,
 } from "./tailscale-tagging";
 import {
+	tagNasHostEligible,
+	tailscaleNodeChoices,
+	tailscaleTagProviders,
+} from "./tailscale-tagging-plan";
+import {
 	parseTagNasApprovalResponse,
 	parseTagNasPreviewResponse,
 	parseTailscaleTaggingCapability,
@@ -18,7 +23,6 @@ import {
 	type TagNasPreview,
 	tagNasApprovalCommand,
 	tagNasErrorMessage,
-	tagNasHostEligible,
 	tagNasInputSchema,
 	tagNasPendingMatches,
 	tagNasPreviewCommand,
@@ -26,9 +30,7 @@ import {
 	tagNasProposalCommand,
 	tagNasSelectionSchema,
 	tagNasSucceeded,
-	tailscaleNodeChoices,
-	tailscaleTagProviders,
-} from "./tailscale-tagging-plan";
+} from "./tailscale-tagging-validation";
 
 const host: HubHost = {
 	id: "nas",

@@ -5,9 +5,8 @@ set -euo pipefail
 # rollback for single-host Ancharr Docker Compose deployments.
 #
 # Single-writer SQLite constraint:
-# Ancharr uses SQLite (better-sqlite3) in WAL mode at /data/ancharr.db, plus the akb knowledge
-# store at /data/akb.db; the backup archives all of /data, so both go with their -wal files. Two containers
-# must never write to the same SQLite volume simultaneously. Builds and disposable smoke
+# Ancharr stores application data in /data/ancharr.db and knowledge in /data/akb-primary.db.
+# Two containers must never write to the same SQLite volume simultaneously. Builds and disposable smoke
 # checks run zero-downtime first; cutover stops the single writer, snapshots into gitignored
 # ./data/backups/ancharr, seeds fresh versioned candidate volumes while keeping original
 # volumes intact, and restores the prior service on the untouched original volumes if any
@@ -167,15 +166,86 @@ validate_port_and_url() {
 	export BETTER_AUTH_URL ANCHARR_PORT
 }
 
+# The new version leaves one reason code in its data volume, with at most the name of one of our own
+# files in /kb (src/lib/kb/akb/failure-note.server.ts). Read it only after the previous version is
+# back, and give up after 10 seconds, so a Docker that does not answer delays nothing.
+# Nothing from the file is printed: a known code selects a sentence, and anything else says nothing.
+explain_knowledge_failure() {
+	local image="$1" data_vol="$2"
+	local out reader deadline note code file="" name="ancharr-reason-$$" LC_ALL=C
+	out="$(mktemp)" || return 0
+	# An empty file gets a second look: the disk had no room even for the code.
+	docker run --rm --name "$name" --pull never --network none --read-only --cap-drop ALL \
+		--security-opt no-new-privileges:true -v "${data_vol}:/data:ro" --entrypoint sh "$image" -c \
+		'f=/data/ancharr-knowledge-failure; test -f "$f" && test ! -L "$f" || exit 1
+		test -s "$f" || sleep 1
+		if test -s "$f"; then head -c 200 "$f"; else echo empty; fi' \
+		</dev/null >"$out" 2>/dev/null &
+	reader=$!
+	deadline=$((SECONDS + 10))
+	while kill -0 "$reader" 2>/dev/null; do
+		if (( SECONDS >= deadline )); then
+			{ kill -9 "$reader"; wait "$reader"; } 2>/dev/null || true
+			# Not waited for: the same Docker may not answer this either.
+			docker rm -f "$name" </dev/null >/dev/null 2>&1 &
+			rm -f "$out"
+			return 0
+		fi
+		sleep 0.2 2>/dev/null || sleep 1
+	done
+	wait "$reader" 2>/dev/null || { rm -f "$out"; return 0; }
+	{ note="$(cat "$out")"; } 2>/dev/null || note=""
+	rm -f "$out"
+	code="${note%%$'\n'*}"
+	if [[ "$note" == files$'\n'* ]]; then
+		file="${note#*$'\n'}"
+		[[ "$file" =~ ^(inventory\.json|inventory\.example\.json|facts\.json|\.mirror-journal-[0-9a-f-]{1,64}\.json)$ ]] || return 0
+	elif [[ "$note" != "$code" ]]; then
+		return 0
+	fi
+	case "$code" in
+		files)
+			log "Why: ${file:-a file} in /kb could not be read. Correct it, or move it out of /kb and keep it. Then run this script again."
+			;;
+		space | empty)
+			log "Why: there is not enough free disk space. Free some space where Docker keeps its volumes, then run this script again."
+			;;
+		damaged)
+			log "Why: a knowledge file or the database is damaged. Restore the data volume from one backup, then run this script again."
+			;;
+		missing)
+			log "Why: the knowledge base file akb-primary.db is missing. Restore the data volume from one backup, then run this script again."
+			;;
+		mismatch)
+			log "Why: ancharr.db and akb-primary.db do not belong together. Restore both from the same backup, then run this script again."
+			;;
+		format)
+			log "Why: the new version cannot read the format of your knowledge base. Stay on your previous version and read the release notes before you try again."
+			;;
+		unknown)
+			log "Why: Ancharr does not know the cause. Run this script again. If it fails again, stay on your previous version and report the problem."
+			;;
+	esac
+}
+
+# With require-knowledge the service must also have opened its knowledge base, which includes
+# importing an earlier release's records. Never ask that of a restored older version: only
+# releases from 0.4 report it.
 wait_for_health() {
 	local port="$1"
 	local timeout="$2"
+	local requirement="${3:-}"
 	local deadline=$((SECONDS + timeout))
 	local url="http://127.0.0.1:${port}/api/health"
 
 	while (( SECONDS < deadline )); do
 		if body="$(curl -fsS --max-time 3 "$url" 2>/dev/null)" \
 			&& printf '%s' "$body" | grep -q '"status":"ok"'; then
+			if [[ "$requirement" == "require-knowledge" ]] \
+				&& ! printf '%s' "$body" | grep -q '"knowledge":"ready"'; then
+				log "The new version started, but your knowledge could not be imported or opened."
+				return 1
+			fi
 			return 0
 		fi
 		sleep 1
@@ -227,8 +297,8 @@ backup_original_volumes() {
 	chmod 0700 "$backup_dir"
 
 	log "Running SQLite WAL checkpoint and quick_check on stopped original volume (${src_data_vol})..."
-	# akb.db is the akb knowledge store; Ancharr rebuilds it from the archive if it is unreadable,
-	# so a failed check there is reported without blocking the upgrade.
+	# The helper image can predate activation. Check the on-disk marker and seed directly
+	# with its SQLite driver, without loading the app or creating missing databases.
 	ANCHARR_IMAGE="$helper_image" \
 	ANCHARR_DATA_VOLUME="$src_data_vol" \
 	ANCHARR_KB_VOLUME="$src_kb_vol" \
@@ -237,19 +307,56 @@ backup_original_volumes() {
 		const { createRequire } = require("node:module");
 		const req = createRequire("/app/.output/server/package.json");
 		const Database = req("better-sqlite3");
-		for (const [dbFile, required] of [["/data/ancharr.db", true], ["/data/akb.db", false]]) {
-			if (!fs.existsSync(dbFile)) continue;
-			let db;
-			try {
-				db = new Database(dbFile);
-				db.pragma("wal_checkpoint(TRUNCATE)");
-				if (db.pragma("quick_check", { simple: true }) !== "ok") throw new Error("quick_check");
-			} catch (error) {
-				if (required) process.exit(1);
-				console.error(dbFile + " failed its check; Ancharr rebuilds it on start");
-			} finally {
-				db?.close();
+		const main = "/data/ancharr.db";
+		const primary = "/data/akb-primary.db";
+		function requireValid(ok) {
+			if (!ok) throw new Error();
+		}
+		function present(file) {
+			const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+			if (stat) requireValid(stat.isFile() && stat.nlink === 1);
+			for (const suffix of ["-wal", "-shm", "-journal"]) {
+				const side = fs.lstatSync(file + suffix, { throwIfNoEntry: false });
+				if (side) requireValid(stat && side.isFile() && side.nlink === 1);
 			}
+			return !!stat;
+		}
+		function check(file, inspect) {
+			const db = new Database(file, { fileMustExist: true, timeout: 0 });
+			try {
+				const value = inspect?.(db);
+				// A busy checkpoint reports a nonzero first column without throwing.
+				requireValid(db.pragma("wal_checkpoint(TRUNCATE)", { simple: true }) === 0);
+				requireValid(db.pragma("quick_check", { simple: true }) === "ok");
+				return value;
+			} finally {
+				db.close();
+			}
+		}
+		function activation(db) {
+			const entry = db.prepare("SELECT type FROM main.sqlite_schema WHERE name=? COLLATE NOCASE")
+				.get("ancharr_akb_activation");
+			if (!entry) return null;
+			requireValid(entry.type === "table");
+			const rows = db.prepare("SELECT * FROM main.ancharr_akb_activation LIMIT 2").all();
+			const row = rows[0];
+			requireValid(rows.length === 1 && row.id === 1 && row.file === "akb-primary.db" &&
+				/^sha256:[a-f0-9]{64}$/.test(row.schemaDigest) &&
+				[row.digest, row.eventHash].every(
+					v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v)));
+			return row;
+		}
+		try {
+			const active = present(main) ? check(main, activation) : null;
+			requireValid(present(primary) === !!active);
+			if (active) check(primary, db => {
+				const seal = db.prepare("SELECT g.digest,g.schemaDigest,e.hash AS eventHash FROM main.ancharr_generation g JOIN main.akb_event e ON e.seq=g.head WHERE g.id=1").get();
+				requireValid(seal && seal.digest === active.digest &&
+					seal.schemaDigest === active.schemaDigest && seal.eventHash === active.eventHash);
+			});
+		} catch {
+			console.error("Required Ancharr database or AKB activation failed verification");
+			process.exit(1);
 		}
 	'
 
@@ -284,7 +391,7 @@ seed_candidate_volumes() {
 	ANCHARR_DATA_VOLUME="$cand_data_vol" \
 	ANCHARR_KB_VOLUME="$cand_kb_vol" \
 	compose run --rm -T --no-deps --pull never --entrypoint sh "$SERVICE" \
-		-c 'tar --no-overwrite-dir -xzf - -C /data' < "${backup_dir}/data.tar.gz"
+		-c 'tar --no-overwrite-dir -xzf - -C /data && rm -f /data/ancharr-knowledge-failure' < "${backup_dir}/data.tar.gz"
 
 	ANCHARR_IMAGE="$helper_image" \
 	ANCHARR_DATA_VOLUME="$cand_data_vol" \
@@ -512,7 +619,7 @@ cmd_upgrade() {
 		seed_candidate_volumes "$backup_dir" "$candidate_tag" "$cand_data_vol" "$cand_kb_vol"
 		docker tag "$candidate_tag" "$ANCHARR_IMAGE"
 		start_service_local "$ANCHARR_IMAGE" "$cand_data_vol" "$cand_kb_vol"
-		wait_for_health "$ANCHARR_PORT" "$HEALTH_TIMEOUT"
+		wait_for_health "$ANCHARR_PORT" "$HEALTH_TIMEOUT" require-knowledge || exit 3
 	)
 	local cutover_rc=$?
 	set -e
@@ -536,8 +643,11 @@ cmd_upgrade() {
 		restore_prior_service "$prev_image_id" "$orig_data_vol" "$orig_kb_vol" "$backup_dir"
 		local rb_rc=$?
 		set -e
-		if (( rb_rc != 0 )); then
+		if (( rb_rc == 0 )); then
+			log "Your previous version is running again with all its data. Nothing was lost."
+		else
 			log "CRITICAL: automatic rollback failed. Intact original volumes remain untouched: ${orig_data_vol}, ${orig_kb_vol}."
+			log "If a file in /kb is named below, correct it first: your previous version may not start with it either."
 		fi
 	else
 		set +e
@@ -548,6 +658,10 @@ cmd_upgrade() {
 			log "Warning: could not confirm failed fresh candidate stopped."
 		fi
 		log "No prior image existed to roll back to."
+	fi
+	# Only the new version itself leaves a reason, also when a full disk keeps it from answering.
+	if (( cutover_rc == 3 )); then
+		explain_knowledge_failure "$candidate_tag" "$cand_data_vol"
 	fi
 	exit 1
 }

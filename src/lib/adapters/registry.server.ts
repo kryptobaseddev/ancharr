@@ -1,29 +1,60 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "#/db";
 import { auditLog, providers as providersTable } from "#/db/schema";
-import { auditAction } from "#/lib/actions/journal.server";
+import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize, isAdmin } from "#/lib/auth.server";
 import { type AuthSession, authOrigin } from "#/lib/better-auth.server";
+import { forgetTold, noteTold } from "#/lib/curator/store.server";
+import {
+	approvedRanges,
+	connectionRefusal,
+	contactExceptions,
+	effectStops,
+	liftException,
+	neverContact,
+	type RangeEffect,
+	rangeEffect,
+	withdrawRange,
+} from "#/lib/discovery/approved-scope.server";
+import { ScopeError } from "#/lib/discovery/scope";
 import { readJson } from "#/lib/json.server";
+import { proveOwner } from "#/lib/owner-proof.server";
 import {
 	broadcastPushEvent,
 	type PushEvent,
 	type PushTransport,
 } from "#/lib/push.server";
-import { hasMasterKey, openSecret, sealSecret } from "#/lib/secrets.server";
+import {
+	hasMasterKey,
+	openSecret,
+	sealSecret,
+	secretDigest,
+} from "#/lib/secrets.server";
+import {
+	namedOrigin,
+	type OriginPin,
+	plainOrigin,
+	samePin,
+} from "./named-origin";
 import { normalizeStoredNasReading } from "./nas.server";
 import {
-	allowedMethodsForDriver,
-	createProviderRequest,
+	CERTIFICATE_CHANGED,
+	connectionOrigin,
+	connectionRequest,
+	type Reach,
+	transportFor,
+} from "./pinned-fetch.server";
+import {
 	type ProviderConfig,
 	ProviderError,
 	type ProviderReader,
-	validateProviderOrigin,
+	type ProviderRequest,
 } from "./provider-fetch.server";
 import {
+	certificateProblems,
 	type Driver,
 	drivers,
 	type Provider,
@@ -34,10 +65,15 @@ import {
 	scheduleIntervals,
 } from "./providers";
 import type { ProviderKind } from "./types";
+import { upstreamsOf } from "./upstreams.server";
 
 const noStore = { "Cache-Control": "no-store" };
 const MAX_ITEMS = 200;
-const activePolls = new Set<string>();
+// Shared by every loaded copy: the scheduler and the routes run in different ones.
+const pollsKey = Symbol.for("ancharr.activePolls");
+const pollsHolder = globalThis as { [pollsKey]?: Set<string> };
+pollsHolder[pollsKey] ??= new Set();
+const activePolls = pollsHolder[pollsKey];
 const serviceKinds = new Set<ReadingItem["kind"]>([
 	"service",
 	"container",
@@ -98,6 +134,20 @@ const scheduleSchema = z.object({
 	nextAt: z.iso.datetime(),
 	failures: z.number().int().min(0).max(1000),
 });
+const pinSchema = z.object({
+	address: z.ipv4(),
+	tlsKeySha256: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
+	trusted: z.literal(true).optional(),
+	invalid: z.enum(certificateProblems).optional(),
+	expiresAt: z.iso.datetime().optional(),
+	renewed: z.literal(true).optional(),
+	exact: z.literal(true).optional(),
+	upstreams: z.array(z.ipv4()).optional(),
+	pinnedAt: z.iso.datetime(),
+});
 const MINUTE_MS = 60_000;
 const MAX_BACKOFF_MINUTES = 1440;
 
@@ -108,6 +158,15 @@ export const SCHEDULE_OFF = "Automatic checks are off for this provider";
 export const PROVIDER_DISABLED = "Provider is disabled";
 
 const commandSchema = z.discriminatedUnion("action", [
+	z.strictObject({
+		action: z.enum(["withdraw-range", "never-contact", "lift-exception"]),
+		cidr: z.string().max(18),
+	}),
+	z.strictObject({
+		action: z.literal("range-effect"),
+		cidr: z.string().max(18),
+		change: z.enum(["withdraw", "never-contact"]),
+	}),
 	z.strictObject({
 		action: z.literal("save"),
 		id: z.string().trim().min(1).max(128).optional(),
@@ -161,6 +220,13 @@ const readingSchema = z.object({
 	checkedAt: z.iso.datetime(),
 	detail: z.string().max(240),
 	items: z.array(readingItemSchema).max(MAX_ITEMS),
+	certificate: z
+		.object({
+			expiresAt: z.iso.datetime(),
+			renewed: z.literal(true).optional(),
+			invalid: z.enum(certificateProblems).optional(),
+		})
+		.optional(),
 	trigger: z.enum(["manual", "scheduled"]).optional(),
 });
 
@@ -169,6 +235,8 @@ interface StoredProviderConfig {
 	reading?: Reading;
 	lastOkAt?: string;
 	schedule?: ProviderSchedule;
+	/** The one address, and for HTTPS the certificate key, this connection may use. */
+	pin?: OriginPin;
 }
 
 interface StoredCredentials {
@@ -181,6 +249,7 @@ export interface ProviderRegistryDeps {
 	readInfra?: ProviderReader;
 	readMedia?: ProviderReader;
 	fetchImpl?: typeof fetch;
+	reach?: Reach;
 	pushTransport?: PushTransport;
 }
 
@@ -242,11 +311,14 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 		const readingParsed = readingSchema.safeParse(record.reading);
 		const scheduleParsed = scheduleSchema.safeParse(record.schedule);
 		const lastOkParsed = z.iso.datetime().safeParse(record.lastOkAt);
+		// A damaged pin is dropped, and a name without a pin is refused.
+		const pinParsed = pinSchema.safeParse(record.pin);
 		return {
 			...(credentialsEnc && { credentialsEnc }),
 			...(readingParsed.success && { reading: readingParsed.data }),
 			...(lastOkParsed.success && { lastOkAt: lastOkParsed.data }),
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
+			...(pinParsed.success && { pin: pinParsed.data }),
 		};
 	} catch {
 		return {};
@@ -264,6 +336,7 @@ function toPublicProvider(
 		driver: driver.data,
 		name: row.name,
 		baseUrl: row.baseUrl,
+		...(stored.pin && { address: stored.pin.address }),
 		updatedAt: (row.updatedAt ?? new Date(0)).toISOString(),
 		...(stored.reading && {
 			// Older saved Synology v1 disk rows are rewritten to the current shape for every consumer.
@@ -337,10 +410,25 @@ async function resolveReader(
 	return readMedia;
 }
 
-/** Server-only: open a provider's sealed credentials for one outbound call. */
+/**
+ * What a credential is sealed to. With a pin that includes the origin, address and key, so it
+ * opens for nothing else even if the stored row is changed. Without one it is the record alone,
+ * as it always was.
+ */
+function sealedFor(id: string, origin: string, pin?: OriginPin): string {
+	return pin
+		? `provider:${id}:${JSON.stringify([origin, pin.address, pin.tlsKeySha256 ?? null])}`
+		: `provider:${id}`;
+}
+
+/**
+ * Server-only: open a provider's sealed credentials for one outbound call. Pinned connections
+ * open only through openSavedConnection and pollProvider, which pass their own purpose.
+ */
 export function decodeCredentials(
 	id: string,
 	credentialsEnc: string | undefined,
+	purpose = `provider:${id}`,
 ): StoredCredentials {
 	if (!credentialsEnc) return {};
 	if (!hasMasterKey()) {
@@ -350,9 +438,7 @@ export function decodeCredentials(
 		);
 	}
 	try {
-		const parsed: unknown = JSON.parse(
-			openSecret(credentialsEnc, `provider:${id}`),
-		);
+		const parsed: unknown = JSON.parse(openSecret(credentialsEnc, purpose));
 		if (!parsed || typeof parsed !== "object") {
 			throw new ProviderError(500, "Saved provider credentials are unreadable");
 		}
@@ -367,12 +453,94 @@ export function decodeCredentials(
 	}
 }
 
-function saveProvider(
-	input: Extract<z.infer<typeof commandSchema>, { action: "save" }>,
+/**
+ * The origin a save would store. A name is accepted only for the connection already saved under
+ * it, whose pin a scan recorded; everything else needs a private address.
+ */
+export function savedOrigin(input: {
+	id?: string;
+	driver: Driver;
+	baseUrl: string;
+}): string {
+	const existing = input.id
+		? db
+				.select()
+				.from(providersTable)
+				.where(eq(providersTable.id, input.id))
+				.get()
+		: undefined;
+	const pin =
+		existing?.driver === input.driver &&
+		existing.baseUrl === plainOrigin(input.baseUrl)
+			? parseStoredConfig(existing.configJson).pin
+			: undefined;
+	return connectionOrigin(input.driver, input.baseUrl, pin);
+}
+
+/** What a scan bound this connection to, for putting the connection back as it was. */
+export function connectionPin(id: string): OriginPin | undefined {
+	const row = db
+		.select()
+		.from(providersTable)
+		.where(eq(providersTable.id, id))
+		.get();
+	return row && parseStoredConfig(row.configJson).pin;
+}
+
+/** What the owner must type before a connection to this target can be saved. */
+export function connectionKey(input: {
+	id?: string;
+	driver: Driver;
+	baseUrl: string;
+}): {
+	key: "none" | "optional" | "required";
+	identity: boolean;
+	/** Saving without a new key would drop the saved one. */
+	loses: boolean;
+} {
+	const identity = identityDrivers.has(input.driver);
+	const existing = input.id
+		? db
+				.select()
+				.from(providersTable)
+				.where(eq(providersTable.id, input.id))
+				.get()
+		: undefined;
+	const sealed =
+		existing && parseStoredConfig(existing.configJson).credentialsEnc;
+	const kept =
+		sealed !== undefined &&
+		existing?.driver === input.driver &&
+		existing.baseUrl === plainOrigin(input.baseUrl);
+	const loses = sealed !== undefined && !kept;
+	if (input.driver === "caddy") return { key: "none", identity, loses };
+	return {
+		key:
+			kept || optionalCredentialDrivers.has(input.driver)
+				? "optional"
+				: "required",
+		identity,
+		loses,
+	};
+}
+
+export type ProviderSaveInput = Extract<
+	z.infer<typeof commandSchema>,
+	{ action: "save" }
+>;
+
+/**
+ * Server-only save. The setup agent passes its own actor; credentials arrive already resolved.
+ * pin comes only from connectionTarget, never from a request: without one a name is refused.
+ */
+export function saveProvider(
+	input: ProviderSaveInput,
+	actor: "ui" | "hub-ai" = "ui",
+	pin?: OriginPin,
 ): { provider: Provider; created: boolean } {
-	const origin = validateProviderOrigin(input.driver, input.baseUrl);
 	const result = db.transaction(
 		(tx) => {
+			rememberUpstreams(tx);
 			const existing = input.id
 				? tx
 						.select()
@@ -387,15 +555,34 @@ function saveProvider(
 			const priorConfig = existing
 				? parseStoredConfig(existing.configJson)
 				: {};
+			// Renaming or re-keying a pinned connection keeps the pin of that exact origin.
+			const kept =
+				existing?.driver === input.driver &&
+				existing.baseUrl === plainOrigin(input.baseUrl)
+					? priorConfig.pin
+					: undefined;
+			// The same address and key keep what is known about them, a proven certificate included.
+			const target =
+				kept && samePin(kept, pin ?? kept)
+					? kept
+					: // Another certificate at the same address: its proxy still leads where it led.
+						pin && kept?.upstreams && kept.address === pin.address
+						? { ...pin, upstreams: kept.upstreams }
+						: pin;
+			const origin = approvedOrigin(input.driver, input.baseUrl, target);
 			const sameTarget =
 				existing !== undefined &&
 				existing.baseUrl === origin &&
-				existing.driver === input.driver;
+				existing.driver === input.driver &&
+				samePin(priorConfig.pin, target);
 
 			const credentialOptional = optionalCredentialDrivers.has(input.driver);
 			const needsIdentity = identityDrivers.has(input.driver);
 			const hasNewCredential =
 				input.token !== undefined || input.identity !== undefined;
+			// Only the owner moves a pinned connection to another address or certificate.
+			if (kept && target !== kept && actor !== "ui" && !hasNewCredential)
+				throw new ProviderError(409, CERTIFICATE_CHANGED);
 
 			let credentialsEnc: string | undefined;
 			if (input.driver === "caddy") {
@@ -415,7 +602,7 @@ function saveProvider(
 						...(input.identity && { identity: input.identity }),
 						token: input.token,
 					}),
-					`provider:${id}`,
+					sealedFor(id, origin, target),
 				);
 			} else if (sameTarget && priorConfig.credentialsEnc) {
 				credentialsEnc = priorConfig.credentialsEnc;
@@ -434,6 +621,7 @@ function saveProvider(
 			// An admin's automatic-check choice survives edits only for the same target.
 			const nextConfig: StoredProviderConfig = {
 				...(credentialsEnc && { credentialsEnc }),
+				...(target && { pin: target }),
 				...(sameTarget &&
 					priorConfig.schedule && { schedule: priorConfig.schedule }),
 			};
@@ -471,8 +659,181 @@ function saveProvider(
 		{ behavior: "immediate" },
 	);
 
-	auditAction("ui", "provider.save", "ok", result.id);
+	auditAction(actor, "provider.save", "ok", result.id);
 	return { provider: result.provider, created: result.created };
+}
+
+/**
+ * What the owner can change on a connection: driver, origin, address, the certificate it was
+ * confirmed with, name, credential (as a keyed digest), on or off, and its automatic checks. The
+ * certificate counts by when it was confirmed, not by its key: a renewal Ancharr records itself
+ * keeps that time, and confirming another certificate sets a new one. Null when it is gone.
+ */
+export function connectionPrint(id: string): string | null {
+	const row = db
+		.select()
+		.from(providersTable)
+		.where(eq(providersTable.id, id))
+		.get();
+	if (!row) return null;
+	const { pin, credentialsEnc, schedule } = parseStoredConfig(row.configJson);
+	let credential = "none";
+	if (credentialsEnc)
+		try {
+			const { identity, token } = decodeCredentials(
+				id,
+				credentialsEnc,
+				sealedFor(id, row.baseUrl, pin),
+			);
+			credential = secretDigest(
+				JSON.stringify([identity ?? null, token ?? null]),
+				`connection-print:${id}`,
+			);
+		} catch {
+			credential = "unreadable";
+		}
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				row.driver,
+				row.baseUrl,
+				pin?.address ?? null,
+				pin?.pinnedAt ?? null,
+				row.name,
+				credential,
+				Boolean(row.enabled),
+				schedule?.intervalMinutes ?? null,
+			]),
+		)
+		.digest("hex");
+}
+
+/** Where a proxy passes a connection saved by name on to, as far as that is known. */
+const passedOnTo = (origin: string, pin?: OriginPin): string[] =>
+	(pin && upstreamsOf(origin, pin, listPublicProviders())) ?? [];
+
+/**
+ * Keep with every connection saved by name where its proxy passes it on to. Called before a
+ * reading is replaced or a connection goes, so what the owner ruled out stays stopped after it.
+ */
+function rememberUpstreams(
+	tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+): void {
+	const connections = listPublicProviders();
+	for (const row of tx.select().from(providersTable).all()) {
+		const config = parseStoredConfig(row.configJson);
+		if (!config.pin || !namedOrigin(row.baseUrl)) continue;
+		const upstreams = upstreamsOf(row.baseUrl, config.pin, connections);
+		if (upstreams && upstreams.join() !== config.pin.upstreams?.join())
+			writeConfig(tx, row.id, { ...config, pin: { ...config.pin, upstreams } });
+	}
+}
+
+/** The origin a connection may use now: a pinned address is approved, and none is excepted. */
+function approvedOrigin(
+	driver: Driver,
+	baseUrl: string,
+	pin?: OriginPin,
+): string {
+	const origin = connectionOrigin(driver, baseUrl, pin);
+	const refusal = connectionRefusal(
+		origin,
+		pin?.address,
+		passedOnTo(origin, pin),
+	);
+	if (refusal) throw new ProviderError(409, refusal);
+	return origin;
+}
+
+/**
+ * Record a pin the certificate rule updated, before the request that showed it is sent, and
+ * seal the credential to its new key. Fails when the connection was edited meanwhile, so
+ * nothing goes out on an outdated pin. Returns the sealed credential as it is stored now.
+ */
+function rememberPin(
+	id: string,
+	next: OriginPin,
+	used: OriginPin,
+): string | undefined {
+	return db.transaction(
+		(tx) => {
+			const row = tx
+				.select()
+				.from(providersTable)
+				.where(eq(providersTable.id, id))
+				.get();
+			const config = parseStoredConfig(row?.configJson ?? "");
+			// Another request may have recorded the same renewal first.
+			if (
+				config.pin?.trusted &&
+				!config.pin.exact &&
+				samePin(config.pin, next) &&
+				config.pin.expiresAt === next.expiresAt &&
+				config.pin.invalid === next.invalid
+			)
+				return config.credentialsEnc;
+			if (!row || !config.pin || !samePin(config.pin, used))
+				throw new ProviderError(409, CHECK_CHANGED);
+			let { credentialsEnc } = config;
+			if (credentialsEnc && !samePin(used, next))
+				credentialsEnc = sealSecret(
+					openSecret(credentialsEnc, sealedFor(id, row.baseUrl, used)),
+					sealedFor(id, row.baseUrl, next),
+				);
+			// Its proxy may have been read since this request took the pin.
+			const { upstreams } = config.pin;
+			writeConfig(tx, id, {
+				...config,
+				credentialsEnc,
+				pin: { ...next, ...(upstreams && { upstreams }) },
+			});
+			return credentialsEnc;
+		},
+		{ behavior: "immediate" },
+	);
+}
+
+/**
+ * Server-only: a GET-only request bound to a saved connection, with its opened credentials.
+ * Use it instead of fetching baseUrl, which would look a name up again and skip the
+ * certificate check.
+ */
+export function openSavedConnection(
+	id: string,
+	deps?: Pick<ProviderRegistryDeps, "fetchImpl" | "reach">,
+): {
+	request: ProviderRequest;
+	credentials: StoredCredentials;
+	/** For adapters that build their own requests: bound to this connection's pin, if it has one. */
+	fetchImpl: typeof fetch | undefined;
+} {
+	const row = db
+		.select()
+		.from(providersTable)
+		.where(eq(providersTable.id, id))
+		.get();
+	const driver = driverSchema.safeParse(row?.driver);
+	if (!row || !driver.success)
+		throw new ProviderError(404, "Provider not found");
+	if (!row.enabled) throw new ProviderError(409, PROVIDER_DISABLED);
+	const { pin, credentialsEnc } = parseStoredConfig(row.configJson);
+	const origin = approvedOrigin(driver.data, row.baseUrl, pin);
+	const fetchImpl = transportFor(origin, pin, {
+		...deps,
+		remember: (next, used) => rememberPin(id, next, used),
+	});
+	return {
+		fetchImpl,
+		credentials: decodeCredentials(
+			id,
+			credentialsEnc,
+			sealedFor(id, origin, pin),
+		),
+		request: connectionRequest(driver.data, origin, pin, {
+			fetchImpl,
+			allowedMethods: ["GET"],
+		}),
+	};
 }
 
 /** Server-only: guarded read-only poll. Scheduled polls require a live opt-in at start and commit. */
@@ -480,6 +841,8 @@ export async function pollProvider(
 	id: string,
 	deps?: ProviderRegistryDeps,
 	trigger: "manual" | "scheduled" = "manual",
+	/** Who asked for a manual check: the owner ("ui") or the setup agent ("hub-ai"). */
+	actor: "ui" | "hub-ai" = "ui",
 ): Promise<{ provider: Provider; reading: Reading }> {
 	if (activePolls.has(id)) {
 		throw new ProviderError(409, CHECK_BUSY);
@@ -500,12 +863,24 @@ export async function pollProvider(
 			throw new ProviderError(500, "Unsupported provider driver");
 		}
 		const driver = parsedDriver.data;
-		const origin = validateProviderOrigin(driver, row.baseUrl);
 		const stored = parseStoredConfig(row.configJson);
+		const origin = connectionOrigin(driver, row.baseUrl, stored.pin);
 		if (trigger === "scheduled" && !stored.schedule) {
 			throw new ProviderError(409, SCHEDULE_OFF);
 		}
-		const credentials = decodeCredentials(id, stored.credentialsEnc);
+		// A refusal becomes the reading, so the owner sees why the connection stopped.
+		const refusal = connectionRefusal(
+			origin,
+			stored.pin?.address,
+			passedOnTo(origin, stored.pin),
+		);
+		const credentials = refusal
+			? {}
+			: decodeCredentials(
+					id,
+					stored.credentialsEnc,
+					sealedFor(id, origin, stored.pin),
+				);
 		const secrets = [credentials.token, credentials.identity].filter(
 			(value): value is string => Boolean(value),
 		);
@@ -516,13 +891,20 @@ export async function pollProvider(
 		};
 
 		const reader = await resolveReader(driver, deps);
-		const request = createProviderRequest(origin, {
+		let { pin, credentialsEnc } = stored;
+		const request = connectionRequest(driver, origin, pin, {
 			fetchImpl: deps?.fetchImpl,
-			allowedMethods: allowedMethodsForDriver(driver),
+			reach: deps?.reach,
+			remember: (next, used) => {
+				credentialsEnc = rememberPin(id, next, used);
+				pin = next;
+			},
 		});
 
 		let reading: Reading;
+		let noAnswer = false;
 		try {
+			if (refusal) throw new ProviderError(409, refusal);
 			const rawItems = await reader(config, request);
 			const items = sanitizeItems(rawItems, secrets);
 			reading = {
@@ -540,6 +922,7 @@ export async function pollProvider(
 				error instanceof ProviderError
 					? redactSecrets(error.message, secrets)
 					: "Provider check failed";
+			noAnswer = error instanceof ProviderError && error.noAnswer;
 			reading = {
 				ok: false,
 				checkedAt: new Date().toISOString(),
@@ -552,6 +935,7 @@ export async function pollProvider(
 		// Re-check row atomically so concurrent deletes or edits are never clobbered by a slow poll.
 		const provider = db.transaction(
 			(tx) => {
+				rememberUpstreams(tx);
 				const current = tx
 					.select()
 					.from(providersTable)
@@ -561,11 +945,18 @@ export async function pollProvider(
 					throw new ProviderError(404, "Provider not found");
 				}
 				const currentConfig = parseStoredConfig(current.configJson);
+				if (pin?.expiresAt)
+					reading.certificate = {
+						expiresAt: pin.expiresAt,
+						...(pin.renewed && { renewed: true }),
+						...(pin.invalid && { invalid: pin.invalid }),
+					};
 				// A reading taken with an old endpoint or old credentials must never land.
 				if (
 					current.baseUrl !== origin ||
 					current.driver !== driver ||
-					currentConfig.credentialsEnc !== stored.credentialsEnc
+					currentConfig.credentialsEnc !== credentialsEnc ||
+					!samePin(currentConfig.pin, pin)
 				) {
 					throw new ProviderError(409, CHECK_CHANGED);
 				}
@@ -584,6 +975,7 @@ export async function pollProvider(
 						lastOkAt: reading.ok ? reading.checkedAt : lastOkAt(currentConfig),
 					}),
 					...(currentConfig.schedule && { schedule: currentConfig.schedule }),
+					...(currentConfig.pin && { pin: currentConfig.pin }),
 				};
 				const updated = tx
 					.update(providersTable)
@@ -606,12 +998,29 @@ export async function pollProvider(
 		if (trigger === "scheduled") {
 			auditSchedule("provider.poll", reading.ok ? "ok" : "error", id);
 		} else {
-			auditAction("ui", "provider.poll", reading.ok ? "ok" : "error", id);
+			auditAction(actor, "provider.poll", reading.ok ? "ok" : "error", id);
 		}
 		for (const event of changedPushEvents(stored.reading, reading)) {
-			void broadcastPushEvent(event, deps?.pushTransport).catch(
-				() => undefined,
-			);
+			// The curator may find the whole device silent soon. That is the same outage.
+			const ip = provider.address ?? new URL(origin).hostname;
+			if (event === "service-status" && noAnswer) noteTold(ip, new Date());
+			const news =
+				event === "service-status" && stored.reading?.ok !== reading.ok
+					? reading.ok
+						? "connection-back"
+						: "connection-failed"
+					: undefined;
+			// This takes the place of the push that stood for the outage, so it stands no more.
+			if (news === "connection-back") forgetTold(ip);
+			void broadcastPushEvent(
+				event,
+				deps?.pushTransport,
+				news && {
+					news,
+					problem: `provider:${id}`,
+					at: new Date(reading.checkedAt),
+				},
+			).catch(() => undefined);
 		}
 		return { provider, reading };
 	} finally {
@@ -652,9 +1061,11 @@ function writeConfig(
 		.get();
 }
 
-function setSchedule(
+/** Server-only: set or turn off a connection's automatic check. */
+export function setSchedule(
 	id: string,
 	intervalMinutes: ScheduleInterval | null,
+	actor: "ui" | "hub-ai" = "ui",
 	now = new Date(),
 ): Provider {
 	const provider = db.transaction(
@@ -694,7 +1105,7 @@ function setSchedule(
 		},
 		{ behavior: "immediate" },
 	);
-	auditAction("ui", "provider.schedule", "ok", id);
+	auditAction(actor, "provider.schedule", "ok", id);
 	return provider;
 }
 
@@ -782,14 +1193,28 @@ export function recordScheduledResult(
 	);
 }
 
+/** Server-only delete; false when no such provider exists. */
+export function removeProvider(
+	id: string,
+	actor: "ui" | "hub-ai" = "ui",
+): boolean {
+	const deleted = db.transaction(
+		(tx) => {
+			rememberUpstreams(tx);
+			return tx
+				.delete(providersTable)
+				.where(eq(providersTable.id, id))
+				.returning({ id: providersTable.id })
+				.get();
+		},
+		{ behavior: "immediate" },
+	);
+	if (deleted) auditAction(actor, "provider.delete", "ok", id);
+	return deleted !== undefined;
+}
+
 function deleteProvider(id: string): Response {
-	const deleted = db
-		.delete(providersTable)
-		.where(eq(providersTable.id, id))
-		.returning({ id: providersTable.id })
-		.get();
-	if (!deleted) return json({ error: "Provider not found" }, 404);
-	auditAction("ui", "provider.delete", "ok", id);
+	if (!removeProvider(id)) return json({ error: "Provider not found" }, 404);
 	return json({ ok: true, id });
 }
 
@@ -826,6 +1251,33 @@ export async function handleProvidersRequest(
 	);
 }
 
+const rangeLists = () => ({
+	approvedRanges: approvedRanges(),
+	exceptions: contactExceptions(),
+});
+
+/** The effect of a range change with the saved connections there: which stop, which keep working. */
+function withConnections(effect: RangeEffect) {
+	const stops: { id: string; name: string }[] = [];
+	const keeps: { id: string; name: string }[] = [];
+	// Saved by a name whose proxy does not say which device answers.
+	const unknown: { id: string; name: string; host: string }[] = [];
+	const providers = listPublicProviders();
+	for (const { id, name, baseUrl, address } of providers) {
+		const host = new URL(baseUrl).hostname;
+		const pin = connectionPin(id);
+		const upstreams = pin ? upstreamsOf(baseUrl, pin, providers) : [];
+		const results = [address ?? host, ...(upstreams ?? [])].map((ip) =>
+			effectStops(effect, ip, address !== undefined),
+		);
+		if (results.includes(true)) stops.push({ id, name });
+		else if (results.includes(false)) keeps.push({ id, name });
+		else if (!upstreams && effect.exceptionAdded)
+			unknown.push({ id, name, host });
+	}
+	return { ...effect, stops, keeps, unknown };
+}
+
 async function respond(
 	request: Request,
 	method: string,
@@ -839,7 +1291,10 @@ async function respond(
 				providers: listPublicProviders(),
 				canSave: hasMasterKey() && admin,
 				// The configured secure sign-in origin, for admins only.
-				...(admin && { signInOrigin: authOrigin }),
+				...(admin && {
+					signInOrigin: authOrigin,
+					...rangeLists(),
+				}),
 			});
 		}
 
@@ -848,6 +1303,18 @@ async function respond(
 			return json({ error: "Invalid provider request" }, 400);
 		}
 		const command = parsed.data;
+		if (command.action === "delete") return deleteProvider(command.id);
+		if (command.action === "range-effect") {
+			const effect = rangeEffect(command.cidr, command.change);
+			return effect
+				? json(withConnections(effect))
+				: json({ error: "That is not a private range or address" }, 400);
+		}
+		if (command.action === "lift-exception")
+			return liftException(command.cidr, proveOwner(viewer, "ranges"))
+				? json(rangeLists())
+				: json({ error: "That exception does not exist" }, 404);
+
 		if (command.action === "save") {
 			const { provider, created } = saveProvider(command);
 			return json({ provider }, created ? 201 : 200);
@@ -860,12 +1327,17 @@ async function respond(
 				provider: setSchedule(command.id, command.intervalMinutes),
 			});
 		}
-		return deleteProvider(command.id);
+		const change =
+			command.action === "never-contact" ? neverContact : withdrawRange;
+		const effect = change(command.cidr, proveOwner(viewer, "ranges"));
+		return effect
+			? json({ ...withConnections(effect), ...rangeLists() })
+			: json({ error: "That range is not approved" }, 404);
 	} catch (error) {
 		if (error instanceof Response) return error;
-		if (error instanceof ProviderError) {
+		if (error instanceof ProviderError || error instanceof ActionFailure)
 			return json({ error: error.message }, error.status);
-		}
+		if (error instanceof ScopeError) return json({ error: error.message }, 400);
 		return json({ error: "Provider registry unavailable" }, 500);
 	}
 }

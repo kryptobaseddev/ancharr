@@ -8,9 +8,85 @@ export const defaultModels = {
 	gemini: "gemini-4-neon",
 };
 
+/** What the owner reads when the model answering them was switched off or changed. */
+export const modelSwitchedOff =
+	"You switched this AI model off, so this answer stops here.";
+
+/** How hard a model thinks, least to most; the same order TanStack AI clamps in. */
+export const reasoningLevels = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+] as const;
+export type ReasoningLevel = (typeof reasoningLevels)[number];
+
+/** One model a provider lists for chat, normalized across providers. */
+export interface CatalogModel {
+	id: string;
+	displayName: string;
+	family: string;
+	deprecated: boolean;
+	/** Empty when the model takes no reasoning setting. */
+	reasoningLevels: ReasoningLevel[];
+}
+
+export interface ModelCatalog {
+	provider: ByokProvider;
+	/** Newest first. */
+	models: CatalogModel[];
+	/** The newest usable model in each family. */
+	latest: CatalogModel[];
+	fetchedAt: string | null;
+	/** The saved model for this provider, and whether the provider still lists it. */
+	saved?: { model: string; available: boolean };
+	cause?: CheckCause;
+	error?: string;
+}
+
+/** Why a provider check failed. Fixed text only: provider responses are never shown. */
+export const checkCauses = {
+	unchosen: "Choose a model in Hub AI first.",
+	consent: "Approve context sharing in AI providers first.",
+	"no-key": "Configure a provider key first.",
+	"invalid-key":
+		"The provider rejected this API key. Paste a current key and test again.",
+	"model-access":
+		"This key cannot use the selected model. Choose a model the key has access to.",
+	reasoning:
+		"The selected model does not support this reasoning level. Choose another level.",
+	"rate-limited":
+		"The provider is rate limiting this key. Wait a minute, then test again.",
+	unreachable:
+		"The hub could not reach the provider. Check the hub's internet connection and try again.",
+	refused:
+		"The provider refused the check. Review the key's project, billing and region settings.",
+	timeout: "The model check timed out or was cancelled. Try again.",
+	"no-reply":
+		"The model did not answer. Check the model name, provider key and connection.",
+	hub: "The model answered, but the hub briefing could not be read. Check hub health.",
+	changed: "Provider settings or check status changed. Refresh and try again.",
+	settings: "Could not load the saved model or key. Review provider settings.",
+} as const;
+export type CheckCause = keyof typeof checkCauses;
+
+/** The latest provider check, passed or failed, for the owner to read. */
+export interface ProviderCheck {
+	provider?: ByokProvider;
+	model?: string;
+	ok: boolean;
+	cause?: CheckCause;
+	at: string | null;
+}
+
 export interface AISettings {
 	provider: ByokProvider;
 	model: string;
+	/** Unset: the provider's default effort. */
+	reasoning?: ReasoningLevel | null;
 	cloudContextAllowed: boolean;
 	ollamaOrigin: string;
 	keys: Record<
@@ -20,6 +96,7 @@ export interface AISettings {
 	canSaveKey: boolean;
 	/** A live model and read-only tool check passed for this configuration. */
 	checked?: boolean;
+	lastCheck?: ProviderCheck | null;
 	/** "default": no owner choice yet, only the built-in fallback. */
 	source: "saved" | "environment" | "default";
 	/** Latest successful read-only MCP tool call, from the audit log. */

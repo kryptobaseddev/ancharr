@@ -1,19 +1,128 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // Server-owned: set only from a Better Auth session returned by authorize(), never from input or headers.
-const signedInUser = new AsyncLocalStorage<string>();
+export interface SignedInRequest {
+	readonly userId: string;
+	/** The handler has answered. Work it left running no longer speaks for this person. */
+	ended: boolean;
+	/** A streamed answer goes on after the handler returned, and says itself when it is over. */
+	streaming?: true;
+	/** Whether this person's session and administrator role still hold, asked anew each time. */
+	readonly stillAdmin?: () => Promise<boolean>;
+	/** Notes nobody confirmed that an assistant has read while answering it. */
+	readonly notes: Set<string>;
+}
+const context = new AsyncLocalStorage<{
+	request: SignedInRequest;
+	/** An assistant is acting for this user, who is not doing it themselves. */
+	assistant?: true;
+}>();
 
-/** Run fn with the authorized session's immutable internal user ID as audit context. */
+/**
+ * Run fn with the authorized session's immutable internal user ID as audit context. The request
+ * ends when fn returns, or when the promise it returns settles. Only with stillAdmin may an
+ * assistant change anything directly for this person.
+ */
 export function runAsSignedInUser<T>(
 	session: { user: { id: string } },
 	fn: () => T,
+	stillAdmin?: () => Promise<boolean>,
 ): T {
-	return signedInUser.run(session.user.id, fn);
+	const request: SignedInRequest = {
+		userId: session.user.id,
+		ended: false,
+		stillAdmin,
+		notes: new Set(),
+	};
+	const end = () => {
+		if (!request.streaming) request.ended = true;
+	};
+	const fail = () => {
+		request.ended = true;
+	};
+	let pending = false;
+	try {
+		const result = context.run({ request }, fn);
+		if (result instanceof Promise) {
+			pending = true;
+			// A handler that failed streams nothing, whatever it had announced.
+			void result.then(end, fail);
+		}
+		return result;
+	} catch (error) {
+		fail();
+		throw error;
+	} finally {
+		if (!pending) end();
+	}
+}
+
+/** Run a model's tool call. The audit log still names whose chat it was, but nobody is signed in. */
+export function runAsAssistant<T>(fn: () => T): T {
+	const current = context.getStore();
+	return current
+		? context.run({ request: current.request, assistant: true }, fn)
+		: fn();
+}
+
+/** Run fn with no signed-in user, for background work that must not act as the person who started it. */
+export function runWithoutSignedInUser<T>(fn: () => T): T {
+	return context.exit(fn);
 }
 
 /** User ID for the audit row being written, or null outside a signed-in request (MCP, sync). */
 export function auditUserId(): string | null {
-	return signedInUser.getStore() ?? null;
+	return context.getStore()?.request.userId ?? null;
+}
+
+/** The answer is streamed, so the request lasts until the returned function is called. */
+export function keepRequestOpen(): () => void {
+	const request = context.getStore()?.request;
+	if (request) request.streaming = true;
+	return () => {
+		if (request) request.ended = true;
+	};
+}
+
+/**
+ * Whether an assistant may act directly right now: its request is still being answered, and the
+ * person is still signed in as an administrator. Ask right before each change, never once a chat.
+ */
+export async function mayActNow(): Promise<boolean> {
+	const request = context.getStore()?.request;
+	if (!request?.stillAdmin || request.ended) return false;
+	const allowed = await request.stillAdmin().catch(() => false);
+	return allowed && !request.ended;
+}
+
+/**
+ * Whether this runs in the chat of a signed-in administrator whose request is still open. The
+ * role itself is asked again by mayActNow before any change.
+ */
+export function inAdminChat(): boolean {
+	const request = context.getStore()?.request;
+	return Boolean(request?.stillAdmin && !request.ended);
+}
+
+/** Remember which unconfirmed notes an assistant was shown while answering this request. */
+export function notesRead(refs: readonly string[]): void {
+	const notes = context.getStore()?.request.notes;
+	for (const ref of refs) notes?.add(ref);
+}
+
+/** The unconfirmed notes behind whatever an assistant proposes in this request. */
+export function unconfirmedNotes(): string[] {
+	return [...(context.getStore()?.request.notes ?? [])];
+}
+
+/** The request a person is making themselves. Undefined in a tool call, whoever's chat it is in. */
+export function signedInRequest(): SignedInRequest | undefined {
+	const current = context.getStore();
+	return current?.assistant ? undefined : current?.request;
+}
+
+export function signedInUserId(): string | null {
+	return signedInRequest()?.userId ?? null;
 }
 
 /** Keep the current audit context for callbacks that run later, such as streamed AI tool calls. */

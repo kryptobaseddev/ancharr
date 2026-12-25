@@ -11,12 +11,16 @@ import {
 	Workflow,
 } from "lucide-react";
 import { useState } from "react";
+import type { AssistantReport } from "#/lib/actions/assistant-changes";
+import type { CuratorSummary as CuratorSummaryModel } from "#/lib/curator/types";
 import type {
 	Briefing as BriefingModel,
 	Finding,
 	Severity,
 } from "#/lib/routines/catalog";
 import type { FindingEvidence } from "#/lib/routines/evidence";
+import { CuratorSummary } from "./curator-summary";
+import { KnowledgeNoticeLine } from "./knowledge-notices";
 import { Button } from "./ui/button";
 
 export type BriefingFinding = Finding & { acknowledged?: boolean };
@@ -26,6 +30,8 @@ export interface BriefingView extends Omit<BriefingModel, "findings"> {
 	lastRunAt: string | null;
 	approvals: number;
 	routines: { enabled: number; total: number };
+	changes?: CuratorSummaryModel;
+	assistant?: AssistantReport;
 }
 
 const severityLabel: Record<Severity, string> = {
@@ -245,6 +251,33 @@ function StatusIcon({ status }: { status: BriefingModel["status"] }) {
 	return <CircleAlert aria-hidden />;
 }
 
+/** What the assistant changed without asking, so nothing it does goes unseen. */
+export function AssistantLines({ report }: { report?: AssistantReport }) {
+	if (!report || (!report.total && !report.limit)) return null;
+	const { changes, total, limit } = report;
+	return (
+		<details className="hub-card">
+			<summary className="min-h-11 cursor-pointer">
+				The assistant made {total} {total === 1 ? "change" : "changes"} in the
+				last day
+			</summary>
+			{limit && <p className="hub-caption text-(--ancharr-warning)">{limit}</p>}
+			<ul className="hub-caption mt-2 space-y-1 wrap-anywhere">
+				{changes.map(({ id, text, target, at }) => (
+					<li key={id}>
+						{text} · {target} · {relativeTime(at)}
+					</li>
+				))}
+				{total > changes.length && <li>and {total - changes.length} more</li>}
+			</ul>
+			<p className="hub-caption mt-2">
+				Undo them in Hub AI. A noted preference has no undo: change or delete it
+				on the Knowledge page, under What the assistant remembers.
+			</p>
+		</details>
+	);
+}
+
 /**
  * The briefing home: what Ancharr's routines found, where it came from, and
  * what is waiting for the owner. It works the same with or without an AI key.
@@ -336,6 +369,8 @@ export function Briefing({
 					</span>
 				</button>
 			)}
+			{canManage && <KnowledgeNoticeLine />}
+			<AssistantLines report={briefing.assistant} />
 			{shown.length > 0 ? (
 				<ul className="briefing-findings">
 					{shown.map((item) => {
@@ -404,6 +439,9 @@ export function Briefing({
 				<button type="button" className="hub-link px-1" onClick={onRoutines}>
 					{more} more {more === 1 ? "finding" : "findings"}
 				</button>
+			)}
+			{briefing.changes && !sample && (
+				<CuratorSummary summary={briefing.changes} canManage={canManage} />
 			)}
 		</section>
 	);

@@ -82,14 +82,14 @@ it("authorizes KB routes from real Better Auth cookies by role, origin and ban s
 	expect(created.status).toBe(200);
 	const { user: viewer } = await created.json();
 	const member = await signIn("viewer@example.test");
-	const resync = { action: "resync" };
+	const retry = { action: "retry" };
 
 	expect((await kb("")).status).toBe(401);
 	expect((await kb(member)).status).toBe(200);
-	expect((await kb(member, resync)).status).toBe(403);
-	expect((await kb(admin, resync, null)).status).toBe(403);
-	expect((await kb(admin, resync, "http://evil.test")).status).toBe(403);
-	expect((await kb(admin, resync)).status).toBe(200);
+	expect((await kb(member, retry)).status).toBe(403);
+	expect((await kb(admin, retry, null)).status).toBe(403);
+	expect((await kb(admin, retry, "http://evil.test")).status).toBe(403);
+	expect((await kb(admin, retry)).status).toBe(200);
 
 	// The only admin cannot be demoted; a member cannot promote itself.
 	expect(

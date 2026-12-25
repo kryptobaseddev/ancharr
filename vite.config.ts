@@ -16,9 +16,11 @@ const config = defineConfig({
 			compressPublicAssets: { gzip: true, brotli: true },
 			rollupConfig: { external: [/^@sentry\//] },
 			plugins: [
-				"./src/server/akb-mirror.ts",
+				"./src/server/knowledge.ts",
 				"./src/server/provider-freshness.ts",
 				"./src/server/routines.ts",
+				"./src/server/discovery-recovery.ts",
+				"./src/server/setup-agent.ts",
 				"./src/server/security-headers.ts",
 			],
 		}),

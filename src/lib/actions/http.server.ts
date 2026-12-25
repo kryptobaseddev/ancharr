@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sqlite } from "#/db";
 
 import {
 	type OverseerrReviewDeps,
@@ -8,7 +9,15 @@ import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
-import { actionRegistry, approveProposal, invokeAction } from "#/lib/mcp/tools";
+import { AGENT_CHANGE_ACTION } from "#/lib/kb/akb/agent-lane.server";
+import { canUndo, ownerNeeds, undoChange } from "#/lib/mcp/hub-actions.server";
+import {
+	actionRegistry,
+	approveProposal,
+	invokeAction,
+	rejectProposal,
+} from "#/lib/mcp/tools";
+import { proveOwner } from "#/lib/owner-proof.server";
 import { limitActionRequest } from "#/lib/rate-limit.server";
 import { ActionFailure, listJobs } from "./journal.server";
 import {
@@ -22,16 +31,28 @@ import {
 	proposeTailscaleTag,
 	TAILSCALE_TAG_ACTION,
 	type TailscaleTagDeps,
+	tailscaleTagConfirmSchema,
 	tailscaleTaggingAvailable,
 	tailscaleTaggingEnabled,
 } from "./tailscale-tag.server";
 
+const planHash = z.string().regex(/^[0-9a-f]{64}$/);
 const command = z.union([
 	z.strictObject({ action: z.string().min(1).max(128), input: z.unknown() }),
 	z.strictObject({
 		approve: z.uuid(),
-		planHash: z.string().regex(/^[0-9a-f]{64}$/),
+		planHash,
+		// The secure card: a key goes from here to the sealed store and nowhere else.
+		credential: z
+			.strictObject({
+				identity: z.string().trim().min(1).max(256).optional(),
+				token: z.string().min(1).max(4096),
+			})
+			.optional(),
+		confirm: tailscaleTagConfirmSchema.optional(),
 	}),
+	z.strictObject({ reject: z.uuid(), planHash }),
+	z.strictObject({ undo: z.uuid() }),
 	z.strictObject({
 		reviewAccess: z.strictObject({
 			providerId: z.string().trim().min(1).max(128),
@@ -45,6 +66,52 @@ const headers = { "Cache-Control": "no-store" };
 
 function failure(status: number, error: string) {
 	return Response.json({ error }, { status, headers });
+}
+
+// A preview interrupted before AKB submission has no review
+// link. Keep the internal change ID on the server and recheck it at decision time.
+function rejectionTargets() {
+	const ids = new Set<string>();
+	const allowed = new Set(
+		actionRegistry
+			.filter(
+				(a) =>
+					a.capability === "kb.propose" &&
+					a.risk === "write" &&
+					(!a.uiOnly || a.name === AGENT_CHANGE_ACTION),
+			)
+			.map((a) => a.name),
+	);
+	const pending = sqlite
+		.prepare<[], { id: string; action: string }>(
+			`SELECT j.id,j.action FROM jobs j JOIN audit_log a ON a.target=j.id AND a.action=j.action AND a.actor=j.actor
+		WHERE j.actor IN ('hub-ai','mcp') AND a.outcome='ok' AND a.detail<>''
+		AND (j.status='pending' OR (j.status IN ('stale','expired','unverified') AND EXISTS (
+			SELECT 1 FROM job_steps s WHERE s.job_id=j.id AND s.name='akb.submit'
+			AND s.status='pending' AND length(s.resource_id)=64
+			AND (j.status<>'unverified' OR (j.result_json IS NULL AND NOT EXISTS (
+				SELECT 1 FROM job_steps other WHERE other.job_id=j.id
+				AND (other.id>s.id OR other.name NOT IN ('preview','akb.submit'))
+			)))
+		)))`,
+		)
+		.all();
+	for (const job of pending) if (allowed.has(job.action)) ids.add(job.id);
+	// Every other agent proposal the owner reviews can be declined while it waits.
+	const reviewable = new Set(
+		actionRegistry
+			.filter(
+				(a) => a.capability !== "kb.propose" && a.risk === "write" && !a.uiOnly,
+			)
+			.map((a) => a.name),
+	);
+	for (const job of sqlite
+		.prepare<[number], { id: string; action: string }>(
+			"SELECT id, action FROM jobs WHERE actor IN ('hub-ai','mcp') AND status = 'pending' AND expires_at > ?",
+		)
+		.all(Date.now()))
+		if (reviewable.has(job.action)) ids.add(job.id);
+	return ids;
 }
 
 /** Admin-only discovery, preview and approval surface. */
@@ -69,6 +136,8 @@ async function respond(
 	try {
 		if (request.method === "GET") {
 			const tagging = tailscaleTaggingEnabled();
+			const jobs = listJobs();
+			const rejectable = rejectionTargets();
 			const actions = actionRegistry
 				.filter(({ name }) => tagging || name !== TAILSCALE_TAG_ACTION)
 				.map(
@@ -81,6 +150,7 @@ async function respond(
 						input,
 						output,
 						uiOnly,
+						hubOnly,
 					}) => ({
 						name,
 						version,
@@ -90,12 +160,22 @@ async function respond(
 						inputSchema: z.toJSONSchema(input, { io: "input" }),
 						outputSchema: z.toJSONSchema(output),
 						uiOnly: uiOnly === true,
+						hubOnly: hubOnly === true,
 					}),
 				);
 			return Response.json(
 				{
 					actions,
-					jobs: listJobs(),
+					jobs: jobs.map((job) => ({
+						...job,
+						...(rejectable.has(job.id) && { canReject: true }),
+						needs: ownerNeeds(job),
+						canUndo: canUndo(job),
+						notes: job.steps
+							.filter(({ name }) => name === "notes")
+							.map(({ resourceId }) => resourceId)
+							.join(", "),
+					})),
 					tailscaleTagging: { available: tailscaleTaggingAvailable() },
 				},
 				{ headers },
@@ -105,6 +185,21 @@ async function respond(
 		const parsed = command.safeParse(await readJson(request, 256 * 1024));
 		if (!parsed.success) return failure(400, "Invalid action request");
 		const data = parsed.data;
+		if ("reject" in data) {
+			if (!rejectionTargets().has(data.reject))
+				return failure(409, "No pending proposal");
+			const job = await rejectProposal(
+				data.reject,
+				data.planHash,
+				proveOwner(viewer, "approve"),
+			);
+			return Response.json({ job }, { headers });
+		}
+		if ("undo" in data)
+			return Response.json(
+				{ job: await undoChange(data.undo, proveOwner(viewer, "undo")) },
+				{ headers },
+			);
 		if ("reviewAccess" in data)
 			return Response.json(
 				setOverseerrReviewAccess(
@@ -125,7 +220,19 @@ async function respond(
 			);
 		const result =
 			"approve" in data
-				? { job: await approveProposal(data.approve, data.planHash, deps) }
+				? {
+						job: await approveProposal(
+							data.approve,
+							data.planHash,
+							proveOwner(viewer, "approve"),
+							deps,
+							{
+								session: viewer,
+								credential: data.credential,
+								confirm: data.confirm,
+							},
+						),
+					}
 				: data.action === PRIVATE_ROUTE_ACTION
 					? await proposePrivateRoute(data.input, "ui", deps)
 					: data.action === TAILSCALE_TAG_ACTION

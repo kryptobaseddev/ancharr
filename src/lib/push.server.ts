@@ -1,3 +1,4 @@
+import { createHash, createHmac } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -14,7 +15,13 @@ import { pushSubscriptions } from "#/db/schema";
 import { authorize, isAdmin } from "#/lib/auth.server";
 import { authOrigin } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
-import { PUSH_EVENTS, type PushEvent } from "#/lib/push";
+import {
+	DEFAULT_PUSH_EVENTS,
+	PUSH_EVENTS,
+	PUSH_NEWS,
+	type PushDetail,
+	type PushEvent,
+} from "#/lib/push";
 
 export type { PushEvent } from "#/lib/push";
 export { PUSH_EVENTS } from "#/lib/push";
@@ -70,6 +77,10 @@ const payloads: Record<PushEvent, { body: string; tag: string }> = {
 	"action-status": {
 		body: "An action needs your attention.",
 		tag: "ancharr-action-status",
+	},
+	"new-device": {
+		body: "A new device answered on your network.",
+		tag: "ancharr-new-device",
 	},
 };
 
@@ -216,12 +227,35 @@ function removeSubscription(userId: string, endpoint: string): void {
 		.run();
 }
 
+/**
+ * Messages with one topic replace each other while they wait. The push service can read it, so it
+ * is a keyed hash that also differs between browsers. 32 characters is the most RFC 8030 allows.
+ */
+function topicOf(signingKey: string, endpoint: string, about: string): string {
+	// Its own key, so the signing key is used for nothing but signing.
+	const key = createHmac("sha256", signingKey)
+		.update("ancharr push topic v1")
+		.digest();
+	return createHmac("sha256", key)
+		.update(`${endpoint}\n${about}`)
+		.digest("base64url")
+		.slice(0, 32);
+}
+
+const daySeconds = 24 * 60 * 60;
+
 async function deliver(
 	row: typeof pushSubscriptions.$inferSelect,
 	payload: { body: string; tag: string },
 	transport: PushTransport,
+	detail?: PushDetail,
 ): Promise<"sent" | "gone" | "failed"> {
 	const config = vapidConfig();
+	const topic = topicOf(
+		config.privateKey,
+		row.endpoint,
+		detail?.problem ?? payload.tag,
+	);
 	try {
 		const result = await transport(
 			{
@@ -230,16 +264,21 @@ async function deliver(
 			},
 			JSON.stringify({
 				title: "Ancharr",
-				body: payload.body,
-				tag: payload.tag,
+				body: detail ? PUSH_NEWS[detail.news] : payload.body,
+				// On the device too, only news about the same problem may replace it.
+				tag: detail ? topic : payload.tag,
+				...(detail && { at: detail.at.toISOString() }),
 				data: { url: "/" },
 			}),
 			{
 				vapidDetails: config,
-				TTL: payload.tag === "ancharr-test" ? 60 : 300,
+				// News about a problem waits for a phone without a connection, its end too, because that
+				// replaces an alarm that still waits. The rest is soon out of date.
+				TTL: detail ? daySeconds : payload.tag === "ancharr-test" ? 60 : 300,
 				timeout: 10_000,
-				urgency: "normal",
-				topic: payload.tag,
+				urgency:
+					detail && detail.news !== "connection-back" ? "high" : "normal",
+				topic,
 			},
 		);
 		if (result.statusCode === 404 || result.statusCode === 410) {
@@ -267,6 +306,8 @@ async function deliver(
 
 type PushResult = { sent: number; removed: number; failed: number };
 
+const adminEvents = new Set<PushEvent>(["action-status", "new-device"]);
+
 function activeEligibleAccount(userId: string, event: PushEvent): boolean {
 	const account = sqlite
 		.prepare('SELECT role, banned FROM "user" WHERE id = ?')
@@ -274,9 +315,7 @@ function activeEligibleAccount(userId: string, event: PushEvent): boolean {
 		| { role: string | null; banned: number | boolean | null }
 		| undefined;
 	return Boolean(
-		account &&
-			!account.banned &&
-			(event !== "action-status" || isAdmin(account)),
+		account && !account.banned && (!adminEvents.has(event) || isAdmin(account)),
 	);
 }
 
@@ -285,6 +324,7 @@ export async function sendPushEvent(
 	userId: string,
 	event: PushEvent,
 	transport: PushTransport = sendNotification,
+	detail?: PushDetail,
 ): Promise<PushResult> {
 	const rows = db
 		.select()
@@ -296,7 +336,7 @@ export async function sendPushEvent(
 		return { sent: 0, removed: 0, failed: 0 };
 	}
 	const results = await Promise.all(
-		rows.map((row) => deliver(row, payloads[event], transport)),
+		rows.map((row) => deliver(row, payloads[event], transport, detail)),
 	);
 	return {
 		sent: results.filter((result) => result === "sent").length,
@@ -309,13 +349,16 @@ export async function sendPushEvent(
 export async function broadcastPushEvent(
 	event: PushEvent,
 	transport: PushTransport = sendNotification,
+	detail?: PushDetail,
 ): Promise<PushResult> {
 	const recipients = db
 		.selectDistinct({ userId: pushSubscriptions.userId })
 		.from(pushSubscriptions)
 		.all();
 	const results = await Promise.all(
-		recipients.map(({ userId }) => sendPushEvent(userId, event, transport)),
+		recipients.map(({ userId }) =>
+			sendPushEvent(userId, event, transport, detail),
+		),
 	);
 	return results.reduce<PushResult>(
 		(total, result) => ({
@@ -325,6 +368,53 @@ export async function broadcastPushEvent(
 		}),
 		{ sent: 0, removed: 0, failed: 0 },
 	);
+}
+
+export interface BrowserChoice {
+	/** Stands for the browser's endpoint, which stays on the server. */
+	id: string;
+	events: PushEvent[];
+}
+
+const browserId = (endpoint: string) =>
+	createHash("sha256").update(endpoint).digest("hex").slice(0, 16);
+
+/** Which events each of this account's opted-in browsers gets. */
+export function notificationChoices(userId: string): BrowserChoice[] {
+	return db
+		.select({
+			endpoint: pushSubscriptions.endpoint,
+			eventsJson: pushSubscriptions.eventsJson,
+		})
+		.from(pushSubscriptions)
+		.where(eq(pushSubscriptions.userId, userId))
+		.orderBy(pushSubscriptions.endpoint)
+		.all()
+		.map((row) => ({
+			id: browserId(row.endpoint),
+			events: eventsOf(row.eventsJson),
+		}));
+}
+
+/** Set the events of these browsers of this account. Any other browser keeps its own. */
+export function setNotificationChoices(
+	userId: string,
+	choices: readonly BrowserChoice[],
+): void {
+	const wanted = new Map(choices.map(({ id, events }) => [id, events]));
+	const rows = db
+		.select({ endpoint: pushSubscriptions.endpoint })
+		.from(pushSubscriptions)
+		.where(eq(pushSubscriptions.userId, userId))
+		.all();
+	for (const { endpoint } of rows) {
+		const events = wanted.get(browserId(endpoint));
+		if (events)
+			db.update(pushSubscriptions)
+				.set({ eventsJson: JSON.stringify(events), updatedAt: new Date() })
+				.where(eq(pushSubscriptions.endpoint, endpoint))
+				.run();
+	}
 }
 
 export async function handlePushRequest(
@@ -429,7 +519,7 @@ export async function handlePushRequest(
 		}
 		const body = parse(subscribeSchema, input);
 		const subscription = validateSubscription(body.subscription);
-		const events = body.events ?? [...PUSH_EVENTS];
+		const events = body.events ?? [...DEFAULT_PUSH_EVENTS];
 		const saved = db.transaction(() => {
 			const existing = db
 				.select({ userId: pushSubscriptions.userId })

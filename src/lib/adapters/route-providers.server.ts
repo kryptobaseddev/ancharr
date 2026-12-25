@@ -590,6 +590,88 @@ export async function inspectRouteProviders(
 	return (await observe(spec, connect(spec, fetchImpl))).inspection;
 }
 
+// ----------------------------------------------------------------- Choices
+
+/** Whether this Technitium server hosts the zone. Read-only: one GET. */
+export async function technitiumHostsZone(
+	config: ProviderConfig,
+	zone: string,
+	fetchImpl?: typeof fetch,
+): Promise<boolean> {
+	const request = createProviderRequest(config.baseUrl, {
+		fetchImpl,
+		allowedMethods: ["GET"],
+	});
+	try {
+		await technitiumGet(request, config.token as string, {
+			domain: zone,
+			zone,
+			listZone: "false",
+		});
+		return true;
+	} catch (error) {
+		if (error instanceof ProviderError && error.status === 502) return false;
+		throw error;
+	}
+}
+
+export interface NpmChoices {
+	certificates: {
+		id: number;
+		name: string;
+		domains: string[];
+		expiresOn: string;
+	}[];
+	accessLists: { id: number; name: string }[];
+	/** Existing proxy hosts: their names and what they use. */
+	hosts: { domains: string[]; certificateId: number; accessListId: number }[];
+}
+
+/** NPM's certificates, access lists and proxy hosts, for the owner's plan card. Read-only. */
+export async function readNpmChoices(
+	config: ProviderConfig,
+	fetchImpl?: typeof fetch,
+): Promise<NpmChoices> {
+	const npm = npmSession(config, config.baseUrl, fetchImpl);
+	const id = (value: unknown): number =>
+		Number.isSafeInteger(value) ? (value as number) : 0;
+	const certificates = strictList(
+		await npm.read("/api/nginx/certificates"),
+		"NPM certificates",
+	)
+		.map(record)
+		.map((c) => ({
+			id: id(c.id),
+			name: text(c.nice_name) || list(c.domain_names).map(lower).join(", "),
+			domains: list(c.domain_names).map(lower),
+			expiresOn: text(c.expires_on),
+		}))
+		.filter((c) => c.id > 0);
+	const accessLists = strictList(
+		await npm.read("/api/nginx/access-lists"),
+		"NPM access lists",
+	)
+		.map(record)
+		.map((a) => ({ id: id(a.id), name: text(a.name) }))
+		.filter((a) => a.id > 0);
+	const hosts = strictList(
+		await npm.read("/api/nginx/proxy-hosts"),
+		"NPM proxy hosts",
+	)
+		.map(record)
+		.map((h) => ({
+			domains: list(h.domain_names).map(lower),
+			certificateId: id(h.certificate_id),
+			accessListId: id(h.access_list_id),
+		}));
+	return { certificates, accessLists, hosts };
+}
+
+/** A certificate name covers the FQDN: exact, or a one-label wildcard. */
+export function coversName(pattern: string, fqdn: string): boolean {
+	return certificateCovers(pattern, fqdn);
+}
+
 // ------------------------------------------------------------------- Apply
 
 /** A definite refusal means the provider answered "no"; anything else may have landed. */

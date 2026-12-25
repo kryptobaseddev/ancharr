@@ -1,3 +1,4 @@
+import net from "node:net";
 import { isPrivateIpv4 } from "#/lib/kb/network-profile";
 import type { Driver, ReadingItem } from "./providers";
 
@@ -25,6 +26,8 @@ export type ProviderReader = (
 export interface ProviderRequestOptions {
 	fetchImpl?: typeof fetch;
 	allowedMethods?: readonly string[];
+	/** Asked after a timeout: whether the other end accepts or refuses a connection at all. */
+	reachable?: () => Promise<boolean>;
 }
 
 /** Public, credential-free provider failure with HTTP status classification. */
@@ -32,10 +35,52 @@ export class ProviderError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		/** No connection could be made. One that is refused, or accepted without a reply, is an answer. */
+		readonly noAnswer = false,
 	) {
 		super(message);
 		this.name = "ProviderError";
 	}
+}
+
+const noAnswerCodes = new Set([
+	"ETIMEDOUT",
+	"EHOSTUNREACH",
+	"EHOSTDOWN",
+	"ENETUNREACH",
+	"UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/**
+ * One bare connection to this address, nothing sent. fetch does not tell whether a request timed
+ * out before or after the connection was made, and a server that hangs is not a device that is
+ * gone. It is a contact of its own, so the owner's ranges are asked again right before it. When
+ * they refuse it nothing is contacted and nothing is claimed about the device. `at` is where tests
+ * land instead.
+ */
+export async function isReachable(
+	ip: string,
+	port: number,
+	at: { host: string; port: number } = { host: ip, port },
+	timeoutMs = 2_000,
+): Promise<boolean> {
+	const { rangeRefusal } = await import(
+		"#/lib/discovery/approved-scope.server"
+	);
+	if (rangeRefusal(ip) !== null) return true;
+	return new Promise((resolve) => {
+		const socket = net.connect({ host: at.host, port: at.port, family: 4 });
+		const done = (answered: boolean) => {
+			clearTimeout(timer);
+			socket.destroy();
+			resolve(answered);
+		};
+		const timer = setTimeout(() => done(false), timeoutMs);
+		socket.once("connect", () => done(true));
+		socket.on("error", ({ code }: NodeJS.ErrnoException) =>
+			done(!noAnswerCodes.has(code ?? "")),
+		);
+	});
 }
 
 const TAILSCALE_ORIGIN = "https://api.tailscale.com";
@@ -120,6 +165,15 @@ export function validateProviderOrigin(driver: Driver, rawUrl: string): string {
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
 		throw new ProviderError(400, "Provider address must use HTTP or HTTPS");
+	}
+	// A URL parser reads 192.168.1.020, 0xc0a80114 or 192.168.276 as another address than a person
+	// does. Take only the plain form, so what is shown is where a key goes.
+	const written = /^[a-z][a-z\d+.-]*:\/\/([^/?#\\]*)/i.exec(trimmed)?.[1];
+	if (written?.replace(/:\d*$/, "") !== url.hostname) {
+		throw new ProviderError(
+			400,
+			"Write the provider address as four plain numbers, such as 192.168.1.20",
+		);
 	}
 	if (!isPrivateIpv4(url.hostname)) {
 		throw new ProviderError(
@@ -211,6 +265,21 @@ export function createProviderRequest(
 		typeof optionsOrFetch === "function"
 			? optionsOrFetch
 			: (optionsOrFetch?.fetchImpl ?? fetch);
+	const transport: ProviderRequestOptions | undefined =
+		typeof optionsOrFetch === "function"
+			? { fetchImpl: optionsOrFetch }
+			: optionsOrFetch;
+	const { hostname, port, protocol } = new URL(origin);
+	const reachable =
+		transport?.reachable ??
+		(() =>
+			// A replaced fetch has no real connection to ask about.
+			transport?.fetchImpl || !isPrivateIpv4(hostname)
+				? Promise.resolve(true)
+				: isReachable(
+						hostname,
+						Number(port) || (protocol === "https:" ? 443 : 80),
+					));
 	const allowed = new Set(
 		(typeof optionsOrFetch === "function"
 			? DEFAULT_ALLOWED_METHODS
@@ -244,9 +313,17 @@ export function createProviderRequest(
 			const timedOut =
 				error instanceof DOMException &&
 				(error.name === "TimeoutError" || error.name === "AbortError");
+			const { code, syscall } = ((error as Error).cause ??
+				error) as NodeJS.ErrnoException;
 			throw new ProviderError(
 				timedOut ? 504 : 502,
 				timedOut ? "Provider request timed out" : "Provider unreachable",
+				timedOut
+					? // The caller giving up says nothing about the other end.
+						!options?.signal?.aborted && !(await reachable())
+					: // An error while reading or writing came after the connection was made.
+						noAnswerCodes.has(code ?? "") &&
+							!/^(?:read|write)$/.test(syscall ?? ""),
 			);
 		}
 

@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
 
 import { db } from "#/db";
 import { auditLog, jobSteps, jobs } from "#/db/schema";
-import { auditUserId } from "#/lib/audit-context.server";
+import { auditUserId, inAdminChat } from "#/lib/audit-context.server";
 import { assertSafeKnowledge } from "#/lib/kb/archive";
 import { broadcastPushEvent } from "#/lib/push.server";
+import { type Change, needsOwner } from "./watching";
 
 type Job = typeof jobs.$inferSelect;
 export type ActionActor = Job["actor"];
@@ -19,8 +20,12 @@ export interface WritePlan {
 	input: unknown;
 	current: unknown;
 	execute: (verified: (resourceId: string, result: unknown) => void) => void;
+	/** What the change does, for a plan the assistant may apply by itself. */
+	change?: Change;
 	/** Issuing MCP key, set by the server from the authenticated principal, never from input. */
 	issuer?: string;
+	/** How long the owner may take to decide. Only for plans bound to the exact records they change. */
+	expiresInMs?: number;
 }
 
 /** Errors with public messages and no rejected inputs. */
@@ -117,6 +122,75 @@ function closeJob(id: string, status: "expired" | "stale" | "failed") {
 			? "Action could not be verified"
 			: "Plan changed or expired",
 	);
+}
+
+/**
+ * The one way the journal records a declined proposal: the job fails with result
+ * {rejected:true, by} and an approval step "rejected". by says who: the owner, or a setup undo
+ * withdrawing what its run proposed. Only the owner's own decline holds identical proposals off for
+ * a day. Only a pending job, and with an actor only that actor's.
+ */
+function decline(
+	id: string,
+	by: "owner" | "undo",
+	actor?: ActionActor,
+): Job | undefined {
+	const closed = db
+		.update(jobs)
+		.set({
+			status: "failed",
+			resultJson: JSON.stringify({ rejected: true, by }),
+		})
+		.where(
+			and(
+				eq(jobs.id, id),
+				eq(jobs.status, "pending"),
+				actor ? eq(jobs.actor, actor) : undefined,
+			),
+		)
+		.returning()
+		.get();
+	if (closed) step(id, "approval", "rejected");
+	return closed;
+}
+
+/**
+ * The owner declines a proposal still pending: the journal records it as rejected, and it can
+ * never be approved after. Audited like an approval.
+ */
+export function rejectAction(
+	id: string,
+	planHash: string,
+	approver: ActionActor,
+) {
+	const result = db.transaction(
+		() => {
+			const row = db.select().from(jobs).where(eq(jobs.id, id)).get();
+			if (!row || planHash !== row.planHash)
+				return new ActionFailure(409, "Approval does not match");
+			if (row.status !== "pending" || row.expiresAt.getTime() <= Date.now())
+				return new ActionFailure(409, "Plan is no longer pending");
+			return jobReceipt(decline(id, "owner") as Job);
+		},
+		{ behavior: "immediate" },
+	);
+	auditAction(
+		approver,
+		"actions.reject",
+		result instanceof ActionFailure ? "denied" : "ok",
+		id,
+	);
+	if (result instanceof ActionFailure) throw result;
+	return result;
+}
+
+/**
+ * A setup undo withdraws a proposal of its run nobody has decided: it reads as declined and can
+ * never be approved after, but a new run may propose the same again. Run it inside the caller's
+ * transaction.
+ */
+export function rejectPending(id: string, actor: ActionActor): boolean {
+	return Boolean(decline(id, "undo", actor));
 }
 
 function expire() {
@@ -221,9 +295,56 @@ export function readProposalStatus(
 }
 
 /** Duplicate proposals share a single short-lived approval. */
+/** How long an identical proposal is refused after the owner declined it. */
+const DECLINE_HOLD_MS = 24 * 60 * 60_000;
+
+/**
+ * When the owner last declined a proposal with this key, within the day it holds. A withdrawal by
+ * a setup undo is not the owner's no to the thing itself, so it never counts. A stamp ahead of the
+ * clock is written down as now, once, so a corrected clock never holds a proposal off for longer
+ * than a day.
+ */
+function ownerDeclined(idempotencyKey: string, except?: string): Date | null {
+	const found = db
+		.select({ id: jobSteps.id, at: jobSteps.createdAt })
+		.from(jobs)
+		.innerJoin(jobSteps, eq(jobSteps.jobId, jobs.id))
+		.where(
+			and(
+				eq(jobs.idempotencyKey, idempotencyKey),
+				except ? ne(jobs.id, except) : undefined,
+				eq(jobs.status, "failed"),
+				sql`coalesce(json_extract(${jobs.resultJson}, '$.by'), 'owner') = 'owner'`,
+				inArray(jobSteps.name, ["approval", "akb"]),
+				eq(jobSteps.status, "rejected"),
+				gt(jobSteps.createdAt, new Date(Date.now() - DECLINE_HOLD_MS)),
+			),
+		)
+		.orderBy(desc(jobSteps.createdAt))
+		.get();
+	if (!found) return null;
+	const now = new Date();
+	if (found.at <= now) return found.at;
+	db.update(jobSteps)
+		.set({ createdAt: now })
+		.where(eq(jobSteps.id, found.id))
+		.run();
+	return now;
+}
+
+/** For the assistant's answer: when the owner declined the same proposal earlier today, if they did. */
+export function declinedEarlier(jobId: string): string | null {
+	const row = db
+		.select({ key: jobs.idempotencyKey })
+		.from(jobs)
+		.where(eq(jobs.id, jobId))
+		.get();
+	return row ? (ownerDeclined(row.key, jobId)?.toISOString() ?? null) : null;
+}
+
 export function proposeAction(plan: WritePlan) {
 	assertSafeKnowledge(plan.input);
-	return db.transaction(
+	const result = db.transaction(
 		() => {
 			expire();
 			const operation = identity(plan);
@@ -239,9 +360,20 @@ export function proposeAction(plan: WritePlan) {
 				)
 				.get();
 			if (previous) return jobReceipt(previous);
+			// Told no, an assistant does not ask the same again for a day, unless an administrator
+			// asks for it again in their own chat.
+			const declined = ownerDeclined(idempotencyKey);
+			// Returned, not thrown, so a stamp written down as now above is kept.
+			if (declined && !inAdminChat())
+				return new ActionFailure(
+					409,
+					`The owner declined this on ${declined.toISOString()}. Do not propose it again before ${new Date(declined.getTime() + DECLINE_HOLD_MS).toISOString()}.`,
+				);
 			const id = randomUUID();
 			const createdAt = new Date();
-			const expiresAt = new Date(createdAt.getTime() + 5 * 60_000);
+			const expiresAt = new Date(
+				createdAt.getTime() + (plan.expiresInMs ?? 5 * 60_000),
+			);
 			const planHash = digest({ id, operation, expiresAt });
 			const row = db
 				.insert(jobs)
@@ -261,13 +393,19 @@ export function proposeAction(plan: WritePlan) {
 		},
 		{ behavior: "immediate" },
 	);
+	if (result instanceof ActionFailure) throw result;
+	return result;
 }
+
+export const waitsForOwner = "This change waits for the owner's approval";
 
 /** Rebuild the plan under the same SQLite write lock that consumes the approval. */
 export function approveAction(
 	id: string,
 	planHash: string,
 	resolve: (name: string, input: unknown, actor: ActionActor) => WritePlan,
+	/** Who approves: the signed-in owner ("ui"), or "hub-ai" for what the assistant may do by itself. */
+	approver: ActionActor,
 ) {
 	let transitioned = false;
 	const result = db.transaction(
@@ -293,7 +431,16 @@ export function approveAction(
 					idempotencyOf(operation, row.agentKeyId) !== row.idempotencyKey
 				)
 					return close("stale");
-				// A savepoint rolls back the write and receipts together if read-back or mirroring fails.
+				// Judged here, on the state this very transaction writes to, for every caller.
+				// What the owner declined within the day waits for them again, whoever asks.
+				if (
+					approver !== "ui" &&
+					(!plan.change ||
+						needsOwner(plan.change) ||
+						ownerDeclined(row.idempotencyKey, id))
+				)
+					return new ActionFailure(409, waitsForOwner);
+				// A savepoint rolls back the write and receipts together if read-back fails.
 				return db.transaction(() => {
 					step(id, "approval", "approved");
 					let completed: Job | undefined;
@@ -321,7 +468,7 @@ export function approveAction(
 		{ behavior: "immediate" },
 	);
 	auditAction(
-		"ui",
+		approver,
 		"actions.approve",
 		result instanceof ActionFailure
 			? result.status === 500
@@ -331,7 +478,8 @@ export function approveAction(
 		id,
 	);
 	if (result instanceof ActionFailure) throw result;
-	if (transitioned) {
+	// A push says something needs attention. What the assistant did by itself does not.
+	if (transitioned && approver === "ui") {
 		void broadcastPushEvent("action-status").catch(() => undefined);
 	}
 	return result;
@@ -342,8 +490,11 @@ export function readJob(id: string) {
 	return db
 		.select({
 			action: jobs.action,
+			target: jobs.target,
 			inputJson: jobs.inputJson,
 			status: jobs.status,
+			actor: jobs.actor,
+			resultJson: jobs.resultJson,
 		})
 		.from(jobs)
 		.where(eq(jobs.id, id))
@@ -440,6 +591,45 @@ export function recordRunningStep(
 	);
 }
 
+/** Note on a pending proposal that the assistant had read notes nobody confirmed. */
+export function recordNotes(id: string, slugs: readonly string[]): void {
+	const told = db
+		.select({ id: jobSteps.id })
+		.from(jobSteps)
+		.where(and(eq(jobSteps.jobId, id), eq(jobSteps.name, "notes")))
+		.get();
+	const more = slugs.length - 20;
+	if (slugs.length && !told)
+		step(
+			id,
+			"notes",
+			"unconfirmed",
+			slugs.slice(0, 20).join(", ") + (more > 0 ? ` and ${more} more` : ""),
+		);
+}
+
+/** Record that the owner undid a finished change, once. The work shares the transaction. */
+export function recordUndo(id: string, work: () => void = () => undefined) {
+	const undone = db.transaction(
+		() => {
+			const row = db.select().from(jobs).where(eq(jobs.id, id)).get();
+			const before = db
+				.select({ id: jobSteps.id })
+				.from(jobSteps)
+				.where(and(eq(jobSteps.jobId, id), eq(jobSteps.name, "undo")))
+				.get();
+			if (row?.status !== "succeeded" || before)
+				throw new ActionFailure(409, "This change is already undone");
+			work();
+			step(id, "undo", "succeeded");
+			return jobReceipt(row);
+		},
+		{ behavior: "immediate" },
+	);
+	auditAction("ui", "actions.undo", "ok", id);
+	return undone;
+}
+
 /** Record the outcome of a claimed remote effect exactly once, from its final read-back. */
 export function settleAction(
 	id: string,
@@ -449,6 +639,10 @@ export function settleAction(
 		resourceId: string;
 		result: unknown;
 	},
+	/** Who approved: the owner ("ui"), or "hub-ai" for what the assistant may do by itself. */
+	approver: ActionActor = "ui",
+	/** "failed" too when proof arrives late that the effect took place after all. */
+	from: readonly ("running" | "failed")[] = ["running"],
 ) {
 	assertSafeKnowledge(outcome.result);
 	const settled = db.transaction(
@@ -459,7 +653,7 @@ export function settleAction(
 					status: outcome.status,
 					resultJson: JSON.stringify(outcome.result),
 				})
-				.where(and(eq(jobs.id, id), eq(jobs.status, "running")))
+				.where(and(eq(jobs.id, id), inArray(jobs.status, [...from])))
 				.returning()
 				.get();
 			if (!row) throw new ActionFailure(409, "Job is not running");
@@ -470,11 +664,12 @@ export function settleAction(
 		{ behavior: "immediate" },
 	);
 	auditAction(
-		"ui",
+		approver,
 		"actions.approve",
 		outcome.status === "succeeded" ? "ok" : "error",
 		id,
 	);
+	if (approver !== "ui") return settled;
 	// Once per job: only the running -> settled transition above reaches this line.
 	// The fixed event text claims attention, never success.
 	void broadcastPushEvent("action-status").catch(() => undefined);

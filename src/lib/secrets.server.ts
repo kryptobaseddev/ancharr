@@ -1,4 +1,9 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import {
+	createCipheriv,
+	createDecipheriv,
+	createHmac,
+	randomBytes,
+} from "node:crypto";
 
 /** Require a random 256-bit key separate from the database. */
 export function hasMasterKey(): boolean {
@@ -8,6 +13,13 @@ export function hasMasterKey(): boolean {
 function masterKey(): Buffer {
 	if (!hasMasterKey()) throw new Error("Invalid master key");
 	return Buffer.from(process.env.ANCHARR_MASTER_KEY ?? "", "hex");
+}
+
+/** Compare a secret later without keeping it: a digest nobody can test guesses on without the key. */
+export function secretDigest(value: string, purpose: string): string {
+	return createHmac("sha256", masterKey())
+		.update(JSON.stringify([purpose, value]))
+		.digest("hex");
 }
 
 /** Bind credentials to their intended record so swapping ciphertext fails. */

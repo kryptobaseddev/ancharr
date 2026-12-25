@@ -1,4 +1,4 @@
-import { type KnowledgeArchive, parseKnowledgeArchive } from "#/lib/kb/archive";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
 
 export type HubHost = NonNullable<
 	KnowledgeArchive["inventory"]["hosts"]
@@ -25,7 +25,7 @@ const services = [
 export const temperatures = [35, 36, 37, 38, 34, 35, 36, 37];
 
 // All sample data stays in this tab. The example addresses are never probed.
-export const sampleArchive = parseKnowledgeArchive({
+export const sampleArchive: KnowledgeArchive = {
 	version: 1,
 	inventory: {
 		owner: "Demo",
@@ -123,7 +123,7 @@ export const sampleArchive = parseKnowledgeArchive({
 				"Open Devices and select a numbered bay to review its temperature and SMART status.",
 		},
 	],
-});
+};
 
 /** Preserve explicit storage warnings even when the host is reachable. */
 export function needsAttention(host: HubHost): boolean {

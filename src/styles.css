@@ -444,6 +444,10 @@
   .hub-bays .warn i { background: var(--ancharr-warning); }
   .hub-meter { height: 7px; flex: 1; width: 100%; border-radius: 8px; background-color: #303944; overflow: hidden; }
   .hub-meter > div { height: 100%; border-radius: inherit; }
+  .hub-progress { display: block; width: 100%; height: 8px; appearance: none; overflow: hidden; border: 0; border-radius: 8px; background: #303944; }
+  .hub-progress::-webkit-progress-bar { background: #303944; }
+  .hub-progress::-webkit-progress-value { background: var(--primary); border-radius: 8px; }
+  .hub-progress::-moz-progress-bar { background: var(--primary); border-radius: 8px; }
   .hub-traffic { padding-block: 19px; }
   .hub-traffic .hub-caption { margin-bottom: 3px; }
   .hub-row { text-align: left; display: flex; align-items: center; gap: 11px; min-height: 44px; min-width: 0; overflow-wrap: anywhere; }
@@ -1183,6 +1187,45 @@
   .routine-select { min-height: 44px; padding-inline: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--ancharr-raised); color: var(--foreground); }
   .routine-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
   .routine-badge { margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: color-mix(in srgb, var(--ancharr-warning) 18%, transparent); color: var(--ancharr-warning); }
+}
+
+/* Live setup: cards, and the network map that grows as devices answer. */
+@layer components {
+  /* Script moves focus to these to say where the reader is; they are not controls. */
+  .setup-guide :is(h1, h2, h3, p)[tabindex="-1"]:focus { outline: none; }
+  .setup-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--ancharr-canvas); overflow-wrap: anywhere; }
+  /* Masked text. A browser that cannot mask it shows nothing instead of the key. */
+  .secret-input { color: transparent; caret-color: var(--foreground); }
+  @supports (-webkit-text-security: disc) {
+    .secret-input { color: inherit; -webkit-text-security: disc; }
+  }
+  .setup-columns, .setup-column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; min-width: 0; }
+  @media (min-width: 1200px) {
+    .setup-columns { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 20px; }
+  }
+  .setup-map { position: relative; min-width: 0; }
+  .setup-map-root { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 14px; border: 1px solid color-mix(in srgb, var(--primary) 48%, var(--border)); border-radius: 12px; background: var(--accent); font-weight: 600; }
+  /* One line runs from the hub past every network; a short branch reaches each device. */
+  .setup-map-networks { display: grid; gap: 16px; margin-left: 14px; padding: 16px 0 0 14px; border-left: 2px solid var(--border); }
+  .setup-map-network { min-width: 0; }
+  .setup-map-label { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 10px; font-weight: 600; }
+  .setup-map-label::before { content: ""; position: absolute; top: 8px; left: -20px; width: 10px; height: 10px; border-radius: 999px; background: var(--primary); }
+  .setup-map-hosts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 10px; align-items: start; }
+  .setup-map-host { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--ancharr-canvas); }
+  .setup-map-ip { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 12px; font-weight: 500; }
+  .setup-map-relations { display: grid; gap: 4px; padding-bottom: 10px; font-size: 13px; line-height: 1.4; color: var(--ancharr-secondary); overflow-wrap: anywhere; }
+  /* Wide enough to leave room between the cards, the relations are drawn there too. */
+  .setup-map-lines { display: none; }
+  @media (min-width: 768px) {
+    .setup-map-lines { display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .setup-map-lines > path { fill: none; stroke: var(--primary); stroke-width: 1.5; opacity: .8; }
+    .setup-map.related .setup-map-hosts { grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 16px 52px; padding-right: 32px; }
+  }
+  .setup-map-service { border-top: 1px solid var(--border); padding-inline: 12px; }
+  .setup-map-service summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 48px; padding-block: 6px; cursor: pointer; list-style: none; }
+  .setup-map-service summary::-webkit-details-marker { display: none; }
+  .setup-map-caret { flex-shrink: 0; color: var(--ancharr-muted); transition: transform 150ms ease; }
+  .setup-map-service details[open] .setup-map-caret { transform: rotate(180deg); }
 }
 
 @media (max-width: 640px) {

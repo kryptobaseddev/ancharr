@@ -1,9 +1,10 @@
 import { definePlugin } from "nitro";
+import { markAlive, markFailed } from "#/lib/routines/alive";
 
 /**
- * Starts the built-in routine runner once per production server. Routines read
- * local state only (inventory, saved readings, pending approvals): they never
- * contact devices or providers and never call a model, so they are on by default.
+ * Starts the built-in routine runner once per production server. Most routines read
+ * local state only (inventory, saved readings, pending approvals). The curator's also
+ * look at the network, but only inside the ranges the owner allowed in setup.
  */
 export default definePlugin((nitroApp) => {
 	if (
@@ -13,6 +14,7 @@ export default definePlugin((nitroApp) => {
 	) {
 		return;
 	}
+	markAlive();
 	let closed = false;
 	let stop: (() => Promise<void>) | undefined;
 	void import("#/lib/routines/scheduler.server")
@@ -20,6 +22,8 @@ export default definePlugin((nitroApp) => {
 			if (!closed) stop = startRoutineScheduler();
 		})
 		.catch(() => {
+			// The briefing says it, because nothing else can.
+			markFailed();
 			console.error("[ancharr] Built-in routines could not start");
 		});
 	nitroApp.hooks.hook("close", async () => {

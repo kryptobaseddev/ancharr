@@ -2,6 +2,8 @@ import { sql } from "drizzle-orm";
 import {
 	index,
 	integer,
+	primaryKey,
+	real,
 	sqliteTable,
 	text,
 	uniqueIndex,
@@ -27,160 +29,6 @@ export const providers = sqliteTable("providers", {
 	),
 });
 
-/**
- * Canonical homelab network profile (subnet, gateway, DHCP, primary/secondary DNS, domain, SSL, Tailscale).
- */
-export const kbNetworks = sqliteTable("kb_networks", {
-	id: text("id").primaryKey().default("primary"),
-	owner: text("owner").notNull().default(""),
-	domain: text("domain").notNull().default(""),
-	subnet: text("subnet").notNull().default(""),
-	gatewayIp: text("gateway_ip").notNull().default(""),
-	gatewayDevice: text("gateway_device").default(""),
-	dhcpPool: text("dhcp_pool").default(""),
-	primaryDns: text("primary_dns").default(""),
-	secondaryDns: text("secondary_dns").default(""),
-	dnsProvider: text("dns_provider").default(""),
-	wildcardTarget: text("wildcard_target").default(""),
-	sslSummary: text("ssl_summary").default(""),
-	portForwardsJson: text("port_forwards_json").notNull().default("[]"),
-	tailscaleJson: text("tailscale_json").notNull().default("{}"),
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
-/**
- * Physical & virtual homelab hosts (NASes, compute nodes, routers, smart-home boxes, planned hardware).
- */
-export const hosts = sqliteTable("hosts", {
-	id: text("id").primaryKey(),
-	name: text("name").notNull(),
-	role: text("role").notNull(),
-	ip: text("ip").notNull(),
-	aliasIpsJson: text("alias_ips_json").notNull().default("[]"),
-	mac: text("mac"),
-	os: text("os"),
-	adminUrl: text("admin_url"),
-	sshCommand: text("ssh_command"),
-	status: text("status").notNull().default("online"), // 'online' | 'degraded' | 'planned' | 'offline' | 'retired'
-	statusNote: text("status_note").default(""),
-	hardwareJson: text("hardware_json").notNull().default("{}"),
-	probeJson: text("probe_json").notNull().default("{}"),
-	metadataJson: text("metadata_json").notNull().default("{}"),
-	createdAt: integer("created_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
-/**
- * Storage pools & volumes attached to homelab hosts.
- */
-export const kbVolumes = sqliteTable("kb_volumes", {
-	id: text("id").primaryKey(),
-	hostId: text("host_id")
-		.notNull()
-		.references(() => hosts.id, { onDelete: "cascade" }),
-	name: text("name").notNull(),
-	raid: text("raid").notNull().default(""),
-	filesystem: text("filesystem").default(""),
-	capacity: text("capacity").default(""),
-	state: text("state").notNull().default("healthy"),
-	note: text("note").default(""),
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
-/**
- * Physical disk / bay inventory for rapid troubleshooting and failure tracking.
- */
-export const kbDrives = sqliteTable("kb_drives", {
-	id: text("id").primaryKey(),
-	hostId: text("host_id")
-		.notNull()
-		.references(() => hosts.id, { onDelete: "cascade" }),
-	bay: text("bay").notNull(),
-	dev: text("dev").default(""),
-	model: text("model").default(""),
-	size: text("size").default(""),
-	serial: text("serial").default(""),
-	pool: text("pool").default(""),
-	status: text("status").notNull().default("healthy"),
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
-/**
- * Services & containers running across the homelab.
- */
-export const services = sqliteTable("services", {
-	id: text("id").primaryKey(),
-	name: text("name").notNull(),
-	category: text("category").notNull(), // 'Media' | 'Automation' | 'Downloads' | 'Storage' | 'Infra' | 'Apps' | 'SmartHome'
-	hostId: text("host_id").references(() => hosts.id, { onDelete: "set null" }),
-	providerId: text("provider_id").references(() => providers.id, {
-		onDelete: "set null",
-	}),
-	ip: text("ip").notNull(),
-	port: integer("port").notNull(),
-	domain: text("domain"),
-	url: text("url").notNull(),
-	containerName: text("container_name"),
-	probeJson: text("probe_json").notNull().default("{}"),
-	description: text("description").default(""),
-	createdAt: integer("created_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
-/**
- * Network, NFS/SMB storage, VPN, and planned migration links between hosts.
- */
-export const kbLinks = sqliteTable("kb_links", {
-	id: text("id").primaryKey(),
-	fromHostId: text("from_host_id").notNull(),
-	toHostId: text("to_host_id").notNull(),
-	label: text("label").notNull(),
-	linkType: text("link_type").notNull().default("network"), // 'network' | 'storage' | 'vpn' | 'planned'
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
-/**
- * Durable homelab knowledge facts, caveats, architecture decisions, and runbooks.
- * Queryable by both the UI and any AI agent via MCP or Hub AI so nothing has to be re-explained.
- */
-export const kbFacts = sqliteTable("kb_facts", {
-	id: text("id").primaryKey(),
-	slug: text("slug").notNull().unique(),
-	category: text("category").notNull(), // 'topology' | 'hardware' | 'storage' | 'network' | 'runbook' | 'decision' | 'caveat' | 'planned'
-	title: text("title").notNull(),
-	summary: text("summary").notNull(),
-	content: text("content").notNull(),
-	tagsJson: text("tags_json").notNull().default("[]"),
-	source: text("source").notNull().default("seed"), // 'seed' | 'user' | 'agent' | 'autodiscovery'
-	confidence: text("confidence").notNull().default("verified"), // 'verified' | 'inferred' | 'planned'
-	hostId: text("host_id").references(() => hosts.id, { onDelete: "set null" }),
-	serviceId: text("service_id").references(() => services.id, {
-		onDelete: "set null",
-	}),
-	createdAt: integer("created_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
-		sql`(unixepoch())`,
-	),
-});
-
 export const aiSettings = sqliteTable("ai_settings", {
 	id: text("id").primaryKey().default("default"),
 	provider: text("provider").notNull().default("ollama"),
@@ -190,6 +38,7 @@ export const aiSettings = sqliteTable("ai_settings", {
 		.default(false),
 	apiKeyEnc: text("api_key_enc"),
 	baseUrl: text("base_url"),
+	reasoning: text("reasoning"),
 	updatedAt: integer("updated_at", { mode: "timestamp" }).default(
 		sql`(unixepoch())`,
 	),
@@ -356,6 +205,157 @@ export const routineRuns = sqliteTable("routine_runs", {
 	resolved: integer("resolved").notNull(),
 	ok: integer("ok", { mode: "boolean" }).notNull(),
 });
+
+/** Discovery runs (T172). Rows survive restarts; a run left "running" is marked interrupted at boot. */
+export const discoveryRuns = sqliteTable("discovery_runs", {
+	id: text("id").primaryKey(),
+	scopeJson: text("scope_json").notNull(),
+	budgetJson: text("budget_json").notNull(),
+	/** Seeds, gateway, resolvers and ports, kept so a resume repeats the same request. */
+	optionsJson: text("options_json").notNull().default("{}"),
+	status: text("status").notNull(),
+	error: text("error"),
+	startedAt: text("started_at"),
+	finishedAt: text("finished_at"),
+	/** Written every 10 s by the process driving the run; older than 60 s means abandoned. */
+	heartbeatAt: text("heartbeat_at"),
+	/** Which start or resume drives the run; a process whose claim was replaced stops. */
+	claim: text("claim"),
+	createdAt: integer("created_at", { mode: "timestamp" }).default(
+		sql`(unixepoch())`,
+	),
+});
+
+/**
+ * Ranges the owner allowed Ancharr to contact. Written only for an owner's own request; a
+ * withdrawn row stays as history, and approving the range again adds a new one.
+ */
+export const approvedRanges = sqliteTable(
+	"approved_ranges",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		cidr: text("cidr").notNull(),
+		kind: text("kind", { enum: ["lan", "tailscale"] }).notNull(),
+		approvedBy: text("approved_by").notNull(),
+		approvedAt: integer("approved_at", { mode: "timestamp_ms" }).notNull(),
+		withdrawnAt: integer("withdrawn_at", { mode: "timestamp_ms" }),
+	},
+	(t) => [
+		uniqueIndex("approved_ranges_active")
+			.on(t.cidr)
+			.where(sql`withdrawn_at IS NULL`),
+	],
+);
+
+/** Ranges and addresses the owner never lets Ancharr contact. An active one wins over every approval. */
+export const contactExceptions = sqliteTable(
+	"contact_exceptions",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		cidr: text("cidr").notNull(),
+		addedBy: text("added_by").notNull(),
+		addedAt: integer("added_at", { mode: "timestamp_ms" }).notNull(),
+		liftedAt: integer("lifted_at", { mode: "timestamp_ms" }),
+	},
+	(t) => [
+		uniqueIndex("contact_exceptions_active")
+			.on(t.cidr)
+			.where(sql`lifted_at IS NULL`),
+	],
+);
+
+/** What the network said. value is untrusted, capped and control-stripped text. */
+export const discoveryObservations = sqliteTable(
+	"discovery_observations",
+	{
+		id: text("id").primaryKey(),
+		runId: text("run_id")
+			.notNull()
+			.references(() => discoveryRuns.id, { onDelete: "cascade" }),
+		ip: text("ip").notNull(),
+		port: integer("port"),
+		source: text("source").notNull(),
+		kind: text("kind").notNull(),
+		value: text("value").notNull(),
+		truncated: integer("truncated", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		at: text("at").notNull(),
+	},
+	(t) => [index("discovery_observations_run").on(t.runId)],
+);
+
+export const discoveryCandidates = sqliteTable(
+	"discovery_candidates",
+	{
+		id: text("id").primaryKey(),
+		runId: text("run_id")
+			.notNull()
+			.references(() => discoveryRuns.id, { onDelete: "cascade" }),
+		ip: text("ip").notNull(),
+		port: integer("port").notNull(),
+		/** Host header used, for a name-based lead; empty otherwise. */
+		host: text("host").notNull().default(""),
+		driver: text("driver"),
+		service: text("service"),
+		name: text("name").notNull(),
+		confidence: real("confidence").notNull(),
+		evidenceJson: text("evidence_json").notNull(),
+		needsCredential: integer("needs_credential", { mode: "boolean" }).notNull(),
+		scheme: text("scheme"),
+		/** SHA-256 of the TLS public key seen; credentials bind to origin plus this key. */
+		tlsKey: text("tls_key"),
+		leadJson: text("lead_json"),
+		/** Services suggested but not proven; driver stays null. */
+		possibleJson: text("possible_json"),
+		/** The claim rests on a protocol-specific rule. */
+		specific: integer("specific", { mode: "boolean" }).notNull().default(false),
+		/** A later look saw another key or service; see Candidate.changed. */
+		changed: integer("changed", { mode: "boolean" }).notNull().default(false),
+		previousTlsKey: text("previous_tls_key"),
+		/** When a later look got no answer. */
+		notSeenAt: text("not_seen_at"),
+	},
+	(t) => [
+		uniqueIndex("discovery_candidates_target").on(
+			t.runId,
+			t.ip,
+			t.port,
+			t.host,
+		),
+	],
+);
+
+export const discoveryLeads = sqliteTable(
+	"discovery_leads",
+	{
+		runId: text("run_id")
+			.notNull()
+			.references(() => discoveryRuns.id, { onDelete: "cascade" }),
+		host: text("host").notNull(),
+		port: integer("port").notNull().default(0),
+		reason: text("reason").notNull(),
+		inScope: integer("in_scope", { mode: "boolean" }).notNull(),
+		addressesJson: text("addresses_json").notNull().default("[]"),
+		/** full | root-only | blocked, for name leads. */
+		probe: text("probe"),
+	},
+	(t) => [primaryKey({ columns: [t.runId, t.host, t.port] })],
+);
+
+/** Swept hosts a run finished; a resume skips them. */
+export const discoveryHosts = sqliteTable(
+	"discovery_hosts",
+	{
+		runId: text("run_id")
+			.notNull()
+			.references(() => discoveryRuns.id, { onDelete: "cascade" }),
+		ip: text("ip").notNull(),
+		/** answered | unanswered; unanswered hosts may be alive behind a firewall. */
+		state: text("state").notNull(),
+	},
+	(t) => [primaryKey({ columns: [t.runId, t.ip] })],
+);
 
 export const auditLog = sqliteTable("audit_log", {
 	id: integer("id").primaryKey({ autoIncrement: true }),

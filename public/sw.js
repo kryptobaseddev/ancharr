@@ -79,6 +79,19 @@ function notificationPath(value) {
 	}
 }
 
+/** "At 18:11: " in this device's own time, so a message that waited does not look new. */
+function eventTime(value) {
+	const at = new Date(typeof value === "string" ? value : Number.NaN);
+	if (Number.isNaN(at.getTime())) return "";
+	const time = at.toLocaleTimeString([], {
+		hour: "numeric",
+		minute: "2-digit",
+	});
+	if (at.toDateString() === new Date().toDateString()) return `At ${time}: `;
+	const day = at.toLocaleDateString([], { day: "numeric", month: "short" });
+	return `On ${day} at ${time}: `;
+}
+
 self.addEventListener("push", (event) => {
 	if (!event.data) return;
 
@@ -104,7 +117,7 @@ self.addEventListener("push", (event) => {
 	const url = notificationPath(payload.data?.url);
 	event.waitUntil(
 		self.registration.showNotification(title, {
-			body: payload.body,
+			body: eventTime(payload.at) + payload.body,
 			icon: "/icon-192.png",
 			tag: typeof payload.tag === "string" ? payload.tag : undefined,
 			data: { url },

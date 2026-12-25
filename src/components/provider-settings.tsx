@@ -1,13 +1,19 @@
 import { Check, Cpu } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
+import { SecretInput } from "#/components/ui/secret-input";
 import {
 	type AISettings,
 	type ByokProvider,
+	type CheckCause,
+	checkCauses,
 	defaultModels,
+	type ModelCatalog,
 	needsConsent,
+	type ProviderCheck,
 	providers,
+	type ReasoningLevel,
 } from "#/lib/ai/settings";
 import { sessionRequest } from "#/lib/owner-request";
 
@@ -24,12 +30,73 @@ const keyLabels = {
 };
 export const settingsPath = "/api/ai/settings";
 
-/** Save model and consent settings without initiating a provider request. */
+export type CheckResult = {
+	ok: boolean;
+	cause?: CheckCause;
+	error?: string;
+	settings: AISettings;
+};
+
+/** Provider, model, result and time of the latest check, with its fixed cause. */
+export function LastCheck({ check }: { check?: ProviderCheck | null }) {
+	if (!check) return null;
+	const what = [
+		check.provider && providerNames[check.provider],
+		check.model,
+	].filter(Boolean);
+	return (
+		<output className="block space-y-1 text-sm">
+			<span className="block">
+				{check.ok ? "Last check passed" : "Last check failed"}
+				{what.length > 0 && ` · ${what.join(" · ")}`}
+				{check.at && ` · ${new Date(check.at).toLocaleString()}`}
+			</span>
+			{!check.ok && check.cause && (
+				<span className="block text-[var(--ancharr-warning)]">
+					{checkCauses[check.cause]}
+				</span>
+			)}
+		</output>
+	);
+}
+
+/**
+ * The reasoning level to submit. A fetched list decides what the model supports. Without one, the
+ * saved model keeps its saved level: the hub's own check still refuses a level it cannot take.
+ */
+export function submittedReasoning({
+	settings,
+	provider,
+	model,
+	reasoning,
+	catalog,
+}: {
+	settings: Pick<AISettings, "provider" | "model">;
+	provider: ByokProvider;
+	model: string;
+	reasoning: ReasoningLevel | null;
+	catalog: ModelCatalog | null;
+}): ReasoningLevel | null {
+	if (!reasoning) return null;
+	if (catalog?.provider === provider && catalog.fetchedAt)
+		return catalog.models
+			.find((entry) => entry.id === model)
+			?.reasoningLevels.includes(reasoning)
+			? reasoning
+			: null;
+	return provider === settings.provider && model === settings.model
+		? reasoning
+		: null;
+}
+
+/** Save a provider only after the hub has tested it with the submitted key. */
 export function ProviderSettings({
+	heading: Heading = "h2",
 	settings,
 	onSave,
 	onUnauthorized,
 }: {
+	heading?: "h2" | "h4";
 	settings?: AISettings;
 	onSave: (settings: AISettings) => void;
 	onUnauthorized: () => void;
@@ -42,6 +109,70 @@ export function ProviderSettings({
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
 	const [clearKey, setClear] = useState(false);
+	const [check, setCheck] = useState(settings?.lastCheck);
+	const [reasoning, setReasoning] = useState<ReasoningLevel | null>(
+		settings?.reasoning ?? null,
+	);
+	const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+	const [listing, setListing] = useState(false);
+	const cloud = provider !== "ollama";
+	async function loadModels(refresh = false, apiKey?: string) {
+		setListing(true);
+		try {
+			setCatalog(
+				await sessionRequest<ModelCatalog>("/api/ai/settings?models", {
+					provider,
+					...(refresh && { refresh }),
+					...(apiKey && { apiKey }),
+				}),
+			);
+		} catch (cause) {
+			if (cause instanceof Response && cause.status === 401)
+				return onUnauthorized();
+			setCatalog(null);
+		} finally {
+			setListing(false);
+		}
+	}
+	/** Take back the consent for the saved provider and nothing else. */
+	async function stopSending(saved: AISettings) {
+		if (saving) return;
+		setSaving(true);
+		setError("");
+		try {
+			const next = await sessionRequest<AISettings>("/api/ai/settings", {
+				provider: saved.provider,
+				model: saved.model,
+				cloudContextAllowed: false,
+				reasoning: saved.reasoning ?? null,
+			});
+			setAllow(false);
+			onSave(next);
+		} catch (cause) {
+			if (cause instanceof Response && cause.status === 401)
+				return onUnauthorized();
+			setError(
+				`Could not confirm that it stopped. Ancharr may still send data to ${providerNames[saved.provider]}. Try again.`,
+			);
+		} finally {
+			setSaving(false);
+		}
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reload only when the provider changes
+	useEffect(() => {
+		setCatalog(null);
+		if (settings && cloud) void loadModels();
+	}, [provider, Boolean(settings)]);
+	const listed = catalog?.provider === provider ? catalog : null;
+	const levels =
+		listed?.models.find((entry) => entry.id === model)?.reasoningLevels ?? [];
+	const vanished =
+		listed?.saved && !listed.saved.available && listed.saved.model === model;
+	const kept =
+		settings &&
+		!listing &&
+		levels.length === 0 &&
+		submittedReasoning({ settings, provider, model, reasoning, catalog });
 	const remote = needsConsent(
 		provider,
 		model,
@@ -59,6 +190,9 @@ export function ProviderSettings({
 					setProvider(name);
 					setModel(
 						name === settings?.provider ? settings.model : defaultModels[name],
+					);
+					setReasoning(
+						name === settings?.provider ? (settings.reasoning ?? null) : null,
 					);
 					setAllow(false);
 					setError("");
@@ -97,23 +231,43 @@ export function ProviderSettings({
 				setSaving(true);
 				setError("");
 				try {
-					onSave(
-						await sessionRequest<AISettings>(settingsPath, {
+					const result = await sessionRequest<CheckResult>(
+						"/api/ai/settings?test",
+						{
 							provider,
 							model,
 							apiKey: apiKey || undefined,
 							clearKey,
 							cloudContextAllowed: remote && allow,
-						}),
+							reasoning: submittedReasoning({
+								settings,
+								provider,
+								model,
+								reasoning,
+								catalog,
+							}),
+						},
 					);
+					setCheck(result.settings.lastCheck);
+					if (!result.ok) {
+						setError(result.error ?? "The provider check failed.");
+						return;
+					}
+					onSave(result.settings);
 					setClear(false);
 				} catch (cause) {
 					if (cause instanceof Response && cause.status === 401) {
 						onUnauthorized();
 						return;
 					}
+					const body =
+						cause instanceof Response
+							? await cause.json().catch(() => null)
+							: null;
 					setError(
-						"Unable to save. Check your model name and the hub’s encryption settings.",
+						typeof body?.error === "string"
+							? body.error
+							: "Unable to save. Check your model name and the hub’s encryption settings.",
 					);
 				} finally {
 					setSaving(false);
@@ -121,14 +275,72 @@ export function ProviderSettings({
 			}}
 		>
 			<div className="hub-card">{row("ollama")}</div>
-			<h2 className="hub-heading">Cloud providers</h2>
+			<Heading className="hub-heading">Cloud providers</Heading>
 			<div className="hub-card divide-y">
 				{providers.filter((name) => name !== "ollama").map(row)}
 			</div>
 			{settings && (
 				<>
+					{cloud && (
+						<div className="space-y-2 text-sm">
+							<div className="flex items-center justify-between gap-3">
+								<label htmlFor="hub-ai-latest">Latest models</label>
+								<Button
+									type="button"
+									variant="outline"
+									className="h-11"
+									disabled={listing}
+									onClick={(event) => {
+										const key = event.currentTarget.form
+											?.querySelector<HTMLInputElement>("[name=apiKey]")
+											?.value.trim();
+										void loadModels(true, key || undefined);
+									}}
+								>
+									{listing ? "Refreshing…" : "Refresh models"}
+								</Button>
+							</div>
+							{listed && listed.latest.length > 0 ? (
+								<select
+									id="hub-ai-latest"
+									className="h-11 w-full rounded-md border bg-background px-3"
+									value={
+										listed.latest.some((entry) => entry.id === model)
+											? model
+											: ""
+									}
+									onChange={(event) => {
+										if (!event.target.value) return;
+										setModel(event.target.value);
+										setAllow(false);
+									}}
+								>
+									<option value="">Custom model ID</option>
+									{listed.latest.map((entry) => (
+										<option key={entry.id} value={entry.id}>
+											{entry.displayName === entry.id
+												? entry.id
+												: `${entry.displayName} · ${entry.id}`}
+										</option>
+									))}
+								</select>
+							) : (
+								<p id="hub-ai-latest" className="text-muted-foreground">
+									{listing
+										? "Loading models from the provider…"
+										: (listed?.error ??
+											"Add a key, then refresh to list this provider’s models.")}
+								</p>
+							)}
+							{listed?.fetchedAt && (
+								<p className="text-muted-foreground">
+									Listed {new Date(listed.fetchedAt).toLocaleTimeString()}
+								</p>
+							)}
+						</div>
+					)}
 					<label htmlFor="hub-ai-model" className="block space-y-2 text-sm">
-						<span>Model</span>
+						<span>{cloud ? "Model ID" : "Model"}</span>
 						<Input
 							id="hub-ai-model"
 							className="h-11"
@@ -141,6 +353,47 @@ export function ProviderSettings({
 							maxLength={150}
 						/>
 					</label>
+					{vanished && (
+						<output className="block text-sm text-[var(--ancharr-warning)]">
+							{model} is unavailable: {providerNames[provider]} no longer lists
+							it. It stays selected until you choose another model.
+						</output>
+					)}
+					{levels.length > 0 && (
+						<label
+							htmlFor="hub-ai-reasoning"
+							className="block space-y-2 text-sm"
+						>
+							<span>Reasoning</span>
+							<select
+								id="hub-ai-reasoning"
+								className="h-11 w-full rounded-md border bg-background px-3"
+								value={reasoning && levels.includes(reasoning) ? reasoning : ""}
+								onChange={(event) =>
+									setReasoning(
+										(event.target.value || null) as ReasoningLevel | null,
+									)
+								}
+							>
+								<option value="">Provider default</option>
+								{levels.map((level) => (
+									<option key={level} value={level}>
+										{level}
+									</option>
+								))}
+							</select>
+							{provider === "gemini" && (
+								<span className="block text-muted-foreground">
+									Some newer Gemini models may ignore this.
+								</span>
+							)}
+						</label>
+					)}
+					{kept && (
+						<p className="text-sm text-muted-foreground">
+							Reasoning stays at {kept}. Refresh models to change it.
+						</p>
+					)}
 					{provider === "ollama" ? (
 						<p className="text-sm text-muted-foreground">
 							Endpoint · {settings.ollamaOrigin}
@@ -150,11 +403,8 @@ export function ProviderSettings({
 							{settings.canSaveKey && !clearKey ? (
 								<label htmlFor="hub-ai-key" className="block space-y-2">
 									<span>{providerNames[provider]} API key</span>
-									<Input
+									<SecretInput
 										id="hub-ai-key"
-										type="password"
-										autoComplete="new-password"
-										className="h-11"
 										name="apiKey"
 										placeholder="Leave blank to keep the current key"
 									/>
@@ -193,18 +443,78 @@ export function ProviderSettings({
 			<p className="text-sm text-muted-foreground">
 				Keys are encrypted on the hub. Saved keys never appear in chat.
 			</p>
-			{error && (
+			{error ? (
 				<p role="alert" className="text-sm text-[var(--ancharr-warning)]">
 					{error}
 				</p>
+			) : (
+				<LastCheck check={check} />
+			)}
+			{settings && remote && !allow && (
+				<p className="text-sm text-muted-foreground">
+					Allow context sharing above to test and save this provider.
+				</p>
 			)}
 			<Button
-				disabled={!settings || saving}
+				disabled={!settings || saving || (remote && !allow)}
 				type="submit"
 				className="h-12 w-full"
 			>
-				{saving ? "Saving…" : "Save provider"}
+				{saving ? "Testing…" : "Save and test"}
 			</Button>
+			{settings?.cloudContextAllowed &&
+				needsConsent(
+					settings.provider,
+					settings.model,
+					settings.ollamaOrigin,
+				) && (
+					<div className="space-y-2 rounded-md border p-4 text-sm">
+						<p id="hub-ai-stop">
+							Takes effect at once, without a test. Your key stays saved. Setup,
+							checks, routines and the briefing keep working on this hub; chat
+							and explanations stop until you allow it again.
+						</p>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={saving}
+							className="h-auto min-h-11 w-full whitespace-normal"
+							aria-describedby="hub-ai-stop"
+							onClick={() => void stopSending(settings)}
+						>
+							Stop sending data to {providerNames[settings.provider]}
+						</Button>
+					</div>
+				)}
+			{settings && settings.source !== "default" && (
+				<Button
+					type="button"
+					variant="outline"
+					disabled={saving}
+					className="h-11 w-full"
+					onClick={async () => {
+						if (saving) return;
+						setSaving(true);
+						setError("");
+						try {
+							const result = await sessionRequest<CheckResult>(
+								"/api/ai/settings?check",
+								{},
+							);
+							setCheck(result.settings.lastCheck);
+							if (result.ok) onSave(result.settings);
+						} catch (cause) {
+							if (cause instanceof Response && cause.status === 401)
+								return onUnauthorized();
+							setError("Could not run the check. Refresh and try again.");
+						} finally {
+							setSaving(false);
+						}
+					}}
+				>
+					Re-test {providerNames[settings.provider]} · {settings.model}
+				</Button>
+			)}
 		</form>
 	);
 }

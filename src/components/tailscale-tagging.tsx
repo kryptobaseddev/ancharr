@@ -8,6 +8,11 @@ import type { HubHost } from "./hub-data";
 import { Details, type Fields } from "./hub-panels";
 import { FieldError, StepBar } from "./onboarding-parts";
 import {
+	tagNasHostEligible,
+	tailscaleNodeChoices,
+	tailscaleTagProviders,
+} from "./tailscale-tagging-plan";
+import {
 	parseTagNasApprovalResponse,
 	parseTagNasJobResponse,
 	parseTagNasPreviewResponse,
@@ -19,16 +24,13 @@ import {
 	tagNasApprovalCommand,
 	tagNasErrorMessage,
 	tagNasFormSchema,
-	tagNasHostEligible,
 	tagNasPendingMatches,
 	tagNasPreviewCommand,
 	tagNasPreviewMatches,
 	tagNasProposalCommand,
 	tagNasSelectionSchema,
 	tagNasSucceeded,
-	tailscaleNodeChoices,
-	tailscaleTagProviders,
-} from "./tailscale-tagging-plan";
+} from "./tailscale-tagging-validation";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";

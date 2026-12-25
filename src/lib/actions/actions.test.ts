@@ -1,14 +1,13 @@
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+import {
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+} from "#/lib/test-auth";
 
 const fact = {
 	slug: "mirror-first",
@@ -68,17 +67,20 @@ async function setup() {
 		}),
 	);
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	onTestFinished(() => {
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const { jobs, kbFacts, auditLog } = await import("#/db/schema");
+	const { jobs, auditLog } = await import("#/db/schema");
 	const { handleActionRequest } = await import("./http.server");
 	const { handleMcpRequest } = await import("#/utils/mcp-handler");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
 	const { createAncharrAiTools } = await import("#/lib/mcp/tools");
+	const { exportKnowledgeBase } = await import("#/lib/kb/engine.server");
 	return {
 		sqlite,
-		dir,
+		knowledge: exportKnowledgeBase,
 		actions: (body?: unknown, token = owner) =>
 			handleActionRequest(request(token, body)),
 		request,
@@ -90,8 +92,9 @@ async function setup() {
 					bearer(token),
 				),
 			),
-		ai: createAncharrAiTools(),
-		facts: () => db.select().from(kbFacts).all(),
+		// Tools run inside the signed-in owner's chat request.
+		ai: runAsSignedInUser({ user: { id: "u-admin" } }, createAncharrAiTools),
+		facts: async () => (await exportKnowledgeBase()).facts,
 		jobs: () => db.select().from(jobs).all(),
 		audit: () => db.select().from(auditLog).all(),
 	};
@@ -105,16 +108,20 @@ it("fails closed with absent or shared credentials and awaits matching JSON-RPC 
 	expect((await rpc("tools/list", {}, owner)).status).toBe(401);
 	const listing = await (await rpc("tools/list")).json();
 	const ui = await (await actions()).json();
-	for (const tool of ai) {
-		expect(listing.result.tools).toContainEqual(
-			expect.objectContaining({ name: tool.name }),
-		);
+	const listed = listing.result.tools.map(
+		(tool: { name: string }) => tool.name,
+	);
+	// The Tailscale tag is listed only where the server allows it.
+	for (const tool of ai.filter(({ name }) => name !== "tag_tailscale_nas"))
 		expect(ui.actions).toContainEqual(
-			expect.objectContaining({ name: tool.name, uiOnly: false }),
+			expect.objectContaining({
+				name: tool.name,
+				uiOnly: false,
+				hubOnly: !listed.includes(tool.name),
+			}),
 		);
-	}
 	expect(ui.actions).toContainEqual(
-		expect.objectContaining({ name: "provision_private_route", uiOnly: true }),
+		expect.objectContaining({ name: "provision_private_route", hubOnly: true }),
 	);
 	expect(
 		listing.result.tools.map((tool: { name: string }) => tool.name),
@@ -168,8 +175,8 @@ it("refuses machine credentials on every session API even beside an admin cookie
 			}
 });
 
-it("turns MCP and AI writes into distinct pending proposals, consumes human approval once and verifies the mirror", async () => {
-	const { actions, rpc, ai, facts, jobs, audit, dir } = await setup();
+it("turns MCP and AI writes into distinct pending proposals, and consumes human approval once", async () => {
+	const { actions, rpc, ai, facts, jobs, audit } = await setup();
 	const name = "kb_record_fact";
 	for (let i = 0; i < 2; i++) {
 		const response = await (
@@ -183,7 +190,7 @@ it("turns MCP and AI writes into distinct pending proposals, consumes human appr
 		status: "pending",
 		target: fact.slug,
 	});
-	expect(facts()).toHaveLength(0);
+	expect(await facts()).toHaveLength(0);
 	expect(jobs().map((job) => job.actor)).toEqual(["mcp", "hub-ai"]);
 	const [job, other] = jobs();
 	const approve = { approve: job.id, planHash: job.planHash };
@@ -193,28 +200,28 @@ it("turns MCP and AI writes into distinct pending proposals, consumes human appr
 		409,
 	);
 	expect((await actions({ ...approve, input: fact })).status).toBe(400);
-	expect(facts()).toHaveLength(0);
+	expect(await facts()).toHaveLength(0);
 	for (let i = 0; i < 2; i++) {
 		const response = await actions(approve);
 		expect(await response.json()).toMatchObject({
 			job: {
 				status: "succeeded",
-				steps: [
-					{ name: "preview" },
-					{ name: "approval" },
-					{ name: "apply" },
-					{ name: "verify", resourceId: `fact-${fact.slug}` },
-				],
+				steps: expect.arrayContaining([
+					expect.objectContaining({ name: "akb", status: "published" }),
+					expect.objectContaining({
+						name: "verify",
+						resourceId: `fact-${fact.slug}`,
+					}),
+				]),
 			},
 		});
 	}
-	expect(facts()).toMatchObject([{ ...fact, source: "agent" }]);
-	expect(readFileSync(join(dir, "compiled-context.md"), "utf8")).toContain(
-		fact.summary,
-	);
-	expect(audit().filter((row) => row.action === "kb.record_fact")).toHaveLength(
-		1,
-	);
+	expect(await facts()).toMatchObject([{ ...fact, source: "agent" }]);
+	expect(
+		audit().filter(
+			(row) => row.action === "actions.approve" && row.outcome === "ok",
+		),
+	).toHaveLength(1);
 	expect(JSON.stringify(audit())).not.toContain(fact.content);
 	expect(
 		(await actions({ approve: other.id, planHash: other.planHash })).status,
@@ -222,7 +229,7 @@ it("turns MCP and AI writes into distinct pending proposals, consumes human appr
 	expect(jobs()[1].status).toBe("stale");
 });
 
-it("rejects unsafe inputs, expired or altered plans and rolls back an unverified write", async () => {
+it("rejects unsafe inputs, and expired or altered plans", async () => {
 	const { actions, jobs, sqlite, facts } = await setup();
 	const action = "kb_record_fact";
 	expect(
@@ -233,24 +240,19 @@ it("rejects unsafe inputs, expired or altered plans and rolls back an unverified
 	for (const [i, change] of [
 		"UPDATE jobs SET expires_at = 0 WHERE status='pending'",
 		"UPDATE jobs SET actor = 'mcp' WHERE status='pending'",
-		"CREATE TRIGGER corrupt AFTER INSERT ON kb_facts BEGIN UPDATE kb_facts SET summary='invalid'; END",
 	].entries()) {
 		expect((await actions({ action, input: fact })).status).toBe(200);
 		const job = jobs()[i];
 		sqlite.exec(change);
 		const response = await actions({ approve: job.id, planHash: job.planHash });
-		expect(response.status).toBe(i === 2 ? 500 : 409);
-		expect(facts()).toHaveLength(0);
+		expect(response.status).toBe(409);
+		expect(await facts()).toHaveLength(0);
 	}
-	expect(jobs().map((row) => row.status)).toEqual([
-		"expired",
-		"stale",
-		"failed",
-	]);
+	expect(jobs().map((row) => row.status)).toEqual(["expired", "stale"]);
 });
 
 it("adds a reviewed unverified host to inventory only and blocks conflicting addresses", async () => {
-	const { actions, jobs, dir, sqlite } = await setup();
+	const { actions, jobs, knowledge } = await setup();
 	const input = {
 		deviceName: "Archive",
 		hostId: "archive",
@@ -268,13 +270,11 @@ it("adds a reviewed unverified host to inventory only and blocks conflicting add
 			.status,
 	).toBe(400);
 	expect((await actions({ action, input })).status).toBe(200);
-	expect(sqlite.prepare("SELECT id FROM hosts").all()).toHaveLength(1);
+	expect((await knowledge()).inventory.hosts).toHaveLength(1);
 	const [job] = jobs();
 	const response = await actions({ approve: job.id, planHash: job.planHash });
 	expect(response.status).toBe(200);
-	const inventory = JSON.parse(
-		readFileSync(join(dir, "inventory.json"), "utf8"),
-	);
+	const { inventory } = await knowledge();
 	expect(inventory.hosts).toContainEqual(
 		expect.objectContaining({
 			id: "archive",
@@ -282,7 +282,7 @@ it("adds a reviewed unverified host to inventory only and blocks conflicting add
 			url: "https://192.0.2.4:9443",
 		}),
 	);
-	expect(sqlite.prepare("SELECT id FROM services").all()).toHaveLength(1);
+	expect(inventory.services).toHaveLength(1);
 	expect((await actions({ action, input })).status).toBe(409);
 });
 
@@ -302,7 +302,7 @@ it("keeps a read-scoped MCP key read-only", async () => {
 });
 
 it("records a reviewed unverified service on a recorded host and blocks conflicts", async () => {
-	const { actions, jobs, dir, sqlite } = await setup();
+	const { actions, jobs, knowledge } = await setup();
 	const action = "kb_add_service";
 	const input = {
 		serviceName: "Tautulli",
@@ -313,10 +313,6 @@ it("records a reviewed unverified service on a recorded host and blocks conflict
 		category: "Media",
 		container: "tautulli",
 	};
-	const factsFile = join(dir, "facts.json");
-	const facts = () =>
-		existsSync(factsFile) ? readFileSync(factsFile, "utf8") : null;
-	const factsBefore = facts();
 	for (const bad of [
 		{ ...input, serviceId: "sonarr" },
 		{ ...input, port: 8989 },
@@ -329,17 +325,13 @@ it("records a reviewed unverified service on a recorded host and blocks conflict
 	).toBe(400);
 	expect((await actions({ action, input }, "member")).status).toBe(403);
 	expect((await actions({ action, input })).status).toBe(200);
-	expect(sqlite.prepare("SELECT id FROM services").all()).toHaveLength(1);
+	expect((await knowledge()).inventory.services).toHaveLength(1);
 	const [job] = jobs();
 	expect(
 		(await actions({ approve: job.id, planHash: job.planHash })).status,
 	).toBe(200);
-	const inventory = JSON.parse(
-		readFileSync(join(dir, "inventory.json"), "utf8"),
-	);
-	const added = inventory.services.find(
-		(s: { id: string }) => s.id === "tautulli",
-	);
+	const { inventory, facts } = await knowledge();
+	const added = inventory.services?.find((s) => s.id === "tautulli");
 	expect(added).not.toHaveProperty("domain");
 	expect(added).toMatchObject({
 		id: "tautulli",
@@ -352,7 +344,7 @@ it("records a reviewed unverified service on a recorded host and blocks conflict
 		container: "tautulli",
 	});
 	expect(inventory.hosts).toHaveLength(1);
-	expect(facts()).toBe(factsBefore);
+	expect(facts).toEqual([]);
 	expect((await actions({ action, input })).status).toBe(409);
 });
 
@@ -420,8 +412,6 @@ it("attributes concurrent proposals and approvals to the signed-in admin from th
 		outcome: "ok",
 		userId: "u-admin",
 	});
-	const applied = rows.filter((r) => r.action === "kb.add_device");
-	expect(applied.map((r) => r.userId).sort()).toEqual(["u-admin", "u-second"]);
 	expect(rows.some((r) => r.userId === "u-spoofed")).toBe(false);
 	expect(JSON.stringify(rows)).not.toMatch(/@example\.org|test_session|Bearer/);
 

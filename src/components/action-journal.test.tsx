@@ -5,8 +5,13 @@ import {
 	agentTools,
 	approvableJobs,
 	type Catalog,
+	decisionNotice,
 	type Job,
+	proposalStatus,
+	reviewableJobs,
 } from "#/components/action-journal";
+
+import { ProposalActions } from "./hub-ai";
 
 function job(over: Partial<Job>): Job {
 	return {
@@ -102,4 +107,114 @@ it("renders a collapsed read-only journal with unknown outcomes and no payloads 
 	expect(renderToStaticMarkup(<ActionJournal jobs={[]} />)).toContain(
 		"No actions recorded yet.",
 	);
+});
+
+it("says what an approved step really did", () => {
+	const note = "The run is cancelled.";
+	expect(
+		decisionNotice(job({ status: "succeeded", result: { note } }), "approve"),
+	).toContain(`succeeded · ${note}`);
+});
+
+it("identifies a verified rejection without mistaking an unknown outcome or failed write for one", () => {
+	const rejected = job({
+		status: "failed",
+		steps: [{ name: "akb", status: "rejected" }],
+	});
+	expect(decisionNotice(rejected, "reject")).toContain(
+		"Proposal rejected. Nothing was published.",
+	);
+	const html = renderToStaticMarkup(<ActionJournal jobs={[rejected]} />);
+	expect(html).toContain("rejected · MCP agent");
+	expect(html).not.toContain("failed");
+	expect(decisionNotice(job({ status: "failed" }), "reject")).toContain(
+		"not confirmed",
+	);
+	// A proposal declined in the journal itself changed nothing.
+	expect(
+		decisionNotice(
+			job({
+				status: "failed",
+				steps: [{ name: "approval", status: "rejected" }],
+			}),
+			"reject",
+		),
+	).toContain("Proposal rejected. Nothing was changed.");
+	for (const decision of ["approve", "reject"] as const) {
+		const message = decisionNotice(
+			{ ...rejected, status: "unverified" },
+			decision,
+		);
+		expect(message).toContain("Outcome unknown");
+		expect(message).not.toMatch(/approved|rejected|published/i);
+	}
+});
+
+it("offers rejection next to approval only on eligible proposals and never reopens an expired plan", () => {
+	const render = (entry: Job) =>
+		renderToStaticMarkup(
+			<ProposalActions job={entry} busy={false} decide={() => undefined} />,
+		);
+	const pending = job({ canReject: true });
+	expect(render(pending)).toContain("Approve and apply");
+	expect(render(pending)).toContain(
+		'aria-label="Reject kb_record_fact for synthetic-target"',
+	);
+	expect(render(job({}))).not.toContain("Reject");
+	for (const status of ["expired", "stale"]) {
+		const dismiss = job({ status, canReject: true });
+		const list = {
+			...catalog,
+			jobs: [dismiss, job({ status }), job({ status: "unverified" })],
+		};
+		expect(reviewableJobs(list)).toEqual([dismiss]);
+		expect(approvableJobs(list)).toEqual([]);
+		expect(render(dismiss)).toContain("Reject");
+		expect(render(dismiss)).not.toContain("Approve");
+	}
+});
+
+it("offers rejection alone for server-marked interrupted agent submissions", () => {
+	const interrupted = job({ status: "unverified", canReject: true });
+	const assistant = job({ ...interrupted, id: "assistant", actor: "hub-ai" });
+	const unknown = job({ status: "unverified" });
+	const list = {
+		...catalog,
+		jobs: [
+			interrupted,
+			assistant,
+			unknown,
+			job({ ...interrupted, canReject: false }),
+			job({ ...interrupted, actor: "ui" }),
+			job({ ...interrupted, actor: "kb-sync" }),
+			job({ ...interrupted, action: "missing" }),
+			job({ ...interrupted, action: "kb_search" }),
+			job({ ...interrupted, action: "provision_private_route" }),
+			job({ ...interrupted, status: "running" }),
+		],
+	};
+	expect(reviewableJobs(list)).toEqual([interrupted, assistant]);
+	expect(approvableJobs(list)).toEqual([]);
+	const render = (entry: Job) =>
+		renderToStaticMarkup(
+			<ProposalActions job={entry} busy={false} decide={() => undefined} />,
+		);
+	const message = "Submission interrupted. You can only reject this proposal.";
+	for (const entry of [interrupted, assistant]) {
+		expect(proposalStatus(entry)).toBe(message);
+		expect(render(entry)).toContain(
+			'aria-label="Reject kb_record_fact for synthetic-target"',
+		);
+		expect(render(entry)).not.toContain("Approve");
+	}
+	expect(render(unknown)).not.toContain("<button");
+	expect(render(job({ ...interrupted, status: "running" }))).not.toContain(
+		"<button",
+	);
+	const html = renderToStaticMarkup(
+		<ActionJournal jobs={[assistant, unknown]} />,
+	);
+	expect(html).toContain(message);
+	expect(html.match(/Outcome unknown/g)).toHaveLength(1);
+	expect(html).not.toMatch(/<button|synthetic-input-value/);
 });

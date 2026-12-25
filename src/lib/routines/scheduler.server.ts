@@ -1,3 +1,4 @@
+import { markAlive } from "./alive";
 import { runRoutines } from "./engine.server";
 
 /** How often the runner looks for due routines. Routines are local and cheap. */
@@ -16,6 +17,7 @@ export function createRoutineScheduler(
 	const tickMs = options.tickMs ?? ROUTINE_TICK_MS;
 	let stopped = true;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let watchdog: ReturnType<typeof setInterval> | undefined;
 	let running: Promise<void> | undefined;
 	let reported = false;
 
@@ -37,6 +39,20 @@ export function createRoutineScheduler(
 		return running;
 	}
 
+	/** On its own timer: a routine pass that hangs must not silence the watch over devices. */
+	async function watch(): Promise<void> {
+		const { sayStalled, startQuietJob } = await import(
+			"#/lib/curator/runner.server"
+		);
+		markAlive();
+		const now = options.now?.() ?? new Date();
+		try {
+			startQuietJob(now);
+		} finally {
+			await sayStalled(now);
+		}
+	}
+
 	function arm(): void {
 		if (stopped) return;
 		timer = setTimeout(() => {
@@ -51,12 +67,20 @@ export function createRoutineScheduler(
 			if (!stopped) return;
 			stopped = false;
 			arm();
+			watchdog = setInterval(() => {
+				watch().catch(() => {
+					console.error("[ancharr] The watch over devices could not run");
+				});
+			}, tickMs);
+			watchdog.unref?.();
 		},
 		async stop() {
 			stopped = true;
 			if (timer) clearTimeout(timer);
+			clearInterval(watchdog);
 			timer = undefined;
 			await running;
+			await (await import("#/lib/curator/runner.server")).stopCurator();
 		},
 		tick,
 	};

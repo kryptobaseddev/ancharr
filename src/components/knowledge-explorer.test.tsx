@@ -3,7 +3,13 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { type KnowledgeArchive, parseKnowledgeArchive } from "#/lib/kb/archive";
-import { KnowledgeExplorer, KnowledgeImportReview } from "./knowledge-explorer";
+import {
+	Inventory,
+	inventorySearch,
+	KnowledgeExplorer,
+	KnowledgeImportReview,
+	noteReturnFocus,
+} from "./knowledge-explorer";
 import {
 	boundSummary,
 	canConfirmKnowledgeImport,
@@ -483,10 +489,10 @@ it("marks an identical re-import as no-change and never enables confirmation", (
 	expect(canConfirmKnowledgeImport(review, true)).toBe(false);
 });
 
-it("validates staged files without writing and hides rejected secrets or invalid inputs", () => {
+it("screens size, JSON, secrets and depth locally before any transfer", async () => {
 	const fetchSpy = vi.spyOn(globalThis, "fetch");
 
-	const oversized = stageKnowledgeImport(
+	const oversized = await stageKnowledgeImport(
 		baselineArchive,
 		"huge.json",
 		"{}",
@@ -497,12 +503,16 @@ it("validates staged files without writing and hides rejected secrets or invalid
 		error: "Choose a JSON export smaller than 4 MiB.",
 	});
 
-	const malformed = stageKnowledgeImport(baselineArchive, "bad.json", "{");
+	const malformed = await stageKnowledgeImport(
+		baselineArchive,
+		"bad.json",
+		"{",
+	);
 	expect(malformed.ok).toBe(false);
 	if (!malformed.ok)
 		expect(malformed.error).toContain("No changes were written");
 
-	const withSecret = stageKnowledgeImport(
+	const withSecret = await stageKnowledgeImport(
 		baselineArchive,
 		"secret.json",
 		JSON.stringify({
@@ -517,33 +527,105 @@ it("validates staged files without writing and hides rejected secrets or invalid
 		expect(withSecret.error).toContain("No changes were written");
 	}
 
-	const valid = stageKnowledgeImport(
+	for (const unsafe of [
+		{ nested: ["Bearer syntheticCredential"] },
+		{ nested: { "password=syntheticCredential": "x" } },
+		JSON.parse(`${"[".repeat(34)}0${"]".repeat(34)}`),
+	]) {
+		const staged = await stageKnowledgeImport(
+			baselineArchive,
+			"unsafe.json",
+			JSON.stringify(unsafe),
+		);
+		expect(staged.ok).toBe(false);
+		expect(JSON.stringify(staged)).not.toContain("syntheticCredential");
+	}
+	// The file fits, but the preview envelope takes its UTF-8 bytes over the cap.
+	const nearLimit = JSON.stringify("é".repeat(MAX_IMPORT_BYTES / 2 - 2));
+	const wrapped = await stageKnowledgeImport(
+		baselineArchive,
+		"large.json",
+		nearLimit,
+	);
+	expect(wrapped).toMatchObject({
+		ok: false,
+		error: expect.stringContaining("4 MiB"),
+	});
+	expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it("posts only a same-origin preview and reviews the server-normalized snapshot", async () => {
+	const data = {
+		version: 1,
+		inventory: {
+			hosts: [
+				{
+					id: "compute",
+					name: "  Compute Node  ",
+					role: "Docker",
+					ip: "192.0.2.30",
+				},
+			],
+		},
+		facts: [],
+	};
+	const normalized = parseKnowledgeArchive(data);
+	const fetchSpy = vi
+		.spyOn(globalThis, "fetch")
+		.mockResolvedValue(Response.json(normalized));
+	const staged = await stageKnowledgeImport(
 		baselineArchive,
 		"addition.json",
-		JSON.stringify({
-			version: 1,
-			inventory: {
-				hosts: [
-					{
-						id: "compute",
-						name: "Compute Node",
-						role: "Docker",
-						ip: "192.0.2.30",
-					},
-				],
-			},
-			facts: [],
-		}),
+		JSON.stringify(data),
 	);
-	expect(valid.ok).toBe(true);
-	if (valid.ok) {
-		expect(valid.review.additions).toHaveLength(1);
-		expect(createImportRequestBody(valid.archive)).toEqual({
-			action: "import",
-			data: valid.archive,
-		});
-	}
-	expect(fetchSpy).not.toHaveBeenCalled();
+	expect(fetchSpy).toHaveBeenCalledTimes(1);
+	expect(fetchSpy).toHaveBeenCalledWith("/api/kb", {
+		method: "POST",
+		credentials: "same-origin",
+		cache: "no-store",
+		redirect: "error",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ action: "preview", data }),
+	});
+	expect(staged).toMatchObject({
+		ok: true,
+		fileName: "addition.json",
+		archive: normalized,
+		review: {
+			additions: [{ kind: "host", id: "compute", label: "Compute Node" }],
+		},
+	});
+});
+
+it.each([
+	[400, "invalid archive structure"],
+	[403, "Administrator access"],
+	[413, "4 MiB"],
+	[500, "Could not verify"],
+	[200, "Could not verify"],
+] as const)("rejects unsafe or malformed hub preview responses (%s) without echoing private data", async (status, notice) => {
+	vi.spyOn(globalThis, "fetch").mockResolvedValue(
+		Response.json({ error: "SYNTHETIC_PRIVATE_DETAIL" }, { status }),
+	);
+	const staged = await stageKnowledgeImport(
+		baselineArchive,
+		"input.json",
+		"{}",
+	);
+	expect(staged).toMatchObject({
+		ok: false,
+		error: expect.stringContaining(notice),
+	});
+	expect(JSON.stringify(staged)).not.toContain("SYNTHETIC_PRIVATE_DETAIL");
+});
+
+it("routes an expired preview session to the existing unauthorized handler", async () => {
+	vi.spyOn(globalThis, "fetch").mockResolvedValue(
+		new Response(null, { status: 401 }),
+	);
+	await expect(
+		stageKnowledgeImport(baselineArchive, "input.json", "{}"),
+	).rejects.toMatchObject({ status: 401 });
 });
 
 it("bounds large preview groups while keeping exact counts and hiding raw fact bodies", () => {
@@ -753,6 +835,8 @@ it("keeps import controls restricted to authenticated admins in the private work
 	);
 	expect(adminHtml).toContain('aria-label="Choose knowledge archive JSON"');
 	expect(adminHtml).toContain("Import");
+	expect(adminHtml).toContain('aria-describedby="kb-import-help"');
+	expect(adminHtml).toContain("Your hub checks the selected file");
 	expect(adminHtml).not.toContain('id="kb-import-review"');
 
 	for (const props of [
@@ -778,6 +862,16 @@ it("re-checks the previewed archive right before writing and refuses bodies over
 		incoming,
 		revision,
 	);
+	for (const invalid of [null, "", "a".repeat(63), "z".repeat(64)]) {
+		expect(
+			prepareConfirmedImport(
+				baselineArchive,
+				baselineArchive,
+				incoming,
+				invalid,
+			),
+		).toEqual({ kind: "unverified" });
+	}
 	expect(same.kind).toBe("send");
 	if (same.kind === "send")
 		expect(JSON.parse(same.body)).toEqual({
@@ -814,11 +908,233 @@ it("re-checks the previewed archive right before writing and refuses bodies over
 		})),
 	});
 	expect(
-		prepareConfirmedImport(baselineArchive, baselineArchive, big).kind,
+		prepareConfirmedImport(baselineArchive, baselineArchive, big, revision)
+			.kind,
 	).toBe("too-large");
-	expect(createImportRequestBody(incoming)).toEqual({
+	expect(createImportRequestBody(incoming, revision)).toEqual({
 		action: "import",
 		data: incoming,
+		expected: revision,
 	});
 	expect(MAX_IMPORT_BYTES).toBe(4 * 1024 * 1024);
+});
+
+it("bounds the initial inventory across categories and searches unmounted notes", () => {
+	const archive: KnowledgeArchive = {
+		...baselineArchive,
+		facts: Array.from({ length: 6800 }, (_, index) => ({
+			slug: `entry-${index}`,
+			category: "runbook" as const,
+			title: `Runbook ${index}`,
+			summary: "Routine maintenance",
+			content: index === 6799 ? "Verify the offsite copy" : "Check storage",
+			tags: index === 6799 ? ["assistant-unconfirmed", "nightly"] : [],
+		})),
+	};
+	const html = renderToStaticMarkup(
+		<Inventory archive={archive} onNote={vi.fn()} />,
+	);
+	expect(html.match(/<summary /g)).toHaveLength(100);
+	expect(html).toContain("Showing 100 of 6,803");
+	expect(html).toContain('aria-label="Search inventory"');
+	expect(html).toContain('aria-live="polite"');
+	expect(html).toContain("Show more");
+	expect(html).not.toContain("Runbook 6799");
+
+	const search = inventorySearch(archive);
+	expect(search("maintenance")).toMatchObject({ shown: 100, total: 6800 });
+	const next = search("", 200);
+	expect(next.shown).toBe(200);
+	expect(next.groups[2].items[97].id).toBe("entry-97");
+	expect(search("", 6900).groups[2].items.at(-1)?.id).toBe("entry-6799");
+	for (const query of [
+		" OFFSITE COPY ",
+		"nightly",
+		"entry-6799",
+		"Runbook 6799",
+	]) {
+		const result = search(query);
+		expect(result).toMatchObject({ total: 1, shown: 1 });
+		expect(result.groups[2].items[0].note).toBe("entry-6799");
+	}
+	expect(search("assistant-unconfirmed").total).toBe(0);
+	expect(search("not present").total).toBe(0);
+	expect(search("")).toMatchObject({ total: 6803, shown: 100 });
+});
+
+it("keeps group totals visible when earlier matches take the whole page", () => {
+	const archive: KnowledgeArchive = {
+		version: 1,
+		inventory: {
+			hosts: Array.from({ length: 100 }, (_, index) => ({
+				id: `host-${index}`,
+				name: `Host ${index}`,
+				role: "Storage",
+				ip: "192.0.2.1",
+			})),
+			services: Array.from({ length: 5 }, (_, index) => ({
+				id: `app-${index}`,
+				name: `App ${index}`,
+				category: "Storage",
+				ip: "192.0.2.1",
+				port: 443,
+				url: "https://files.example.org",
+			})),
+		},
+		facts: Array.from({ length: 1001 }, (_, index) => ({
+			...baselineArchive.facts[0],
+			slug: `fact-${index}`,
+		})),
+	};
+	const html = renderToStaticMarkup(<Inventory archive={archive} />);
+	expect(html.match(/<summary /g)).toHaveLength(100);
+	expect(html).toContain("Showing 100 of 1,106");
+	expect(html).toContain("Services");
+	expect(html).toContain("5 not shown yet");
+	expect(html).toContain("Facts and runbooks");
+	expect(html).toContain("1,001 not shown yet");
+	expect(html).not.toContain("App 0");
+	expect(html).not.toContain("No records yet");
+});
+
+it("searches nested hardware and probe text and finite numbers without matching JSON keys or flags", () => {
+	const search = inventorySearch({
+		version: 1,
+		inventory: {
+			hosts: [
+				{
+					id: "box",
+					name: "Box",
+					ip: "192.0.2.5",
+					role: "NAS",
+					hardware: {
+						rackCode: ["North shelf", null, { healthy: true }],
+						memoryMiB: 8192,
+						cpu: { cores: 64, unknown: [Number.NaN, Number.POSITIVE_INFINITY] },
+					},
+					probe: {
+						port: 49161,
+						indicator: { label: "Drive bay", failed: false },
+					},
+				},
+			],
+			services: [
+				{
+					id: "app",
+					name: "App",
+					category: "Storage",
+					ip: "192.0.2.5",
+					port: 443,
+					url: "https://files.example.org",
+					probe: { port: 55777, response: ["Ping ok", null, true] },
+				},
+			],
+		},
+		facts: [],
+	});
+	for (const value of [
+		"north shelf",
+		"Drive bay",
+		"ping ok",
+		"8192",
+		"64",
+		"49161",
+		"55777",
+	])
+		expect(search(value).total).toBe(1);
+	for (const key of [
+		"rackCode",
+		"memoryMiB",
+		"cores",
+		"port",
+		"NaN",
+		"Infinity",
+		"healthy",
+		"indicator",
+		"response",
+		"null",
+		"true",
+		"false",
+	])
+		expect(search(key).total).toBe(0);
+});
+
+it("keeps focus on the original summary after Confirm or a failed Delete", () => {
+	const summary = { focus: vi.fn(), isConnected: true };
+	const next = { focus: vi.fn(), isConnected: true };
+	const search = { current: { focus: vi.fn(), isConnected: true } };
+	noteReturnFocus([summary, next], 0, search)();
+	expect(summary.focus).toHaveBeenCalledOnce();
+	expect(next.focus).not.toHaveBeenCalled();
+	expect(search.current.focus).not.toHaveBeenCalled();
+});
+
+it("returns from Undo or Dismiss to the next summary, the previous one or search", () => {
+	const control = () => ({ focus: vi.fn(), isConnected: true });
+	const before = control(),
+		deleted = control(),
+		after = control();
+	const search = { current: control() };
+	const restore = noteReturnFocus([before, deleted, after], 1, search);
+	deleted.isConnected = false;
+	restore();
+	expect(after.focus).toHaveBeenCalledOnce();
+	expect(before.focus).not.toHaveBeenCalled();
+	after.isConnected = false;
+	restore();
+	expect(before.focus).toHaveBeenCalledOnce();
+	expect(search.current.focus).not.toHaveBeenCalled();
+	noteReturnFocus([deleted], 0, search)();
+	expect(search.current.focus).toHaveBeenCalledOnce();
+	expect(deleted.focus).not.toHaveBeenCalled();
+});
+
+it("keeps the small inventory complete and indexes links at both endpoints", () => {
+	const html = renderToStaticMarkup(<Inventory archive={baselineArchive} />);
+	expect(html).not.toContain("Show more");
+	expect(html).toContain("Archive NAS");
+	expect(html).toContain("Media Library");
+	expect(html).toContain("Mirror before disk swap");
+	const search = inventorySearch(baselineArchive);
+	expect(search("core trunk").groups[0].items.map((item) => item.id)).toEqual([
+		"nas",
+		"gateway",
+	]);
+	for (const term of [
+		"SYN04",
+		"RAID 5",
+		"admin@192.0.2.10",
+		"media.lab.example",
+		"Synthetic media catalog",
+	]) {
+		expect(search(term).total).toBe(1);
+	}
+});
+
+it("labels the assistant's unconfirmed notes and offers the owner Confirm and Delete", () => {
+	const archive = {
+		version: 1 as const,
+		inventory: {},
+		facts: ["mine", "theirs"].map((slug) => ({
+			slug,
+			title: slug,
+			category: "caveat" as const,
+			summary: "S",
+			content: "C",
+			...(slug === "theirs" && { tags: ["assistant-unconfirmed"] }),
+		})),
+	};
+	const owner = renderToStaticMarkup(
+		<Inventory archive={archive} onNote={() => undefined} />,
+	);
+	expect(owner.match(/Written by the assistant, not confirmed/g)).toHaveLength(
+		1,
+	);
+	expect(owner).toContain('aria-label="Confirm theirs"');
+	expect(owner).toContain('aria-label="Delete theirs"');
+	expect(owner).not.toContain("Confirm mine");
+	expect(owner).not.toContain("assistant-unconfirmed");
+	expect(renderToStaticMarkup(<Inventory archive={archive} />)).not.toContain(
+		"Confirm theirs",
+	);
 });

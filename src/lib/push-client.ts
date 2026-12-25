@@ -1,5 +1,5 @@
 import {
-	PUSH_EVENTS,
+	DEFAULT_PUSH_EVENTS,
 	type PushConfiguration,
 	type PushEvent,
 	type PushSubscriptionRecord,
@@ -258,4 +258,4 @@ export async function clearBrowserPush(): Promise<void> {
 	await (await registration.pushManager.getSubscription())?.unsubscribe();
 }
 
-export const defaultPushEvents = (): PushEvent[] => [...PUSH_EVENTS];
+export const defaultPushEvents = (): PushEvent[] => [...DEFAULT_PUSH_EVENTS];

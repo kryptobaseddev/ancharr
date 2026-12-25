@@ -1,10 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { getRequestIP } from "@tanstack/react-start/server";
+import { sqlite } from "#/db";
 import { auth, authReady } from "#/lib/better-auth.server";
-import { limitAuthRequest } from "#/lib/rate-limit.server";
+import { noteUntrustedProxy } from "#/lib/kb/akb/notices.server";
+import { guardAuthRequest } from "#/lib/rate-limit.server";
 
 async function handle({ request }: { request: Request }): Promise<Response> {
 	await authReady;
-	return limitAuthRequest(request) ?? auth.handler(request);
+	// The socket peer; forwarded addresses are read only from a trusted proxy.
+	return guardAuthRequest(
+		request,
+		getRequestIP(),
+		(forwarded) => auth.handler(forwarded),
+		(peer) => noteUntrustedProxy(sqlite, peer),
+	);
 }
 
 export const Route = createFileRoute("/api/auth/$")({

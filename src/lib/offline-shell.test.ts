@@ -209,6 +209,30 @@ it("sanitizes push destinations, defaults the title, and requires a body", async
 	expect(worker.showNotification).toHaveBeenCalledTimes(calls);
 });
 
+it("says when an alarm happened, in the device's own time", async () => {
+	const worker = createWorker();
+	const shown = async (at: unknown) => {
+		await worker.dispatch("push", {
+			data: { json: () => ({ body: "It stopped.", at }) },
+		});
+		const [, options] = worker.showNotification.mock.lastCall as unknown as [
+			string,
+			{ body: string },
+		];
+		return options.body;
+	};
+	const clock = (date: Date) =>
+		date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+	const now = new Date();
+	expect(await shown(now.toISOString())).toBe(`At ${clock(now)}: It stopped.`);
+	const before = new Date(now.getTime() - 24 * 3_600_000);
+	expect(await shown(before.toISOString())).toBe(
+		`On ${before.toLocaleDateString([], { day: "numeric", month: "short" })} at ${clock(before)}: It stopped.`,
+	);
+	for (const bad of [undefined, null, 5, "soon"])
+		expect(await shown(bad)).toBe("It stopped.");
+});
+
 it("validates notification destinations again when handling clicks", async () => {
 	const worker = createWorker();
 	const client = {

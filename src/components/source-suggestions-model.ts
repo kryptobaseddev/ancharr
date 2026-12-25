@@ -1223,7 +1223,9 @@ export function buildSourceSuggestions(
 					names: firstLabel ? [firstLabel] : [],
 				});
 				const uncertaintyReasons = [
-					"Caddy route lists the matched hostname only — upstream host and port are not included in this reading.",
+					item.labels?.upstream
+						? `Caddy forwards to ${item.labels.upstream} — confirm which device that is.`
+						: "Caddy route lists the matched hostname only — upstream host and port are not included in this reading.",
 				];
 				const id = `caddy:${provider.id}:${item.id}`;
 				const strongTokens: TokenEntry[] = [];
@@ -1301,10 +1303,10 @@ export function buildSourceSuggestions(
 				names: [provider.name, "technitium"],
 			});
 			const zoneCount = reading.items.filter(
-				(item) => item.kind === "dns",
+				(item) => item.kind === "dns" && !item.id.startsWith("record:"),
 			).length;
 			const uncertaintyReasons: string[] = [
-				"Technitium reading reports DNS zones only — individual zone records and hosts are not enumerated.",
+				"Only the DNS service is suggested here — its zone records are not listed as devices.",
 			];
 			if (!exactHost) {
 				uncertaintyReasons.push(
@@ -1371,7 +1373,7 @@ export function buildSourceSuggestions(
 				},
 			});
 			sourceNote =
-				"Zones only — individual DNS host records are not part of the saved Technitium reading.";
+				"Service only — individual DNS records are not suggested as devices.";
 		} else if (provider.driver === "home-assistant") {
 			const endpoint = parseUrlEndpoint(provider.baseUrl);
 			const matchedHosts = endpoint.hostname

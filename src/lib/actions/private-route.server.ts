@@ -10,14 +10,16 @@ import {
 } from "#/lib/adapters/provider-fetch.server";
 import type { Driver } from "#/lib/adapters/providers";
 import {
-	decodeCredentials,
+	openSavedConnection,
 	parseStoredConfig,
 } from "#/lib/adapters/registry.server";
 import type {
+	NpmChoices,
 	RouteInspection,
 	RouteSpec,
 } from "#/lib/adapters/route-providers.server";
-import { auditUserId } from "#/lib/audit-context.server";
+import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
+import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
 import { assertSafeKnowledge } from "#/lib/kb/archive";
 import {
 	ensureKnowledgeBaseLoaded,
@@ -27,6 +29,7 @@ import {
 	recordVerifiedRoute,
 } from "#/lib/kb/engine.server";
 import { isPrivateIpv4, zonePattern } from "#/lib/kb/network-profile";
+import type { ActingOwner } from "#/lib/owner-proof.server";
 import {
 	type ActionActor,
 	ActionFailure,
@@ -68,7 +71,22 @@ export const provisionRouteInputSchema = z.strictObject({
 	...routePreviewInputSchema.shape,
 	revision: z.string().regex(/^[0-9a-f]{64}$/),
 });
-type ProvisionInput = z.output<typeof provisionRouteInputSchema>;
+/**
+ * What a proposal stores. The assistant's proposals also carry the server's own preview, because
+ * the owner approves them from the review list instead of the route form.
+ */
+const storedRouteSchema = provisionRouteInputSchema.extend({
+	shown: z
+		.strictObject({
+			name: z.string(),
+			recordIp: z.string(),
+			upstream: z.string(),
+			dns: z.string(),
+			proxy: z.string(),
+		})
+		.optional(),
+});
+type StoredRoute = z.output<typeof storedRouteSchema>;
 
 type Apply = (
 	spec: RouteSpec,
@@ -101,8 +119,10 @@ async function loadApply(deps?: PrivateRouteDeps): Promise<Apply> {
 }
 
 /** Fail closed unless this runs inside an authorized signed-in admin request. */
-function requireSignedIn() {
-	if (!auditUserId()) throw new ActionFailure(403, "Admin role required");
+/** The administrator themselves, or the one whose chat the assistant is previewing for. */
+function requireSignedIn(actor: ActionActor = "ui") {
+	if (!(actor === "hub-ai" ? auditUserId() : signedInUserId()))
+		throw new ActionFailure(403, "Admin role required");
 }
 
 function digest(value: unknown) {
@@ -150,7 +170,9 @@ function loadConnection(id: string, driver: "technitium" | "npm") {
 	} catch {
 		throw new ActionFailure(409, `${name} connection address is not allowed`);
 	}
-	const { credentialsEnc } = parseStoredConfig(row.configJson);
+	const { credentialsEnc, pin } = parseStoredConfig(row.configJson);
+	const refusal = connectionRefusal(origin, pin?.address);
+	if (refusal) throw new ActionFailure(409, refusal);
 	if (!credentialsEnc)
 		throw new ActionFailure(409, `${name} connection has no saved credentials`);
 	return {
@@ -167,7 +189,7 @@ type Connection = ReturnType<typeof loadConnection>;
 function openConfig(connection: Connection): ProviderConfig {
 	let credentials: { identity?: string; token?: string };
 	try {
-		credentials = decodeCredentials(connection.id, connection.credentialsEnc);
+		credentials = openSavedConnection(connection.id).credentials;
 	} catch {
 		throw new ActionFailure(
 			409,
@@ -186,6 +208,28 @@ function openConfig(connection: Connection): ProviderConfig {
 		driver: connection.driver,
 		baseUrl: connection.origin,
 		...credentials,
+	};
+}
+
+/** Requests to these connections only over what each was confirmed for; tests pass their own. */
+function fetchFor(
+	connections: readonly (Connection | undefined)[],
+	fetchImpl?: typeof fetch,
+): typeof fetch | undefined {
+	if (fetchImpl) return fetchImpl;
+	const own = new Map(
+		connections.flatMap((c) =>
+			c
+				? [[c.origin, openSavedConnection(c.id).fetchImpl ?? fetch] as const]
+				: [],
+		),
+	);
+	return (input, init) => {
+		const { origin } = new URL(input instanceof Request ? input.url : input);
+		const send = own.get(origin);
+		// Plain fetch would skip a pin, so an origin that is not one of these is refused.
+		if (!send) throw new Error("Not a connection of this route");
+		return send(input, init);
 	};
 }
 
@@ -437,7 +481,10 @@ async function inspectLive(d: Derived, deps?: PrivateRouteDeps) {
 	const inspect = await loadInspect(deps);
 	let raw: unknown;
 	try {
-		raw = await inspect(routeSpec, deps?.fetchImpl);
+		raw = await inspect(
+			routeSpec,
+			fetchFor([d.dnsConnection, d.proxyConnection], deps?.fetchImpl),
+		);
 	} catch {
 		throw new ActionFailure(
 			502,
@@ -475,23 +522,25 @@ async function buildPreview(input: PreviewInput, deps?: PrivateRouteDeps) {
 export async function previewPrivateRoute(
 	raw: unknown,
 	deps?: PrivateRouteDeps,
+	actor: ActionActor = "ui",
 ) {
-	requireSignedIn();
+	requireSignedIn(actor);
 	const input = parse(routePreviewInputSchema, raw);
 	const { preview } = await buildPreview(input, deps);
-	auditAction("ui", "route.preview", "ok", `route:${preview.fqdn}`);
+	auditAction(actor, "route.preview", "ok", `route:${preview.fqdn}`);
 	return { preview };
 }
 
 function plan(
-	input: ProvisionInput,
+	input: StoredRoute,
 	d: Derived,
 	inspection: RouteInspection | null,
+	actor: ActionActor,
 ): WritePlan {
 	return {
 		action: PRIVATE_ROUTE_ACTION,
 		version: VERSION,
-		actor: "ui",
+		actor,
 		target: `route:${d.fqdn}`,
 		input,
 		current: material(d, inspection),
@@ -502,14 +551,69 @@ function plan(
 	};
 }
 
-/** Store a pending plan bound to the exact preview revision. Admin UI only. */
+/** What the owner can pick for a route: DNS servers that host the zone, and NPM's lists. */
+export interface RouteChoices {
+	zone: string;
+	fqdn: string;
+	dns: { id: string; name: string; authoritative: boolean }[];
+	proxies: {
+		id: string;
+		name: string;
+		choices: NpmChoices;
+	}[];
+}
+
+/**
+ * Read-only reads for the setup plan card, inside the signed-in owner's request: which saved
+ * Technitium servers host the zone, and each saved NPM's certificates, access lists and hosts.
+ * A connection that cannot be read is left out.
+ */
+export async function privateRouteChoices(
+	label: string,
+	fetchImpl?: typeof fetch,
+): Promise<RouteChoices> {
+	requireSignedIn();
+	const snap = readKnowledgeSnapshotFromDb();
+	const zone = (snap.network?.domain ?? "").toLowerCase();
+	if (!zonePattern.test(zone))
+		throw new ActionFailure(409, "Inventory has no private zone");
+	const fqdn = `${label}.${zone}`;
+	const { technitiumHostsZone, readNpmChoices } = await driver();
+	const rows = db.select().from(providersTable).all();
+	const choices: RouteChoices = { zone, fqdn, dns: [], proxies: [] };
+	for (const row of rows) {
+		if (row.driver !== "technitium" && row.driver !== "npm") continue;
+		try {
+			const connection = loadConnection(row.id, row.driver);
+			const config = openConfig(connection);
+			const own = fetchFor([connection], fetchImpl);
+			if (row.driver === "technitium")
+				choices.dns.push({
+					id: row.id,
+					name: row.name,
+					authoritative: await technitiumHostsZone(config, zone, own),
+				});
+			else
+				choices.proxies.push({
+					id: row.id,
+					name: row.name,
+					choices: await readNpmChoices(config, own),
+				});
+		} catch {
+			// Unreadable now: not offered.
+		}
+	}
+	return choices;
+}
+
+/** Store a pending plan bound to the exact preview revision. For the owner's own session only. */
 export async function proposePrivateRoute(
 	raw: unknown,
 	actor: ActionActor,
 	deps?: PrivateRouteDeps,
 ) {
-	if (actor !== "ui") throw new ActionFailure(404, "Unknown action");
-	requireSignedIn();
+	if (actor === "mcp") throw new ActionFailure(404, "Unknown action");
+	requireSignedIn(actor);
 	const input = parse(provisionRouteInputSchema, raw);
 	const { revision, ...previewInput } = input;
 	try {
@@ -521,11 +625,17 @@ export async function proposePrivateRoute(
 			);
 		if (!preview.canApply)
 			throw new ActionFailure(409, preview.reason ?? "Route cannot be applied");
-		const job = proposeAction(plan(input, d, inspection));
-		auditAction(actor, PRIVATE_ROUTE_ACTION, "ok", job.id);
+		const { fqdn: name, recordIp, upstream, dns, proxy } = preview;
+		const stored =
+			actor === "ui"
+				? input
+				: { ...input, shown: { name, recordIp, upstream, dns, proxy } };
+		const job = proposeAction(plan(stored, d, inspection, actor));
+		// The action registry records the assistant's own calls.
+		if (actor === "ui") auditAction(actor, PRIVATE_ROUTE_ACTION, "ok", job.id);
 		return { job };
 	} catch (error) {
-		auditAction(actor, PRIVATE_ROUTE_ACTION, "denied");
+		if (actor === "ui") auditAction(actor, PRIVATE_ROUTE_ACTION, "denied");
 		throw error;
 	}
 }
@@ -552,6 +662,7 @@ export async function approvePrivateRoute(
 	id: string,
 	planHash: string,
 	job: { inputJson: string; status: string },
+	acting: ActingOwner,
 	deps?: PrivateRouteDeps,
 ) {
 	requireSignedIn();
@@ -561,10 +672,10 @@ export async function approvePrivateRoute(
 		if ("replay" in claim) return claim.replay;
 		refuse();
 	}
-	const parsed = provisionRouteInputSchema.safeParse(JSON.parse(job.inputJson));
+	const parsed = storedRouteSchema.safeParse(JSON.parse(job.inputJson));
 	if (!parsed.success) throw new ActionFailure(409, "Approval does not match");
 	const input = parsed.data;
-	const { revision: _revision, ...previewInput } = input;
+	const { revision: _revision, shown: _shown, ...previewInput } = input;
 
 	// 1. Fresh recheck outside any transaction. A failed read leaves the plan pending.
 	await ensureKnowledgeBaseLoaded();
@@ -577,13 +688,13 @@ export async function approvePrivateRoute(
 
 	// 2. One-shot claim: inventory and connections are re-derived under the write lock.
 	const claim = claimAction(id, planHash, (name, storedInput, actor) => {
-		if (name !== PRIVATE_ROUTE_ACTION || actor !== "ui")
+		if (name !== PRIVATE_ROUTE_ACTION || actor === "mcp")
 			throw new ActionFailure(409, "Approval does not match");
 		if (JSON.stringify(storedInput) !== JSON.stringify(input))
 			throw new ActionFailure(409, "Approval does not match");
 		const fresh = derive(previewInput);
 		if (!canApply(fresh, before)) throw new ActionFailure(409, "Route changed");
-		return plan(input, fresh, before);
+		return plan(input, fresh, before, actor);
 	});
 	if ("replay" in claim) return claim.replay;
 	if (!before || !routeSpec) refuse();
@@ -603,7 +714,12 @@ export async function approvePrivateRoute(
 	let status: "succeeded" | "failed" | "unverified";
 	let guidance: string;
 	try {
-		const outcome = await apply(routeSpec, before, step, deps?.fetchImpl);
+		const outcome = await apply(
+			routeSpec,
+			before,
+			step,
+			fetchFor([d.dnsConnection, d.proxyConnection], deps?.fetchImpl),
+		);
 		status =
 			outcome?.status === "succeeded" || outcome?.status === "failed"
 				? outcome.status
@@ -618,7 +734,7 @@ export async function approvePrivateRoute(
 	let kbRecorded = false;
 	if (status === "succeeded") {
 		try {
-			recordVerifiedRoute(
+			await recordVerifiedRoute(
 				{
 					targetType: d.target.type,
 					targetId: d.target.id,
@@ -627,12 +743,12 @@ export async function approvePrivateRoute(
 					upstream: upstreamText(d),
 					proxied: Boolean(d.input.proxy),
 				},
-				"ui",
 				() => {
 					// Atomic with the KB write: the target, connections and collisions are unchanged.
 					if (digest(localMaterial(derive(previewInput))) !== claimed)
 						throw new Error("Route target changed during apply");
 				},
+				acting,
 			);
 			kbRecorded = true;
 		} catch {

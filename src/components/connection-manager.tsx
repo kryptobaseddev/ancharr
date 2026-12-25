@@ -1,0 +1,584 @@
+import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import {
+	type Driver,
+	driverLabels,
+	drivers,
+	type Provider,
+	type ScheduleInterval,
+	scheduleIntervals,
+	scheduleLabels,
+} from "#/lib/adapters/providers";
+import { ApprovedRanges } from "./approved-ranges";
+import {
+	connectionHealth,
+	isLoopbackHttpOrigin,
+	pairingPreflight,
+	signInAccess,
+} from "./connection-health";
+import {
+	DriverIcon,
+	Health,
+	nasDrivers,
+	networkDrivers,
+	type useConnections,
+} from "./connections";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { SecretInput } from "./ui/secret-input";
+
+type Model = ReturnType<typeof useConnections>;
+
+const capabilities: Record<Driver, string> = {
+	technitium: "DNS zones",
+	pihole: "Local DNS",
+	npm: "Proxy hosts",
+	caddy: "Private routes",
+	docker: "Container state via a scoped connector",
+	tailscale:
+		"Enrolled nodes · tag:nas only in the separate server-opt-in admin flow",
+	radarr: "Movie queue, missing and upcoming",
+	sonarr: "Series queue, missing and upcoming",
+	lidarr: "Music queue, missing and upcoming",
+	bazarr: "Subtitle service",
+	prowlarr: "Indexer service",
+	overseerr: "Media requests",
+	plex: "Playback sessions",
+	tautulli: "Plex activity",
+	"home-assistant": "Rooms and scenes",
+	sabnzbd: "Download queue",
+	nzbget: "Download queue",
+	synology: "Drive and storage pool health from your local export",
+	ugreen: "Volume usage from your local export",
+};
+
+const homeDrivers: Driver[] = ["docker", "home-assistant", ...nasDrivers];
+const groups = [
+	{ title: "Network", items: networkDrivers },
+	{ title: "Home and compute", items: homeDrivers },
+	{
+		title: "Media",
+		items: drivers.filter(
+			(driver) =>
+				!networkDrivers.includes(driver) && !homeDrivers.includes(driver),
+		),
+	},
+];
+
+function PairForm({
+	driver,
+	provider,
+	model,
+	close,
+}: {
+	driver: Driver;
+	provider?: Provider;
+	model: Model;
+	close: () => void;
+}) {
+	const fixedOrigin = driver === "tailscale";
+	const [origin, setOrigin] = useState(
+		provider?.baseUrl ?? (fixedOrigin ? "https://api.tailscale.com" : ""),
+	);
+	const identity = driver === "npm" || driver === "nzbget";
+	const nasExport = nasDrivers.includes(driver);
+	const optionalToken = driver === "docker" || nasExport;
+	const credential =
+		identity || driver === "pihole"
+			? "Password"
+			: nasExport
+				? "Export bearer token"
+				: "API token";
+	const keep = Boolean(provider && provider.baseUrl === origin);
+
+	async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		const form = event.currentTarget;
+		const data = new FormData(form);
+		const name = String(data.get("name") || "").trim();
+		const token = String(data.get("credential") || "");
+		const user = String(data.get("identity") || "").trim();
+		// Clear credential inputs immediately so secrets never linger in DOM state.
+		const credInput = form.querySelector<HTMLInputElement>(
+			'[name="credential"]',
+		);
+		if (credInput) credInput.value = "";
+		const idInput = form.querySelector<HTMLInputElement>('[name="identity"]');
+		if (idInput) idInput.value = "";
+
+		const saved = await model.change({
+			action: "save",
+			driver,
+			id: provider?.id,
+			name,
+			baseUrl: origin,
+			...(user && { identity: user }),
+			...(token && { token }),
+		});
+		if (saved) close();
+	}
+
+	return (
+		<form
+			className="hub-card max-w-xl space-y-4"
+			autoComplete="off"
+			onSubmit={(event) => void handleSubmit(event)}
+		>
+			<div className="hub-row">
+				<DriverIcon driver={driver} />
+				<span>
+					<strong className="block">{driverLabels[driver]}</strong>
+					<span className="hub-caption">{capabilities[driver]}</span>
+				</span>
+			</div>
+			<fieldset className="space-y-3" disabled={model.busy}>
+				<Label htmlFor="connection-name">Name</Label>
+				<Input
+					id="connection-name"
+					name="name"
+					autoComplete="off"
+					required
+					maxLength={80}
+					className="h-11"
+					defaultValue={provider?.name ?? driverLabels[driver]}
+				/>
+				<Label htmlFor="connection-origin">Server address</Label>
+				<Input
+					id="connection-origin"
+					type="url"
+					autoComplete="url"
+					aria-describedby="connection-origin-hint"
+					className="h-11"
+					placeholder="https://192.168.1.20:8443"
+					required
+					readOnly={fixedOrigin}
+					value={origin}
+					onChange={(event) => setOrigin(event.target.value.trim())}
+				/>
+				<p id="connection-origin-hint" className="hub-caption">
+					{fixedOrigin
+						? "Uses https://api.tailscale.com to read enrolled nodes only when you select Check. Saving or checking never changes tags; tag:nas requires server opt-in and the separate admin approval flow."
+						: driver === "docker"
+							? "Use a separately configured, private read-only socket proxy on a private port. Direct Docker daemon ports are blocked."
+							: nasExport
+								? "Address of your own local export on a private address. Ancharr only reads /ancharr-nas-export.json there and never signs in to the NAS."
+								: "Use a private RFC 1918 IPv4 address with protocol and port only. Use HTTPS for credentials."}
+				</p>
+				{driver !== "caddy" && (
+					<div className="space-y-3" key={origin}>
+						{identity && (
+							<>
+								<Label htmlFor="connection-user">
+									{driver === "npm" ? "Email" : "Username"}
+								</Label>
+								<Input
+									id="connection-user"
+									name="identity"
+									type={driver === "npm" ? "email" : "text"}
+									required={!keep}
+									autoComplete="off"
+									className="h-11"
+								/>
+							</>
+						)}
+						<Label htmlFor="connection-token">
+							{optionalToken ? `${credential} (optional)` : credential}
+						</Label>
+						<SecretInput
+							id="connection-token"
+							name="credential"
+							required={!keep && !optionalToken}
+						/>
+						{pairingPreflight[driver] && (
+							<ul
+								className="hub-caption list-disc space-y-1 pl-5"
+								aria-label={`Before pairing ${driverLabels[driver]}`}
+							>
+								{pairingPreflight[driver]?.map((line) => (
+									<li key={line}>{line}</li>
+								))}
+							</ul>
+						)}
+						<p className="hub-caption">
+							{keep
+								? "Leave credentials blank to keep the saved values for this address."
+								: optionalToken
+									? "Leave blank if your private read-only connector or export does not use a bearer token."
+									: "Credentials are encrypted on the server. Use a read-only account."}
+						</p>
+					</div>
+				)}
+				<div className="flex flex-wrap justify-end gap-2 pt-2">
+					<Button
+						className="h-11"
+						type="button"
+						variant="ghost"
+						onClick={close}
+					>
+						Cancel
+					</Button>
+					<Button className="h-11" type="submit">
+						Save connection
+					</Button>
+				</div>
+			</fieldset>
+		</form>
+	);
+}
+
+function ScheduleControl({
+	provider,
+	model,
+}: {
+	provider: Provider;
+	model: Model;
+}) {
+	const id = `schedule-${provider.id}`;
+	const schedule = provider.schedule;
+	return (
+		<div className="flex flex-wrap items-center gap-2">
+			<Label htmlFor={id} className="hub-caption">
+				Automatic check
+			</Label>
+			<select
+				id={id}
+				className="h-11 rounded-md border bg-background px-3 text-sm"
+				disabled={model.busy}
+				aria-describedby={model.busy ? "connections-status" : undefined}
+				value={schedule ? String(schedule.intervalMinutes) : "off"}
+				onChange={(event) => {
+					const value = event.target.value;
+					void model.change({
+						action: "schedule",
+						id: provider.id,
+						intervalMinutes:
+							value === "off" ? null : (Number(value) as ScheduleInterval),
+					});
+				}}
+			>
+				<option value="off">Off</option>
+				{scheduleIntervals.map((minutes) => (
+					<option key={minutes} value={minutes}>
+						{scheduleLabels[minutes]}
+					</option>
+				))}
+			</select>
+			{schedule && (
+				<span className="hub-caption">
+					Next{" "}
+					<time dateTime={schedule.nextAt}>
+						{new Date(schedule.nextAt).toLocaleString()}
+					</time>
+					{schedule.failures > 0 && " · retrying less often after failures"}
+				</span>
+			)}
+		</div>
+	);
+}
+
+/** Which address to sign in at, from the hub's own configuration. Admin only. */
+export function SignInAddress({
+	configured,
+	current,
+}: {
+	configured: string;
+	current: string;
+}) {
+	const access = signInAccess(configured, current);
+	return (
+		<section className="hub-card space-y-2" aria-labelledby="sign-in-address">
+			<h2 id="sign-in-address" className="hub-heading">
+				Sign-in address
+			</h2>
+			<p className="text-sm">
+				Sign in and bookmark{" "}
+				<strong className="wrap-anywhere">{configured}</strong>
+			</p>
+			{access === "secure" ? (
+				<p className="hub-caption">You are on the secure sign-in address.</p>
+			) : access === "local-http" ? (
+				<p className="hub-caption" role="note">
+					{isLoopbackHttpOrigin(configured)
+						? "You are on the configured local HTTP loopback address. This connection is not HTTPS; configure an HTTPS sign-in address before signing in from other devices."
+						: "You are on the configured plain HTTP address. This connection is not HTTPS; configure an HTTPS sign-in address for passkeys and encrypted sign-in."}
+				</p>
+			) : access === "http" ? (
+				<p className="hub-caption" role="note">
+					This page was opened over plain HTTP at{" "}
+					<span className="wrap-anywhere">{current}</span>. A local HTTP
+					shortcut only forwards to the secure address and is not for signing
+					in. Typing https:// in front of the shortcut name fails, because the
+					certificate belongs to the secure address.
+				</p>
+			) : (
+				<p className="hub-caption" role="note">
+					This page was opened at{" "}
+					<span className="wrap-anywhere">{current}</span>, which is not the
+					configured sign-in address. Passkeys and sign-in work only at the
+					address above.
+				</p>
+			)}
+		</section>
+	);
+}
+
+/** Admin-only connection pairing, manual check and removal panel. */
+export function Connections({ model }: { model: Model }) {
+	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
+
+	if (model.sample || !model.isAdmin) {
+		return (
+			<section className="hub-card space-y-2">
+				<h2 className="hub-heading">Connections</h2>
+				<p className="hub-caption">Administrator access is required.</p>
+			</section>
+		);
+	}
+
+	return (
+		<>
+			{!form && model.signInOrigin && (
+				<SignInAddress
+					configured={model.signInOrigin}
+					current={
+						typeof window === "undefined"
+							? model.signInOrigin
+							: window.location.origin
+					}
+				/>
+			)}
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<p className="hub-caption">
+					Read-only checks · Automatic checks stay off unless you pick an
+					interval · Credentials stay encrypted on your server
+				</p>
+				<Button
+					type="button"
+					variant="outline"
+					className="h-11"
+					disabled={model.busy}
+					onClick={() => void model.load()}
+				>
+					<RefreshCw aria-hidden />
+					Reload list
+				</Button>
+			</div>
+			{model.canSave === false && (
+				<p
+					id="connections-key-note"
+					className="text-sm text-(--ancharr-warning)"
+				>
+					Configure ANCHARR_MASTER_KEY on the server before pairing credentialed
+					services.
+				</p>
+			)}
+			<output id="connections-status" className="text-sm empty:hidden">
+				{model.busy ? "Updating connections…" : model.notice}
+			</output>
+			{!form && model.failed && (
+				<section
+					id="connections-failed"
+					className="hub-card space-y-2"
+					role="alert"
+				>
+					<h2 className="hub-heading">Connections unavailable</h2>
+					<p className="hub-caption">
+						The saved connection list could not be loaded, so pairing is paused.
+						Select Reload list to try again.
+					</p>
+				</section>
+			)}
+			{!form &&
+				!model.failed &&
+				!model.busy &&
+				model.providers.length === 0 && (
+					<section className="hub-card space-y-1">
+						<h2 className="hub-heading">No connections yet</h2>
+						<p className="hub-caption">
+							Choose a service below to pair a read-only connection. Nothing is
+							contacted until you select Check.
+						</p>
+					</section>
+				)}
+			{!form &&
+				!model.failed &&
+				model.providers.map((item) => {
+					const health = connectionHealth(item);
+					return (
+						<section
+							className="hub-card space-y-3"
+							key={item.id}
+							aria-label={item.name}
+						>
+							<div className="flex flex-wrap items-center justify-between gap-3">
+								<div className="hub-row">
+									<DriverIcon driver={item.driver} />
+									<span className="min-w-0">
+										<strong className="block">{item.name}</strong>
+										<span className="hub-caption">
+											{driverLabels[item.driver]} · {item.baseUrl}
+										</span>
+									</span>
+								</div>
+								<Health provider={item} />
+							</div>
+							{item.reading && (
+								<p className="hub-caption wrap-anywhere">
+									{item.reading.detail}
+								</p>
+							)}
+							{health.state !== "ok" && (
+								<p className="hub-caption">{health.hint}</p>
+							)}
+							{!item.reading?.ok && pairingPreflight[item.driver] && (
+								<ul className="hub-caption list-disc space-y-1 pl-5">
+									{pairingPreflight[item.driver]?.map((line) => (
+										<li key={line}>{line}</li>
+									))}
+								</ul>
+							)}
+							<ScheduleControl provider={item} model={model} />
+							<div className="flex flex-wrap gap-2">
+								<Button
+									type="button"
+									className="h-11"
+									disabled={model.busy}
+									aria-describedby={
+										model.busy ? "connections-status" : undefined
+									}
+									aria-label={`${health.action} ${item.name}`}
+									onClick={() =>
+										void model.change({ action: "poll", id: item.id })
+									}
+								>
+									<RefreshCw aria-hidden />
+									{health.action}
+								</Button>
+								<Button
+									type="button"
+									className="h-11"
+									variant="outline"
+									disabled={
+										(item.driver !== "caddy" && !model.canSave) || model.busy
+									}
+									aria-describedby={
+										item.driver !== "caddy" && !model.canSave
+											? "connections-key-note"
+											: model.busy
+												? "connections-status"
+												: undefined
+									}
+									aria-label={`Edit ${item.name}`}
+									onClick={() => {
+										setForm({ driver: item.driver, provider: item });
+										window.scrollTo(0, 0);
+									}}
+								>
+									<Pencil aria-hidden />
+									Edit
+								</Button>
+								<Button
+									type="button"
+									className="h-11"
+									variant="ghost"
+									disabled={model.busy}
+									aria-describedby={
+										model.busy ? "connections-status" : undefined
+									}
+									aria-label={`Remove ${item.name}`}
+									onClick={() => {
+										if (
+											window.confirm(
+												`Remove ${item.name} and its stored credentials from Ancharr? The service itself stays unchanged.`,
+											)
+										) {
+											void model.change({ action: "delete", id: item.id });
+										}
+									}}
+								>
+									<Trash2 aria-hidden />
+									Remove
+								</Button>
+							</div>
+						</section>
+					);
+				})}
+			{!form && model.userId && (
+				<>
+					<ApprovedRanges userId={model.userId} />
+					<section className="hub-card space-y-3" aria-labelledby="setups">
+						<header>
+							<h2 id="setups" className="hub-heading">
+								Setup
+							</h2>
+							<p className="hub-caption">
+								See what setup recorded, undo it, or scan your network again.
+							</p>
+						</header>
+						<Button asChild variant="outline" className="min-h-11">
+							<a href="#welcome">Open setup and its report</a>
+						</Button>
+					</section>
+				</>
+			)}
+			{form ? (
+				<PairForm
+					driver={form.driver}
+					provider={form.provider}
+					model={model}
+					close={() => setForm(undefined)}
+				/>
+			) : (
+				<div className="grid items-start gap-5 lg:grid-cols-2">
+					{groups.map((group) => (
+						<section key={group.title} className="space-y-3">
+							<h2 className="hub-heading">{group.title}</h2>
+							<div className="hub-list divide-y">
+								{group.items.map((driver) => {
+									const disabled =
+										model.busy ||
+										model.failed ||
+										(driver !== "caddy" &&
+											driver !== "docker" &&
+											!nasDrivers.includes(driver) &&
+											!model.canSave);
+									return (
+										<button
+											type="button"
+											key={driver}
+											className="hub-row min-h-16 w-full py-3 disabled:opacity-60"
+											disabled={disabled}
+											aria-describedby={
+												!disabled
+													? undefined
+													: model.failed
+														? "connections-failed"
+														: model.busy
+															? "connections-status"
+															: "connections-key-note"
+											}
+											onClick={() => {
+												setForm({ driver });
+												window.scrollTo(0, 0);
+											}}
+										>
+											<DriverIcon driver={driver} />
+											<span className="min-w-0 grow">
+												<strong>{driverLabels[driver]}</strong>
+												<span className="hub-caption block">
+													{capabilities[driver]}
+												</span>
+											</span>
+											<Plus className="size-5 text-primary" aria-hidden />
+										</button>
+									);
+								})}
+							</div>
+						</section>
+					))}
+				</div>
+			)}
+		</>
+	);
+}

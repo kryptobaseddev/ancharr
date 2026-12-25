@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { type HubHost, needsAttention } from "./hub-data";
+import { parseKnowledgeArchive } from "#/lib/kb/archive";
+import { type HubHost, needsAttention, sampleArchive } from "./hub-data";
 
 const host = (extra: Partial<HubHost> = {}): HubHost => ({
 	id: "nas",
@@ -8,6 +9,10 @@ const host = (extra: Partial<HubHost> = {}): HubHost => ({
 	ip: "192.168.1.42",
 	status: "online",
 	...extra,
+});
+
+it("keeps the statically typed sample archive valid", () => {
+	expect(parseKnowledgeArchive(sampleArchive)).toEqual(sampleArchive);
 });
 
 it("flags an exact warning status on the host, a volume or a drive, in any case", () => {

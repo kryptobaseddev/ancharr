@@ -1,16 +1,22 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
-import { setupSteps } from "#/lib/ai/onboarding";
 import type { AISettings } from "#/lib/ai/settings";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
-import { SetupChecklist } from "./ai-onboarding";
 import {
 	countActiveMcpKeys,
 	GettingStarted,
 	gettingStartedSteps,
 } from "./getting-started";
 import { parseGettingStartedGoals } from "./getting-started-model";
+import {
+	choiceQuestion,
+	keyQuestion,
+	radarr,
+	view,
+} from "./live-setup.fixture";
+import { type SetupRunView, setupQueryKey } from "./setup-agent-client";
 
 const emptyArchive = parseKnowledgeArchive({
 	version: 1,
@@ -80,15 +86,65 @@ const props = {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("offers either setup first, with no model required", () => {
-	const html = renderToStaticMarkup(<GettingStarted {...props} />);
-	expect(html).toContain("Set up with an AI assistant");
-	expect(html).toContain("Set up by hand");
-	expect(html).toContain("Skip for now");
-	expect(html).not.toContain("Create my setup guide");
+function collapsed(run: SetupRunView | null = null) {
+	const client = new QueryClient();
+	client.setQueryData(setupQueryKey(props.userId), {
+		view: run,
+		suggestedRange: null,
+		excludedRanges: [],
+	});
+	return renderToStaticMarkup(
+		<QueryClientProvider client={client}>
+			<GettingStarted {...props} expanded={false} />
+		</QueryClientProvider>,
+	);
+}
+
+it("says on Overview that a run is active, paused or waiting, whatever path was chosen", () => {
+	expect(collapsed(view())).toContain(
+		"Setup is running: Scanning your network",
+	);
+	expect(
+		collapsed(view({ run: { status: "paused", pauseReason: "owner" } })),
+	).toContain("Setup: Paused");
+	const waiting = view({
+		run: { status: "completed" },
+		work: [radarr],
+		questions: [keyQuestion, choiceQuestion],
+	});
+	expect(collapsed(waiting)).toContain("Setup is waiting for you");
+	expect(collapsed(waiting)).toContain("Waiting for you: 1 key, 1 question.");
+	expect(collapsed(waiting)).toContain("See what is open");
+	expect(
+		collapsed(
+			view({
+				run: { status: "completed" },
+				work: [radarr],
+				questions: [keyQuestion, { ...keyQuestion, id: "second" }],
+			}),
+		),
+	).toContain("2 keys are still missing.");
+	// Finished with nothing open: there is nothing left to finish.
+	expect(
+		collapsed(view({ run: { status: "completed" }, work: [radarr] })),
+	).toBe("");
+	expect(
+		collapsed(view({ run: { status: "cancelled" }, questions: [keyQuestion] })),
+	).toContain("Finish connecting your hub");
+	vi.stubGlobal("window", {
+		localStorage: { getItem: () => "manual" },
+	});
+	expect(collapsed(view())).toContain("Setup is running");
 });
 
-it("remembers the path per account and keeps the manual guide switchable", () => {
+it("opens live setup first, without a choice screen", () => {
+	const html = renderToStaticMarkup(<GettingStarted {...props} />);
+	expect(html).toContain("Loading setup…");
+	expect(html).not.toContain("What would you like to set up?");
+	expect(html).not.toContain("How would you like");
+});
+
+it("remembers the manual path per account and can switch back", () => {
 	vi.stubGlobal("window", {
 		localStorage: {
 			getItem: (key: string) =>
@@ -97,10 +153,10 @@ it("remembers the path per account and keeps the manual guide switchable", () =>
 	});
 	expect(
 		renderToStaticMarkup(<GettingStarted {...props} userId="other" />),
-	).toContain("Set up by hand");
+	).toContain("Loading setup…");
 	const html = renderToStaticMarkup(<GettingStarted {...props} />);
 	expect(html).toContain("What would you like to set up?");
-	expect(html).toContain("Set up with an AI assistant");
+	expect(html).toContain("Set up automatically");
 	expect(html).toContain("<legend");
 	expect(html.match(/type="checkbox"/g)).toHaveLength(4);
 	expect(html).toContain("Create my setup guide");
@@ -108,75 +164,16 @@ it("remembers the path per account and keeps the manual guide switchable", () =>
 	expect(html).toContain("resume without losing your saved work");
 });
 
-it("resumes the AI guide without loading its provider form on Overview", () => {
+it("takes an owner from the earlier guided path to live setup", () => {
 	vi.stubGlobal("window", {
 		localStorage: {
 			getItem: (key: string) => (key.endsWith(":mode") ? "ai" : null),
 		},
 	});
-	const html = renderToStaticMarkup(
-		<GettingStarted {...props} expanded={false} />,
-	);
+	const html = collapsed();
 	expect(html).toContain("Resume setup");
-	expect(html).toContain("saved AI setup");
-	expect(html).not.toContain("Loading AI setup");
-});
-
-it("offers approval only for the current pending job and displays exact inputs", () => {
-	const checklist = (
-		status: string,
-		expiresAt = "2999-01-01T00:00:00Z",
-		input: unknown = { title: "Recorded baseline" },
-	) =>
-		renderToStaticMarkup(
-			<SetupChecklist
-				{...props}
-				disabled={false}
-				onPrepare={vi.fn()}
-				onApprove={vi.fn()}
-				progress={{
-					guidance: "<script>ignore</script>",
-					steps: setupSteps.map((step) => ({
-						...step,
-						job: {
-							action: "kb_record_fact",
-							id: step.id,
-							status,
-							target: "setup",
-							actor: "hub-ai",
-							planHash: "hash",
-							createdAt: "2026-01-01T00:00:00Z",
-							expiresAt,
-							input,
-						},
-					})),
-				}}
-			/>,
-		);
-	const html = checklist("pending");
-	expect(html.match(/Approve and apply/g)).toHaveLength(1);
-	expect(html).toContain("Recorded baseline");
-	expect(html).toContain("Title</dt>");
-	const routine = checklist("pending", undefined, {
-		routines: ["connection-health"],
-	});
-	expect(routine).toContain("Routines to run");
-	expect(routine).toContain("<li>connection-health</li>");
-	expect(html).toContain("kb_record_fact");
-	expect(html).toContain("&lt;script&gt;");
-	expect(html).not.toContain("Finish setup");
-	for (const status of ["stale", "expired", "failed"]) {
-		expect(checklist(status)).toContain("Prepare a new proposal");
-	}
-	expect(checklist("pending", "2000-01-01T00:00:00Z")).not.toContain(
-		"Approve and apply",
-	);
-	for (const status of ["running", "unverified"]) {
-		expect(checklist(status)).not.toMatch(
-			/Prepare a new proposal|Approve and apply|Finish setup/,
-		);
-	}
-	expect(checklist("succeeded")).toContain("Finish setup");
+	expect(html).toContain("see how far it got");
+	expect(html).not.toContain("Loading setup…");
 });
 
 it("resumes saved goals with every selected destination and native progress", () => {
@@ -450,7 +447,7 @@ it("reuses modelSetupState for Ollama and cloud choices and distinguishes active
 	);
 	expect(savedOllama.find((step) => step.id === "ai")).toMatchObject({
 		done: false,
-		status: "Configured · run a connection check in AI setup",
+		status: "Configured · run a connection check in Hub AI",
 	});
 
 	expect(
@@ -470,7 +467,7 @@ it("reuses modelSetupState for Ollama and cloud choices and distinguishes active
 	);
 	expect(envOllama.find((step) => step.id === "ai")).toMatchObject({
 		done: false,
-		status: "Configured · run a connection check in AI setup",
+		status: "Configured · run a connection check in Hub AI",
 	});
 
 	const remoteNeedsConsent = gettingStartedSteps(
@@ -522,7 +519,7 @@ it("reuses modelSetupState for Ollama and cloud choices and distinguishes active
 	);
 	expect(hosted.find((step) => step.id === "ai")?.done).toBe(false);
 	expect(hosted.find((step) => step.id === "ai")?.status).toBe(
-		"Configured · run a connection check in AI setup",
+		"Configured · run a connection check in Hub AI",
 	);
 	expect(hosted.find((step) => step.id === "mcp")).toMatchObject({
 		done: false,
@@ -580,11 +577,9 @@ it("keeps setup and its private state out of member and sample views", () => {
 });
 
 it("keeps a compact return point on Overview and ignores malformed goals", () => {
-	const html = renderToStaticMarkup(
-		<GettingStarted {...props} expanded={false} />,
-	);
-	expect(html).toContain("Open setup guide");
-	expect(html).toContain("Choose your goals");
+	const html = collapsed();
+	expect(html).toContain("Open setup");
+	expect(html).toContain("find, connect and document your network");
 	expect(parseGettingStartedGoals(["media", "media", "unknown"])).toEqual([
 		"media",
 	]);

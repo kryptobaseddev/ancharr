@@ -5,7 +5,8 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { PushTransport } from "#/lib/push.server";
 import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
 import {
-	ProviderError,
+	createProviderRequest,
+	type ProviderError,
 	type ProviderReader,
 } from "./adapters/provider-fetch.server";
 import type { ReadingItem } from "./adapters/providers";
@@ -166,6 +167,10 @@ function service(status: string, progress?: number): ReadingItem[] {
 
 it("sends service and media events only for changed subsequent statuses to active opted-in accounts", async () => {
 	const { db, transport, providers, poll } = await setup();
+	// The class the registry knows after the modules were reset.
+	const { ProviderError: Failure } = await import(
+		"./adapters/provider-fetch.server"
+	);
 	db.insert(providers)
 		.values({
 			id: "provider-1",
@@ -232,22 +237,76 @@ it("sends service and media events only for changed subsequent statuses to activ
 	expect(
 		(
 			await poll([], async () => {
-				throw new ProviderError(502, "synthetic provider offline");
+				throw new Failure(502, "synthetic provider offline");
 			})
 		).status,
 	).toBe(200);
 	await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(8));
-	expect(
-		transport.mock.calls.slice(6).map((call) => JSON.parse(call[1]).tag),
-	).toEqual(["ancharr-service-status", "ancharr-service-status"]);
+	const tags = (from: number) =>
+		transport.mock.calls
+			.slice(from, from + 2)
+			.map((call) => JSON.parse(call[1]).tag);
+	expect(tags(6)[0]).toMatch(/^[\w-]{32}$/);
+	expect(JSON.parse(transport.mock.calls[6][1]).body).toBe(
+		"A connection stopped working, so what is behind it may be down. Open Ancharr for details.",
+	);
+
+	// An answer that is an error says nothing about the device behind it.
+	const { readState } = await import("#/lib/curator/store.server");
+	expect(readState("told", {})).toEqual({});
 
 	expect((await poll(service("Running", 50))).status).toBe(200);
 	await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(10));
+	// News about the same connection takes the place of the older one.
+	expect(tags(8).sort()).toEqual(tags(6).sort());
+	expect(JSON.parse(transport.mock.calls[8][1]).body).toBe(
+		"A connection works again.",
+	);
+	await poll([], async () => {
+		throw new Failure(504, "Provider request timed out", true);
+	});
+	expect(readState("told", {})).toEqual({ "192.168.1.20": expect.any(Number) });
+	await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(12));
+	// Once "works again" replaced that push, it stands for no outage any more.
+	expect((await poll(service("Running", 50))).status).toBe(200);
+	await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(14));
+	expect(readState("told", {})).toEqual({});
+	await Promise.resolve();
+	await Promise.resolve();
+});
+
+it("tells no answer at all from a refusal", async () => {
+	const failure = (error: unknown) =>
+		createProviderRequest("http://192.168.1.20:8080", async () => {
+			throw error;
+		})("/").catch((e: ProviderError) => e.noAnswer);
+	const failed = (code: string) =>
+		new TypeError("fetch failed", { cause: { code } });
+	expect(await failure(failed("EHOSTUNREACH"))).toBe(true);
 	expect(
-		transport.mock.calls.slice(8).map((call) => JSON.parse(call[1]).tag),
-	).toEqual(["ancharr-service-status", "ancharr-service-status"]);
-	await Promise.resolve();
-	await Promise.resolve();
+		await failure(
+			new TypeError("fetch failed", {
+				cause: { code: "ETIMEDOUT", syscall: "read" },
+			}),
+		),
+	).toBe(false);
+	const late = (reachable: boolean, signal?: AbortSignal) =>
+		createProviderRequest("http://192.168.1.20:8080", {
+			fetchImpl: async () => {
+				throw new DOMException("late", "TimeoutError");
+			},
+			reachable: async () => reachable,
+		})("/", { signal }).catch((e: ProviderError) => e.noAnswer);
+	expect(await late(false)).toBe(true);
+	expect(await late(true)).toBe(false);
+	expect(await late(false, AbortSignal.abort())).toBe(false);
+	expect(await failure(failed("ECONNREFUSED"))).toBe(false);
+	expect(
+		await createProviderRequest(
+			"http://192.168.1.20:8080",
+			async () => new Response("", { status: 401 }),
+		)("/").catch((e: ProviderError) => e.noAnswer),
+	).toBe(false);
 });
 
 it("emits action status once after successful approval, to admins only, without push failures blocking it", async () => {

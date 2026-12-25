@@ -3,18 +3,30 @@ import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
+	linkSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+	activeGeneration,
+	createGeneration,
+	GenerationProblem,
+} from "../kb/akb/activation.server";
+import { noteFailure } from "../kb/akb/failure-note.server";
+import { ImportFailure } from "../kb/akb/import-previous.server";
+import type { KnowledgeArchive } from "../kb/archive";
 
 const root = process.cwd();
 const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
@@ -24,7 +36,7 @@ function createMockEnv(opts: {
 	contextHost?: string;
 	failOn?: string;
 	hasContainer?: boolean;
-	healthMode?: "ok" | "fail-live" | "fail-smoke";
+	healthMode?: "ok" | "fail-live" | "fail-smoke" | "no-knowledge";
 	healthPort?: string;
 	smokeId?: string;
 }) {
@@ -86,6 +98,14 @@ case "$*" in
 		echo "volume:ancharr_kb"
 		exit 0
 		;;
+	"run --rm "*":/data:ro --entrypoint sh "*)
+		if [[ "$fail_on" == "read-hangs" ]]; then exec sleep 60; fi
+		# With a folder the real command reads it as the candidate volume.
+		data="\${MOCK_CANDIDATE_DIR:-\${MOCK_DATA_DIR:-}}"
+		if [[ -z "$data" ]]; then exit 1; fi
+		sh -c "$(printf '%s' "\${@: -1}" | sed -e "s#/data/#$data/#g")"
+		exit $?
+		;;
 	*"compose"*"stop"*)
 		if [[ "$fail_on" == "stop" ]]; then exit 1; fi
 		if [[ "$fail_on" == "rb-stop" ]] && grep -q "volume create" "${logFile}"; then exit 1; fi
@@ -110,6 +130,10 @@ case "$*" in
 		;;
 	*"compose"*"run"*"tar --no-overwrite-dir"*)
 		if [[ "$fail_on" == "seed" ]]; then exit 1; fi
+		if [[ -n "\${MOCK_CANDIDATE_DIR:-}" && "$*" == *"-C /data"* ]]; then
+			sh -c "$(printf '%s' "\${@: -1}" | sed -e "s#/data#\${MOCK_CANDIDATE_DIR}#g" -e "s#--no-overwrite-dir##")"
+			exit $?
+		fi
 		cat >/dev/null
 		exit 0
 		;;
@@ -166,7 +190,14 @@ if [[ "${healthMode}" == "fail-live" && "$url" == *":${livePort}/"* ]]; then
 		exit 22
 	fi
 fi
-printf '{"status":"ok"}'
+# The version before 0.4 is back on its original volumes and does not report knowledge.
+if grep -q "DATA=ancharr_data KB=ancharr_kb .* | compose -f ${composeFile} up -d" "${logFile}"; then
+	printf '{"status":"ok"}'
+elif [[ "${healthMode}" == "no-knowledge" && "$url" == *":${livePort}/"* ]]; then
+	printf '{"status":"ok","knowledge":"unavailable"}'
+else
+	printf '{"status":"ok","knowledge":"ready"}'
+fi
 `,
 	);
 	chmodSync(curlBin, 0o755);
@@ -196,6 +227,23 @@ function runUpgrade(
 		[path.join(root, "scripts/upgrade-local.sh"), ...args],
 		{ encoding: "utf8", env },
 	);
+}
+
+async function activeVolume() {
+	const env = createMockEnv({});
+	const data = path.join(env.dir, "data");
+	mkdirSync(data);
+	const dbPath = path.join(data, "ancharr.db");
+	const main = new Database(dbPath);
+	main.exec("CREATE TABLE fixture (id INTEGER PRIMARY KEY)");
+	const source: KnowledgeArchive = {
+		version: 1,
+		inventory: { owner: "Private fixture" },
+		facts: [],
+	};
+	await createGeneration(dbPath, main, source);
+	main.close();
+	return { env, data, dbPath, primary: path.join(data, "akb-primary.db") };
 }
 
 afterEach(() => {
@@ -252,9 +300,9 @@ describe("T011 Docker packaging contract", () => {
 		const [sum, name] = read("vendor/SHA256SUMS").trim().split(/\s+/);
 		const tarball = readFileSync(path.join(root, "vendor", name));
 		expect(createHash("sha256").update(tarball).digest("hex")).toBe(sum);
-		expect(JSON.parse(read("package.json")).dependencies["akb-core"]).toBe(
-			`file:vendor/${name}`,
-		);
+		expect(
+			JSON.parse(read("package.json")).dependencies["@cleocode/akb-core"],
+		).toBe(`file:vendor/${name}`);
 	});
 
 	it("uses a strict allowlist .dockerignore that blocks secrets, local state, and tests", () => {
@@ -442,56 +490,147 @@ describe("T011 upgrade-local.sh mock-Docker safety and rollback paths", () => {
 		expect(activeEnv).toContain("BETTER_AUTH_URL=http://localhost:4077");
 	});
 
-	it("backs up akb.db with ancharr.db, checkpointing writes still in its WAL", () => {
-		const env = createMockEnv({});
-		const data = path.join(env.dir, "data");
-		mkdirSync(data);
-		const main = new Database(path.join(data, "ancharr.db"));
-		main.exec("CREATE TABLE t (v TEXT)");
-		main.close();
-		// A live connection with autocheckpoint off leaves the row only in akb.db-wal.
-		const akb = new Database(path.join(data, "akb.db"));
-		akb.pragma("journal_mode = WAL");
-		akb.pragma("wal_autocheckpoint = 0");
-		akb.exec(
-			"CREATE TABLE akb_entry (key TEXT); INSERT INTO akb_entry VALUES ('host.nas')",
-		);
+	it("checkpoints an active generation so restoring the two main files preserves committed WAL data", async () => {
+		const { env, data, dbPath, primary } = await activeVolume();
+		const kb = new Database(primary, { fileMustExist: true });
+		kb.pragma("journal_mode=WAL");
+		kb.pragma("wal_autocheckpoint=0");
+		kb.exec("CREATE TABLE restore_proof (id INTEGER PRIMARY KEY)");
+		kb.pragma("wal_checkpoint(TRUNCATE)");
+		const before = readFileSync(primary);
 		try {
-			expect(runUpgrade(env, { MOCK_DATA_DIR: data }).status).toBe(0);
+			kb.exec("INSERT INTO restore_proof VALUES (42)");
+			expect(readFileSync(primary)).toEqual(before);
+			expect(lstatSync(`${primary}-wal`).size).toBeGreaterThan(0);
+			const result = runUpgrade(env, { MOCK_DATA_DIR: data });
+			expect(result.status, result.stderr).toBe(0);
+			expect(lstatSync(`${primary}-wal`).size).toBe(0);
 		} finally {
-			akb.close();
+			kb.close();
 		}
-		const backupName = readdirSync(env.backupRoot).find(
-			(name) => !name.endsWith(".env"),
+		const name = readdirSync(env.backupRoot).find(
+			(entry) => !entry.endsWith(".env"),
 		);
-		const archive = path.join(env.backupRoot, backupName ?? "", "data.tar.gz");
-		const listing = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
-		expect(listing.stdout.split("\n")).toEqual(
-			expect.arrayContaining(["./ancharr.db", "./akb.db"]),
-		);
+		const tar = path.join(env.backupRoot, name ?? "", "data.tar.gz");
 		const restored = path.join(env.dir, "restored");
 		mkdirSync(restored);
-		spawnSync("tar", ["-xzf", archive, "-C", restored, "./akb.db"]);
-		const copy = new Database(path.join(restored, "akb.db"), {
+		expect(
+			spawnSync("tar", [
+				"-xzf",
+				tar,
+				"-C",
+				restored,
+				"./ancharr.db",
+				"./akb-primary.db",
+			]).status,
+		).toBe(0);
+		const digest = (file: string) => {
+			const main = new Database(file, { fileMustExist: true });
+			try {
+				return activeGeneration(file, main)?.digest;
+			} finally {
+				main.close();
+			}
+		};
+		expect(digest(path.join(restored, "ancharr.db"))).toBe(digest(dbPath));
+		expect(digest(dbPath)).toMatch(/^[a-f0-9]{64}$/);
+		const copy = new Database(path.join(restored, "akb-primary.db"), {
 			readonly: true,
+			fileMustExist: true,
 		});
-		expect(copy.prepare("SELECT key FROM akb_entry").all()).toEqual([
-			{ key: "host.nas" },
-		]);
-		copy.close();
+		try {
+			expect(copy.prepare("SELECT id FROM restore_proof").all()).toEqual([
+				{ id: 42 },
+			]);
+		} finally {
+			copy.close();
+		}
 	});
 
-	it("warns about an unreadable akb.db and still upgrades, since Ancharr rebuilds it", () => {
-		const env = createMockEnv({});
-		const data = path.join(env.dir, "data");
-		mkdirSync(data);
-		new Database(path.join(data, "ancharr.db")).close();
-		writeFileSync(path.join(data, "akb.db"), "not a database");
-		const res = runUpgrade(env, { MOCK_DATA_DIR: data });
-		expect(res.status).toBe(0);
-		expect(res.stderr).toContain(
-			"akb.db failed its check; Ancharr rebuilds it on start",
-		);
+	it.each([
+		"missing primary",
+		"missing main",
+		"orphan primary",
+		"wrong file",
+		"wrong seal",
+		"corrupt primary",
+		"symlink",
+		"hardlink",
+		"sidecar link",
+		"busy WAL",
+	])("aborts before archiving or seeding on %s", async (fault) => {
+		const { env, data, dbPath, primary } = await activeVolume();
+		const alias = path.join(env.dir, "other.db");
+		let lock: Database.Database | undefined;
+		if (fault === "missing primary") rmSync(primary);
+		if (fault === "missing main") rmSync(dbPath);
+		if (
+			fault === "orphan primary" ||
+			fault === "wrong file" ||
+			fault === "wrong seal"
+		) {
+			const main = new Database(dbPath, { fileMustExist: true });
+			if (fault === "orphan primary")
+				main.exec("DROP TABLE ancharr_akb_activation");
+			if (fault === "wrong file")
+				main.exec("UPDATE ancharr_akb_activation SET file='../other.db'");
+			if (fault === "wrong seal")
+				main
+					.prepare("UPDATE ancharr_akb_activation SET eventHash=?")
+					.run("a".repeat(64));
+			main.close();
+		}
+		if (fault === "corrupt primary") writeFileSync(primary, "Private fixture");
+		if (fault === "symlink") {
+			renameSync(primary, alias);
+			symlinkSync(alias, primary);
+		}
+		if (fault === "hardlink") linkSync(primary, alias);
+		if (fault === "sidecar link") symlinkSync(alias, `${primary}-journal`);
+		if (fault === "busy WAL") {
+			lock = new Database(primary, { fileMustExist: true });
+			lock.pragma("journal_mode=WAL");
+			lock.pragma("wal_autocheckpoint=0");
+			lock.exec("CREATE TABLE busy_proof (id INTEGER); BEGIN IMMEDIATE");
+		}
+		try {
+			const original = [dbPath, primary].map(
+				(file) => lstatSync(file, { throwIfNoEntry: false })?.ino,
+			);
+			const result = runUpgrade(env, { MOCK_DATA_DIR: data });
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("failed verification");
+			expect(result.stderr).not.toContain("Private fixture");
+			const log = readFileSync(env.logFile, "utf8");
+			expect(log).not.toContain("volume create");
+			expect(log).not.toContain("tar -czf");
+			expect(log).toContain(
+				`DATA=ancharr_data KB=ancharr_kb PORT=3077 URL=http://localhost:3077 | compose -f ${env.composeFile} up -d`,
+			);
+			expect(
+				[dbPath, primary].map(
+					(file) => lstatSync(file, { throwIfNoEntry: false })?.ino,
+				),
+			).toEqual(original);
+			expect(existsSync(alias)).toBe(
+				fault === "hardlink" || fault === "symlink",
+			);
+		} finally {
+			lock?.close();
+		}
+	});
+
+	it("leaves a fresh volume empty and refuses an orphaned primary sidecar", () => {
+		for (const orphan of [false, true]) {
+			const env = createMockEnv({ hasContainer: false });
+			const data = path.join(env.dir, "data");
+			mkdirSync(data);
+			if (orphan) writeFileSync(path.join(data, "akb-primary.db-wal"), "keep");
+			expect(runUpgrade(env, { MOCK_DATA_DIR: data }).status).toBe(
+				orphan ? 1 : 0,
+			);
+			expect(readdirSync(data)).toEqual(orphan ? ["akb-primary.db-wal"] : []);
+		}
 	});
 
 	it("restores prior service on intact original volumes with --pull never if stopped-state backup or candidate up fails", () => {
@@ -535,6 +674,164 @@ describe("T011 upgrade-local.sh mock-Docker safety and rollback paths", () => {
 			`DATA=ancharr_data KB=ancharr_kb PORT=3077 URL=http://localhost:3077 | compose -f ${env.composeFile} up -d --no-build --pull never ancharr`,
 		);
 		expect(log).not.toContain("logs");
+	});
+
+	it("restores the previous version when real knowledge cannot be imported, though the service is healthy", () => {
+		const env = createMockEnv({ healthMode: "no-knowledge" });
+		const res = runUpgrade(env);
+		expect(res.status).toBe(1);
+		expect(res.stderr).toContain("knowledge could not be imported");
+		expect(res.stderr).toContain("Prior service restored");
+		expect(res.stderr).not.toContain("Upgrade succeeded");
+		expect(res.stderr).not.toContain("CRITICAL");
+		expect(readFileSync(env.logFile, "utf8")).toContain(
+			`DATA=ancharr_data KB=ancharr_kb PORT=3077 URL=http://localhost:3077 | compose -f ${env.composeFile} up -d --no-build --pull never ancharr`,
+		);
+		expect(
+			readFileSync(path.join(env.backupRoot, "active-volumes.env"), "utf8"),
+		).toContain("ANCHARR_DATA_VOLUME=ancharr_data\n");
+		const ready = runUpgrade(createMockEnv({}));
+		expect(ready.status, ready.stderr).toBe(0);
+		expect(ready.stderr).toContain("Upgrade succeeded");
+	});
+
+	it.each([
+		[
+			new ImportFailure("files", "facts.json"),
+			"Why: facts.json in /kb could not be read. Correct it",
+		],
+		[
+			new ImportFailure("files", ".mirror-journal-0a-1b.json"),
+			"Why: .mirror-journal-0a-1b.json in /kb could not be read. Correct it",
+		],
+		[new ImportFailure("files"), "Why: a file in /kb could not be read."],
+		[new ImportFailure("space"), "Why: there is not enough free disk space."],
+		[new GenerationProblem("damaged"), "Why: a knowledge file or the database"],
+		[new GenerationProblem("missing"), "akb-primary.db is missing."],
+		[new GenerationProblem("mismatched"), "do not belong together."],
+		[new GenerationProblem("unconverted"), "cannot read the format of your"],
+		[new Error("private text"), "Why: Ancharr does not know the cause."],
+	])("brings the previous version back, then says why the knowledge could not be imported: %s", (error, why) => {
+		const env = createMockEnv({ healthMode: "no-knowledge" });
+		const data = path.join(env.dir, "data");
+		mkdirSync(data);
+		new Database(path.join(data, "ancharr.db")).exec("CREATE TABLE x(id)");
+		noteFailure(path.join(data, "ancharr.db"), error);
+		const res = runUpgrade(env, { MOCK_DATA_DIR: data });
+		expect(res.status).toBe(1);
+		const said = res.stderr;
+		const order = [
+			"knowledge could not be imported or opened.",
+			"Prior service restored",
+			"Your previous version is running again with all its data. Nothing was lost.",
+			why,
+		].map((text) => said.indexOf(text));
+		expect(order, said).not.toContain(-1);
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+		expect(said).not.toContain("private text");
+		expect(said.match(/Why:/g)).toHaveLength(1);
+		// Read from the candidate volume, never from the one the previous version uses.
+		const calls = readFileSync(env.logFile, "utf8");
+		expect(calls).toMatch(/run --rm .* -v ancharr_data_v\w+:\/data:ro /);
+		expect(calls.indexOf("| run --rm ")).toBeGreaterThan(
+			calls.lastIndexOf(" up -d "),
+		);
+	});
+
+	it("brings the previous version back and ends when reading the reason never returns", () => {
+		const env = createMockEnv({
+			healthMode: "no-knowledge",
+			failOn: "read-hangs",
+		});
+		const begun = Date.now();
+		const res = runUpgrade(env);
+		expect(Date.now() - begun).toBeLessThan(25_000);
+		expect(res.status).toBe(1);
+		expect(res.stderr).toContain("Nothing was lost.");
+		expect(res.stderr).not.toMatch(/Why:|Killed/);
+	}, 40_000);
+
+	it("does not take the reason of an earlier failure along into the new volume", () => {
+		const env = createMockEnv({ healthMode: "no-knowledge" });
+		const [data, candidate] = ["data", "candidate"].map((name) => {
+			const dir = path.join(env.dir, name);
+			mkdirSync(dir);
+			return dir;
+		});
+		writeFileSync(path.join(data, "ancharr-knowledge-failure"), "space\n");
+		writeFileSync(path.join(data, "kept"), "");
+		const res = runUpgrade(env, {
+			MOCK_DATA_DIR: data,
+			MOCK_CANDIDATE_DIR: candidate,
+		});
+		expect(readdirSync(candidate)).toEqual(["kept"]);
+		expect(res.stderr).toContain("Nothing was lost.");
+		expect(res.stderr).not.toContain("Why:");
+	});
+
+	it("says no reason when the new version never started", () => {
+		const env = createMockEnv({ failOn: "up-candidate" });
+		expect(runUpgrade(env).stderr).toContain("Nothing was lost.");
+		expect(readFileSync(env.logFile, "utf8")).not.toContain("| run --rm ");
+	});
+
+	it.each([
+		["nothing", undefined],
+		["an unknown code", "everything\n"],
+		["terminal control characters", "\u001b[2J\u001b]0;owned\u0007space\n"],
+		["a control character after a code", "space\u001b[31m\n"],
+		["a long line", `space${"x".repeat(100_000)}\n`],
+		["a long file name", `files\n${"x".repeat(100_000)}.json\n`],
+		["a file that is not ours", "files\n../ancharr.db\n"],
+		["a control character in the name", "files\nfacts.json\u001b[2J\n"],
+		["a shell command", "files\n$(touch hacked).json\n"],
+		["a second line after another code", "space\nfacts.json\n"],
+		["a third line", "files\nfacts.json\nmore\n"],
+		["only line ends", "\n\n\n"],
+	])("says only what it says today when the failure note holds %s", (_, text) => {
+		const env = createMockEnv({ healthMode: "no-knowledge" });
+		const data = path.join(env.dir, "data");
+		mkdirSync(data);
+		if (text !== undefined)
+			writeFileSync(path.join(data, "ancharr-knowledge-failure"), text);
+		const res = runUpgrade(env, { MOCK_DATA_DIR: data });
+		expect(res.status).toBe(1);
+		expect(res.stderr).toContain("could not be imported or opened.");
+		expect(res.stderr).toContain("Nothing was lost.");
+		expect(res.stderr).not.toMatch(/Why:|xxx|owned|hacked|everything/);
+		expect(res.stderr).not.toContain("\u001b");
+	});
+
+	it("says why when a full disk keeps the new version from answering at all", () => {
+		const env = createMockEnv({ healthMode: "fail-live" });
+		const data = path.join(env.dir, "data");
+		mkdirSync(data);
+		writeFileSync(path.join(data, "ancharr-knowledge-failure"), "space\n");
+		const res = runUpgrade(env, { MOCK_DATA_DIR: data });
+		expect(res.status).toBe(1);
+		expect(res.stderr).toContain("Why: there is not enough free disk space.");
+		expect(res.stderr).toContain("Nothing was lost.");
+	});
+
+	it("reads an empty failure note as a full disk, and follows no link", () => {
+		for (const [make, why] of [
+			[(note: string) => writeFileSync(note, ""), true],
+			[
+				(note: string) => {
+					writeFileSync(`${note}.other`, "space\n");
+					symlinkSync(`${note}.other`, note);
+				},
+				false,
+			],
+		] as const) {
+			const env = createMockEnv({ healthMode: "no-knowledge" });
+			const data = path.join(env.dir, "data");
+			mkdirSync(data);
+			make(path.join(data, "ancharr-knowledge-failure"));
+			const res = runUpgrade(env, { MOCK_DATA_DIR: data });
+			expect(res.stderr.includes("not enough free disk space")).toBe(why);
+			expect(res.stderr).toContain("Prior service restored");
+		}
 	});
 
 	it("preflights image and both original volumes before stopping on manual rollback and keeps active-volumes.env intact", () => {

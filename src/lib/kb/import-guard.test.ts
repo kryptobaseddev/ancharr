@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { reviewKnowledgeImport } from "#/components/knowledge-import-review";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
-import { sessionHeaders, stubAuth } from "#/lib/test-auth";
+import { seedAccounts, sessionHeaders, stubAuth } from "#/lib/test-auth";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -39,6 +39,7 @@ async function setup() {
 		}),
 	);
 	const { sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	const { handleKbRequest } = await import("./http.server");
 	onTestFinished(() => {
 		sqlite.close();

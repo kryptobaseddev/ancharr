@@ -20,6 +20,22 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
+type Cloud = "openai" | "anthropic" | "gemini";
+
+/** Answer a provider's model list locally; the request never leaves the test. */
+function models(provider: Cloud, ids: string[], init?: ResponseInit) {
+	const body =
+		provider === "gemini"
+			? {
+					models: ids.map((id) => ({
+						name: `models/${id}`,
+						supportedGenerationMethods: ["generateContent"],
+					})),
+				}
+			: { data: ids.map((id) => ({ id })), has_more: false };
+	vi.mocked(fetch).mockResolvedValueOnce(Response.json(body, init));
+}
+
 async function hub() {
 	vi.resetModules();
 	stubAuth();
@@ -75,6 +91,11 @@ async function hub() {
 		isModelChecked,
 		settings: async (body?: unknown) => (await request("", body)).json(),
 		check: async () => (await request("?check", {})).json(),
+		test: async (body: unknown) => (await request("?test", body)).json(),
+		keys: () =>
+			sqlite
+				.prepare("SELECT id, provider, model, api_key_enc FROM ai_settings")
+				.all(),
 		audit: () => sqlite.prepare("SELECT * FROM audit_log").all(),
 	};
 }
@@ -88,7 +109,6 @@ it("only accepts explicit same-origin admin checks with a fixed empty payload an
 		(await request("?check", {}, "admin", "https://evil.example")).status,
 	).toBe(403);
 	expect((await request("?check", { model: privateText })).status).toBe(400);
-	expect((await request("?check&setup", {})).status).toBe(400);
 	expect(audit()).toHaveLength(0);
 	expect(await check()).toMatchObject({
 		ok: false,
@@ -115,7 +135,7 @@ it("only accepts explicit same-origin admin checks with a fixed empty payload an
 });
 
 it("sends one fixed prompt per provider and runs only the local read after it answers", async () => {
-	const { settings, check, fake, tool, adapter, audit } = await hub();
+	const { settings, check, test, fake, tool, adapter, audit } = await hub();
 	for (const provider of providers) {
 		const config =
 			provider === "ollama"
@@ -126,7 +146,9 @@ it("sends one fixed prompt per provider and runs only the local read after it an
 						cloudContextAllowed: true,
 						apiKey: privateText,
 					};
-		expect(await settings(config)).toMatchObject({ checked: false });
+		if (provider === "ollama")
+			expect(await settings(config)).toMatchObject({ checked: false });
+		else models(provider, [config.model]);
 		fake.setResponses([
 			({ request }) => {
 				expect(request.messages).toMatchObject([
@@ -137,7 +159,9 @@ it("sends one fixed prompt per provider and runs only the local read after it an
 				return { text: privateText };
 			},
 		]);
-		expect(await check()).toEqual({ ok: true });
+		expect(
+			await (provider === "ollama" ? check() : test(config)),
+		).toMatchObject({ ok: true });
 		expect(adapter).toHaveBeenLastCalledWith(expect.objectContaining(config));
 		expect(await settings()).toMatchObject({ checked: true });
 		expect(tool).toHaveBeenLastCalledWith("hub_briefing", {}, "hub-ai");
@@ -150,7 +174,14 @@ it("sends one fixed prompt per provider and runs only the local read after it an
 		user_id: "u-admin",
 	});
 	expect(JSON.stringify(audit())).not.toContain(privateText);
-	expect(fetch).not.toHaveBeenCalled();
+	// Only the three model lists left the hub, each carrying the key in a header.
+	expect(
+		vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).host),
+	).toEqual([
+		"api.anthropic.com",
+		"api.openai.com",
+		"generativelanguage.googleapis.com",
+	]);
 });
 
 it("redacts model and tool failures and revokes a previous successful check", async () => {
@@ -162,7 +193,7 @@ it("redacts model and tool failures and revokes a previous successful check", as
 		{ text: " " },
 		{ text: "OK" },
 	]);
-	expect(await check()).toEqual({ ok: true });
+	expect(await check()).toMatchObject({ ok: true });
 	expect(isModelChecked()).toBe(true);
 	for (let i = 0; i < 2; i++) {
 		const result = await check();
@@ -199,9 +230,23 @@ it("does not attest a model after a concurrent save or a change of endpoint", as
 		error: expect.stringMatching(/changed/i),
 	});
 	expect(isModelChecked()).toBe(false);
-	expect(await check()).toEqual({ ok: true });
+	expect(await check()).toMatchObject({ ok: true });
 	vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11435");
 	expect(isModelChecked()).toBe(false);
+});
+
+it("saves nothing when the hub's own settings change during the test", async () => {
+	const { test, fake, keys, audit, isModelChecked } = await hub();
+	fake.setResponses([
+		() => {
+			vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11435");
+			return { text: "OK" };
+		},
+	]);
+	expect(await test(local)).toMatchObject({ ok: false, cause: "changed" });
+	expect(keys()).toHaveLength(0);
+	expect(isModelChecked()).toBe(false);
+	expect(audit().at(-1)).toMatchObject({ action: "ai.test", outcome: "error" });
 });
 
 it("times out even if an adapter ignores cancellation", async () => {
@@ -216,4 +261,239 @@ it("times out even if an adapter ignores cancellation", async () => {
 		error: expect.stringMatching(/timed out/i),
 	});
 	expect(isModelChecked()).toBe(false);
+});
+
+const openai = {
+	provider: "openai",
+	model: defaultModels.openai,
+	cloudContextAllowed: true,
+	apiKey: privateText,
+};
+
+it("tests a submitted key before saving it, and a failure saves nothing", async () => {
+	const { test, settings, keys, fake, audit } = await hub();
+	const failures: [() => void, string][] = [
+		[() => models("openai", [], { status: 401 }), "invalid-key"],
+		[() => models("openai", [], { status: 403 }), "invalid-key"],
+		[() => models("openai", ["gpt-other"]), "model-access"],
+		[() => models("openai", [], { status: 429 }), "rate-limited"],
+		[() => models("openai", [], { status: 503 }), "unreachable"],
+		[
+			() => vi.mocked(fetch).mockRejectedValueOnce(new Error(privateText)),
+			"unreachable",
+		],
+		[
+			() =>
+				vi
+					.mocked(fetch)
+					.mockResolvedValueOnce(new Response(privateText, { status: 400 })),
+			"refused",
+		],
+	];
+	for (const [answer, cause] of failures) {
+		answer();
+		const result = await test(openai);
+		expect(result).toMatchObject({
+			ok: false,
+			cause,
+			error: expect.any(String),
+		});
+		expect(JSON.stringify(result)).not.toContain(privateText);
+		expect(keys()).toEqual([]);
+		expect(result.settings).toMatchObject({
+			checked: false,
+			lastCheck: { provider: "openai", model: openai.model, ok: false, cause },
+		});
+	}
+	// The model listed but did not answer the test prompt.
+	models("openai", [openai.model]);
+	fake.setResponses([{ error: privateText }]);
+	expect(await test(openai)).toMatchObject({ ok: false, cause: "no-reply" });
+	expect(keys()).toEqual([]);
+
+	models("openai", [openai.model]);
+	fake.setResponses([{ text: "OK" }]);
+	const passed = await test(openai);
+	expect(passed).toMatchObject({
+		ok: true,
+		settings: {
+			provider: "openai",
+			checked: true,
+			keys: { openai: "saved" },
+			lastCheck: { provider: "openai", model: openai.model, ok: true },
+		},
+	});
+	expect(Date.parse(passed.settings.lastCheck.at)).not.toBeNaN();
+	expect(keys()).toMatchObject([{ id: "default", provider: "openai" }]);
+	expect(
+		JSON.stringify([passed, await settings(), audit(), keys()]),
+	).not.toContain(privateText);
+});
+
+it("reads Gemini's bad-key reason, Anthropic's later pages and dated snapshots", async () => {
+	const { test, fake } = await hub();
+	fake.setResponses([{ text: "OK" }]);
+	const gemini = { ...openai, provider: "gemini", model: defaultModels.gemini };
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json(
+			{
+				error: {
+					status: "INVALID_ARGUMENT",
+					details: [{ reason: "API_KEY_INVALID" }],
+				},
+			},
+			{ status: 400 },
+		),
+	);
+	expect(await test(gemini)).toMatchObject({ ok: false, cause: "invalid-key" });
+
+	const anthropic = {
+		...openai,
+		provider: "anthropic",
+		model: defaultModels.anthropic,
+	};
+	vi.mocked(fetch)
+		.mockResolvedValueOnce(
+			Response.json({
+				data: [{ id: "claude-other" }],
+				has_more: true,
+				last_id: "claude-other",
+			}),
+		)
+		.mockResolvedValueOnce(
+			Response.json({
+				data: [{ id: `${anthropic.model}-20261001` }],
+				has_more: false,
+			}),
+		);
+	expect(await test(anthropic)).toMatchObject({ ok: true });
+	const second = new URL(String(vi.mocked(fetch).mock.calls.at(-1)?.[0]));
+	expect(second.searchParams.get("after_id")).toBe("claude-other");
+	const headers = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers as Record<
+		string,
+		string
+	>;
+	expect(headers["x-api-key"]).toBe(privateText);
+});
+
+it("keeps the current check when a test of other settings fails, and re-tests on demand", async () => {
+	const { test, check, settings, fake } = await hub();
+	models("openai", [openai.model]);
+	fake.setResponses([{ text: "OK" }]);
+	expect(await test(openai)).toMatchObject({ ok: true });
+	models("openai", [], { status: 401 });
+	expect(
+		await test({ ...openai, apiKey: "another-synthetic-key" }),
+	).toMatchObject({ ok: false, cause: "invalid-key" });
+	expect(await settings()).toMatchObject({
+		checked: true,
+		lastCheck: { ok: false, cause: "invalid-key" },
+	});
+	// Re-test uses the saved key; a rate limit revokes the old success.
+	models("openai", [], { status: 429 });
+	expect(await check()).toMatchObject({
+		ok: false,
+		cause: "rate-limited",
+		settings: { checked: false },
+	});
+	// Change provider: a local model needs no key and no model list.
+	fake.setResponses([{ text: "OK" }]);
+	expect(await test(local)).toMatchObject({
+		ok: true,
+		settings: { provider: "ollama", checked: true, keys: { openai: "saved" } },
+	});
+});
+
+it("refuses a remote test without consent or a key, without contacting the provider", async () => {
+	const { test, adapter } = await hub();
+	expect(await test({ ...openai, cloudContextAllowed: false })).toMatchObject({
+		ok: false,
+		cause: "consent",
+	});
+	const { apiKey: _, ...noKey } = openai;
+	expect(await test(noKey)).toMatchObject({ ok: false, cause: "no-key" });
+	expect(fetch).not.toHaveBeenCalled();
+	expect(adapter).not.toHaveBeenCalled();
+});
+
+it("offers only the reasoning levels the model supports, and sends the chosen one", async () => {
+	const { test, settings, fake, adapter } = await hub();
+	models("openai", [openai.model]);
+	expect(await test({ ...openai, reasoning: "max" })).toMatchObject({
+		ok: false,
+		cause: "reasoning",
+	});
+	models("openai", ["gpt-4o"]);
+	expect(
+		await test({ ...openai, model: "gpt-4o", reasoning: "low" }),
+	).toMatchObject({ ok: false, cause: "reasoning" });
+	models("openai", [openai.model]);
+	let sent: unknown;
+	fake.setResponses([
+		({ request }) => {
+			sent = request.reasoning;
+			return { text: "OK" };
+		},
+	]);
+	expect(await test({ ...openai, reasoning: "high" })).toMatchObject({
+		ok: true,
+		settings: { reasoning: "high", checked: true },
+	});
+	expect(adapter).toHaveBeenLastCalledWith(
+		expect.objectContaining({ reasoning: "high" }),
+	);
+	expect(sent).toMatchObject({ level: "high" });
+	// Ollama takes no reasoning setting here.
+	expect(
+		(await settings({ ...local, reasoning: "low" })) as { error?: string },
+	).toMatchObject({ error: expect.any(String) });
+});
+
+it("lists the live catalog, caches it, and flags a saved model the provider dropped", async () => {
+	const { request, test, settings, fake } = await hub();
+	const catalog = async (body: unknown) =>
+		(await request("?models", body)).json();
+	expect(await catalog({ provider: "gemini" })).toMatchObject({
+		models: [],
+		cause: "no-key",
+	});
+	expect(await catalog({ provider: "ollama" })).toMatchObject({
+		provider: "ollama",
+		models: [],
+	});
+	models("openai", [openai.model]);
+	fake.setResponses([{ text: "OK" }]);
+	expect(await test(openai)).toMatchObject({ ok: true });
+
+	// The test above refreshed the cache, so this read stays on the hub.
+	const calls = vi.mocked(fetch).mock.calls.length;
+	expect(await catalog({ provider: "openai" })).toMatchObject({
+		saved: { model: openai.model, available: true },
+	});
+	expect(vi.mocked(fetch).mock.calls.length).toBe(calls);
+
+	models("openai", ["gpt-5.5-mini", "gpt-4o"]);
+	const dropped = await catalog({ provider: "openai", refresh: true });
+	expect(dropped).toMatchObject({
+		provider: "openai",
+		saved: { model: openai.model, available: false },
+		latest: [{ id: "gpt-5.5-mini" }, { id: "gpt-4o" }],
+	});
+	expect(Date.parse(dropped.fetchedAt)).not.toBeNaN();
+	expect(await settings()).toMatchObject({ model: openai.model });
+
+	vi.mocked(fetch).mockResolvedValueOnce(
+		new Response(privateText, { status: 401 }),
+	);
+	const refused = await catalog({ provider: "openai", refresh: true });
+	expect(refused).toMatchObject({ cause: "invalid-key", models: [] });
+	// A refused listing says nothing about the saved model.
+	expect(refused).not.toHaveProperty("saved");
+	expect(JSON.stringify(refused)).not.toContain(privateText);
+	expect(
+		(await request("?models", { provider: "openai", extra: 1 })).status,
+	).toBe(400);
+	expect(
+		(await request("?models", { provider: "openai" }, "member")).status,
+	).toBe(403);
 });

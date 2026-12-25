@@ -17,25 +17,35 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	ActionJournal,
 	agentTools,
-	approvableJobs,
 	type Catalog,
+	canRejectProposal,
+	decisionNotice,
 	type Job,
+	proposalStatus,
+	reviewableJobs,
 } from "#/components/action-journal";
 import {
 	McpFirstRead,
 	ModelSetupGuide,
 	modelSetupState,
 } from "#/components/ai-setup";
+import { AssistantChanges } from "#/components/assistant-changes";
 import { AssistantMessage } from "#/components/hub-ai-message";
 import {
 	type AssistantContext,
 	AssistantContextBanner,
 	type AssistantReturnTarget,
 	contextualDrafts,
+	followDraft,
 	formatContextualQuestion,
 	HubAIReplyFollowThrough,
 	stripContextualPrefix,
 } from "#/components/hub-assistant";
+import {
+	type OwnerEntry,
+	ProposalOwnerFields,
+	takeOwnerEntry,
+} from "#/components/proposal-owner-fields";
 import {
 	ProviderSettings,
 	providerNames,
@@ -43,7 +53,12 @@ import {
 } from "#/components/provider-settings";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
-import { type AISettings, needsConsent } from "#/lib/ai/settings";
+import {
+	type AISettings,
+	modelSwitchedOff,
+	needsConsent,
+} from "#/lib/ai/settings";
+import { NOTES_FIELD, noteRefs } from "#/lib/kb/unconfirmed";
 import { sessionRequest } from "#/lib/owner-request";
 
 const actionsPath = "/api/actions";
@@ -56,7 +71,7 @@ export function hubAiHeaderSummary(settings: AISettings): string {
 		settings.model,
 		settings.ollamaOrigin,
 	);
-	return `${providerNames[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Changes need approval`;
+	return `${providerNames[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Small changes apply at once with undo, others need approval`;
 }
 
 /** Provider settings row summary; shows "No model chosen" when only the built-in default exists. */
@@ -75,6 +90,8 @@ type Props = {
 	draftId?: number;
 	/** Short visible page or device context carried from the originating screen. */
 	context?: AssistantContext;
+	/** Rendered inside another page: headings nest below the panel's own heading. */
+	embedded?: boolean;
 	/** Optional initial Hub AI sub-view when jumping directly to provider or MCP setup. */
 	initialView?: "chat" | "settings" | "mcp";
 	/** Return to the validated originating page or selected device. */
@@ -90,11 +107,147 @@ type Props = {
 	onUnauthorized: () => void;
 };
 
+/** The model a conversation started with; the hub refuses a turn that no longer matches it. */
+export type ChatModel = Pick<AISettings, "provider" | "model" | "ollamaOrigin">;
+
+export const sameModel = (a: ChatModel, b: ChatModel): boolean =>
+	a.provider === b.provider &&
+	a.model === b.model &&
+	// Only for Ollama does the address decide where a conversation goes.
+	(a.provider !== "ollama" || a.ollamaOrigin === b.ollamaOrigin);
+
+/** Whether the hub refused a turn because the saved provider is not the conversation's own. */
+export async function providerChanged(response: Response): Promise<boolean> {
+	if (response.status !== 409) return false;
+	const body: unknown = await response
+		.clone()
+		.json()
+		.catch(() => null);
+	return (
+		body !== null &&
+		typeof body === "object" &&
+		"code" in body &&
+		body.code === "provider_changed"
+	);
+}
+
+/** Shown when a conversation cannot go on with the provider that is saved now. */
+export function ProviderChangedNotice({
+	from,
+	to,
+	onRestart,
+}: {
+	from: ChatModel;
+	to: ChatModel;
+	onRestart: () => void;
+}) {
+	return (
+		<div role="alert" className="hub-card space-y-3">
+			<p className="font-medium">The AI provider changed</p>
+			<p className="text-sm">
+				This conversation started with {providerNames[from.provider]} ·{" "}
+				{from.model} and stays there.{" "}
+				{sameModel(from, to)
+					? "The hub now uses a different one."
+					: `The hub now uses ${providerNames[to.provider]} · ${to.model}.`}{" "}
+				Nothing from it was sent to the new one. A new conversation keeps the
+				text you have not sent.
+			</p>
+			<Button type="button" className="min-h-11" onClick={onRestart}>
+				Start a new conversation
+			</Button>
+		</div>
+	);
+}
+
+const removal = "kb_delete_propose";
+const preference = "preference_propose";
+
+export function ProposalActions({
+	job,
+	busy,
+	decide,
+}: {
+	job: Job;
+	busy: boolean;
+	decide: (
+		job: Job,
+		decision: "approve" | "reject",
+		entry?: OwnerEntry,
+	) => void;
+}) {
+	const actions = (
+		<>
+			{job.notes && (
+				<p className="mb-3 text-sm text-[var(--ancharr-warning)]">
+					In this conversation, the assistant had read notes that nobody has
+					confirmed: {job.notes}. Check that this does not rest on them.
+				</p>
+			)}
+			{job.actor === "mcp" && job.status === "pending" && (
+				<p className="mb-3 text-sm text-(--ancharr-secondary)">
+					Ancharr cannot tell which notes this agent had read.
+				</p>
+			)}
+			{job.action === preference && (
+				<p className="mb-3 text-sm">
+					Ancharr will remember this as your preference, in exactly these words:{" "}
+					<q>{String((job.input as { value?: unknown } | null)?.value)}</q>
+				</p>
+			)}
+			{job.action === removal && (
+				<p className="mb-3 text-sm text-(--ancharr-secondary)">
+					After you approve, you can undo this here under Changes by the
+					assistant.
+				</p>
+			)}
+			<div className="flex flex-wrap gap-2">
+				{job.status === "pending" && (
+					<Button
+						type={job.needs ? "submit" : "button"}
+						className="min-h-11 flex-1"
+						disabled={busy}
+						onClick={job.needs ? undefined : () => void decide(job, "approve")}
+					>
+						{job.action === preference ? "Confirm" : "Approve and apply"}
+					</Button>
+				)}
+				{canRejectProposal(job) && (
+					<Button
+						type="button"
+						variant="outline"
+						className="min-h-11 flex-1"
+						aria-label={`Reject ${job.action} for ${job.target}`}
+						disabled={busy}
+						onClick={() => void decide(job, "reject")}
+					>
+						Reject
+					</Button>
+				)}
+			</div>
+		</>
+	);
+	if (!job.needs) return actions;
+	return (
+		<form
+			autoComplete="off"
+			onSubmit={(event) => {
+				event.preventDefault();
+				void decide(job, "approve", takeOwnerEntry(event.currentTarget));
+			}}
+		>
+			<ProposalOwnerFields job={job} />
+			{actions}
+		</form>
+	);
+}
+
 /** Authenticated provider selection, tool access, proposals and chat. */
 export function HubAI({
 	draft,
 	draftId,
 	context,
+	embedded = false,
 	initialView,
 	onReturnToSource,
 	onAdminKeys,
@@ -125,6 +278,9 @@ export function HubAI({
 		}
 	}, [draftId, initialView]);
 
+	// A new conversation replaces the old one and takes over its unsent text.
+	const [talk, setTalk] = useState({ id: 0, unsent: "" });
+	const [talking, setTalking] = useState(false);
 	const activeContext = contextCleared ? undefined : context;
 	const displayDraft =
 		contextCleared && draft
@@ -163,15 +319,21 @@ export function HubAI({
 		void refresh();
 	}, [refresh]);
 
-	async function approve(job: Job) {
+	async function decide(
+		job: Job,
+		decision: "approve" | "reject",
+		entry?: OwnerEntry,
+	) {
 		setBusy(true);
+		setNotice("");
 		try {
 			const result = await sessionRequest<{ job: Job }>(actionsPath, {
-				approve: job.id,
+				[decision]: job.id,
 				planHash: job.planHash,
+				...entry,
 			});
-			setNotice(`${job.target} · ${result.job.status}`);
-			if (result.job.status === "succeeded")
+			setNotice(decisionNotice(result.job, decision));
+			if (decision === "approve" && result.job.status === "succeeded")
 				await onApproved?.().catch(() =>
 					setNotice(
 						"Approved. Refresh the knowledge base to see the latest changes.",
@@ -183,7 +345,9 @@ export function HubAI({
 				return;
 			}
 			setNotice(
-				"Approval failed. Check the latest status and request a fresh plan if needed.",
+				decision === "reject"
+					? "Rejection not confirmed. Check the action journal for the latest status."
+					: "Approval not confirmed. Check the latest status and request a fresh plan if needed.",
 			);
 		} finally {
 			await refresh();
@@ -191,7 +355,9 @@ export function HubAI({
 		}
 	}
 
-	const pending = catalog ? approvableJobs(catalog) : [];
+	const proposals = catalog ? reviewableJobs(catalog) : [];
+	const Title = embedded ? "h3" : "h1";
+	const Heading = embedded ? "h4" : "h2";
 	const back = (
 		<Button
 			variant="outline"
@@ -205,13 +371,13 @@ export function HubAI({
 		<div className="max-w-3xl space-y-5 [overflow-wrap:anywhere]">
 			<header className="flex items-center justify-between gap-3">
 				<div>
-					<h1 className="hub-title">
+					<Title className={embedded ? "hub-heading" : "hub-title"}>
 						{view === "chat"
 							? "Hub AI"
 							: view === "mcp"
 								? "MCP server"
 								: "AI providers"}
-					</h1>
+					</Title>
 					<p className="mt-2 text-sm text-muted-foreground">
 						{view === "settings"
 							? "Bring your own key or run a model locally."
@@ -249,53 +415,71 @@ export function HubAI({
 					onClear={view === "chat" ? handleClearContext : undefined}
 				/>
 			)}
+			{catalog && view !== "settings" && (
+				<AssistantChanges
+					jobs={catalog.jobs}
+					busy={busy}
+					onUndo={async (job) => {
+						setBusy(true);
+						setNotice("");
+						try {
+							await sessionRequest(actionsPath, { undo: job.id });
+							setNotice(`${job.target} · Undone.`);
+							await onApproved?.().catch(() => undefined);
+						} catch (error) {
+							if (error instanceof Response && error.status === 401)
+								return onUnauthorized();
+							throw error;
+						} finally {
+							await refresh();
+							setBusy(false);
+						}
+					}}
+				/>
+			)}
 			{catalog && view !== "settings" && <ActionJournal jobs={catalog.jobs} />}
 			{view === "settings" ? (
 				<>
 					<ProviderSettings
+						heading={Heading}
 						key={settings?.provider ?? "loading"}
 						settings={settings}
 						onUnauthorized={onUnauthorized}
 						onSave={(next) => {
 							setSettings(next);
 							setView("chat");
-							setNotice("Provider settings saved.");
+							setNotice("Provider saved and tested.");
 						}}
 					/>
 					{back}
 				</>
 			) : (
 				<>
-					{pending.length > 0 && (
+					{proposals.length > 0 && (
 						<section className="space-y-3">
-							<h2 className="hub-heading">Needs your approval</h2>
-							{pending.map((job) => (
+							<Heading className="hub-heading">Needs your review</Heading>
+							{proposals.map((job) => (
 								<details key={job.id} className="hub-card">
 									<summary className="min-h-11 cursor-pointer">
 										{job.action} · {job.target}
+										{job.status === "unverified" && " · Interrupted"}
 									</summary>
 									<p className="text-sm text-muted-foreground">
-										{job.actor} · Expires{" "}
-										{new Date(job.expiresAt).toLocaleTimeString()}
+										{job.actor} · {proposalStatus(job)}
 									</p>
 									<pre className="my-3 rounded-lg bg-background p-3 text-sm whitespace-pre-wrap">
 										{JSON.stringify(job.input, null, 2)}
 									</pre>
-									<Button
-										className="min-h-11 w-full"
-										disabled={busy}
-										onClick={() => void approve(job)}
-									>
-										Approve and apply
-									</Button>
+									<ProposalActions job={job} busy={busy} decide={decide} />
 								</details>
 							))}
 						</section>
 					)}
-					{view === "mcp" ? (
+					{view === "mcp" && (
 						<>
 							{settings && (
 								<McpFirstRead
+									heading={Heading}
 									origin={
 										typeof window === "undefined" ? "" : window.location.origin
 									}
@@ -315,7 +499,7 @@ export function HubAI({
 							)}
 							{settings && catalog && (
 								<>
-									<h2 className="hub-heading">Available tools</h2>
+									<Heading className="hub-heading">Available tools</Heading>
 									<div className="hub-card space-y-4">
 										{agentTools(catalog).map((action) => (
 											<div
@@ -335,7 +519,7 @@ export function HubAI({
 											</div>
 										))}
 									</div>
-									<h2 className="hub-heading">Recent activity</h2>
+									<Heading className="hub-heading">Recent activity</Heading>
 									<div className="hub-card space-y-4">
 										{settings.recent.length ? (
 											settings.recent.map((item) => (
@@ -368,114 +552,135 @@ export function HubAI({
 							)}
 							{back}
 						</>
-					) : (
-						<>
-							{settings &&
-								!["local-ready", "cloud-ready"].includes(
-									modelSetupState(settings),
-								) && (
-									<>
-										{!skippedSetup && (
-											<ModelSetupGuide
-												settings={settings}
-												onOpenSettings={() => setView("settings")}
-												onSkip={() => setSkippedSetup(true)}
-											/>
-										)}
-										{modelSetupState(settings) === "unchosen" &&
-											skippedSetup && (
-												<p className="hub-card">
-													Hub AI is off until you choose a model in Provider
-													settings.
-												</p>
-											)}
-										{modelSetupState(settings) !== "unchosen" &&
-											skippedSetup && (
-												<p className="hub-card">
-													Open provider settings to configure a key and review
-													context sharing before chatting.
-												</p>
-											)}
-										{displayDraft?.trim() && (
-											<div className="hub-card space-y-1 text-sm">
-												<p className="hub-caption">
-													Saved draft (not sent · configure a model to ask):
-												</p>
-												<p className="whitespace-pre-wrap">
-													{displayDraft.trim()}
-												</p>
-											</div>
-										)}
-									</>
-								)}
-							{settings &&
-								["local-ready", "cloud-ready"].includes(
-									modelSetupState(settings),
-								) && (
-									<Conversation
-										refresh={refresh}
-										draft={displayDraft}
-										draftId={draftId}
-										context={activeContext}
-										clearedContext={clearedContext}
-										onConsumeHandoff={onConsumeHandoff}
-										onReturnToSource={onReturnToSource}
-										onKnowledge={onKnowledge}
-										key={settings.provider + settings.model}
-									/>
-								)}
-							<h2 className="hub-heading">Connected tools</h2>
-							<div className="hub-card divide-y">
-								<button
-									type="button"
-									className="hub-row w-full gap-3 py-3"
-									onClick={() => setView("settings")}
-								>
-									<span className="hub-icon text-[var(--ancharr-purple)]">
-										<Cpu aria-hidden />
-									</span>
-									<span className="min-w-0 flex-1 text-left">
-										Provider settings
-										<span className="block text-sm text-muted-foreground">
-											{providerSettingsSummary(settings)}
-										</span>
-									</span>
-									<ChevronRight
-										aria-hidden
-										className="size-4 text-muted-foreground"
-									/>
-								</button>
-								<button
-									type="button"
-									className="hub-row w-full gap-3 py-3"
-									onClick={() => setView("mcp")}
-								>
-									<span className="hub-icon text-primary">
-										<Layers aria-hidden />
-									</span>
-									<span className="flex-1 text-left">
-										MCP server
-										<span className="block text-sm text-muted-foreground">
-											{settings
-												? "Issue agent keys in Admin settings"
-												: "Permissions and activity"}
-										</span>
-									</span>
-									<ChevronRight
-										aria-hidden
-										className="size-4 text-muted-foreground"
-									/>
-								</button>
-							</div>
-						</>
 					)}
 				</>
 			)}
+			{/* Hidden, not removed: opening settings must not end the conversation. */}
+			<div hidden={view !== "chat"} className="space-y-5">
+				{settings &&
+					!["local-ready", "cloud-ready"].includes(
+						modelSetupState(settings),
+					) && (
+						<>
+							{!skippedSetup && (
+								<ModelSetupGuide
+									heading={Heading}
+									settings={settings}
+									onOpenSettings={() => setView("settings")}
+									onSkip={() => setSkippedSetup(true)}
+								/>
+							)}
+							{modelSetupState(settings) === "unchosen" && skippedSetup && (
+								<p className="hub-card">
+									Hub AI is off until you choose a model in Provider settings.
+								</p>
+							)}
+							{modelSetupState(settings) !== "unchosen" && skippedSetup && (
+								<p className="hub-card">
+									Open provider settings to configure a key and review context
+									sharing before chatting.
+								</p>
+							)}
+							{displayDraft?.trim() && (
+								<div className="hub-card space-y-1 text-sm">
+									<p className="hub-caption">
+										Saved draft (not sent · configure a model to ask):
+									</p>
+									<p className="whitespace-pre-wrap">{displayDraft.trim()}</p>
+								</div>
+							)}
+						</>
+					)}
+				{settings &&
+					["local-ready", "cloud-ready"].includes(modelSetupState(settings)) &&
+					!settings.checked && (
+						<div className="hub-card space-y-3">
+							<p>
+								Test {settings.model} in Provider settings before chatting. Hub
+								AI starts once a check passes.
+							</p>
+							<Button className="h-11" onClick={() => setView("settings")}>
+								Open provider settings
+							</Button>
+						</div>
+					)}
+				{settings &&
+					(talking ||
+						(["local-ready", "cloud-ready"].includes(
+							modelSetupState(settings),
+						) &&
+							settings.checked)) && (
+						<Conversation
+							key={talk.id}
+							current={settings}
+							unsent={talk.unsent}
+							onStarted={() => setTalking(true)}
+							onRestart={(unsent) => {
+								setTalking(false);
+								setTalk((last) => ({ id: last.id + 1, unsent }));
+							}}
+							refresh={refresh}
+							draft={displayDraft}
+							draftId={draftId}
+							context={activeContext}
+							clearedContext={clearedContext}
+							onConsumeHandoff={onConsumeHandoff}
+							onReturnToSource={onReturnToSource}
+							onKnowledge={onKnowledge}
+						/>
+					)}
+				<Heading className="hub-heading">Connected tools</Heading>
+				<div className="hub-card divide-y">
+					<button
+						type="button"
+						className="hub-row w-full gap-3 py-3"
+						onClick={() => setView("settings")}
+					>
+						<span className="hub-icon text-[var(--ancharr-purple)]">
+							<Cpu aria-hidden />
+						</span>
+						<span className="min-w-0 flex-1 text-left">
+							Provider settings
+							<span className="block text-sm text-muted-foreground">
+								{providerSettingsSummary(settings)}
+							</span>
+						</span>
+						<ChevronRight
+							aria-hidden
+							className="size-4 text-muted-foreground"
+						/>
+					</button>
+					<button
+						type="button"
+						className="hub-row w-full gap-3 py-3"
+						onClick={() => setView("mcp")}
+					>
+						<span className="hub-icon text-primary">
+							<Layers aria-hidden />
+						</span>
+						<span className="flex-1 text-left">
+							MCP server
+							<span className="block text-sm text-muted-foreground">
+								Built-in tools work automatically. A key is only for external
+								agent clients.
+							</span>
+						</span>
+						<ChevronRight
+							aria-hidden
+							className="size-4 text-muted-foreground"
+						/>
+					</button>
+				</div>
+			</div>
 		</div>
 	);
 }
 
 function Conversation({
+	current,
+	unsent,
+	onStarted,
+	onRestart,
 	refresh,
 	draft,
 	draftId,
@@ -493,20 +698,59 @@ function Conversation({
 	| "onReturnToSource"
 	| "onConsumeHandoff"
 > & {
+	/** The provider and model saved on the hub now. */
+	current: ChatModel;
+	/** Text carried over from a conversation this one replaces. */
+	unsent: string;
+	onStarted: () => void;
+	onRestart: (unsent: string) => void;
 	refresh: () => void;
 	clearedContext?: { seq: number; context: AssistantContext };
 }) {
-	const [input, setInput] = useState(draft ?? "");
+	const [input, setInput] = useState(unsent || (draft ?? ""));
+	const [started, setStarted] = useState(current);
+	const [refused, setRefused] = useState(false);
+	/** The page each question was asked from, in order. */
+	const [askedFrom, setAskedFrom] = useState<(string | undefined)[]>([]);
+	const lastSent = useRef("");
 	const lastDraftId = useRef<number | undefined>(draftId);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const [threadId] = useState(generateMessageId);
+	const startedRef = useRef(started);
+	startedRef.current = started;
+
+	/** Unconfirmed notes this conversation has brought up, for the next question to name again. */
+	const notes = useRef<string[]>([]);
 	const { messages, sendMessage, error, isLoading, stop } = useChat({
 		threadId,
-		connection: fetchServerSentEvents("/api/ai/chat", {
-			credentials: "same-origin",
+		connection: fetchServerSentEvents("/api/ai/chat", () => {
+			const { provider, model, ollamaOrigin } = startedRef.current;
+			return {
+				credentials: "same-origin",
+				body: { provider, model, ollamaOrigin },
+				fetchClient: async (url, init) => {
+					const response = await fetch(url, init);
+					if (await providerChanged(response)) {
+						setRefused(true);
+						// The question was not sent anywhere, so give it back.
+						setInput((text) => text || lastSent.current);
+						refresh();
+					}
+					return response;
+				},
+			};
 		}),
 		onFinish: refresh,
+		// What the assistant did before an answer broke off is listed all the same.
+		onError: refresh,
+		onCustomEvent: (name, data) => {
+			if (name === NOTES_FIELD) notes.current = noteRefs(data);
+		},
 	});
+	// Until the first question there is nothing to protect, so follow the saved provider.
+	if (!messages.length && !refused && !sameModel(started, current))
+		setStarted(current);
+	const changed = refused || !sameModel(started, current);
 	useEffect(() => {
 		if (
 			draftId !== undefined &&
@@ -514,7 +758,8 @@ function Conversation({
 			draft !== undefined
 		) {
 			lastDraftId.current = draftId;
-			setInput(draft);
+			// Opening settings hands over no question; keep what the owner was typing.
+			if (draft) setInput(draft);
 		}
 	}, [draft, draftId]);
 	useEffect(() => {
@@ -523,7 +768,15 @@ function Conversation({
 			stripContextualPrefix(current, clearedContext.context),
 		);
 	}, [clearedContext]);
+	const lastContext = useRef(context);
+	useEffect(() => {
+		const previous = lastContext.current;
+		lastContext.current = context;
+		if (previous && context && previous !== context)
+			setInput((text) => followDraft(text, previous, context));
+	}, [context]);
 
+	let asked = -1;
 	const starters = contextualDrafts(context);
 	const hasReply = messages.some(
 		(message) =>
@@ -567,16 +820,29 @@ function Conversation({
 							</div>
 						);
 					}
+					asked += 1;
 					return (
-						<div key={message.id} className="hub-card whitespace-pre-wrap">
-							{text}
+						<div key={message.id} className="hub-card space-y-1">
+							<p className="hub-caption">
+								You{askedFrom[asked] && ` · asked from ${askedFrom[asked]}`}
+							</p>
+							<p className="whitespace-pre-wrap">{text}</p>
 						</div>
 					);
 				})}
 			</div>
-			{error && (
+			{changed && (
+				<ProviderChangedNotice
+					from={started}
+					to={current}
+					onRestart={() => onRestart(input)}
+				/>
+			)}
+			{error && !changed && (
 				<p role="alert" className="text-sm text-[var(--ancharr-warning)]">
-					Could not reach the model. Check provider settings and try again.
+					{error.message === modelSwitchedOff
+						? modelSwitchedOff
+						: "Could not reach the model. Check provider settings and try again."}
 				</p>
 			)}
 			<form
@@ -584,8 +850,13 @@ function Conversation({
 				onSubmit={(event) => {
 					event.preventDefault();
 					const outgoing = input.trim();
-					if (!outgoing || isLoading) return;
-					void sendMessage(outgoing);
+					if (!outgoing || isLoading || changed) return;
+					lastSent.current = outgoing;
+					setAskedFrom((pages) => [...pages, context?.scopeLabel]);
+					onStarted();
+					void sendMessage(outgoing, {
+						body: { [NOTES_FIELD]: notes.current },
+					});
 					setInput("");
 					onConsumeHandoff?.();
 				}}
@@ -615,7 +886,7 @@ function Conversation({
 					<Button
 						aria-label="Send message"
 						className="size-12"
-						disabled={!input.trim()}
+						disabled={!input.trim() || changed}
 						type="submit"
 					>
 						<ArrowUp aria-hidden />

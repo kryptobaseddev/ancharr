@@ -1,0 +1,212 @@
+akb: "1.0"
+name: ancharr-primary
+version: 1.0.0
+extends: akb-core
+
+policy:
+  - when: { role: [reader] }
+    then: { deny: true }
+  # Includes private memory. The core otherwise publishes private agent writes immediately.
+  - when: { actor: [agent] }
+    then: { review: 1, by: [owner] }
+
+kinds:
+  archive:
+    description: Portable archive metadata and the ordered keys of its records.
+    spaces: [main]
+    identity: [name]
+    required: [name, version, facts, network]
+    fields:
+      name: { const: primary }
+      version: { const: 1 }
+      schema_url: { type: string }
+      updated: { type: string }
+      network: { type: boolean }
+      hosts: &keys { type: array, uniqueItems: true, items: { type: string } }
+      services: *keys
+      links: *keys
+      facts: *keys
+  network:
+    spaces: [main]
+    identity: [name]
+    required: [name]
+    fields:
+      name: { const: primary }
+      owner: { type: string }
+      domain: { type: string }
+      network:
+        type: object
+        additionalProperties: false
+        properties:
+          subnet: { type: string }
+          gateway:
+            type: object
+            additionalProperties: false
+            properties:
+              ip: { type: string }
+              device: { type: string }
+              dhcpPool: { type: string }
+              portForwards:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [external, target, service]
+                  properties:
+                    external: { type: integer, minimum: 1, maximum: 65535 }
+                    target: { type: string }
+                    service: { type: string }
+          dns:
+            type: object
+            additionalProperties: false
+            properties:
+              primary: { type: string }
+              secondary: { type: string }
+              provider: { type: string }
+              wildcardTarget: { type: string }
+              sslCert: { type: string }
+  # The archive's case-sensitive IDs can differ even when AKB normalizes them identically.
+  host:
+    spaces: [main]
+    identity: [identity]
+    required: [identity, id, name, role, ip]
+    fields:
+      identity: &identity { type: string, pattern: "^[a-p]{64}$" }
+      id: &id { type: string, minLength: 1 }
+      name: *id
+      role: *id
+      ip: *id
+      alias_ips: { type: array, items: { type: string } }
+      mac: { type: string }
+      os: { type: string }
+      status: *id
+      status_note: { type: string }
+      hardware: { type: object }
+      probe: { type: object }
+      url: { type: string }
+      ssh: { type: string }
+      volumes:
+        type: array
+        items:
+          type: object
+          required: [name]
+          additionalProperties: false
+          properties:
+            name: *id
+            raid: { type: string }
+            filesystem: { type: string }
+            capacity: { type: string }
+            state: *id
+            note: { type: string }
+      drives:
+        type: array
+        items:
+          type: object
+          required: [bay]
+          additionalProperties: false
+          properties:
+            bay: *id
+            dev: { type: string }
+            model: { type: string }
+            size: { type: string }
+            serial: { type: string }
+            pool: { type: string }
+            status: *id
+  service:
+    spaces: [main]
+    identity: [identity]
+    required: [identity, id, name, category, ip, port, url]
+    fields:
+      identity: *identity
+      id: *id
+      name: *id
+      category: *id
+      host: *id
+      container: { type: string }
+      ip: *id
+      port: { type: integer, minimum: 1, maximum: 65535 }
+      domain: { type: string }
+      url: *id
+      probe: { type: object }
+      desc: { type: string }
+  link:
+    spaces: [main]
+    identity: [identity]
+    required: [identity, from, to, label]
+    fields:
+      identity: *identity
+      from: *id
+      to: *id
+      label: *id
+      type: *id
+  # Prose facts use article.body. Scalar facts retain the core fact kind.
+  article:
+    spaces: [main]
+    identity: [identity]
+    required: [identity, slug, title, summary, category, body]
+    fields:
+      identity: *identity
+      slug: *id
+      title: *id
+      category: { enum: [topology, hardware, storage, network, runbook, decision, caveat, planned] }
+      tags: { type: array, items: { type: string } }
+      source: { enum: [seed, user, agent, autodiscovery] }
+      confidence: { enum: [verified, inferred, planned] }
+      host: *id
+      service: *id
+  device:
+    spaces: [main]
+    identity: [device_id]
+    required: [device_id, name]
+    fields:
+      device_id: *id
+      name: *id
+      host: *id
+  provider_reading:
+    description: A redacted observation retained as knowledge.
+    spaces: [main]
+    identity: [provider_id, item_id]
+    required: [provider_id, item_id, checked_at, status]
+    fields:
+      provider_id: *id
+      item_id: *id
+      checked_at: *id
+      status: *id
+      summary: { type: string }
+  route:
+    description: A private route verified by provider read-back.
+    spaces: [main]
+    identity: [fqdn]
+    required: [fqdn, record_ip, target_type, target, verified_at]
+    fields:
+      fqdn: *id
+      record_ip: *id
+      upstream: { type: string }
+      proxied: { type: boolean }
+      target_type: { enum: [host, service] }
+      target: *id
+      verified_at: *id
+  routine:
+    spaces: [main]
+    identity: [routine_id]
+    required: [routine_id, title, interval_minutes, enabled]
+    fields:
+      routine_id: *id
+      title: *id
+      interval_minutes: { type: integer, minimum: 1 }
+      enabled: { type: boolean }
+      checks:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [check_id, title, severity, enabled, match, when]
+          properties:
+            check_id: *id
+            title: *id
+            created_by: *id
+            created_at: *id
+            severity: { enum: [info, warning, critical] }
+            enabled: { type: boolean }
+            match: { type: object }
+            when: { type: object }

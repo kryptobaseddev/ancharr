@@ -62,9 +62,52 @@ it("reads Technitium zones with a bearer token and skips internal zones", async 
 						{ name: "0.in-addr.arpa", type: "Primary", internal: true },
 						{ name: "old.example", type: "Secondary", disabled: true },
 						{ name: "sync.example", type: "Secondary", syncFailed: true },
+						{ name: "denied.example", type: "Primary" },
 					],
 				},
 			},
+			"GET /api/zones/records/get?domain=home.example&zone=home.example&listZone=true":
+				{
+					status: "ok",
+					response: {
+						records: [
+							{ name: "home.example", type: "SOA", rData: {} },
+							{
+								name: "home.example",
+								type: "NS",
+								rData: { nameServer: "ns1.home.example" },
+							},
+							{
+								name: "lab.home.example",
+								type: "NS",
+								rData: { nameServer: "ns1.lab.example" },
+							},
+							{
+								name: "six.home.example",
+								type: "AAAA",
+								rData: { ipAddress: "fd00::6" },
+							},
+							{
+								name: "media.home.example",
+								type: "CNAME",
+								rData: { cname: "nas.home.example" },
+							},
+							{
+								name: "nas.home.example",
+								type: "A",
+								rData: { ipAddress: "192.168.1.10" },
+							},
+							{
+								name: "gone.home.example",
+								type: "A",
+								disabled: true,
+								rData: { ipAddress: "192.168.1.11" },
+							},
+						],
+					},
+				},
+			"GET /api/zones/records/get?domain=denied.example&zone=denied.example&listZone=true":
+				{ status: "error", errorMessage: "Access was denied." },
 		},
 	);
 	expect(await result).toEqual([
@@ -74,6 +117,7 @@ it("reads Technitium zones with a bearer token and skips internal zones", async 
 			kind: "dns",
 			status: "active",
 			detail: "Primary · Unsigned",
+			labels: { records: "read" },
 		},
 		{
 			id: "zone:old.example",
@@ -81,6 +125,7 @@ it("reads Technitium zones with a bearer token and skips internal zones", async 
 			kind: "dns",
 			status: "disabled",
 			detail: "Secondary",
+			labels: { records: "unavailable" },
 		},
 		{
 			id: "zone:sync.example",
@@ -88,15 +133,56 @@ it("reads Technitium zones with a bearer token and skips internal zones", async 
 			kind: "dns",
 			status: "sync failed",
 			detail: "Secondary",
+			labels: { records: "unavailable" },
 		},
-	]);
-	expect(calls).toEqual([
 		{
-			method: "GET",
-			path: "/api/zones/list",
-			headers: { authorization: `Bearer ${secret}` },
+			id: "zone:denied.example",
+			name: "denied.example",
+			kind: "dns",
+			status: "active",
+			detail: "Primary",
+			labels: { records: "unavailable" },
+		},
+		{
+			id: "record:A:nas.home.example:192.168.1.10",
+			name: "nas.home.example",
+			kind: "dns",
+			status: "active",
+			detail: "192.168.1.10",
+			labels: { type: "A" },
+		},
+		{
+			id: "record:NS:lab.home.example:ns1.lab.example",
+			name: "lab.home.example",
+			kind: "dns",
+			status: "active",
+			detail: "NS ns1.lab.example",
+			labels: { type: "NS" },
+		},
+		{
+			id: "record:AAAA:six.home.example:fd00::6",
+			name: "six.home.example",
+			kind: "dns",
+			status: "active",
+			detail: "AAAA fd00::6",
+			labels: { type: "AAAA" },
+		},
+		{
+			id: "record:CNAME:media.home.example:nas.home.example",
+			name: "media.home.example",
+			kind: "dns",
+			status: "active",
+			detail: "CNAME nas.home.example",
+			labels: { type: "CNAME" },
 		},
 	]);
+	expect(calls).toHaveLength(3);
+	for (const call of calls)
+		expect(call).toMatchObject({
+			method: "GET",
+			headers: { authorization: `Bearer ${secret}` },
+		});
+	expect(JSON.stringify(calls.map((c) => c.path))).not.toContain(secret);
 });
 
 it("rejects a Technitium error without echoing the token", async () => {
@@ -210,6 +296,7 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 					forward_port: 8096,
 					enabled: true,
 					certificate_id: 3,
+					access_list_id: 2,
 					meta: { nginx_online: true },
 				},
 				{
@@ -232,8 +319,15 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 					meta: { nginx_online: false },
 				},
 			],
+			"GET /api/nginx/access-lists": [{ id: 2, name: "LAN only", items: [] }],
 		},
 	);
+	expect((await result)[0].labels).toEqual({
+		tls: "on",
+		certificateId: "3",
+		accessListId: "2",
+		accessList: "LAN only",
+	});
 	expect(
 		(await result).map((i) => [i.name, i.status, i.detail, i.labels?.tls]),
 	).toEqual([
@@ -265,6 +359,28 @@ it("lists Caddy routes from the read-only config export", async () => {
 							handle: [{ handler: "reverse_proxy" }],
 						},
 						{ handle: [{ handler: "file_server" }] },
+						{
+							match: [{ host: ["app.home.example"] }],
+							handle: [
+								{
+									handler: "subroute",
+									routes: [
+										{
+											handle: [
+												{
+													handler: "reverse_proxy",
+													transport: { protocol: "http", tls: {} },
+													upstreams: [
+														{ dial: "{http.vars.up}" },
+														{ dial: "192.168.1.12:8443" },
+													],
+												},
+											],
+										},
+									],
+								},
+							],
+						},
 					],
 				},
 			},
@@ -277,7 +393,7 @@ it("lists Caddy routes from the read-only config export", async () => {
 			kind: "route",
 			status: "configured",
 			detail: ":443",
-			labels: { server: "srv0" },
+			labels: { server: "srv0", tls: "on" },
 		},
 		{
 			id: "route:srv0:1",
@@ -286,6 +402,18 @@ it("lists Caddy routes from the read-only config export", async () => {
 			status: "configured",
 			detail: ":443",
 			labels: { server: "srv0" },
+		},
+		{
+			id: "route:srv0:2",
+			name: "app.home.example",
+			kind: "route",
+			status: "configured",
+			detail: ":443",
+			labels: {
+				server: "srv0",
+				tls: "on",
+				upstream: "https://192.168.1.12:8443",
+			},
 		},
 	]);
 	expect(calls).toEqual([
@@ -304,12 +432,15 @@ it("reads Tailscale nodes without any device write", async () => {
 			token: secret,
 		},
 		{
-			"GET /api/v2/tailnet/-/devices": {
+			"GET /api/v2/tailnet/-/devices?fields=all": {
 				devices: [
 					{
 						...node,
 						nodeId: "n1",
 						hostname: "nas",
+						advertisedRoutes: ["192.168.1.0/24", "192.168.9.0/24"],
+						enabledRoutes: ["192.168.1.0/24"],
+						tags: ["tag:nas"],
 						addresses: ["100.64.0.1"],
 						lastSeen: "2030-01-01T11:59:00Z",
 					},
@@ -346,6 +477,12 @@ it("reads Tailscale nodes without any device write", async () => {
 			},
 		},
 	);
+	expect((await result)[0].labels).toEqual({
+		routes: "192.168.1.0/24",
+		unapproved: "192.168.9.0/24",
+		tags: "tag:nas",
+	});
+	expect((await result)[3].labels).toEqual({ expires: "2029-06-01T00:00:00Z" });
 	expect((await result).map((i) => [i.name, i.status, i.detail])).toEqual([
 		["nas", "online", "100.64.0.1 · linux"],
 		["laptop", "offline", "100.64.0.2 · linux"],
@@ -356,7 +493,7 @@ it("reads Tailscale nodes without any device write", async () => {
 	expect(calls).toEqual([
 		{
 			method: "GET",
-			path: "/api/v2/tailnet/-/devices",
+			path: "/api/v2/tailnet/-/devices?fields=all",
 			headers: { authorization: `Bearer ${secret}` },
 		},
 	]);
@@ -386,6 +523,12 @@ it("reads Docker container health through the connector with GET only", async ()
 							Type: "tcp",
 						},
 					],
+					NetworkSettings: {
+						Networks: {
+							media: { IPAddress: "172.18.0.9" },
+							none: { IPAddress: "" },
+						},
+					},
 					Labels: { "com.example.secret": "do-not-read" },
 					Command: "/run --token x",
 					Mounts: [{ Source: "/srv/private" }],
@@ -412,6 +555,7 @@ it("reads Docker container health through the connector with GET only", async ()
 				state: "running",
 				health: "healthy",
 				ports: "8096:8096",
+				addresses: "172.18.0.9",
 			},
 		},
 		{
@@ -491,4 +635,31 @@ it("caps readings and refuses missing credentials and other drivers before any r
 	await expect(
 		read({ driver: "radarr", token: secret }, {}).result,
 	).rejects.toThrow("Unsupported infrastructure driver");
+});
+it("keeps two long DNS records with the same start apart", async () => {
+	const name = `${"a".repeat(60)}.${"b".repeat(60)}.home.example`;
+	const { result } = read(
+		{ driver: "technitium", token: secret },
+		{
+			"GET /api/zones/list": {
+				status: "ok",
+				response: { zones: [{ name: "home.example", type: "Primary" }] },
+			},
+			"GET /api/zones/records/get?domain=home.example&zone=home.example&listZone=true":
+				{
+					status: "ok",
+					response: {
+						records: ["x", "y"].map((end) => ({
+							name,
+							type: "CNAME",
+							rData: { cname: `${"c".repeat(40)}-${end}.home.example` },
+						})),
+					},
+				},
+		},
+	);
+	const ids = (await result).slice(1).map((item) => item.id);
+	expect(ids).toHaveLength(2);
+	expect(new Set(ids).size).toBe(2);
+	for (const id of ids) expect(id.length).toBeLessThanOrEqual(160);
 });

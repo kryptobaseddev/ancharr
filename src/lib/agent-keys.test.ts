@@ -116,7 +116,8 @@ async function setup() {
 
 	const { handleAgentKeysRequest } = await import("#/lib/agent-keys.server");
 	const { handleMcpRequest } = await import("#/utils/mcp-handler");
-	const { auditLog, jobs, kbFacts } = await import("#/db/schema");
+	const { exportKnowledgeBase } = await import("#/lib/kb/engine.server");
+	const { auditLog, jobs } = await import("#/db/schema");
 
 	function apiKeys(
 		method: "GET" | "POST" | "DELETE",
@@ -179,7 +180,7 @@ async function setup() {
 		apiKeys,
 		mcp,
 		jobs: () => db.select().from(jobs).all(),
-		facts: () => db.select().from(kbFacts).all(),
+		facts: async () => (await exportKnowledgeBase()).facts,
 		audit: () => db.select().from(auditLog).all(),
 	};
 }
@@ -369,7 +370,7 @@ it("enforces read vs proposal-only MCP scopes, revocation and expiry", async () 
 	const proposalText = await proposalRes.text();
 	expect(proposalText).toContain("pending");
 	expect(proposalText).not.toContain("planHash");
-	expect(facts()).toHaveLength(0);
+	expect(await facts()).toHaveLength(0);
 	expect(jobs()).toHaveLength(1);
 	expect(jobs()[0]).toMatchObject({
 		actor: "mcp",

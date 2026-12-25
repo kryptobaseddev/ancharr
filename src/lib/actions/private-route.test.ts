@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -6,7 +6,15 @@ import type {
 	RouteInspection,
 	RouteSpec,
 } from "#/lib/adapters/route-providers.server";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+import {
+	editKnowledge,
+	seedAccounts,
+	seedApprovedRanges,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+	testProof,
+} from "#/lib/test-auth";
 
 const DNS_TOKEN = "synthetic-technitium-token";
 const NPM_SECRET = "synthetic-npm-password";
@@ -50,7 +58,10 @@ function fakeRoutes() {
 
 type Deps = {
 	fetchImpl?: typeof fetch;
-	inspectRoute?: (spec: RouteSpec) => Promise<RouteInspection>;
+	inspectRoute?: (
+		spec: RouteSpec,
+		fetchImpl?: typeof fetch,
+	) => Promise<RouteInspection>;
 	applyRoute?: ReturnType<typeof fakeRoutes>["applyRoute"];
 };
 
@@ -61,10 +72,12 @@ async function setup(
 	stubAuth();
 	const dir = mkdtempSync(join(tmpdir(), "ancharr-route-"));
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
-	vi.stubEnv("ANCHARR_KB_DIR", dir);
+	const kbDir = join(dir, "kb");
+	mkdirSync(kbDir, { recursive: true });
+	vi.stubEnv("ANCHARR_KB_DIR", kbDir);
 	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
 	writeFileSync(
-		join(dir, "inventory.json"),
+		join(kbDir, "inventory.json"),
 		JSON.stringify({
 			domain: ZONE,
 			network: { dns: { wildcardTarget: "192.168.1.8" } },
@@ -101,12 +114,13 @@ async function setup(
 		}),
 	);
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	onTestFinished(() => {
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const { providers, jobs, jobSteps, auditLog, services, kbFacts } =
-		await import("#/db/schema");
+	const { exportKnowledgeBase } = await import("#/lib/kb/engine.server");
+	const { providers, jobs, jobSteps, auditLog } = await import("#/db/schema");
 	const { sealSecret } = await import("#/lib/secrets.server");
 	const { handleActionRequest } = await import("#/lib/actions/http.server");
 	const { handleMcpRequest } = await import("#/utils/mcp-handler");
@@ -208,14 +222,11 @@ async function setup(
 				db.select().from(auditLog).all(),
 			]),
 		db,
-		kbFacts,
-		service: (id: string) =>
-			db
-				.select()
-				.from(services)
-				.all()
-				.find((s) => s.id === id),
-		facts: () => db.select().from(kbFacts).all(),
+		service: async (id: string) =>
+			(await exportKnowledgeBase()).inventory.services?.find(
+				(s) => s.id === id,
+			),
+		facts: async () => (await exportKnowledgeBase()).facts,
 	};
 }
 
@@ -262,7 +273,7 @@ it("previews, proposes and applies a service route exactly once, then records th
 		"verify",
 	]);
 	expect(t.state.applied).toHaveLength(1);
-	expect(t.service("sonarr")?.domain).toBe(`shows.${ZONE}`);
+	expect((await t.service("sonarr"))?.domain).toBe(`shows.${ZONE}`);
 	const audit = JSON.parse(t.everything())[2] as {
 		action: string;
 		userId: string | null;
@@ -279,11 +290,34 @@ it("previews, proposes and applies a service route exactly once, then records th
 	expect(body).not.toContain(NPM_SECRET);
 });
 
-it("keeps the action out of AI tools and MCP, and rejects members and extra input", async () => {
+it("lets the assistant propose a previewed route that only the owner's approval applies", async () => {
 	const t = await setup();
-	expect(t.createAncharrAiTools().map((tool) => tool.name)).not.toContain(
-		"provision_private_route",
+	const { proposePrivateRoute } = await import("./private-route.server");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const { preview } = await t.preview();
+	const { job } = await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+		proposePrivateRoute(
+			{ ...preview.input, revision: preview.revision },
+			"hub-ai",
+			{ inspectRoute: t.inspectRoute, applyRoute: t.applyRoute },
+		),
 	);
+	expect(job).toMatchObject({
+		actor: "hub-ai",
+		status: "pending",
+		input: { shown: { name: preview.fqdn, recordIp: preview.recordIp } },
+	});
+	const done = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(done.job).toMatchObject({
+		status: "succeeded",
+		result: { fqdn: preview.fqdn, kbRecorded: true },
+	});
+});
+
+it("keeps the action out of MCP, and rejects members and extra input", async () => {
+	const t = await setup();
 	const listed = await (await t.rpc("tools/list", {})).text();
 	expect(listed).not.toContain("provision_private_route");
 	const called = await (
@@ -294,7 +328,7 @@ it("keeps the action out of AI tools and MCP, and rejects members and extra inpu
 	).text();
 	expect(called).not.toContain("pending");
 	await expect(
-		t.invokeAction("provision_private_route", t.serviceRoute, "hub-ai"),
+		t.invokeAction("provision_private_route", t.serviceRoute, "mcp"),
 	).rejects.toMatchObject({ status: 404 });
 	for (const session of ["member", "banned", ""])
 		expect(
@@ -406,7 +440,7 @@ it("proxies a host route only through the inventory ingress and records a host f
 		accessListId: 2,
 		certificateId: 3,
 	});
-	expect(t.facts()).toContainEqual(
+	expect(await t.facts()).toContainEqual(
 		expect.objectContaining({
 			slug: "private-route-nas-lan-example-org",
 			hostId: "nas",
@@ -433,7 +467,7 @@ it("records an unknown outcome with manual guidance, never retries and never rec
 		(await t.call({ approve: job.id, planHash: job.planHash })).status,
 	).toBe(409);
 	expect(t.state.applied).toHaveLength(1);
-	expect(t.service("sonarr")?.domain ?? null).toBeNull();
+	expect((await t.service("sonarr"))?.domain ?? null).toBeNull();
 	expect(t.everything()).not.toContain(DNS_TOKEN);
 });
 
@@ -560,7 +594,7 @@ it("runs preview, propose and approve end to end through the real driver with in
 		expect(c.url).not.toContain(DNS_TOKEN);
 		if (c.url.includes("5380")) expect(c.auth).toBe(`Bearer ${DNS_TOKEN}`);
 	}
-	expect(t.service("sonarr")?.domain).toBe(`shows.${ZONE}`);
+	expect((await t.service("sonarr"))?.domain).toBe(`shows.${ZONE}`);
 	// Replay never reaches a provider again.
 	const before = fake.calls.length;
 	expect(
@@ -596,7 +630,9 @@ it("creates a proxied host route end to end and records only its own route fact"
 	expect(done.job.status).toBe("succeeded");
 	expect(fake.proxyHosts).toHaveLength(1);
 	expect(
-		t.facts().filter((f) => f.slug === "private-route-nas-lan-example-org"),
+		(await t.facts()).filter(
+			(f) => f.slug === "private-route-nas-lan-example-org",
+		),
 	).toHaveLength(1);
 	expect(t.everything()).not.toContain(NPM_SECRET);
 });
@@ -606,21 +642,21 @@ it("refuses disabled connections and unrelated facts on the route slug before an
 	t.sqlite.exec("UPDATE providers SET enabled = 0 WHERE id = 'dns-1'");
 	expect((await t.call({ routePreview: t.serviceRoute })).status).toBe(409);
 	t.sqlite.exec("UPDATE providers SET enabled = 1 WHERE id = 'dns-1'");
-	t.db
-		.insert(t.kbFacts)
-		.values({
-			id: "fact-private-route-nas-lan-example-org",
-			slug: "private-route-nas-lan-example-org",
-			category: "network",
-			title: "Owner note",
-			summary: "Hand-written note.",
-			content: "Owner wrote this.",
-			tagsJson: JSON.stringify(["private-route"]),
-			source: "user",
-			confidence: "verified",
-			hostId: "nas",
-		})
-		.run();
+	await editKnowledge({
+		facts: [
+			{
+				slug: "private-route-nas-lan-example-org",
+				category: "network",
+				title: "Owner note",
+				summary: "Hand-written note.",
+				content: "Owner wrote this.",
+				tags: ["private-route"],
+				source: "user",
+				confidence: "verified",
+				hostId: "nas",
+			},
+		],
+	});
 	const { preview } = await t.preview({
 		targetType: "host",
 		targetId: "nas",
@@ -630,24 +666,37 @@ it("refuses disabled connections and unrelated facts on the route slug before an
 	expect(preview).toMatchObject({ canApply: false, dns: "conflict" });
 	expect(t.state.inspected).toEqual([]);
 	expect(
-		t.facts().find((f) => f.slug === "private-route-nas-lan-example-org")
-			?.summary,
+		(await t.facts()).find(
+			(f) => f.slug === "private-route-nas-lan-example-org",
+		)?.summary,
 	).toBe("Hand-written note.");
 });
 
 it("does not record a route whose target moved while the provider write ran", async () => {
-	let sqlite: { exec: (sql: string) => void } | undefined;
 	const t = await setup({
 		deps: (fake) => ({
 			inspectRoute: fake.inspectRoute,
 			applyRoute: async (spec, before, step) => {
 				const result = await fake.applyRoute(spec, before, step);
-				sqlite?.exec("UPDATE services SET port = 9999 WHERE id = 'sonarr'");
+				await editKnowledge({
+					inventory: {
+						services: [
+							{
+								id: "sonarr",
+								host: "nas",
+								name: "Sonarr",
+								category: "Media",
+								ip: "192.168.1.20",
+								port: 9999,
+								url: "http://192.168.1.20:9999",
+							},
+						],
+					},
+				});
 				return result;
 			},
 		}),
 	});
-	sqlite = t.sqlite;
 	const { job } = await (await t.propose()).json();
 	const done = await (
 		await t.call({ approve: job.id, planHash: job.planHash })
@@ -657,7 +706,7 @@ it("does not record a route whose target moved while the provider write ran", as
 		result: { kbRecorded: false },
 	});
 	expect(done.job.result.verifiedAt).toBeUndefined();
-	expect(t.service("sonarr")?.domain ?? null).toBeNull();
+	expect((await t.service("sonarr"))?.domain ?? null).toBeNull();
 });
 
 it("stops the adapter when a step cannot be journaled and settles unverified", async () => {
@@ -706,4 +755,100 @@ it("leaves the plan pending when the driver cannot load, before any claim", asyn
 	).toBe(500);
 	expect(t.jobs()[0].status).toBe("pending");
 	expect(t.state.applied).toEqual([]);
+});
+
+it.each([
+	false,
+	true,
+])("awaits the AKB route guard and never repeats the provider write (moved=%s)", async (moved) => {
+	const t = await setup({
+		deps: (fake) => ({
+			inspectRoute: fake.inspectRoute,
+			applyRoute: async (spec, before, step) => {
+				const applied = await fake.applyRoute(spec, before, step);
+				if (moved) {
+					const kb = await import("#/lib/kb/engine.server");
+					const archive = await kb.exportKnowledgeBase();
+					const service = archive.inventory.services?.find(
+						(s) => s.id === "sonarr",
+					);
+					if (!service) throw new Error("Missing test service");
+					service.port = 9999;
+					await kb.importKnowledgeBase(
+						archive,
+						await testProof("import", "u-admin"),
+					);
+				}
+				return applied;
+			},
+		}),
+	});
+	const { job } = await (await t.propose()).json();
+	const approval = { approve: job.id, planHash: job.planHash };
+	const done = await (await t.call(approval)).json();
+	expect(done.job).toMatchObject({
+		status: moved ? "unverified" : "succeeded",
+		result: { kbRecorded: !moved },
+	});
+	await t.call(approval);
+	expect(t.state.applied).toHaveLength(1);
+	const { primarySnapshot } = await import("#/lib/kb/akb/runtime.server");
+	const saved = primarySnapshot().services.find((s) => s.id === "sonarr");
+	expect(saved?.port).toBe(moved ? 9999 : 8989);
+	expect(saved?.domain).toBe(moved ? null : `shows.${ZONE}`);
+});
+
+it("sends a DNS key over a pinned connection only to what it was confirmed for", async () => {
+	const seen: (typeof fetch | undefined)[] = [];
+	const t = await setup({
+		deps: (fake) => ({
+			applyRoute: fake.applyRoute,
+			inspectRoute: async (spec: RouteSpec, fetchImpl?: typeof fetch) => {
+				seen.push(fetchImpl);
+				return fake.inspectRoute(spec);
+			},
+		}),
+	});
+	const { saveProvider } = await import("#/lib/adapters/registry.server");
+	const dns = (address: string) => ({
+		action: "save" as const,
+		driver: "technitium" as const,
+		name: "Secure DNS",
+		baseUrl: `https://${address}:53443`,
+		token: DNS_TOKEN,
+	});
+	const pin = {
+		address: "192.168.1.11",
+		tlsKeySha256: "a".repeat(64),
+		pinnedAt: "2026-12-24T08:00:00.000Z",
+	};
+	expect(() => saveProvider(dns(pin.address), "ui", pin)).toThrow(
+		/not in the approved ranges/,
+	);
+	seedApprovedRanges(t.sqlite, ["192.168.1.0/24"]);
+	const { provider } = saveProvider(dns(pin.address), "ui", pin);
+	const input = { ...t.serviceRoute, dnsProviderId: provider.id };
+	expect((await t.preview(input)).preview.canApply).toBe(true);
+	expect(t.state.inspected[0].dns.token).toBe(DNS_TOKEN);
+	// The pinned origin never goes through the ordinary fetch, which would skip the pin.
+	const ordinary = vi.fn(async () => new Response("{}"));
+	vi.stubGlobal("fetch", ordinary);
+	onTestFinished(() => void vi.unstubAllGlobals());
+	const stopped = AbortSignal.abort(new Error("stopped before connecting"));
+	await expect(
+		seen[0]?.(`${provider.baseUrl}/api`, { signal: stopped }),
+	).rejects.toThrow("stopped before connecting");
+	expect(() => seen[0]?.("https://192.168.1.12:53443/api")).toThrow(
+		/Not a connection/,
+	);
+	expect(ordinary).not.toHaveBeenCalled();
+	// A connection without a pin uses it, for its own origin only.
+	expect((await t.preview()).preview.canApply).toBe(true);
+	await seen[1]?.("http://192.168.1.10:5380/api");
+	expect(ordinary).toHaveBeenCalledOnce();
+	// Withdrawing its range stops it here too, with the reason.
+	seedApprovedRanges(t.sqlite, []);
+	const refused = await t.call({ routePreview: input });
+	expect(refused.status).toBe(409);
+	expect((await refused.json()).error).toMatch(/approved ranges/);
 });

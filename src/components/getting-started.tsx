@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ArrowRight,
 	BookOpen,
@@ -14,7 +15,13 @@ import {
 	Plug,
 	Server,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import {
+	type ReactElement,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useState,
+} from "react";
 import type { Provider } from "#/lib/adapters/providers";
 import { type AISettings, modelSetupState } from "#/lib/ai/settings";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
@@ -27,16 +34,25 @@ import {
 	readWizard,
 	saveWizardGoals,
 } from "./getting-started-model";
+import { intent, lazyScreen, SuspenseBoundary } from "./lazy-screen";
+import { isOver, runStatus, whatWaits } from "./live-setup-model";
+import {
+	type SetupSnapshot,
+	setupQuery,
+	setupQueryKey,
+} from "./setup-agent-client";
 import { Button } from "./ui/button";
 
-const AIOnboarding = lazy(() => import("./ai-onboarding"));
+export const LiveSetup = lazyScreen(() => import("./live-setup"));
 
-type SetupMode = "ai" | "manual";
+type SetupMode = "live" | "manual";
 
 function savedMode(userId: string): SetupMode | undefined {
 	try {
 		const mode = window.localStorage.getItem(`${storageKey(userId)}:mode`);
-		if (mode === "ai" || mode === "manual") return mode;
+		if (mode === "manual") return mode;
+		// "ai" was the earlier guided path; live setup replaced it.
+		if (mode === "live" || mode === "ai") return "live";
 	} catch {
 		// The hub still keeps the goals and proposals when storage is unavailable.
 	}
@@ -171,7 +187,7 @@ function aiProgressStatus(
 		case "cloud-ready":
 			return settings.checked
 				? undefined
-				: "Configured · run a connection check in AI setup";
+				: "Configured · run a connection check in Hub AI";
 		case "needs-key":
 			return "Provider chosen · API key needed";
 		case "needs-consent":
@@ -344,6 +360,79 @@ export function gettingStartedSteps(
 	return steps;
 }
 
+/** Overview's way into setup. A run that is active or waiting for the owner speaks first. */
+export function SetupCard({
+	userId,
+	title,
+	detail,
+	action,
+	busy,
+	finished,
+	onOpen,
+	children,
+}: {
+	userId: string;
+	/** The owner is done with this guide, or a finished run is all it has to offer. */
+	finished: (completedRun: boolean) => boolean;
+	title: string;
+	detail: string;
+	action: string;
+	busy: boolean;
+	onOpen: (active: boolean) => void;
+	children?: ReactNode;
+}): ReactElement | null {
+	const cache = useQueryClient();
+	const { data, isPending } = useQuery(
+		setupQuery(userId, () =>
+			cache.getQueryData<SetupSnapshot>(setupQueryKey(userId)),
+		),
+	);
+	const view = data?.view;
+	const waiting = view ? whatWaits(view) !== null : false;
+	const active = Boolean(
+		view && (!isOver(view.run) || waiting || view.run.status === "undoing"),
+	);
+	// Until the run is known, saying that setup is unfinished could be untrue.
+	if (isPending || (!active && finished(view?.run.status === "completed")))
+		return children ? <>{children}</> : null;
+	const status = view && active ? runStatus(view) : undefined;
+	return (
+		<section className="hub-card space-y-4" aria-labelledby="setup-summary">
+			<div className="flex flex-wrap items-start justify-between gap-3">
+				<div className="hub-row">
+					<span className="hub-icon bg-accent text-primary">
+						<ListChecks aria-hidden />
+					</span>
+					<div>
+						<h2 id="setup-summary" className="hub-heading">
+							{status
+								? view?.run.status === "running"
+									? `Setup is running: ${status.title}`
+									: status.title.startsWith("Setup")
+										? status.title
+										: `Setup: ${status.title}`
+								: title}
+						</h2>
+						<p className="hub-caption">{status?.detail ?? detail}</p>
+					</div>
+				</div>
+				<Button
+					type="button"
+					variant={waiting ? "default" : "outline"}
+					className="h-11"
+					disabled={busy}
+					{...intent(LiveSetup)}
+					onClick={() => onOpen(active)}
+				>
+					{waiting ? "See what is open" : active ? "Open setup" : action}
+					<ArrowRight aria-hidden />
+				</Button>
+			</div>
+			{children}
+		</section>
+	);
+}
+
 /** Accessible, resumable admin setup guide backed by current workspace state. */
 export function GettingStarted({
 	userId,
@@ -386,6 +475,8 @@ export function GettingStarted({
 	const [goals, setGoals] = useState<GettingStartedGoal[]>(() =>
 		readLegacyGoals(userId),
 	);
+	// Owners who already chose goals keep their checklist; everyone else gets live setup.
+	const live = mode === "live" || (!mode && !goals.length);
 	const [outcome, setOutcome] = useState<GettingStartedOutcome | null>(null);
 	const [goalReady, setGoalReady] = useState(false);
 	const [goalsBusy, setGoalsBusy] = useState(false);
@@ -444,7 +535,7 @@ export function GettingStarted({
 	}, [expanded, isAdmin, onUnauthorized, sample]);
 
 	useEffect(() => {
-		if (sample || !isAdmin || mode === "ai" || !goals.includes("ai")) return;
+		if (sample || !isAdmin || live || !goals.includes("ai")) return;
 		let active = true;
 		setProgressError(false);
 		void Promise.all([
@@ -468,7 +559,7 @@ export function GettingStarted({
 		return () => {
 			active = false;
 		};
-	}, [goals, isAdmin, mode, onUnauthorized, sample]);
+	}, [goals, isAdmin, live, onUnauthorized, sample]);
 
 	if (sample || !isAdmin) return null;
 
@@ -525,50 +616,35 @@ export function GettingStarted({
 
 	if (!expanded)
 		return (
-			<section className="hub-card space-y-4" aria-labelledby="setup-summary">
-				<div className="flex flex-wrap items-start justify-between gap-3">
-					<div className="hub-row">
-						<span className="hub-icon bg-accent text-primary">
-							<ListChecks aria-hidden />
-						</span>
-						<div>
-							<h2 id="setup-summary" className="hub-heading">
-								{outcome === "completed"
-									? "Setup completed"
-									: outcome === "skipped"
-										? "Setup paused"
-										: mode !== "ai" &&
-												goals.length > 0 &&
-												complete === steps.length
-											? "Your setup guide is complete"
-											: "Finish connecting your hub"}
-							</h2>
-							<p className="hub-caption">
-								{mode === "ai"
-									? "Review your saved AI setup steps and proposals."
-									: goals.length
-										? `${complete} of ${steps.length} steps complete · Progress comes from your saved hub state.`
-										: "Choose your goals or set up with an AI assistant."}
-							</p>
-						</div>
-					</div>
-					<Button
-						type="button"
-						variant="outline"
-						className="h-11"
-						disabled={busy}
-						onClick={onOpen}
-					>
-						{outcome === "completed"
-							? "Review setup"
-							: goals.length || mode
-								? "Resume setup"
-								: "Open setup guide"}
-						<ArrowRight aria-hidden />
-					</Button>
-				</div>
+			<SetupCard
+				userId={userId}
+				busy={busy}
+				finished={(completedRun) =>
+					outcome === "completed" || (live && completedRun)
+				}
+				onOpen={(active) => {
+					// A run in progress opens where it is, even for owners on the checklist.
+					if (active) chooseMode("live");
+					onOpen();
+				}}
+				title={
+					outcome === "skipped"
+						? "Setup paused"
+						: !live && goals.length > 0 && complete === steps.length
+							? "Your setup guide is complete"
+							: "Finish connecting your hub"
+				}
+				detail={
+					live
+						? "Let Ancharr find, connect and document your network, or see how far it got."
+						: goals.length
+							? `${complete} of ${steps.length} steps complete · Progress comes from your saved hub state.`
+							: "Choose your goals, or let Ancharr set itself up."
+				}
+				action={goals.length || mode ? "Resume setup" : "Open setup"}
+			>
 				{feedback}
-			</section>
+			</SetupCard>
 		);
 
 	const switchMode = (
@@ -577,9 +653,9 @@ export function GettingStarted({
 			variant="outline"
 			className="h-11"
 			disabled={busy}
-			onClick={() => chooseMode(mode === "ai" ? "manual" : "ai")}
+			onClick={() => chooseMode(live ? "manual" : "live")}
 		>
-			{mode === "ai" ? "Set up by hand" : "Set up with an AI assistant"}
+			{live ? "Set up by hand" : "Set up automatically"}
 		</Button>
 	);
 	const skip = (
@@ -594,73 +670,31 @@ export function GettingStarted({
 		</Button>
 	);
 
-	if (!mode && !goals.length)
+	if (live)
 		return (
-			<section
-				className="setup-guide hub-card mx-auto max-w-3xl space-y-6"
-				aria-busy={busy}
-			>
-				<header className="space-y-2">
-					<p className="auth-eyebrow">Welcome to Ancharr</p>
-					<h1 className="hub-title">How would you like to set up your hub?</h1>
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<p className="hub-caption">
-							You can switch paths at any step. Your saved work stays on the
-							hub.
-						</p>
-						{skip}
-					</div>
-				</header>
-				<div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
-					<div className="flex flex-col items-start gap-2 rounded-xl border bg-background p-3 sm:gap-3 sm:p-4">
-						<Cpu aria-hidden className="hidden text-primary sm:block" />
-						{switchMode}
-						<p className="flex-1 text-sm leading-6">
-							Choose a model and review five proposed steps. You approve each
-							change.
-						</p>
-					</div>
-					<div className="flex flex-col items-start gap-2 rounded-xl border bg-background p-3 sm:gap-3 sm:p-4">
-						<ListChecks aria-hidden className="hidden text-primary sm:block" />
-						<Button
-							type="button"
-							className="h-11"
-							disabled={busy}
-							onClick={() => chooseMode("manual")}
-						>
-							Set up by hand
-						</Button>
-						<p className="flex-1 text-sm leading-6">
-							Choose your goals and follow a checklist at your own pace. No AI
-							or API key required.
-						</p>
-					</div>
-				</div>
+			<div className="setup-guide space-y-4 md:space-y-5">
 				{feedback}
-			</section>
-		);
-
-	if (mode === "ai")
-		return (
-			<section className="setup-guide hub-card mx-auto max-w-3xl space-y-5">
-				<header className="flex flex-wrap items-center justify-between gap-3">
-					<h1 className="hub-title">AI setup</h1>
-					<div className="flex flex-wrap gap-2">
-						{switchMode}
-						{skip}
-					</div>
-				</header>
-				{feedback}
-				<Suspense fallback={<output>Loading AI setup…</output>}>
-					<AIOnboarding
+				<SuspenseBoundary
+					fallback={
+						<section className="hub-card" aria-busy="true" aria-live="polite">
+							<p className="hub-caption">Loading setup…</p>
+						</section>
+					}
+				>
+					<LiveSetup
 						userId={userId}
-						onUnauthorized={onUnauthorized}
-						onFinish={onFinish}
-						onNavigate={onNavigate}
 						saving={busy}
+						onFinish={onFinish}
+						onUnauthorized={onUnauthorized}
+						exits={
+							<>
+								{switchMode}
+								{skip}
+							</>
+						}
 					/>
-				</Suspense>
-			</section>
+				</SuspenseBoundary>
+			</div>
 		);
 
 	if (!goals.length)
@@ -751,7 +785,7 @@ export function GettingStarted({
 					</span>
 				</div>
 				<progress
-					className="h-2 w-full accent-primary"
+					className="hub-progress"
 					max={steps.length}
 					value={complete}
 					aria-label="Setup progress"

@@ -1,0 +1,272 @@
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+/**
+ * An upgraded database must equal a fresh one: every table, column (type, NOT NULL,
+ * default, key), index and trigger that the current code creates in ancharr.db.
+ *
+ * Fixtures are the schema (sqlite_schema SQL) of databases that earlier versions created,
+ * dumped by this file itself: copy it into a worktree of that revision and run
+ *   SCHEMA_DUMP=$PWD/src/db/fixtures/schema-<version>.sql vitest run src/db/schema-upgrade.test.ts
+ * A module that creates tables in ancharr.db belongs in tableModules, so the dump and the
+ * comparison both load it; a missing module (an older or newer revision) is skipped.
+ *
+ * Left out, with the reason:
+ * - ancharr_akb_activation: written once, by the AKB activation itself (no IF NOT EXISTS), as
+ *   its marker; no boot path creates it, so a fresh database has none to compare.
+ * - The AKB primary file and its ancharr_generation seal: another database file, sealed by
+ *   akb-core's own schema digest.
+ */
+const fixtures = [
+	"schema-0.3.1.sql",
+	"schema-0.4.0-4ca6da5.sql",
+	// The first revision with the curator's tables.
+	"schema-0.4.0-curator.sql",
+];
+
+/** Tables an earlier version created that the current code no longer uses. */
+const legacyKb =
+	"0.3.1's knowledge store; import-previous reads it once to move the records into the AKB";
+const leftovers: Record<string, string> = {
+	hosts: legacyKb,
+	services: legacyKb,
+	kb_drives: legacyKb,
+	kb_facts: legacyKb,
+	kb_links: legacyKb,
+	kb_networks: legacyKb,
+	kb_volumes: legacyKb,
+};
+
+const tableModules = [
+	"#/lib/better-auth.server",
+	"#/lib/ai/setup-agent/store.server",
+	"#/lib/kb/akb/chat-saves.server",
+	"#/lib/curator/store.server",
+	"#/lib/kb/akb/notices.server",
+	"#/lib/kb/akb/position.server",
+];
+
+/** Files outside the comparison that create tables, each with the reason above. */
+const notCompared = {
+	"src/lib/kb/akb/activation.server.ts": "ancharr_akb_activation",
+	"src/lib/kb/akb/generation.server.ts": "ancharr_generation (the AKB file)",
+	// Tests and their helper create tables only in their own throwaway databases.
+	"src/lib/test-auth.ts": "test helper",
+};
+
+it("compares every module of src that creates a table", () => {
+	const root = join(import.meta.dirname, "..", "..");
+	const listed = new Set([
+		"src/db/index.ts",
+		...Object.keys(notCompared),
+		...tableModules.map((m) => `src/${m.slice(2)}.ts`),
+	]);
+	const creating = readdirSync(join(root, "src"), { recursive: true })
+		.map((f) => `src/${String(f).split("\\").join("/")}`)
+		.filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+		.filter((f) => /CREATE TABLE/i.test(readFileSync(join(root, f), "utf8")));
+	expect(creating.filter((f) => !listed.has(f))).toEqual([]);
+});
+
+/** Open ancharr.db at file and load every module that creates tables in it. */
+async function openWithModules(file: string, dir: string) {
+	vi.resetModules();
+	vi.stubEnv("DATABASE_URL", file);
+	vi.stubEnv("ANCHARR_KB_DIR", dir);
+	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+	vi.stubEnv("BETTER_AUTH_URL", "http://127.0.0.1:3000");
+	vi.stubEnv("BETTER_AUTH_SECRET", "");
+	const { sqlite } = await import("#/db");
+	onTestFinished(() => {
+		sqlite.close();
+	});
+	for (const path of tableModules) {
+		let loaded: Record<string, unknown>;
+		try {
+			loaded = await import(/* @vite-ignore */ path);
+		} catch (error) {
+			if (/Cannot find|Failed to load|does not exist/i.test(String(error)))
+				continue;
+			throw error;
+		}
+		if (loaded.authReady instanceof Promise) await loaded.authReady;
+		// Notices create their table on first use.
+		if (typeof loaded.listNotices === "function") loaded.listNotices(sqlite);
+		// So does the position; with nothing noted yet it never reads the knowledge file.
+		if (typeof loaded.checkPosition === "function")
+			await loaded.checkPosition(sqlite);
+	}
+	return sqlite;
+}
+
+type Shape = Record<string, unknown>;
+
+/** Every table's columns, indexes and triggers, in a form that ignores column order. */
+function shape(sqlite: Database.Database): Record<string, Shape> {
+	const tables = sqlite
+		.prepare(
+			"SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+		)
+		.all() as { name: string }[];
+	const out: Record<string, Shape> = {};
+	for (const { name } of tables) {
+		const columns = (
+			sqlite
+				.prepare(
+					'SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?)',
+				)
+				.all(name) as {
+				name: string;
+			}[]
+		).sort((a, b) => a.name.localeCompare(b.name));
+		const indexes = (
+			sqlite
+				.prepare(
+					'SELECT name, "unique", origin, partial FROM pragma_index_list(?)',
+				)
+				.all(name) as {
+				name: string;
+			}[]
+		)
+			.map((index) => ({
+				...index,
+				// Autoindex names follow column order, so they are named by their columns instead.
+				name: index.name.startsWith("sqlite_autoindex_")
+					? "autoindex"
+					: index.name,
+				columns: (
+					sqlite
+						.prepare("SELECT name FROM pragma_index_info(?)")
+						.all(index.name) as {
+						name: string | null;
+					}[]
+				).map((c) => c.name),
+			}))
+			.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+		const triggers = (
+			sqlite
+				.prepare(
+					"SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? ORDER BY name",
+				)
+				.all(name) as { name: string }[]
+		).map((t) => t.name);
+		out[name] = { columns, indexes, triggers };
+	}
+	return out;
+}
+
+function tempDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-upgrade-"));
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+async function freshShape(): Promise<Record<string, Shape>> {
+	const dir = tempDir();
+	return shape(await openWithModules(join(dir, "test.db"), dir));
+}
+
+const dump = process.env.SCHEMA_DUMP;
+
+it.runIf(dump)("dumps the schema this revision creates", async () => {
+	const dir = tempDir();
+	const sqlite = await openWithModules(join(dir, "test.db"), dir);
+	const rows = sqlite
+		.prepare(
+			"SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
+		)
+		.all() as { sql: string }[];
+	writeFileSync(
+		dump as string,
+		`${rows.map((r) => `${r.sql};`).join("\n\n")}\n`,
+	);
+});
+
+for (const fixture of fixtures)
+	it.skipIf(dump)(
+		`upgrades a database made by ${fixture} to exactly a fresh one`,
+		async () => {
+			const fresh = await freshShape();
+			const dir = tempDir();
+			const file = join(dir, "test.db");
+			const old = new Database(file);
+			old.exec(
+				readFileSync(join(import.meta.dirname, "fixtures", fixture), "utf8"),
+			);
+			old.close();
+			const upgraded = shape(await openWithModules(file, dir));
+			const extra = Object.keys(upgraded).filter((t) => !(t in fresh));
+			expect(extra.filter((t) => !(t in leftovers))).toEqual([]);
+			for (const table of Object.keys(fresh))
+				expect({ table, ...upgraded[table] }).toEqual({
+					table,
+					...fresh[table],
+				});
+		},
+	);
+
+it.skipIf(dump)(
+	"starts a scan on a database integrate/0.4.0 created before the heartbeat",
+	async () => {
+		const dir = tempDir();
+		const file = join(dir, "test.db");
+		const old = new Database(file);
+		old.exec(
+			readFileSync(
+				join(import.meta.dirname, "fixtures", "schema-0.4.0-4ca6da5.sql"),
+				"utf8",
+			),
+		);
+		old.close();
+		vi.resetModules();
+		const { stubAuth, testProof } = await import("#/lib/test-auth");
+		stubAuth();
+		vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+		vi.stubEnv("DATABASE_URL", file);
+		vi.stubEnv("ANCHARR_KB_DIR", dir);
+		const { sqlite } = await import("#/db");
+		onTestFinished(() => {
+			sqlite.close();
+		});
+		const { approveRanges } = await import(
+			"#/lib/discovery/approved-scope.server"
+		);
+		approveRanges(
+			[{ cidr: "192.168.1.0/30", kind: "lan" }],
+			await testProof("ranges", "u-admin"),
+		);
+		const { startDiscovery } = await import("#/lib/discovery/store.server");
+		const { simulatedLab } = await import("#/lib/discovery/simulated-lab");
+		const result = await startDiscovery({
+			scope: {
+				ranges: [
+					{
+						cidr: "192.168.1.0/30",
+						kind: "lan",
+						confirmedAt: "2026-12-24T08:00:00Z",
+					},
+				],
+				excluded: [],
+			},
+			seeds: [],
+			signal: new AbortController().signal,
+			transport: simulatedLab({}),
+			budget: { concurrency: 2, perHostDelayMs: 0, timeoutMs: 10 },
+			ports: [80],
+		});
+		expect(result.run.status).toBe("completed");
+	},
+);

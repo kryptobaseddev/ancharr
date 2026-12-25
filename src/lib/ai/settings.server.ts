@@ -1,23 +1,37 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { chat } from "@tanstack/ai";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "#/db";
 import { aiSettings, auditLog } from "#/db/schema";
-import { auditAction } from "#/lib/actions/journal.server";
 import { auditUserId, runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import { readJson } from "#/lib/json.server";
 import { invokeAction } from "#/lib/mcp/tools";
 import { limitActionRequest } from "#/lib/rate-limit.server";
 import { hasMasterKey, openSecret, sealSecret } from "#/lib/secrets.server";
-import { type ByokConfig, resolveByokAdapter } from "./provider.server";
+import {
+	latestPerFamily,
+	listsModel,
+	ProviderFailure,
+	providerCatalog,
+} from "./models.server";
+import {
+	type ByokConfig,
+	guardFetch,
+	resolveByokAdapter,
+} from "./provider.server";
 import {
 	type AISettings,
 	type ByokProvider,
+	type CheckCause,
+	checkCauses,
 	defaultModels,
+	type ModelCatalog,
 	needsConsent,
 	providers,
+	reasoningLevels,
 } from "./settings";
 
 const headers = { "Cache-Control": "no-store" };
@@ -33,10 +47,12 @@ const updateSchema = z
 		cloudContextAllowed: z.boolean(),
 		apiKey: z.string().trim().min(1).max(4096).optional(),
 		clearKey: z.boolean().optional(),
+		reasoning: z.enum(reasoningLevels).nullish(),
 	})
 	.refine(
-		({ provider, apiKey, clearKey }) =>
-			!(clearKey && apiKey) && !(provider === "ollama" && (apiKey || clearKey)),
+		({ provider, apiKey, clearKey, reasoning }) =>
+			!(clearKey && apiKey) &&
+			!(provider === "ollama" && (apiKey || clearKey || reasoning)),
 	);
 
 function ollamaOrigin(): string {
@@ -84,32 +100,43 @@ function selection() {
 	}
 	// The built-in Ollama fallback is not a choice: Hub AI stays off until one is saved or set.
 	const chosen = Boolean(active || process.env.ANCHARR_AI_PROVIDER?.trim());
+	const reasoning = z
+		.enum(reasoningLevels)
+		.nullish()
+		.catch(null)
+		.parse(active?.reasoning);
 	return {
 		active,
 		chosen,
 		provider,
 		model,
+		reasoning,
 		cloudContextAllowed,
 		origin,
 		savedKey,
 	};
 }
 
-/** Refuse unapproved provider calls before resolving any credential or reading household data. */
-export function chatConfig(): ByokConfig {
-	const { chosen, provider, model, cloudContextAllowed, origin, savedKey } =
-		selection();
-	if (!chosen)
-		throw Response.json(
-			{ error: "Choose a model in Hub AI first." },
-			{ status: 409, headers },
-		);
-	if (needsConsent(provider, model, origin) && !cloudContextAllowed) {
-		throw Response.json(
-			{ error: "Approve context sharing in AI providers first." },
-			{ status: 403, headers },
-		);
+class CheckFailure extends Error {
+	constructor(readonly cause: CheckCause) {
+		super(checkCauses[cause]);
 	}
+}
+
+/** Refuse unapproved provider calls before resolving any credential or reading household data. */
+function savedConfig(): ByokConfig {
+	const {
+		chosen,
+		provider,
+		model,
+		reasoning,
+		cloudContextAllowed,
+		origin,
+		savedKey,
+	} = selection();
+	if (!chosen) throw new CheckFailure("unchosen");
+	if (needsConsent(provider, model, origin) && !cloudContextAllowed)
+		throw new CheckFailure("consent");
 	const credential = savedKey(provider);
 	const apiKey =
 		provider === "ollama"
@@ -117,12 +144,28 @@ export function chatConfig(): ByokConfig {
 			: credential
 				? openSecret(credential, `ai:${provider}`)
 				: process.env[envKeys[provider]]?.trim();
-	if (provider !== "ollama" && !apiKey)
+	if (provider !== "ollama" && !apiKey) throw new CheckFailure("no-key");
+	// Unset reasoning stays out of the config, so earlier check revisions still match.
+	return {
+		provider,
+		model,
+		cloudContextAllowed,
+		ollamaOrigin: origin,
+		apiKey,
+		...(reasoning && { reasoning }),
+	};
+}
+
+export function chatConfig(): ByokConfig {
+	try {
+		return savedConfig();
+	} catch (error) {
+		if (!(error instanceof CheckFailure)) throw error;
 		throw Response.json(
-			{ error: "Configure a provider key first." },
-			{ status: 409, headers },
+			{ error: error.message },
+			{ status: error.cause === "consent" ? 403 : 409, headers },
 		);
-	return { provider, model, cloudContextAllowed, ollamaOrigin: origin, apiKey };
+	}
 }
 
 function latestModelEvent() {
@@ -150,30 +193,57 @@ function modelRevision(config: ByokConfig): string {
 	return createHash("sha256").update(JSON.stringify(config)).digest("hex");
 }
 
-/** A fresh save or failed check supersedes any previous success. */
-export function isModelChecked(): boolean {
+/**
+ * The owner's model as the database holds it now, or null when none is checked or a cloud model
+ * lost the owner's consent. A fresh save or failed check supersedes any previous success.
+ */
+export function checkedModel(): ByokConfig | null {
 	const last = latestModelEvent();
-	if (last?.action !== "ai.check" || last.outcome !== "ok") return false;
+	if (last?.action !== "ai.check" || last.outcome !== "ok") return null;
 	try {
-		return last.target === modelRevision(chatConfig());
+		const config = chatConfig();
+		return last.target === modelRevision(config) ? config : null;
 	} catch {
-		return false;
+		return null;
 	}
 }
 
-class ModelUnavailable extends Error {}
+export function isModelChecked(): boolean {
+	return checkedModel() !== null;
+}
+
+/**
+ * Read before every request to a model outside a chat request: true only while `config` is still
+ * the owner's checked model, with the same provider, model, key, address, reasoning and consent.
+ */
+export function stillChecked(config: ByokConfig): boolean {
+	const now = checkedModel();
+	return now !== null && modelRevision(now) === modelRevision(config);
+}
 
 /** One server-authored prompt without a conversation, system context or tools. */
-export async function setupModelReply(
+async function setupModelReply(
 	config: ByokConfig,
 	prompt: string,
 	signal: AbortSignal,
 	maxTokens: number,
+	/**
+	 * For a model already checked: read before every request, its retries too, and once a second
+	 * while it runs. When it turns false the request is aborted and its answer is not used.
+	 */
+	allowed?: () => boolean,
 ): Promise<string> {
 	const abortController = new AbortController();
 	const abort = () => abortController.abort();
 	const timer = setTimeout(abort, 25_000);
 	signal.addEventListener("abort", abort, { once: true });
+	const guard = allowed && guardFetch(allowed);
+	const watch = allowed
+		? setInterval(() => {
+				if (!allowed()) abort();
+			}, 1000)
+		: undefined;
+	watch?.unref?.();
 	try {
 		signal.throwIfAborted();
 		const modelOptions = {
@@ -184,10 +254,14 @@ export async function setupModelReply(
 		}[config.provider];
 		const { text } = await Promise.race([
 			chat({
-				adapter: resolveByokAdapter(config),
+				adapter: guard
+					? resolveByokAdapter(config, guard)
+					: resolveByokAdapter(config),
 				threadId: randomUUID(),
 				messages: [{ role: "user", content: prompt }],
 				modelOptions,
+				...(guard && { wrapFetch: guard }),
+				...(config.reasoning && { reasoning: config.reasoning }),
 				stream: false,
 				abortController,
 				debug: false,
@@ -201,27 +275,103 @@ export async function setupModelReply(
 				);
 			}),
 		]);
-		if (!text.trim()) throw new Error();
+		if (!text.trim() || (allowed && !allowed())) throw new Error();
 		return text.trim();
 	} catch {
-		throw new ModelUnavailable(
-			abortController.signal.aborted || signal.aborted
-				? "The model check timed out or was cancelled. Try again."
-				: "The model did not answer. Check the model name, provider key and connection.",
+		if (allowed && !allowed()) throw new CheckFailure("consent");
+		throw new CheckFailure(
+			abortController.signal.aborted || signal.aborted ? "timeout" : "no-reply",
 		);
 	} finally {
 		clearTimeout(timer);
+		clearInterval(watch);
 		signal.removeEventListener("abort", abort);
 	}
 }
 
-async function checkModel(request: Request): Promise<Response> {
+/**
+ * Lists the models the key can use (cloud providers), sends one fixed prompt, then reads the hub
+ * briefing locally. Returns why it failed as a fixed cause, never the provider's own words.
+ */
+async function verify(
+	config: ByokConfig,
+	signal: AbortSignal,
+): Promise<CheckCause | undefined> {
+	const { provider, model, apiKey } = config;
+	if (
+		needsConsent(provider, model, config.ollamaOrigin) &&
+		!config.cloudContextAllowed
+	)
+		return "consent";
+	try {
+		if (provider !== "ollama") {
+			if (!apiKey) return "no-key";
+			const catalog = await providerCatalog(provider, apiKey, signal, true);
+			if (!listsModel(catalog.ids, model)) return "model-access";
+			const levels = catalog.models.find(
+				(m) => m.id === model,
+			)?.reasoningLevels;
+			if (config.reasoning && !levels?.includes(config.reasoning))
+				return "reasoning";
+		}
+		await setupModelReply(config, "Reply with OK.", signal, 128);
+	} catch (error) {
+		return error instanceof CheckFailure || error instanceof ProviderFailure
+			? error.cause
+			: "no-reply";
+	}
+	try {
+		// Keep the read on the hub. Its result never reaches the model.
+		await invokeAction("hub_briefing", {}, "hub-ai");
+	} catch {
+		return "hub";
+	}
+}
+
+function recordCheck(
+	action: "ai.check" | "ai.test" | "ai.check.stale",
+	config: Pick<ByokConfig, "provider" | "model"> | undefined,
+	cause: CheckCause | undefined,
+	revision?: string,
+) {
+	db.insert(auditLog)
+		.values({
+			actor: "ui",
+			action,
+			outcome: cause ? "error" : "ok",
+			target: revision,
+			argsJson: JSON.stringify(
+				config ? { provider: config.provider, model: config.model } : {},
+			),
+			detail: cause ?? null,
+			userId: auditUserId(),
+		})
+		.run();
+}
+
+function checkResponse(cause: CheckCause | undefined) {
+	return Response.json(
+		{
+			ok: !cause,
+			...(cause && { cause, error: checkCauses[cause] }),
+			settings: publicSettings(),
+		},
+		{ headers },
+	);
+}
+
+async function startCheck(request: Request): Promise<Response | undefined> {
 	if (request.method !== "POST")
 		return new Response(null, { status: 405, headers });
 	const userId = auditUserId();
 	if (!userId) return new Response(null, { status: 403, headers });
-	const limited = limitActionRequest(userId);
-	if (limited) return limited;
+	return limitActionRequest(userId) ?? undefined;
+}
+
+/** Re-test the saved provider and model. */
+async function checkModel(request: Request): Promise<Response> {
+	const refused = await startCheck(request);
+	if (refused) return refused;
 	if (!z.strictObject({}).safeParse(await readJson(request, 1024)).success)
 		return Response.json(
 			{ ok: false, error: "Invalid check request" },
@@ -229,46 +379,212 @@ async function checkModel(request: Request): Promise<Response> {
 		);
 
 	const before = latestModelEvent()?.id;
-	let revision: string | undefined;
-	let error: string | undefined;
+	let config: ByokConfig | undefined;
+	let cause: CheckCause | undefined;
 	try {
-		const config = chatConfig();
-		revision = modelRevision(config);
-		await setupModelReply(config, "Reply with OK.", request.signal, 128);
-		// Keep the read on the hub. Its result never reaches the model.
-		await invokeAction("hub_briefing", {}, "hub-ai");
-	} catch (reason) {
-		if (reason instanceof ModelUnavailable) error = reason.message;
-		else if (revision)
-			error =
-				"The model answered, but the hub briefing could not be read. Check hub health.";
-		else
-			error =
-				reason instanceof Response
-					? (await reason.json()).error
-					: "Could not load the saved model or key. Review provider settings.";
+		config = savedConfig();
+		cause = await verify(config, request.signal);
+	} catch (error) {
+		cause = error instanceof CheckFailure ? error.cause : "settings";
 	}
 	return db.transaction(
 		() => {
 			const stale = before !== latestModelEvent()?.id;
-			if (stale)
-				error =
-					"Provider settings or check status changed. Refresh and try again.";
-			auditAction(
-				"ui",
+			if (stale) cause = "changed";
+			recordCheck(
 				stale ? "ai.check.stale" : "ai.check",
-				error ? "error" : "ok",
-				revision,
+				config ?? selection(),
+				cause,
+				config && modelRevision(config),
 			);
-			return Response.json({ ok: !error, error }, { headers });
+			return checkResponse(cause);
 		},
 		{ behavior: "immediate" },
 	);
 }
 
+/** Save only when what the hub would then use is exactly what was tested; otherwise undo the save. */
+function saveTested(
+	input: z.infer<typeof updateSchema>,
+	tested: ByokConfig,
+): boolean {
+	const mismatch = new Error("Settings differ from the tested ones");
+	try {
+		// Nested, so a mismatch rolls back this save and nothing else.
+		db.transaction(() => {
+			writeSettings(input);
+			const config = savedConfig();
+			if (!isDeepStrictEqual(config, tested)) throw mismatch;
+			recordCheck("ai.check", config, undefined, modelRevision(config));
+		});
+		return true;
+	} catch (error) {
+		if (error === mismatch) return false;
+		throw error;
+	}
+}
+
+/**
+ * Save and test: the submitted key is tried as a temporary credential and committed only when
+ * the check passes. A failed attempt saves nothing and leaves the current check as it was.
+ */
+async function testAndSave(request: Request): Promise<Response> {
+	const refused = await startCheck(request);
+	if (refused) return refused;
+	const parsed = updateSchema.safeParse(await readJson(request, 16 * 1024));
+	if (!parsed.success)
+		return Response.json(
+			{ ok: false, error: "Invalid provider settings" },
+			{ status: 400, headers },
+		);
+	const input = parsed.data;
+	if (input.apiKey && !hasMasterKey())
+		return Response.json(
+			{
+				ok: false,
+				error: "Configure ANCHARR_MASTER_KEY on the hub before saving a key.",
+			},
+			{ status: 409, headers },
+		);
+	const before = latestModelEvent()?.id;
+	const { origin, savedKey } = selection();
+	const { provider, model } = input;
+	const saved = provider === "ollama" ? undefined : savedKey(provider);
+	const candidate: ByokConfig = {
+		provider,
+		model,
+		cloudContextAllowed:
+			input.cloudContextAllowed && needsConsent(provider, model, origin),
+		ollamaOrigin: origin,
+		apiKey:
+			provider === "ollama"
+				? undefined
+				: input.apiKey ||
+					(!input.clearKey && saved
+						? openSecret(saved, `ai:${provider}`)
+						: process.env[envKeys[provider]]?.trim()),
+		...(input.reasoning && { reasoning: input.reasoning }),
+	};
+	let cause = await verify(candidate, request.signal);
+	return db.transaction(
+		() => {
+			if (!cause && before !== latestModelEvent()?.id) cause = "changed";
+			if (!cause && saveTested(input, candidate))
+				return checkResponse(undefined);
+			cause ??= "changed";
+			recordCheck("ai.test", candidate, cause);
+			return checkResponse(cause);
+		},
+		{ behavior: "immediate" },
+	);
+}
+
+/**
+ * The provider's live chat models, newest first, with the newest usable one per family.
+ * A submitted key is used only for this listing; the saved model is flagged, never swapped.
+ */
+async function modelCatalog(request: Request): Promise<Response> {
+	const refused = await startCheck(request);
+	if (refused) return refused;
+	const parsed = z
+		.strictObject({
+			provider: providerSchema,
+			apiKey: z.string().trim().min(1).max(4096).optional(),
+			refresh: z.boolean().optional(),
+		})
+		.safeParse(await readJson(request, 16 * 1024));
+	if (!parsed.success)
+		return Response.json(
+			{ error: "Invalid model list request" },
+			{ status: 400, headers },
+		);
+	const { provider, refresh } = parsed.data;
+	const { active, model, savedKey } = selection();
+	const answer = (body: Omit<ModelCatalog, "provider">) =>
+		Response.json({ provider, ...body }, { headers });
+	// Ollama models are local tags; the owner types one.
+	if (provider === "ollama")
+		return answer({ models: [], latest: [], fetchedAt: null });
+	const credential = savedKey(provider);
+	const apiKey =
+		parsed.data.apiKey ||
+		(credential
+			? openSecret(credential, `ai:${provider}`)
+			: process.env[envKeys[provider]]?.trim());
+	// Without a list nothing is known about the saved model, so nothing is said about it.
+	const empty = { models: [], latest: [], fetchedAt: null };
+	if (!apiKey)
+		return answer({ ...empty, cause: "no-key", error: checkCauses["no-key"] });
+	try {
+		const catalog = await providerCatalog(
+			provider,
+			apiKey,
+			request.signal,
+			refresh,
+		);
+		return answer({
+			models: catalog.models,
+			latest: latestPerFamily(catalog.models),
+			fetchedAt: catalog.fetchedAt.toISOString(),
+			...(active?.provider === provider && {
+				saved: { model, available: listsModel(catalog.ids, model) },
+			}),
+		});
+	} catch (error) {
+		const cause =
+			error instanceof ProviderFailure ? error.cause : "unreachable";
+		return answer({ ...empty, cause, error: checkCauses[cause] });
+	}
+}
+
+function lastCheck(): AISettings["lastCheck"] {
+	const row = db
+		.select({
+			outcome: auditLog.outcome,
+			argsJson: auditLog.argsJson,
+			detail: auditLog.detail,
+			createdAt: auditLog.createdAt,
+		})
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.actor, "ui"),
+				inArray(auditLog.action, ["ai.check", "ai.test", "ai.check.stale"]),
+			),
+		)
+		.orderBy(desc(auditLog.id))
+		.limit(1)
+		.get();
+	if (!row) return null;
+	const args = z
+		.object({
+			provider: providerSchema.optional(),
+			model: modelSchema.optional(),
+		})
+		.catch({})
+		.parse(JSON.parse(row.argsJson || "{}"));
+	const cause =
+		row.detail && row.detail in checkCauses
+			? (row.detail as CheckCause)
+			: undefined;
+	return {
+		...args,
+		ok: row.outcome === "ok",
+		...(row.outcome !== "ok" && { cause: cause ?? "settings" }),
+		at: row.createdAt?.toISOString() ?? null,
+	};
+}
+
 function publicSettings(): AISettings {
-	const { active, provider, model, cloudContextAllowed, origin, savedKey } =
-		selection();
+	const {
+		active,
+		provider,
+		model,
+		reasoning,
+		cloudContextAllowed,
+		origin,
+		savedKey,
+	} = selection();
 	function status(name: keyof typeof envKeys) {
 		if (savedKey(name)) return "saved";
 		return process.env[envKeys[name]]?.trim() ? "environment" : "none";
@@ -288,6 +604,7 @@ function publicSettings(): AISettings {
 	return {
 		provider,
 		model,
+		reasoning: reasoning ?? null,
 		cloudContextAllowed,
 		ollamaOrigin: origin,
 		keys: {
@@ -297,6 +614,7 @@ function publicSettings(): AISettings {
 		},
 		canSaveKey: hasMasterKey(),
 		checked: isModelChecked(),
+		lastCheck: lastCheck(),
 		source: active
 			? "saved"
 			: process.env.ANCHARR_AI_PROVIDER?.trim()
@@ -331,76 +649,82 @@ function lastMcpRead(): AISettings["lastMcpRead"] {
 }
 
 function saveSettings(input: z.infer<typeof updateSchema>) {
+	db.transaction(() => writeSettings(input), { behavior: "immediate" });
+}
+
+/** Runs inside the caller's transaction. */
+function writeSettings(input: z.infer<typeof updateSchema>) {
 	const { provider, model, apiKey, clearKey } = input;
-	db.transaction(
-		(tx) => {
-			const { active, origin, savedKey } = selection();
-			// Keep inactive keys under their provider ID. Only the active row carries consent.
-			if (active && active.provider !== provider && active.apiKeyEnc) {
-				const previous = {
-					...active,
-					id: active.provider,
-					cloudContextAllowed: false,
-				};
-				tx.insert(aiSettings)
-					.values(previous)
-					.onConflictDoUpdate({ target: aiSettings.id, set: previous })
-					.run();
-			}
-			const settings = {
-				id: "default",
-				provider,
-				model,
-				baseUrl: provider === "ollama" ? origin : null,
-				cloudContextAllowed:
-					input.cloudContextAllowed && needsConsent(provider, model, origin),
-				apiKeyEnc:
-					clearKey || provider === "ollama"
-						? null
-						: apiKey
-							? sealSecret(apiKey, `ai:${provider}`)
-							: (savedKey(provider) ?? null),
-				updatedAt: new Date(),
-			};
-			tx.insert(aiSettings)
-				.values(settings)
-				.onConflictDoUpdate({ target: aiSettings.id, set: settings })
-				.run();
-			tx.delete(aiSettings).where(eq(aiSettings.id, provider)).run();
-			tx.insert(auditLog)
-				.values({
-					actor: "ui",
-					action: "ai.settings",
-					target: provider,
-					outcome: "ok",
-					argsJson: JSON.stringify({
-						cloudContextAllowed: settings.cloudContextAllowed,
-					}),
-					userId: auditUserId(),
-				})
-				.run();
-		},
-		{ behavior: "immediate" },
-	);
+	const { active, origin, savedKey } = selection();
+	// Keep inactive keys under their provider ID. Only the active row carries consent.
+	if (active && active.provider !== provider && active.apiKeyEnc) {
+		const previous = {
+			...active,
+			id: active.provider,
+			cloudContextAllowed: false,
+		};
+		db.insert(aiSettings)
+			.values(previous)
+			.onConflictDoUpdate({ target: aiSettings.id, set: previous })
+			.run();
+	}
+	const settings = {
+		id: "default",
+		provider,
+		model,
+		baseUrl: provider === "ollama" ? origin : null,
+		reasoning: input.reasoning ?? null,
+		cloudContextAllowed:
+			input.cloudContextAllowed && needsConsent(provider, model, origin),
+		apiKeyEnc:
+			clearKey || provider === "ollama"
+				? null
+				: apiKey
+					? sealSecret(apiKey, `ai:${provider}`)
+					: (savedKey(provider) ?? null),
+		updatedAt: new Date(),
+	};
+	db.insert(aiSettings)
+		.values(settings)
+		.onConflictDoUpdate({ target: aiSettings.id, set: settings })
+		.run();
+	db.delete(aiSettings).where(eq(aiSettings.id, provider)).run();
+	db.insert(auditLog)
+		.values({
+			actor: "ui",
+			action: "ai.settings",
+			target: provider,
+			outcome: "ok",
+			argsJson: JSON.stringify({
+				cloudContextAllowed: settings.cloudContextAllowed,
+			}),
+			userId: auditUserId(),
+		})
+		.run();
 }
 
 /** Authorize reads and writes before touching settings or consuming a key. */
 export async function handleAISettings(request: Request): Promise<Response> {
 	const viewer = await authorize(request, "admin");
 	if (viewer instanceof Response) return viewer;
-	return runAsSignedInUser(viewer, () => respond(request));
+	return runAsSignedInUser(viewer, () => respond(request, viewer));
 }
 
-async function respond(request: Request): Promise<Response> {
+async function respond(
+	request: Request,
+	viewer: Exclude<Awaited<ReturnType<typeof authorize>>, Response>,
+): Promise<Response> {
 	try {
 		const query = new URL(request.url).searchParams;
-		if (query.has("setup")) {
-			if (query.has("check"))
-				return new Response(null, { status: 400, headers });
-			const { handleAISetup } = await import("./onboarding.server");
-			return await handleAISetup(request);
+		if (query.has("agent")) {
+			const { handleSetupAgent } = await import("./setup-agent/http.server");
+			return await handleSetupAgent(request, viewer);
 		}
+		if (query.has("models")) return await modelCatalog(request);
+		if (query.has("check") && query.has("test"))
+			return new Response(null, { status: 400, headers });
 		if (query.has("check")) return await checkModel(request);
+		if (query.has("test")) return await testAndSave(request);
 		if (request.method === "POST") {
 			const parsed = updateSchema.safeParse(await readJson(request, 16 * 1024));
 			if (!parsed.success)
@@ -408,13 +732,11 @@ async function respond(request: Request): Promise<Response> {
 					{ error: "Invalid provider settings" },
 					{ status: 400, headers },
 				);
-			if (parsed.data.apiKey && !hasMasterKey())
+			// A key is committed only through save and test.
+			if (parsed.data.apiKey)
 				return Response.json(
-					{
-						error:
-							"Configure ANCHARR_MASTER_KEY on the hub before saving a key.",
-					},
-					{ status: 409, headers },
+					{ error: "Save and test the key so the hub can check it first." },
+					{ status: 400, headers },
 				);
 			saveSettings(parsed.data);
 		} else if (request.method !== "GET")

@@ -1,17 +1,30 @@
 import { z } from "zod";
-import { auditAction } from "#/lib/actions/journal.server";
+import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
+import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize, isAdmin } from "#/lib/auth.server";
+import type { AuthSession } from "#/lib/better-auth.server";
+import {
+	answerCurator,
+	markSeen,
+	recordAgain,
+	setDailyTokens,
+	setWatch,
+	undoCurator,
+} from "#/lib/curator/owner.server";
+import { removedDevices, watchedDevices } from "#/lib/curator/summary.server";
+import { maxDailyTokens, watchModes } from "#/lib/curator/types";
 import { readJson } from "#/lib/json.server";
+import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import {
 	acknowledgeFindings,
 	configureRoutine,
+	currentBriefing,
 	deleteCheck,
 	isScheduleId,
 	listChecks,
 	listFindings,
 	listRoutines,
 	listRuns,
-	readBriefing,
 	readFindingEvidence,
 	routineIntervals,
 	runRoutines,
@@ -52,6 +65,32 @@ const commandSchema = z.discriminatedUnion("action", [
 		action: z.literal("acknowledge"),
 		fingerprints: z.array(z.string().max(512)).min(1).max(200),
 	}),
+	z.strictObject({
+		action: z.literal("curator-answer"),
+		key: z.string().min(1).max(512),
+		choice: z.enum(["apply", "keep"]),
+		hash: z.string().regex(/^[0-9a-f]{64}$/),
+	}),
+	z.strictObject({
+		action: z.literal("curator-undo"),
+		runId: z
+			.string()
+			.regex(/^(?:curator-)?[0-9a-f-]{36}$|^curator-question:[0-9a-f]{32}$/),
+	}),
+	z.strictObject({ action: z.literal("curator-seen") }),
+	z.strictObject({
+		action: z.literal("curator-watch"),
+		hostId: z.string().min(1).max(128),
+		mode: z.enum(watchModes),
+	}),
+	z.strictObject({
+		action: z.literal("curator-record-again"),
+		hostId: z.string().min(1).max(128),
+	}),
+	z.strictObject({
+		action: z.literal("curator-tokens"),
+		limit: z.number().int().min(0).max(maxDailyTokens),
+	}),
 ]);
 
 function json(body: unknown, status = 200): Response {
@@ -84,7 +123,7 @@ export async function handleRoutinesRequest(
 		}
 		const history = url.searchParams.get("findings") === "resolved";
 		return json({
-			briefing: readBriefing(),
+			briefing: await currentBriefing(),
 			routines: listRoutines(),
 			checks: listChecks(),
 			runs: listRuns(30),
@@ -92,6 +131,11 @@ export async function handleRoutinesRequest(
 				resolved: listFindings({ status: "resolved", limit: 50 }),
 			}),
 			canManage: isAdmin(session.user),
+			// Unavailable knowledge is reported by the briefing itself.
+			...(isAdmin(session.user) && {
+				devices: await watchedDevices().catch(() => []),
+				removed: await removedDevices().catch(() => []),
+			}),
 		});
 	}
 	let command: z.infer<typeof commandSchema>;
@@ -102,10 +146,22 @@ export async function handleRoutinesRequest(
 	} catch {
 		return json({ error: "Invalid routine request" }, 400);
 	}
+	return runAsSignedInUser(session, () => perform(command, session));
+}
+
+async function perform(
+	command: z.infer<typeof commandSchema>,
+	session: AuthSession,
+): Promise<Response> {
 	try {
 		switch (command.action) {
 			case "run": {
-				const summary = await runRoutines(command.ids ?? "all", "manual");
+				const summary = await runRoutines(
+					command.ids ?? "all",
+					"manual",
+					undefined,
+					true,
+				);
 				auditAction("ui", "routines.run", "ok", summary.ran.join(","));
 				return json(summary);
 			}
@@ -144,10 +200,32 @@ export async function handleRoutinesRequest(
 				auditAction("ui", "findings.acknowledge", "ok", String(count));
 				return json({ acknowledged: count });
 			}
+			// These write as the owner, so each proves this very request.
+			case "curator-answer":
+				await answerCurator(command, session);
+				return json({ ok: true });
+			case "curator-undo":
+				return json(await undoCurator(command.runId, session));
+			case "curator-seen":
+				markSeen();
+				return json({ ok: true });
+			case "curator-watch":
+				await setWatch(command.hostId, command.mode);
+				return json({ ok: true });
+			case "curator-record-again":
+				recordAgain(command.hostId);
+				return json({ ok: true });
+			case "curator-tokens":
+				setDailyTokens(command.limit);
+				return json({ ok: true });
 		}
 	} catch (error) {
+		if (error instanceof ActionFailure)
+			return json({ error: error.message }, error.status);
+		if (error instanceof KnowledgeUnavailable)
+			return json({ error: error.message }, 503);
 		if (error instanceof RangeError) return json({ error: error.message }, 409);
-		auditAction("ui", "routines." + command.action, "error");
+		auditAction("ui", `routines.${command.action}`, "error");
 		return json({ error: "Routine request failed" }, 500);
 	}
 }

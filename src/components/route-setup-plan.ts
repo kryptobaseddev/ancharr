@@ -1,13 +1,23 @@
-import { z } from "zod";
 import type { Provider } from "#/lib/adapters/providers";
+import {
+	array,
+	boolean,
+	type Infer,
+	object,
+	oneOf,
+	positiveInt,
+	strictObject,
+	string,
+	uuid,
+} from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import type { HubHost, HubService } from "./hub-data";
 
-export const routeTargetSchema = z.strictObject({
-	targetType: z.enum(["host", "service"]),
-	targetId: z.string().regex(/^[\w.-]{1,128}$/),
+export const routeTargetSchema = strictObject({
+	targetType: oneOf(["host", "service"]),
+	targetId: string().regex(/^[\w.-]{1,128}$/),
 });
-export type RouteTarget = z.infer<typeof routeTargetSchema>;
+export type RouteTarget = Infer<typeof routeTargetSchema>;
 export type RouteTargetOption = RouteTarget & {
 	key: string;
 	name: string;
@@ -17,8 +27,7 @@ export type RouteTargetOption = RouteTarget & {
 };
 
 export const routeInputSchema = routeTargetSchema.extend({
-	label: z
-		.string()
+	label: string()
 		.trim()
 		.min(1, "Enter a hostname for the private route.")
 		.max(63)
@@ -26,67 +35,63 @@ export const routeInputSchema = routeTargetSchema.extend({
 			/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
 			"Use lowercase letters, numbers and interior hyphens only.",
 		),
-	dnsProviderId: z
-		.string()
+	dnsProviderId: string()
 		.trim()
 		.min(1, "Choose a saved DNS connection.")
 		.max(128),
-	proxy: z
-		.strictObject({
-			providerId: z.string().trim().min(1).max(128),
-			accessListId: z.int().positive().max(2_147_483_647),
-			certificateId: z.int().positive().max(2_147_483_647),
-		})
-		.optional(),
+	proxy: strictObject({
+		providerId: string().trim().min(1).max(128),
+		accessListId: positiveInt(2_147_483_647),
+		certificateId: positiveInt(2_147_483_647),
+	}).optional(),
 });
-export type RouteInput = z.infer<typeof routeInputSchema>;
+export type RouteInput = Infer<typeof routeInputSchema>;
 
-export const routePreviewSchema = z.object({
+export const routePreviewSchema = object({
 	input: routeInputSchema,
-	fqdn: z.string().min(1),
-	recordIp: z.string().min(1),
-	upstream: z.string().min(1),
-	zone: z.string().min(1),
-	dns: z.enum(["create", "matching", "conflict"]),
-	proxy: z.enum(["off", "create", "matching", "conflict"]),
-	canApply: z.boolean(),
-	reason: z.string().optional(),
-	revision: z.string().regex(/^[0-9a-f]{64}$/),
+	fqdn: string().min(1),
+	recordIp: string().min(1),
+	upstream: string().min(1),
+	zone: string().min(1),
+	dns: oneOf(["create", "matching", "conflict"]),
+	proxy: oneOf(["off", "create", "matching", "conflict"]),
+	canApply: boolean(),
+	reason: string().optional(),
+	revision: string().regex(/^[0-9a-f]{64}$/),
 });
-export type RoutePreview = z.infer<typeof routePreviewSchema>;
+export type RoutePreview = Infer<typeof routePreviewSchema>;
 
-const routeResultSchema = z.object({
-	targetType: z.enum(["host", "service"]),
-	targetId: z.string(),
-	fqdn: z.string(),
-	recordIp: z.string(),
-	upstream: z.string(),
-	zone: z.string(),
-	dns: z.enum(["create", "matching", "conflict"]),
-	proxy: z.enum(["off", "create", "matching", "conflict"]),
-	outcome: z.enum(["succeeded", "unverified", "failed"]),
-	guidance: z.string(),
-	kbRecorded: z.boolean(),
-	verifiedAt: z.string().optional(),
+const routeResultSchema = object({
+	targetType: oneOf(["host", "service"]),
+	targetId: string(),
+	fqdn: string(),
+	recordIp: string(),
+	upstream: string(),
+	zone: string(),
+	dns: oneOf(["create", "matching", "conflict"]),
+	proxy: oneOf(["off", "create", "matching", "conflict"]),
+	outcome: oneOf(["succeeded", "unverified", "failed"]),
+	guidance: string(),
+	kbRecorded: boolean(),
+	verifiedAt: string().optional(),
 });
 const stepToken = /^[\w.:-]{1,64}$/;
-const routeStepSchema = z.object({
-	name: z.string().regex(stepToken),
-	status: z.string().regex(stepToken),
+const routeStepSchema = object({
+	name: string().regex(stepToken),
+	status: string().regex(stepToken),
 	// The server's resourceToken, or the journal target route:<fqdn> (FQDN up to 253).
-	resourceId: z
-		.string()
+	resourceId: string()
 		.regex(/^(?:[\w.:/-]{1,256}|route:[\w.-]{1,253})$/)
 		.nullish(),
 });
-export const routeJobSchema = z.object({
-	id: z.uuid(),
-	planHash: z.string().length(64),
-	status: z.enum(["pending", "succeeded", "unverified", "failed"]),
+export const routeJobSchema = object({
+	id: uuid(),
+	planHash: string().length(64),
+	status: oneOf(["pending", "succeeded", "unverified", "failed"]),
 	result: routeResultSchema.nullable(),
-	steps: z.array(routeStepSchema),
+	steps: array(routeStepSchema),
 });
-export type RouteJob = z.infer<typeof routeJobSchema>;
+export type RouteJob = Infer<typeof routeJobSchema>;
 
 /** A route succeeded only when job status, result outcome and the KB record agree. */
 export function routeSucceeded(job: RouteJob): boolean {
@@ -99,12 +104,12 @@ export function routeSucceeded(job: RouteJob): boolean {
 
 /** Parse the actual preview response envelope from POST /api/actions. */
 export function parseRoutePreviewResponse(data: unknown): RoutePreview {
-	return z.object({ preview: routePreviewSchema }).parse(data).preview;
+	return object({ preview: routePreviewSchema }).parse(data).preview;
 }
 
 /** Parse a plan or approval receipt, discarding unrelated journal fields. */
 export function parseRouteJobResponse(data: unknown): RouteJob {
-	return z.object({ job: routeJobSchema }).parse(data).job;
+	return object({ job: routeJobSchema }).parse(data).job;
 }
 
 /** Reject an approval receipt that does not match the reviewed job and hash. */
@@ -119,36 +124,29 @@ export function parseApprovalResponse(
 	return receipt;
 }
 
-export const routeFormSchema = z
-	.object({
-		target: z.string().min(1, "Choose a recorded device or service."),
-		label: routeInputSchema.shape.label,
-		dnsProviderId: routeInputSchema.shape.dnsProviderId,
-		proxyEnabled: z.boolean(),
-		proxyProviderId: z.string(),
-		accessListId: z.string(),
-		certificateId: z.string(),
-	})
-	.superRefine((value, context) => {
-		if (!value.proxyEnabled) return;
-		if (!value.proxyProviderId) {
-			context.addIssue({
-				code: "custom",
-				path: ["proxyProviderId"],
-				message: "Choose a saved proxy connection or turn off the proxy.",
-			});
+export const routeFormSchema = object({
+	target: string().min(1, "Choose a recorded device or service."),
+	label: routeInputSchema.shape.label,
+	dnsProviderId: routeInputSchema.shape.dnsProviderId,
+	proxyEnabled: boolean(),
+	proxyProviderId: string(),
+	accessListId: string(),
+	certificateId: string(),
+}).superRefine((value, add) => {
+	if (!value.proxyEnabled) return;
+	if (!value.proxyProviderId) {
+		add(
+			["proxyProviderId"],
+			"Choose a saved proxy connection or turn off the proxy.",
+		);
+	}
+	for (const field of ["accessListId", "certificateId"] as const) {
+		if (!/^[1-9]\d*$/.test(value[field])) {
+			add([field], "Enter an existing positive integer ID.");
 		}
-		for (const field of ["accessListId", "certificateId"] as const) {
-			if (!/^[1-9]\d*$/.test(value[field])) {
-				context.addIssue({
-					code: "custom",
-					path: [field],
-					message: "Enter an existing positive integer ID.",
-				});
-			}
-		}
-	});
-export type RouteFormValues = z.input<typeof routeFormSchema>;
+	}
+});
+export type RouteFormValues = Infer<typeof routeFormSchema>;
 
 /** Existing inventory eligible for provisioning; planned devices are excluded. */
 export function routeTargets(

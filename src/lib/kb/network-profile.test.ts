@@ -1,8 +1,14 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+import {
+	editKnowledge,
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+} from "#/lib/test-auth";
 import { isPrivateIpv4, networkProfileSchema } from "./network-profile";
 
 afterEach(() => {
@@ -17,6 +23,7 @@ async function setup() {
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	onTestFinished(() => {
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });
@@ -39,20 +46,15 @@ async function setup() {
 		if (!job) throw new Error("no job");
 		return post({ approve: job.id, planHash: job.planHash }, token);
 	};
-	const network = () =>
-		sqlite.prepare("SELECT domain, wildcard_target FROM kb_networks").all() as {
-			domain: string;
-			wildcard_target: string;
-		}[];
-	const inventory = () =>
-		JSON.parse(readFileSync(join(dir, "inventory.json"), "utf8"));
+	const { exportKnowledgeBase } = await import("./engine.server");
+	const network = async () => {
+		const { domain, network } = (await exportKnowledgeBase()).inventory;
+		return domain ? [domain, network?.dns?.wildcardTarget ?? ""] : [];
+	};
 	return {
-		dir,
-		sqlite,
 		propose,
 		approveLast,
 		network,
-		inventory,
 		jobs: () => db.select().from(jobs).all(),
 		mcp: (args: unknown) => {
 			const headers = sessionHeaders(testMcpKeys.propose);
@@ -112,13 +114,11 @@ it("lets only a signed-in admin record the first network profile, after approval
 	expect((await propose(input, "banned")).status).toBe(403);
 	expect(jobs()).toHaveLength(0);
 	expect((await propose(input)).status).toBe(200);
-	expect(network()).toHaveLength(0);
+	expect(await network()).toEqual([]);
 	expect((await approveLast("member")).status).toBe(403);
-	expect(network()).toHaveLength(0);
+	expect(await network()).toEqual([]);
 	expect((await approveLast()).status).toBe(200);
-	expect(network()).toEqual([
-		{ domain: "home.arpa", wildcard_target: "192.168.1.10" },
-	]);
+	expect(await network()).toEqual(["home.arpa", "192.168.1.10"]);
 	expect(jobs().at(-1)?.status).toBe("succeeded");
 });
 
@@ -135,13 +135,11 @@ it("rejects invalid zones, public or tailnet ingress and extra fields without pr
 	expect(jobs()).toHaveLength(0);
 });
 
-it("persists to SQLite and the inventory mirror and never replaces a recorded profile", async () => {
-	const { dir, propose, approveLast, network, inventory } = await setup();
+it("records a profile once and never replaces it", async () => {
+	const { propose, approveLast, network } = await setup();
 	expect((await propose({ zone: "home.arpa" })).status).toBe(200);
 	expect((await approveLast()).status).toBe(200);
-	expect(network()).toEqual([{ domain: "home.arpa", wildcard_target: "" }]);
-	expect(inventory().domain).toBe("home.arpa");
-	expect(existsSync(join(dir, "facts.json"))).toBe(false);
+	expect(await network()).toEqual(["home.arpa", ""]);
 
 	// Same zone, nothing new, or a different zone: refused before any plan exists.
 	expect((await propose({ zone: "home.arpa" })).status).toBe(409);
@@ -152,23 +150,18 @@ it("persists to SQLite and the inventory mirror and never replaces a recorded pr
 		(await propose({ zone: "home.arpa", ingress: "10.0.0.8" })).status,
 	).toBe(200);
 	expect((await approveLast()).status).toBe(200);
-	expect(network()).toEqual([
-		{ domain: "home.arpa", wildcard_target: "10.0.0.8" },
-	]);
-	expect(inventory().network.dns.wildcardTarget).toBe("10.0.0.8");
+	expect(await network()).toEqual(["home.arpa", "10.0.0.8"]);
 	expect(
 		(await propose({ zone: "home.arpa", ingress: "10.0.0.9" })).status,
 	).toBe(409);
 });
 
 it("refuses a stale approval when the profile changed after the proposal", async () => {
-	const { sqlite, propose, approveLast, network } = await setup();
+	const { propose, approveLast, network } = await setup();
 	expect((await propose({ zone: "home.arpa" })).status).toBe(200);
-	sqlite.exec(
-		"INSERT INTO kb_networks (id, domain) VALUES ('primary', 'other.arpa')",
-	);
+	await editKnowledge({ inventory: { domain: "other.arpa" } });
 	expect((await approveLast()).status).toBe(409);
-	expect(network()).toEqual([{ domain: "other.arpa", wildcard_target: "" }]);
+	expect(await network()).toEqual(["other.arpa", ""]);
 });
 
 it("lets a proposal-scoped MCP key propose but never apply a profile", async () => {
@@ -178,5 +171,5 @@ it("lets a proposal-scoped MCP key propose but never apply a profile", async () 
 	expect(jobs()).toEqual([
 		expect.objectContaining({ action: "kb_set_network", status: "pending" }),
 	]);
-	expect(network()).toHaveLength(0);
+	expect(await network()).toEqual([]);
 });

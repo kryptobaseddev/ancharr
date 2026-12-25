@@ -7,7 +7,8 @@ import {
 	signInAccess,
 	staleAfterMs,
 } from "./connection-health";
-import { SignInAddress } from "./connections";
+import { SignInAddress } from "./connection-manager";
+import { ProviderReadings } from "./connections";
 
 const now = Date.parse("2030-01-02T00:00:00Z");
 const at = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -71,6 +72,41 @@ it("tells unchecked, working, stale and failed connections apart from saved read
 	expect(
 		connectionHealth({ reading: reading(true, -10 * 60_000) }, now),
 	).toMatchObject({ state: "stale", label: "Check time is unclear" });
+});
+
+it("shows provider health on Overview when a successful check returned no items", () => {
+	const checkedAt = new Date().toISOString();
+	const html = renderToStaticMarkup(
+		<ProviderReadings
+			view="overview"
+			inspect={() => undefined}
+			model={{
+				sample: false,
+				failed: false,
+				busy: false,
+				notice: "",
+				isAdmin: false,
+				canSave: false,
+				signInOrigin: undefined,
+				userId: undefined,
+				load: async () => undefined,
+				change: async () => false,
+				providers: [
+					{
+						id: "dns",
+						name: "Private DNS",
+						driver: "pihole",
+						baseUrl: "http://192.0.2.1",
+						updatedAt: checkedAt,
+						reading: { ok: true, checkedAt, detail: "No results", items: [] },
+					},
+				],
+			}}
+		/>,
+	);
+	expect(html).toContain("Private DNS");
+	expect(html).toContain('data-state="ok"');
+	expect(html).toContain(checkedAt);
 });
 
 it("gives pairing preflight only where Ancharr's readers define the requirement", () => {

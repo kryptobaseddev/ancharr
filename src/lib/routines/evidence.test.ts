@@ -5,10 +5,12 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Provider, Reading, ReadingItem } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import {
+	seedAccounts,
 	sessionHeaders,
 	stubAuth,
 	testMcpKeys,
 	testOrigin,
+	testProof,
 } from "#/lib/test-auth";
 import { buildFindingEvidence, type FindingRecord } from "./evidence";
 
@@ -30,6 +32,7 @@ async function setup() {
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("ANCHARR_KB_DIR", join(dir, "kb"));
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	const schema = await import("#/db/schema");
 	const engine = await import("./engine.server");
 	const tools = await import("#/lib/mcp/tools");
@@ -55,12 +58,23 @@ async function setup() {
 				configJson: JSON.stringify({ reading }),
 			})
 			.run();
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const asOwner = <T>(work: () => T) =>
+		runAsSignedInUser({ user: { id: "u-admin" } }, work);
 	const approve = async (name: string, input: unknown) => {
-		const { job } = await tools.invokeAction(name, input, "ui");
+		const { job } = await asOwner(() => tools.invokeAction(name, input, "ui"));
 		if (!job) throw new Error("Expected a proposal");
-		expect((await tools.approveProposal(job.id, job.planHash)).status).toBe(
-			"succeeded",
-		);
+		expect(
+			(
+				await asOwner(async () =>
+					tools.approveProposal(
+						job.id,
+						job.planHash,
+						await testProof("approve"),
+					),
+				)
+			).status,
+		).toBe("succeeded");
 	};
 	await approve("kb_add_device", {
 		deviceName: "Media NAS",
@@ -120,11 +134,11 @@ async function setup() {
 			.from(schema.jobs)
 			.all()
 			.filter((row) => row.status === "pending");
-	return { db, schema, engine, tools, rpc, audit, pending, fetch };
+	return { db, schema, engine, tools, rpc, audit, pending, fetch, asOwner };
 }
 
 it("gives Hub AI and MCP the same sourced evidence, then records a reviewed note only after owner approval", async () => {
-	const { engine, tools, rpc, audit, pending, fetch } = await setup();
+	const { engine, tools, rpc, audit, pending, fetch, asOwner } = await setup();
 	await engine.runRoutines(["stalled-downloads"], "manual");
 	const [finding] = engine.listFindings();
 	expect(finding).toMatchObject({ routine: "stalled-downloads" });
@@ -192,7 +206,15 @@ it("gives Hub AI and MCP the same sourced evidence, then records a reviewed note
 
 	// Approval: the owner approves the exact plan; it is journaled and becomes visible.
 	expect(
-		(await tools.approveProposal(approval.id, approval.planHash)).status,
+		(
+			await asOwner(async () =>
+				tools.approveProposal(
+					approval.id,
+					approval.planHash,
+					await testProof("approve"),
+				),
+			)
+		).status,
 	).toBe("succeeded");
 	const after = await read("hub-ai");
 	expect(after.notes).toEqual([{ slug: approval.target, title: input.title }]);

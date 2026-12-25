@@ -1,8 +1,15 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { AlertCircle, CheckCircle2, Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { z } from "zod";
 import type { Provider } from "#/lib/adapters/providers";
+import {
+	type Infer,
+	ipv4Pattern,
+	object,
+	oneOf,
+	string,
+	uuid,
+} from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { sessionRequest } from "#/lib/owner-request";
 import {
@@ -24,32 +31,32 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
-const receipt = z.object({
-	job: z.object({
-		id: z.uuid(),
-		planHash: z.string().length(64),
-		status: z.enum(["pending", "succeeded"]),
+const receipt = object({
+	job: object({
+		id: uuid(),
+		planHash: string().length(64),
+		status: oneOf(["pending", "succeeded"]),
 	}),
 });
-type Job = z.infer<typeof receipt>["job"];
+type Job = Infer<typeof receipt>["job"];
 
-const deviceSchema = z.object({
-	name: z
-		.string()
+const deviceSchema = object({
+	name: string()
 		.trim()
 		.min(2, "Use a device name with at least two letters or numbers.")
 		.max(80),
-	ip: z.ipv4({ message: "Enter a valid IPv4 address." }),
-	port: z
-		.string()
+	ip: string("Enter a valid IPv4 address.").regex(
+		ipv4Pattern,
+		"Enter a valid IPv4 address.",
+	),
+	port: string()
 		.regex(/^\d+$/, "Enter a valid admin port.")
 		.refine(
 			(value) => Number(value) >= 1 && Number(value) <= 65535,
 			"Use a port from 1 to 65535.",
 		),
-	scheme: z.enum(["https", "http"]),
-	label: z
-		.string()
+	scheme: oneOf(["https", "http"]),
+	label: string()
 		.max(63)
 		.refine(
 			(value) =>
@@ -57,7 +64,7 @@ const deviceSchema = z.object({
 			"Use letters, numbers and interior hyphens only.",
 		),
 });
-type DeviceForm = z.input<typeof deviceSchema>;
+type DeviceForm = Infer<typeof deviceSchema>;
 
 type Step = "device" | "hostname" | "review" | "done";
 const stepTitles = { device: "Device", hostname: "Name", review: "Review" };

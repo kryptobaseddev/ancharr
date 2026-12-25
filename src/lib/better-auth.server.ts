@@ -12,7 +12,11 @@ import { z } from "zod";
 import { dbPath, sqlite } from "#/db";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
-import { limitSetupRequest } from "#/lib/rate-limit.server";
+import {
+	clientAddressHeader,
+	guardedAuthPaths,
+	limitSetupRequest,
+} from "#/lib/rate-limit.server";
 import { initializeWizard, wizardEnabled } from "#/lib/setup-wizard.server";
 
 /** Role given to the first owner; the admin plugin treats it as the only admin role. */
@@ -61,6 +65,13 @@ const options = {
 	database: sqlite,
 	trustedOrigins: [authOrigin],
 	telemetry: { enabled: false },
+	// Better Auth limits by the address Ancharr found and leaves Ancharr's own paths to it.
+	advanced: { ipAddress: { ipAddressHeaders: [clientAddressHeader] } },
+	rateLimit: {
+		customRules: Object.fromEntries(
+			guardedAuthPaths.map((path) => [path, false as const]),
+		),
+	},
 	emailAndPassword: {
 		enabled: true,
 		// Only /api/setup creates the first owner; admins create everyone else.

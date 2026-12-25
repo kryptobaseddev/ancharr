@@ -1,7 +1,7 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { CheckCircle2, Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { z } from "zod";
+import { type Infer, object, oneOf, string, uuid } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { sessionRequest } from "#/lib/owner-request";
 import {
@@ -22,19 +22,18 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
-const receipt = z.object({
-	job: z.object({
-		id: z.uuid(),
-		planHash: z.string().length(64),
-		status: z.enum(["pending", "succeeded"]),
+const receipt = object({
+	job: object({
+		id: uuid(),
+		planHash: string().length(64),
+		status: oneOf(["pending", "succeeded"]),
 	}),
 });
-type Job = z.infer<typeof receipt>["job"];
+type Job = Infer<typeof receipt>["job"];
 
-const serviceSchema = z.object({
-	hostId: z.string().min(1, "Choose the device that runs this service."),
-	name: z
-		.string()
+const serviceSchema = object({
+	hostId: string().min(1, "Choose the device that runs this service."),
+	name: string()
 		.trim()
 		.min(2, "Use a service name with at least two letters or numbers.")
 		.max(80)
@@ -42,24 +41,21 @@ const serviceSchema = z.object({
 			(value) => /[a-z0-9]/i.test(value),
 			"Use at least one letter or number.",
 		),
-	category: z.string().trim().min(2, "Enter a category such as Media.").max(40),
-	port: z
-		.string()
+	category: string().trim().min(2, "Enter a category such as Media.").max(40),
+	port: string()
 		.regex(/^\d+$/, "Enter a valid port.")
 		.refine(
 			(value) => Number(value) >= 1 && Number(value) <= 65535,
 			"Use a port from 1 to 65535.",
 		),
-	scheme: z.enum(["http", "https"]),
-	container: z
-		.string()
+	scheme: oneOf(["http", "https"]),
+	container: string()
 		.trim()
 		.refine(
 			(value) => !value || /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value),
 			"Use the container name exactly as Docker shows it.",
 		),
-	label: z
-		.string()
+	label: string()
 		.max(63)
 		.refine(
 			(value) =>
@@ -67,7 +63,7 @@ const serviceSchema = z.object({
 			"Use letters, numbers and interior hyphens only.",
 		),
 });
-type ServiceForm = z.input<typeof serviceSchema>;
+type ServiceForm = Infer<typeof serviceSchema>;
 
 type Step = "host" | "service" | "hostname" | "review" | "done";
 const stepTitles = {

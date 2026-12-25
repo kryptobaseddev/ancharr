@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { prerender } from "react-dom/static";
 import { describe, expect, it } from "vitest";
 import { ProviderReadings } from "#/components/connections";
 import {
@@ -183,7 +184,7 @@ describe("NasReadings", () => {
 
 type Model = Parameters<typeof ProviderReadings>[0]["model"];
 
-it("devices view shows NAS detail once beside unchanged Tailscale rows and no empty state", () => {
+it("devices view shows NAS detail once beside unchanged Tailscale rows and no empty state", async () => {
 	const tailscale: Provider = {
 		id: "provider-tailnet",
 		driver: "tailscale",
@@ -218,9 +219,18 @@ it("devices view shows NAS detail once beside unchanged Tailscale rows and no em
 		notice: "",
 		providers: [synology(), tailscale, pending],
 	} as unknown as Model;
-	const html = renderToStaticMarkup(
-		<ProviderReadings view="devices" model={model} inspect={inspect} />,
+	const view = (
+		<ProviderReadings view="devices" model={model} inspect={inspect} />
 	);
+	const loading = renderToStaticMarkup(view);
+	expect(loading).toContain("Tailnet · Online");
+	expect(loading).toContain("Loading storage details…");
+	expect(loading).toContain('aria-busy="true"');
+	expect(loading).toContain('aria-live="polite"');
+
+	const { prelude } = await prerender(view);
+	const html = (await new Response(prelude).text()).replaceAll("<!-- -->", "");
+	expect(html).not.toContain("Loading storage details…");
 	expect(html).toContain("Tailnet · Online");
 	expect(html).toContain('data-nas-source="provider-archive"');
 	expect(html).not.toContain("Archive NAS · Healthy");

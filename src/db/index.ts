@@ -15,7 +15,7 @@ sqlite.pragma("journal_mode = WAL");
 sqlite.pragma("foreign_keys = ON");
 
 /**
- * Ensures all Ancharr core & Knowledge Base tables exist on cold start
+ * Ensures all of Ancharr's own tables exist on cold start. Knowledge lives in AKB, never here
  * (works seamlessly alongside Drizzle migrations for zero-config self-hosting).
  */
 sqlite.exec(`
@@ -31,110 +31,6 @@ sqlite.exec(`
     updated_at INTEGER DEFAULT (unixepoch())
   );
 
-  CREATE TABLE IF NOT EXISTS kb_networks (
-    id TEXT PRIMARY KEY DEFAULT 'primary',
-    owner TEXT NOT NULL DEFAULT '',
-    domain TEXT NOT NULL DEFAULT '',
-    subnet TEXT NOT NULL DEFAULT '',
-    gateway_ip TEXT NOT NULL DEFAULT '',
-    gateway_device TEXT DEFAULT '',
-    dhcp_pool TEXT DEFAULT '',
-    primary_dns TEXT DEFAULT '',
-    secondary_dns TEXT DEFAULT '',
-    dns_provider TEXT DEFAULT '',
-    wildcard_target TEXT DEFAULT '',
-    ssl_summary TEXT DEFAULT '',
-    port_forwards_json TEXT NOT NULL DEFAULT '[]',
-    tailscale_json TEXT NOT NULL DEFAULT '{}',
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
-  CREATE TABLE IF NOT EXISTS hosts (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    role TEXT NOT NULL,
-    ip TEXT NOT NULL,
-    alias_ips_json TEXT NOT NULL DEFAULT '[]',
-    mac TEXT,
-    os TEXT,
-    admin_url TEXT,
-    ssh_command TEXT,
-    status TEXT NOT NULL DEFAULT 'online',
-    status_note TEXT DEFAULT '',
-    hardware_json TEXT NOT NULL DEFAULT '{}',
-    probe_json TEXT NOT NULL DEFAULT '{}',
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at INTEGER DEFAULT (unixepoch()),
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
-  CREATE TABLE IF NOT EXISTS kb_volumes (
-    id TEXT PRIMARY KEY,
-    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    raid TEXT NOT NULL DEFAULT '',
-    filesystem TEXT DEFAULT '',
-    capacity TEXT DEFAULT '',
-    state TEXT NOT NULL DEFAULT 'healthy',
-    note TEXT DEFAULT '',
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
-  CREATE TABLE IF NOT EXISTS kb_drives (
-    id TEXT PRIMARY KEY,
-    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-    bay TEXT NOT NULL,
-    dev TEXT DEFAULT '',
-    model TEXT DEFAULT '',
-    size TEXT DEFAULT '',
-    serial TEXT DEFAULT '',
-    pool TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'healthy',
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
-  CREATE TABLE IF NOT EXISTS services (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    category TEXT NOT NULL,
-    host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
-    provider_id TEXT REFERENCES providers(id) ON DELETE SET NULL,
-    ip TEXT NOT NULL,
-    port INTEGER NOT NULL,
-    domain TEXT,
-    url TEXT NOT NULL,
-    container_name TEXT,
-    probe_json TEXT NOT NULL DEFAULT '{}',
-    description TEXT DEFAULT '',
-    created_at INTEGER DEFAULT (unixepoch()),
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
-  CREATE TABLE IF NOT EXISTS kb_links (
-    id TEXT PRIMARY KEY,
-    from_host_id TEXT NOT NULL,
-    to_host_id TEXT NOT NULL,
-    label TEXT NOT NULL,
-    link_type TEXT NOT NULL DEFAULT 'network',
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
-  CREATE TABLE IF NOT EXISTS kb_facts (
-    id TEXT PRIMARY KEY,
-    slug TEXT NOT NULL UNIQUE,
-    category TEXT NOT NULL,
-    title TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    content TEXT NOT NULL,
-    tags_json TEXT NOT NULL DEFAULT '[]',
-    source TEXT NOT NULL DEFAULT 'seed',
-    confidence TEXT NOT NULL DEFAULT 'verified',
-    host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
-    service_id TEXT REFERENCES services(id) ON DELETE SET NULL,
-    created_at INTEGER DEFAULT (unixepoch()),
-    updated_at INTEGER DEFAULT (unixepoch())
-  );
-
   CREATE TABLE IF NOT EXISTS ai_settings (
     id TEXT PRIMARY KEY DEFAULT 'default',
     provider TEXT NOT NULL DEFAULT 'ollama',
@@ -142,6 +38,7 @@ sqlite.exec(`
     cloud_context_allowed INTEGER NOT NULL DEFAULT 0,
     api_key_enc TEXT,
     base_url TEXT,
+    reasoning TEXT,
     updated_at INTEGER DEFAULT (unixepoch())
   );
 
@@ -265,7 +162,132 @@ sqlite.exec(`
     created_at INTEGER DEFAULT (unixepoch()),
     user_id TEXT
   );
+
+  CREATE TABLE IF NOT EXISTS discovery_runs (
+    id TEXT PRIMARY KEY,
+    scope_json TEXT NOT NULL,
+    budget_json TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,
+    error TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    heartbeat_at TEXT,
+    claim TEXT,
+    created_at INTEGER DEFAULT (unixepoch())
+  );
+
+  CREATE TABLE IF NOT EXISTS discovery_observations (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES discovery_runs(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL,
+    port INTEGER,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS discovery_observations_run ON discovery_observations(run_id);
+
+  CREATE TABLE IF NOT EXISTS discovery_candidates (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES discovery_runs(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    host TEXT NOT NULL DEFAULT '',
+    driver TEXT,
+    service TEXT,
+    name TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    evidence_json TEXT NOT NULL,
+    needs_credential INTEGER NOT NULL,
+    scheme TEXT,
+    tls_key TEXT,
+    lead_json TEXT,
+    possible_json TEXT,
+    specific INTEGER NOT NULL DEFAULT 0,
+    changed INTEGER NOT NULL DEFAULT 0,
+    previous_tls_key TEXT,
+    not_seen_at TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS discovery_candidates_target ON discovery_candidates(run_id, ip, port, host);
+
+  CREATE TABLE IF NOT EXISTS discovery_leads (
+    run_id TEXT NOT NULL REFERENCES discovery_runs(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    in_scope INTEGER NOT NULL,
+    addresses_json TEXT NOT NULL DEFAULT '[]',
+    probe TEXT,
+    PRIMARY KEY (run_id, host, port)
+  );
+
+  CREATE TABLE IF NOT EXISTS discovery_hosts (
+    run_id TEXT NOT NULL REFERENCES discovery_runs(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (run_id, ip)
+  );
+
+  CREATE TABLE IF NOT EXISTS contact_exceptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cidr TEXT NOT NULL,
+    added_by TEXT NOT NULL,
+    added_at INTEGER NOT NULL,
+    lifted_at INTEGER
+  );
+  -- Raised with every change to the approved ranges or exceptions. The server build loads its code
+  -- more than once, so a scan learns of a change from here and never from its own copy's memory.
+  CREATE TABLE IF NOT EXISTS contact_rules (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+  );
+  INSERT OR IGNORE INTO contact_rules (id, version) VALUES (1, 0);
+  CREATE UNIQUE INDEX IF NOT EXISTS contact_exceptions_active ON contact_exceptions(cidr) WHERE lifted_at IS NULL;
 `);
+
+// The list of approved ranges. A stored scan is not an approval, so the first start carries over
+// only the ranges of completed setup runs that a current owner started.
+sqlite
+	.transaction(() => {
+		const has = (table: string) =>
+			sqlite
+				.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+				.get(table) !== undefined;
+		if (has("approved_ranges")) return;
+		sqlite.exec(`
+  CREATE TABLE approved_ranges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cidr TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    approved_by TEXT NOT NULL,
+    approved_at INTEGER NOT NULL,
+    withdrawn_at INTEGER
+  );
+  CREATE UNIQUE INDEX approved_ranges_active ON approved_ranges(cidr) WHERE withdrawn_at IS NULL;
+`);
+		if (!has("setup_runs") || !has("user")) return;
+		sqlite.exec(`
+  INSERT INTO approved_ranges (cidr, kind, approved_by, approved_at)
+  SELECT range.value,
+    CASE WHEN range.value LIKE '100.%' THEN 'tailscale' ELSE 'lan' END,
+    run.user_id,
+    MAX(run.created_at)
+  FROM setup_runs AS run
+  JOIN "user" AS owner ON owner.id = run.user_id
+  JOIN json_each(
+    CASE WHEN json_valid(run.scope_json) THEN run.scope_json ELSE '{}' END, '$.ranges'
+  ) AS range
+  WHERE run.status = 'completed'
+    AND range.type = 'text'
+    AND ',' || REPLACE(COALESCE(owner.role, ''), ' ', '') || ',' LIKE '%,admin,%'
+    AND NOT COALESCE(owner.banned, 0)
+  GROUP BY range.value;
+`);
+	})
+	.immediate();
 
 // Existing installations must opt in again before any household data leaves the hub.
 sqlite
@@ -290,6 +312,15 @@ sqlite
 		) {
 			sqlite.exec("ALTER TABLE audit_log ADD COLUMN user_id TEXT");
 		}
+		if (
+			!sqlite
+				.prepare(
+					"SELECT 1 FROM pragma_table_info('ai_settings') WHERE name='reasoning'",
+				)
+				.get()
+		) {
+			sqlite.exec("ALTER TABLE ai_settings ADD COLUMN reasoning TEXT");
+		}
 		// Older proposals keep a null issuer and their original approval hashes.
 		if (
 			!sqlite
@@ -300,6 +331,22 @@ sqlite
 		) {
 			sqlite.exec("ALTER TABLE jobs ADD COLUMN agent_key_id TEXT");
 		}
+		// Discovery tables created before these columns (integrate builds of 0.4.0).
+		const added: [table: string, column: string, type: string][] = [
+			["discovery_runs", "heartbeat_at", "TEXT"],
+			["discovery_runs", "claim", "TEXT"],
+			["discovery_candidates", "specific", "INTEGER NOT NULL DEFAULT 0"],
+			["discovery_candidates", "changed", "INTEGER NOT NULL DEFAULT 0"],
+			["discovery_candidates", "previous_tls_key", "TEXT"],
+			["discovery_candidates", "not_seen_at", "TEXT"],
+		];
+		for (const [table, column, type] of added)
+			if (
+				!sqlite
+					.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`)
+					.get(column)
+			)
+				sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 	})
 	.immediate();
 

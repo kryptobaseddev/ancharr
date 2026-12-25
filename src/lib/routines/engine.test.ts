@@ -1,13 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Reading } from "#/lib/adapters/providers";
 import {
+	seedAccounts,
 	sessionHeaders,
 	stubAuth,
 	testMcpKeys,
 	testOrigin,
+	testProof,
 } from "#/lib/test-auth";
 
 afterEach(() => {
@@ -22,6 +24,8 @@ async function setup() {
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("ANCHARR_KB_DIR", join(dir, "kb"));
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
+	await (await import("#/lib/kb/engine.server")).ensureKnowledgeBaseLoaded();
 	const schema = await import("#/db/schema");
 	const engine = await import("./engine.server");
 	const { handleRoutinesRequest } = await import("./http.server");
@@ -56,10 +60,11 @@ async function setup() {
 		);
 		return {
 			status: response.status,
+			// biome-ignore lint/suspicious/noExplicitAny: tests read loose JSON answers
 			body: (await response.json()) as Record<string, any>,
 		};
 	}
-	return { db, schema, engine, tools, saveReading, call };
+	return { dir, db, schema, engine, tools, saveReading, call };
 }
 
 const volume = (progress: number): Reading => ({
@@ -112,7 +117,8 @@ it("schedules due routines, records only meaningful scheduled runs and resolves 
 	const t0 = new Date("2026-06-01T00:00:00.000Z");
 	expect(engine.dueRoutines(t0)).toEqual(engine.scheduleIds);
 	await engine.runRoutines("due", "scheduled", t0);
-	expect(engine.dueRoutines(t0)).toEqual([]);
+	// The curator runs one job at a time, so its others wait for a later tick.
+	expect(engine.dueRoutines(t0)).toEqual(["network-scan", "knowledge-upkeep"]);
 	expect(engine.listRuns()).toEqual([]);
 	expect(engine.dueRoutines(new Date(t0.getTime() + 16 * 60_000))).toContain(
 		"connection-health",
@@ -135,6 +141,16 @@ it("schedules due routines, records only meaningful scheduled runs and resolves 
 	).not.toContain("storage-capacity");
 	const skipped = await engine.runRoutines(["storage-capacity"], "manual");
 	expect(skipped.ran).toEqual([]);
+});
+
+it("settles nothing for a routine the owner turned off while it was evaluated", async () => {
+	const { engine, saveReading } = await setup();
+	saveReading("nas", "ugreen", volume(99));
+	const pass = engine.runRoutines(["storage-capacity"], "manual");
+	engine.configureRoutine("storage-capacity", { enabled: false });
+	expect(await pass).toMatchObject({ found: 0, opened: 0 });
+	expect(engine.listFindings({ status: "all" })).toEqual([]);
+	expect(engine.listRuns()).toEqual([]);
 });
 
 it("lets members read, admins manage, and rejects invalid commands", async () => {
@@ -246,7 +262,11 @@ it("exposes briefing tools to agents and turns custom-check proposals into owner
 	expect(engine.listChecks()).toEqual([]);
 	const job = proposal.job;
 	if (!job) throw new Error("Expected a pending proposal");
-	const approved = await tools.approveProposal(job.id, job.planHash);
+	const approved = await tools.approveProposal(
+		job.id,
+		job.planHash,
+		await testProof("approve", "u-admin"),
+	);
 	expect(approved.status).toBe("succeeded");
 	expect(engine.listChecks()).toMatchObject([
 		{ title: "Volume over 80", severity: "warning" },
@@ -348,4 +368,111 @@ it("waits for a first run before calling a hub with readings clear", async () =>
 	});
 	await engine.runRoutines("all", "manual");
 	expect(engine.readBriefing()).toMatchObject({ status: "clear" });
+});
+
+it("keeps every other check running and says why when knowledge cannot be opened", async () => {
+	const { engine, saveReading, dir } = await setup();
+	saveReading("nas", "ugreen", volume(96));
+	await engine.runRoutines("all", "manual");
+	const { closePrimary } = await import("#/lib/kb/akb/runtime.server");
+	await closePrimary();
+	writeFileSync(join(dir, "akb-primary.db"), "damaged");
+	const { ran } = await engine.runRoutines("all", "manual");
+	expect(ran).toContain("storage-capacity");
+	expect(ran).not.toContain("inventory-drift");
+	expect(engine.listFindings()).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ routine: "storage-capacity" }),
+			expect.objectContaining({
+				title: "Knowledge is not available",
+				detail: expect.stringContaining("An administrator has to look at it."),
+			}),
+		]),
+	);
+});
+
+it("ends a pass that waits too long, so the next one runs", async () => {
+	const { engine, saveReading } = await setup();
+	saveReading("nas", "ugreen", volume(96));
+	const kb = await import("#/lib/kb/engine.server");
+	const read = vi
+		.spyOn(kb, "exportKnowledgeBase")
+		.mockReturnValue(new Promise(() => undefined));
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const stuck = engine.runRoutines(["storage-capacity"], "manual");
+		const ended = expect(stuck).rejects.toThrow("waited too long");
+		await vi.advanceTimersByTimeAsync(121_000);
+		await ended;
+	} finally {
+		vi.useRealTimers();
+		read.mockRestore();
+	}
+	expect(engine.listFindings()).toEqual([]);
+	await engine.runRoutines(["storage-capacity"], "manual");
+	expect(engine.listFindings()).toHaveLength(1);
+}, 10_000);
+
+it.each([
+	"evaluated",
+	"settled",
+])("tells of a routine that fails while it is %s, keeps what it found and runs all others", async (when) => {
+	const { engine, saveReading, call, db } = await setup();
+	saveReading("nas", "ugreen", volume(96));
+	const at = (minutes: number) =>
+		new Date(Date.UTC(2026, 11, 1) + minutes * 60_000);
+	await engine.runRoutines(["storage-capacity"], "manual", at(0));
+	const [full] = engine.listFindings();
+	// Something for another routine to report.
+	saveReading("docker", "docker", {
+		ok: false,
+		checkedAt: at(0).toISOString(),
+		detail: "No answer",
+		items: [],
+	});
+	const { builtinRoutines } = await import("./catalog");
+	const storage = builtinRoutines.find(({ id }) => id === "storage-capacity");
+	if (!storage) throw new Error("no such routine");
+	const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	const broken = vi.spyOn(storage, "evaluate");
+	if (when === "evaluated")
+		broken.mockImplementation(() => {
+			throw new Error("private text");
+		});
+	// The database refuses this one finding.
+	else
+		db.$client.exec(
+			"CREATE TRIGGER refuse BEFORE UPDATE ON findings WHEN OLD.routine = 'storage-capacity' AND OLD.fingerprint NOT LIKE '%:failed' BEGIN SELECT RAISE(ABORT, 'private text'); END",
+		);
+	const local = engine.scheduleIds.filter(
+		(id) => !/^(?:device-check|network-scan|knowledge-upkeep)$/.test(id),
+	);
+	const { ran } = await engine.runRoutines(local, "manual", at(1));
+	expect([...ran].sort()).toEqual([...local].sort());
+	const failure = `${storage.title} could not finish`;
+	const open = () => engine.listFindings();
+	expect(open().map(({ title }) => title)).toContain(failure);
+	// Neither confirmed nor over.
+	expect(open().find((f) => f.fingerprint === full.fingerprint)).toEqual(full);
+	expect(open().some((f) => f.routine === "connection-health")).toBe(true);
+	expect(engine.listRuns().filter(({ ok }) => !ok)).toMatchObject([
+		{ routine: "storage-capacity" },
+	]);
+	const failed = async () =>
+		(await call("GET", "member")).body.routines
+			.filter((row: { failed: boolean }) => row.failed)
+			.map((row: { id: string }) => row.id);
+	expect(await failed()).toEqual(["storage-capacity"]);
+	expect(log.mock.calls).toEqual([
+		["[ancharr] A routine failed:", "storage-capacity"],
+	]);
+	// It waits for its next time like any other, instead of failing at every tick.
+	for (const id of local) expect(engine.dueRoutines(at(2))).not.toContain(id);
+	broken.mockRestore();
+	log.mockRestore();
+	db.$client.exec("DROP TRIGGER IF EXISTS refuse");
+	await engine.runRoutines(["storage-capacity"], "manual", at(120));
+	expect(open().map(({ title }) => title)).not.toContain(failure);
+	expect(open().map(({ title }) => title)).toContain(full.title);
+	expect(await failed()).toEqual([]);
 });

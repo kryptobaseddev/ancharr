@@ -24,6 +24,6 @@ Ancharr's original code uses [AGPL-3.0-only](LICENSE). Third-party materials ret
 
 ## akb-core
 
-- Vendored package: `vendor/akb-core-0.2.2.tgz` (SHA-256 `25c2ddc54abe2e1d58cc12f3c18c6994e2388cdf83c0d779dc300c58d434cddc`, also recorded in `vendor/SHA256SUMS`).
-- Source: <https://github.com/kryptobaseddev/akb-core> (release v0.2.2).
+- Vendored package: `vendor/cleocode-akb-core-0.6.0.tgz` (SHA-256 `7f2c46bce7cacf255c7bb09c93e52541739ad3aa42a6092035d81d4f3bfbd9ff`, also recorded in `vendor/SHA256SUMS`).
+- Source: <https://github.com/kryptobaseddev/akb-core> (release v0.6.0, published as `@cleocode/akb-core`).
 - License: MIT. The complete upstream notice is in `public/akb-core-LICENSE.txt` (SHA-256 `f73ecb44853e8b2b23b7918580d82c9d813ecfca8e500e210d93aedce367e920`).

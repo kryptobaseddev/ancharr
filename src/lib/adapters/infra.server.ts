@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { readNas } from "./nas.server";
 import type { ProviderReader, ProviderRequest } from "./provider-fetch.server";
 import type { ReadingItem } from "./providers";
@@ -20,40 +22,154 @@ const text = (value: unknown): string =>
 	typeof value === "string" ? value : "";
 const clip = (items: ReadingItem[]): ReadingItem[] => items.slice(0, maxItems);
 
+/** An id the registry keeps. A cut one ends in a hash of the whole, so two long ones stay apart. */
+function boundedId(id: string): string {
+	if (id.length <= nameMax) return id;
+	const hash = createHash("sha256").update(id).digest("hex").slice(0, 12);
+	return `${id.slice(0, nameMax - hash.length - 1)}#${hash}`;
+}
+
+/** Join whole values up to a length the registry keeps; an oversized value would drop the item. */
+function joinWithin(values: string[], max: number, separator = ","): string {
+	let out = "";
+	for (const value of values) {
+		const next = out ? `${out}${separator}${value}` : value;
+		if (value && next.length <= max) out = next;
+	}
+	return out;
+}
+const labelMax = 120;
+const nameMax = 160;
+
 function need(value: string | undefined, what: string): string {
 	if (!value) throw new Error(`${what} is not configured`);
 	return value;
 }
 
-/** Technitium: GET /api/zones/list (Zones: View), Authorization: Bearer <API token>. */
+/** Zones whose records are read in one check; the rest are listed as not read. */
+const maxRecordZones = 10;
+
+/**
+ * Records that show a name exists or is answered elsewhere, besides A and CNAME: IPv6 only,
+ * handed to another server, or computed by the server. Each with the field that says where to.
+ */
+const otherRecords: Record<string, string> = {
+	AAAA: "ipAddress",
+	NS: "nameServer",
+	DNAME: "dname",
+	ANAME: "aname",
+	FWD: "forwarder",
+	APP: "appName",
+};
+
+/** The records of one zone that say where names lead, or null when they could not be read. */
+async function technitiumRecords(
+	zone: string,
+	token: string | undefined,
+	request: ProviderRequest,
+): Promise<ReadingItem[] | null> {
+	try {
+		const query = new URLSearchParams({ domain: zone, zone, listZone: "true" });
+		const data = record(
+			await request(`/api/zones/records/get?${query}`, bearer(token)),
+		);
+		const records = record(data.response).records;
+		if (data.status !== "ok" || !Array.isArray(records)) return null;
+		return records.map(record).flatMap((entry): ReadingItem[] => {
+			const type = text(entry.type);
+			const name = text(entry.name);
+			const data = record(entry.rData);
+			const field = { A: "ipAddress", CNAME: "cname", ...otherRecords }[type];
+			if (!field || entry.disabled === true) return [];
+			// Every zone names its own servers; only a name below it is handed on.
+			if (type === "NS" && name.toLowerCase() === zone.toLowerCase()) return [];
+			const value = text(data[field]) || (type in otherRecords ? "?" : "");
+			const id = boundedId(`record:${type}:${name}:${value}`);
+			if (!name || !value) return [];
+			return [
+				{
+					id,
+					name,
+					kind: "dns",
+					status: "active",
+					detail: type === "A" ? value : `${type} ${value}`.slice(0, 240),
+					labels: { type },
+				},
+			];
+		});
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Technitium, Authorization: Bearer <API token>: GET /api/zones/list (Zones: View), then
+ * GET /api/zones/records/get per zone (Zone: View). A zone whose records are missing or cut
+ * says so in its labels, so nobody reads silence as "no such name".
+ */
 async function technitium(token: string | undefined, request: ProviderRequest) {
 	const data = record(
 		await request("/api/zones/list", bearer(need(token, "API token"))),
 	);
 	if (data.status !== "ok") throw new Error("Technitium refused the request");
-	return clip(
-		list(record(data.response).zones)
-			.map(record)
-			.filter((zone) => !zone.internal)
-			.map((zone): ReadingItem => {
-				const name = text(zone.name) || ".";
-				return {
-					id: `zone:${name}`,
-					name,
-					kind: "dns",
-					status: zone.disabled
-						? "disabled"
-						: zone.isExpired
-							? "expired"
-							: zone.syncFailed
-								? "sync failed"
-								: "active",
-					detail: [text(zone.type), text(zone.dnssecStatus)]
-						.filter(Boolean)
-						.join(" · "),
-				};
-			}),
+	const zones = list(record(data.response).zones)
+		.map(record)
+		.filter((zone) => !zone.internal)
+		.slice(0, maxItems)
+		.map((zone) => {
+			const name = text(zone.name) || ".";
+			const status = zone.disabled
+				? "disabled"
+				: zone.isExpired
+					? "expired"
+					: zone.syncFailed
+						? "sync failed"
+						: "active";
+			const detail = [text(zone.type), text(zone.dnssecStatus)]
+				.filter(Boolean)
+				.join(" · ");
+			return { name, status, detail };
+		});
+	const readable = zones
+		.filter((zone) => zone.status === "active" && zone.name !== ".")
+		.slice(0, maxRecordZones);
+	const read = new Map(
+		await Promise.all(
+			readable.map(
+				async (zone) =>
+					[
+						zone.name,
+						await technitiumRecords(zone.name, token, request),
+					] as const,
+			),
+		),
 	);
+	const records = [...read.values()].flatMap((items) => items ?? []);
+	// Private addresses first: they are what a cut list must not lose.
+	const lan = (item: ReadingItem) => isPrivateIpv4(item.detail ?? "");
+	const ordered = [
+		...records.filter(lan),
+		...records.filter((item) => !lan(item)),
+	];
+	const cut = zones.length + ordered.length > maxItems;
+	return clip([
+		...zones.map(({ name, status, detail }): ReadingItem => {
+			const coverage = !read.get(name)
+				? "unavailable"
+				: cut
+					? "partial"
+					: "read";
+			return {
+				id: `zone:${name}`,
+				name,
+				kind: "dns",
+				status,
+				detail,
+				labels: { records: coverage },
+			};
+		}),
+		...ordered,
+	]);
 }
 
 /** Pi-hole v6: POST /api/auth, GET /api/config/dns/{hosts,cnameRecords}, DELETE /api/auth. */
@@ -133,25 +249,72 @@ async function npm(
 		throw new Error(
 			"NGINX Proxy Manager did not issue a token (2FA accounts are not supported)",
 		);
+	const hosts = list(
+		await request("/api/nginx/proxy-hosts", bearer(token)),
+	).map(record);
+	// Names only, for the owner to recognize; without expand no clients or passwords are listed.
+	const accessLists = hosts.some((host) => Number(host.access_list_id) > 0)
+		? await request("/api/nginx/access-lists", bearer(token)).then(
+				(lists) =>
+					new Map(
+						list(lists)
+							.map(record)
+							.map((entry) => [Number(entry.id), text(entry.name)]),
+					),
+				() => new Map<number, string>(),
+			)
+		: new Map<number, string>();
 	return clip(
-		list(await request("/api/nginx/proxy-hosts", bearer(token)))
-			.map(record)
-			.map((host): ReadingItem => {
-				const domains = list(host.domain_names).map(text).filter(Boolean);
-				return {
-					id: `proxy:${String(host.id)}`,
-					name: domains.join(", ") || `Proxy host ${String(host.id)}`,
-					kind: "route",
-					status: !host.enabled
-						? "disabled"
-						: record(host.meta).nginx_online === false
-							? "error"
-							: "online",
-					detail: `${text(host.forward_scheme) || "http"}://${text(host.forward_host)}:${String(host.forward_port)}`,
-					labels: { tls: Number(host.certificate_id) > 0 ? "on" : "off" },
-				};
-			}),
+		hosts.map((host): ReadingItem => {
+			const accessList = accessLists
+				.get(Number(host.access_list_id))
+				?.slice(0, labelMax);
+			const domains = list(host.domain_names).map(text).filter(Boolean);
+			return {
+				id: `proxy:${String(host.id)}`,
+				name:
+					joinWithin(domains, nameMax, ", ") || `Proxy host ${String(host.id)}`,
+				kind: "route",
+				status: !host.enabled
+					? "disabled"
+					: record(host.meta).nginx_online === false
+						? "error"
+						: "online",
+				detail: `${text(host.forward_scheme) || "http"}://${text(host.forward_host)}:${String(host.forward_port)}`,
+				labels: {
+					tls: Number(host.certificate_id) > 0 ? "on" : "off",
+					...(Number(host.certificate_id) > 0 && {
+						certificateId: String(host.certificate_id),
+					}),
+					...(Number(host.access_list_id) > 0 && {
+						accessListId: String(host.access_list_id),
+					}),
+					...(accessList && { accessList }),
+				},
+			};
+		}),
 	);
+}
+
+/** The first static reverse_proxy upstream under a route, looking inside subroutes. */
+function caddyUpstream(route: unknown, depth = 0): string | undefined {
+	if (depth > 5) return;
+	for (const handler of list(record(route).handle).map(record)) {
+		if (handler.handler === "reverse_proxy") {
+			const scheme = record(handler.transport).tls ? "https" : "http";
+			for (const upstream of list(handler.upstreams).map(record)) {
+				const dial = /^(?:tcp\/)?([\w.-]+):(\d{1,5})$/.exec(
+					text(upstream.dial),
+				);
+				if (dial && dial[1].length < 90)
+					return `${scheme}://${dial[1]}:${dial[2]}`;
+			}
+		}
+		for (const inner of list(handler.routes)) {
+			const found = caddyUpstream(inner, depth + 1);
+			if (found) return found;
+		}
+	}
 }
 
 /** Caddy admin API: GET /config/apps/http/servers (read-only export, no credentials). */
@@ -166,20 +329,34 @@ async function caddy(request: ProviderRequest) {
 			const hosts = list(record(route).match).flatMap((m) =>
 				list(record(m).host).map(text),
 			);
+			const upstream = caddyUpstream(route);
+			// Caddy serves host-matched routes on :443 over HTTPS unless that is turned off.
+			const tls =
+				hosts.length > 0 &&
+				list(config.listen).some((entry) => /:443$/.test(text(entry))) &&
+				record(config.automatic_https).disable !== true;
 			items.push({
 				id: `route:${server}:${index}`,
-				name: hosts.join(", ") || `${server} route ${index + 1}`,
+				name:
+					joinWithin(hosts, nameMax, ", ") || `${server} route ${index + 1}`,
 				kind: "route",
 				status: "configured",
 				detail: listen,
-				labels: { server },
+				labels: {
+					server,
+					...(hosts.length > 0 && { tls: tls ? "on" : "off" }),
+					...(upstream && { upstream }),
+				},
 			});
 		});
 	}
 	return clip(items);
 }
 
-/** Tailscale: GET /api/v2/tailnet/-/devices (devices:core:read). Never calls a device write. */
+/**
+ * Tailscale: GET /api/v2/tailnet/-/devices?fields=all (devices:core:read; all adds the subnet
+ * routes). Never calls a device write.
+ */
 async function tailscale(
 	token: string | undefined,
 	request: ProviderRequest,
@@ -187,7 +364,7 @@ async function tailscale(
 ) {
 	const body = record(
 		await request(
-			"/api/v2/tailnet/-/devices",
+			"/api/v2/tailnet/-/devices?fields=all",
 			bearer(need(token, "API token")),
 		),
 	);
@@ -201,6 +378,24 @@ async function tailscale(
 					typeof device.connectedToControl === "boolean"
 						? device.connectedToControl
 						: now - seen < 10 * 60_000;
+				const advertised = list(device.advertisedRoutes).map(text);
+				const enabled = new Set(list(device.enabledRoutes).map(text));
+				const labels = {
+					routes: joinWithin(
+						advertised.filter((route) => enabled.has(route)),
+						labelMax,
+					),
+					unapproved: joinWithin(
+						advertised.filter((route) => !enabled.has(route)),
+						labelMax,
+					),
+					tags: joinWithin(list(device.tags).map(text), labelMax),
+					expires: device.keyExpiryDisabled
+						? ""
+						: text(device.expires).slice(0, 40),
+					external: device.isExternal === true ? "yes" : "",
+				};
+				const known = Object.entries(labels).filter(([, value]) => value);
 				return {
 					id: `node:${text(device.nodeId) || text(device.id)}`,
 					name: text(device.hostname) || text(device.name),
@@ -215,6 +410,7 @@ async function tailscale(
 					detail: [list(device.addresses).map(text)[0], text(device.os)]
 						.filter(Boolean)
 						.join(" · "),
+					...(known.length > 0 && { labels: Object.fromEntries(known) }),
 				};
 			}),
 	);
@@ -301,6 +497,13 @@ async function docker(token: string | undefined, request: ProviderRequest) {
 				const state = text(container.State);
 				const image = text(container.Image);
 				const ports = publishedPorts(container.Ports);
+				// Its own network addresses: a proxy upstream may name one of these.
+				const addresses = joinWithin(
+					Object.values(record(record(container.NetworkSettings).Networks))
+						.map((network) => text(record(network).IPAddress))
+						.filter(isPrivateIpv4),
+					labelMax,
+				);
 				return {
 					id: `container:${text(container.Id).slice(0, 12)}`,
 					name:
@@ -314,6 +517,7 @@ async function docker(token: string | undefined, request: ProviderRequest) {
 						...(dockerStates.includes(state) && { state }),
 						...(health && { health }),
 						...(ports && { ports }),
+						...(addresses && { addresses }),
 					},
 				};
 			}),

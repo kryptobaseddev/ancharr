@@ -1,6 +1,7 @@
 import { connectionHealth } from "#/components/connection-health";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { present } from "#/lib/kb/unconfirmed";
 import { type Finding, stuck } from "./catalog";
 
 /**
@@ -49,7 +50,7 @@ export interface FindingRecord extends Finding {
 const maxLinks = 10;
 const maxUnknowns = 6;
 /** Findings that rest on the inventory or the journal, not on a connection's reading. */
-const localSource = /^(Knowledge base|Action journal)\b/;
+const localSource = /^(Knowledge base|Action journal|Network look)\b/;
 
 function endpoint(url?: string): { address: string; path: string } | undefined {
 	if (!url) return undefined;
@@ -198,7 +199,7 @@ export function buildFindingEvidence(
 	const tag = `finding:${finding.fingerprint}`;
 	const notes = archive.facts
 		.filter((fact) => fact.tags?.includes(tag))
-		.map((fact) => ({ slug: fact.slug, title: fact.title }));
+		.map((fact) => ({ slug: fact.slug, title: present(fact).title }));
 	const exact = clientServices.filter((entry) => entry.exact);
 	const exactService = exact.length === 1 ? exact[0].service : undefined;
 	const shownLinks = links.slice(0, maxLinks);

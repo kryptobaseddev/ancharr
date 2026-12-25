@@ -66,11 +66,23 @@ export interface ReadingItem {
 	labels?: Record<string, string>;
 }
 
+/** Why a certificate does not validate: past its end date, for another name, or anything else. */
+export const certificateProblems = ["expired", "name", "authority"] as const;
+export type CertificateProblem = (typeof certificateProblems)[number];
+
 export interface Reading {
 	ok: boolean;
 	checkedAt: string;
 	detail: string;
 	items: ReadingItem[];
+	/** The certificate of a pinned HTTPS connection, as last seen on the connection itself. */
+	certificate?: {
+		expiresAt: string;
+		/** A valid certificate was replaced by a later one here, so renewal works. */
+		renewed?: true;
+		/** It validated here before and no longer does; the key is still the same. */
+		invalid?: CertificateProblem;
+	};
 	/** Which path produced the reading; absent on readings saved before schedules existed. */
 	trigger?: "manual" | "scheduled";
 }
@@ -97,6 +109,8 @@ export interface Provider {
 	driver: Driver;
 	name: string;
 	baseUrl: string;
+	/** Set when requests are pinned: the one address they go to, whatever baseUrl names. */
+	address?: string;
 	updatedAt: string;
 	reading?: Reading;
 	/** When a check last succeeded against the saved target; kept when a later check fails. */

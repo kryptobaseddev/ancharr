@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { stubAuth, testMcpKeys, testOrigin } from "#/lib/test-auth";
+import { seedAccounts, stubAuth, testMcpKeys, testOrigin } from "#/lib/test-auth";
 import { runCli } from "./ancharr.mjs";
 
 afterEach(() => {
@@ -25,6 +25,7 @@ async function fixture() {
 		}),
 	);
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	const { handleMcpRequest } = await import("#/utils/mcp-handler");
 	onTestFinished(() => {
 		sqlite.close();
@@ -158,6 +159,45 @@ it("submits a proposal with a propose key and refuses one with a read key", asyn
 	expect(denied.code).toBe(2);
 	expect(JSON.parse(denied.stderr).error.code).toBe("unknown_tool");
 	expect(denied.stdout).not.toContain("pending");
+});
+
+it("runs every command the README shows, as it is written there", async () => {
+	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+	const calls = [
+		...readme.matchAll(
+			/^printf '%s\\n' '(.+)' \| node scripts\/ancharr\.mjs tools call (\w+)$/gm,
+		),
+	];
+	const others = [
+		...readme.matchAll(/^node scripts\/ancharr\.mjs ((?:tools|resources|help).*)$/gm),
+	];
+	expect(calls.length).toBeGreaterThan(5);
+	expect(others.length).toBeGreaterThan(3);
+	const harness = await fixture();
+	const env = {
+		ANCHARR_MCP_URL: `${testOrigin}/mcp`,
+		ANCHARR_MCP_KEY: testMcpKeys.propose,
+	};
+	for (const [line, stdin, tool] of calls)
+		expect(
+			await run(harness, ["tools", "call", tool], { env, stdin }),
+			line,
+		).toMatchObject({ code: 0, stderr: "" });
+	for (const [line, args] of others)
+		expect(await run(harness, args.split(" "), { env }), line).toMatchObject({
+			code: 0,
+			stderr: "",
+		});
+});
+
+it("has people who upgrade from 0.3 run the upgrade script of the new release", () => {
+	const install = readFileSync(new URL("../INSTALL.md", import.meta.url), "utf8");
+	const upgrade = install.slice(install.indexOf("## Upgrade and roll back"));
+	const steps = upgrade.slice(upgrade.indexOf("### Upgrade a GHCR installation"));
+	const checkout = steps.indexOf("git checkout REPLACE_WITH_RELEASE_TAG");
+	expect(checkout).toBeGreaterThan(0);
+	expect(steps.indexOf("./scripts/upgrade-local.sh")).toBeGreaterThan(checkout);
+	expect(upgrade).toContain("**Update this checkout first.**");
 });
 
 it("rejects malformed JSON and unadvertised calls without leaking the machine key", async () => {

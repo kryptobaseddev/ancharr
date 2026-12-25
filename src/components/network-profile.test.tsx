@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { NetworkProfileSetup } from "./network-profile";
+import { NetworkProfileSetup as LazyNetworkProfileSetup } from "./network-profile";
+import { NetworkProfileSetup } from "./network-profile-form";
 
 it("renders a labelled zone field, an optional ingress field and no applied change", () => {
 	const html = renderToStaticMarkup(
@@ -26,4 +27,15 @@ it("offers an ingress later without letting an admin edit the recorded zone", ()
 	expect(html).not.toContain('id="network-zone"');
 	expect(html).toContain('id="network-ingress"');
 	expect(html).not.toContain("Private ingress (optional)");
+});
+
+it("shows a loading state while the network form and schemas load", () => {
+	const html = renderToStaticMarkup(
+		<LazyNetworkProfileSetup
+			onSaved={async () => {}}
+			onUnauthorized={() => {}}
+		/>,
+	);
+	expect(html).toContain("Loading network profile…");
+	expect(html).toContain('aria-busy="true"');
 });

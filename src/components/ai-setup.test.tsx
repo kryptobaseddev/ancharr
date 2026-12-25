@@ -61,7 +61,7 @@ it("offers local, bring-your-own-key or skip, and never claims the model is reac
 	const ready = renderToStaticMarkup(
 		<ModelSetupGuide settings={base} onOpenSettings={noop} />,
 	);
-	expect(ready).toContain("open the setup guide from Overview");
+	expect(ready).toContain("open Provider settings and select Save and test");
 	expect(ready).not.toContain("connection check passed");
 	const checked = renderToStaticMarkup(
 		<ModelSetupGuide
@@ -96,7 +96,7 @@ it("starts agents read only with a placeholder key and confirms only a real firs
 	expect(done).toContain('dateTime="2030-01-01T00:00:00.000Z"');
 });
 
-it('shows "No model chosen" when unchosen and "Changes need approval" once configured', () => {
+it('shows "No model chosen" when unchosen and what needs approval once configured', () => {
 	const unchosen: AISettings = { ...base, source: "default" };
 	expect(hubAiHeaderSummary(unchosen)).toBe("No model chosen");
 	expect(hubAiHeaderSummary(unchosen)).not.toContain("Ollama");
@@ -106,7 +106,7 @@ it('shows "No model chosen" when unchosen and "Changes need approval" once confi
 	expect(providerSettingsSummary(unchosen)).not.toContain("llama3.2");
 
 	expect(hubAiHeaderSummary(base)).toBe(
-		"Ollama  ·  On this hub  ·  Changes need approval",
+		"Ollama  ·  On this hub  ·  Small changes apply at once with undo, others need approval",
 	);
 	expect(
 		hubAiHeaderSummary({
@@ -114,7 +114,9 @@ it('shows "No model chosen" when unchosen and "Changes need approval" once confi
 			provider: "openai",
 			model: "gpt-4o-mini",
 		}),
-	).toBe("OpenAI  ·  External context  ·  Changes need approval");
+	).toBe(
+		"OpenAI  ·  External context  ·  Small changes apply at once with undo, others need approval",
+	);
 	expect(providerSettingsSummary(base)).toBe("Ollama · llama3.2");
 	expect(providerSettingsSummary(undefined)).toBe("Local and cloud models");
 });

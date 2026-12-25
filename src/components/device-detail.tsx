@@ -13,6 +13,7 @@ import {
 import type { Provider } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
+import type { DeviceDetailSource } from "./hub-navigation";
 import { Details, type Fields, type Inspect } from "./hub-panels";
 import {
 	freshnessText,
@@ -37,62 +38,16 @@ const UNAVAILABLE_VITALS = [
 const WARNING_TEXT =
 	/degraded|removed|failed|offline|fault|critical|unhealthy|^\s*warning\s*$/i;
 
-export type DeviceDetailSource =
-	| "devices"
-	| "overview"
-	| "network"
-	| "onboarding";
+export {
+	type DeviceDetailSource,
+	deviceDetailHash,
+	parseDevicesHash,
+} from "./hub-navigation";
 
 export interface DeviceDetailReturn {
 	page: "devices" | "overview" | "network";
 	label: string;
 	ariaLabel: string;
-}
-
-const VALID_SOURCES = new Set<DeviceDetailSource>([
-	"devices",
-	"overview",
-	"network",
-	"onboarding",
-]);
-
-/** Parse `#devices` and `#devices/<encoded-id>[?from=<source>]` without throwing on malformed hashes. */
-export function parseDevicesHash(hash: string): {
-	isDevices: boolean;
-	deviceId?: string;
-	from?: DeviceDetailSource;
-} {
-	const raw = hash.startsWith("#") ? hash.slice(1) : hash;
-	if (raw === "devices" || raw === "devices/") return { isDevices: true };
-	if (!raw.startsWith("devices/")) return { isDevices: false };
-	const rest = raw.slice("devices/".length);
-	const queryIndex = rest.indexOf("?");
-	const segment = queryIndex === -1 ? rest : rest.slice(0, queryIndex);
-	if (!segment) return { isDevices: true };
-	const rawFrom =
-		queryIndex === -1
-			? null
-			: new URLSearchParams(rest.slice(queryIndex + 1)).get("from");
-	const from: DeviceDetailSource =
-		rawFrom && VALID_SOURCES.has(rawFrom as DeviceDetailSource)
-			? (rawFrom as DeviceDetailSource)
-			: "devices";
-	try {
-		return { isDevices: true, deviceId: decodeURIComponent(segment), from };
-	} catch {
-		return { isDevices: true, deviceId: segment, from };
-	}
-}
-
-/** Stable hash route for a device detail surface, preserving source-aware return navigation. */
-export function deviceDetailHash(
-	hostId: string,
-	from: DeviceDetailSource = "devices",
-): string {
-	const encoded = encodeURIComponent(hostId);
-	return from === "devices"
-		? `devices/${encoded}`
-		: `devices/${encoded}?from=${from}`;
 }
 
 /**

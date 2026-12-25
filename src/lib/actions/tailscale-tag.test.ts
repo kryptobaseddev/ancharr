@@ -13,8 +13,13 @@ import {
 	tagNasPreviewMatches,
 	tagNasProposalCommand,
 	tagNasSucceeded,
-} from "#/components/tailscale-tagging-plan";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+} from "#/components/tailscale-tagging-validation";
+import {
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+} from "#/lib/test-auth";
 
 const TOKEN = "tskey-api-synthetic-secret";
 const NODE = "n292kg92CNTRL";
@@ -138,6 +143,7 @@ async function setup(options: { flag?: string | null; role?: string } = {}) {
 		}),
 	);
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	onTestFinished(() => {
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });
@@ -371,12 +377,45 @@ it("refuses a pending approval once the flag is turned off", async () => {
 	expect(t.posts()).toEqual([]);
 });
 
-it("is never exposed to AI, MCP or generic invoke, and accepts no extra fields", async () => {
+it("lets the assistant propose a tag that only the owner's typed name can approve", async () => {
 	const t = await setup();
-	const names = t
-		.createAncharrAiTools()
-		.map((tool: { name: string }) => tool.name);
-	expect(names).not.toContain("tag_tailscale_nas");
+	const { proposeTailscaleTag } = await import("./tailscale-tag.server");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const { preview } = await t.preview();
+	const asAssistant = (extra: object = {}) =>
+		runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			proposeTailscaleTag(
+				{ ...t.pick, revision: preview.revision, ...extra },
+				"hub-ai",
+				{ tailscaleFetch: t.tailscaleFetch },
+			),
+		);
+	// The model cannot supply the owner's confirmation.
+	await expect(
+		asAssistant({ acknowledgeOwnership: true, confirmName: NAME }),
+	).rejects.toMatchObject({ status: 400 });
+	const { job } = await asAssistant();
+	expect(job).toMatchObject({ actor: "hub-ai", status: "pending" });
+	const listed = await (await t.call()).json();
+	expect(listed.jobs[0]).toMatchObject({
+		id: job.id,
+		needs: { deviceName: NAME },
+		input: { shown: { device: NAME, replacesUser: "amelie@example.com" } },
+	});
+	const approve = { approve: job.id, planHash: job.planHash };
+	expect((await t.call(approve)).status).toBe(400);
+	const confirm = { acknowledgeOwnership: true, confirmName: "other" };
+	expect((await t.call({ ...approve, confirm })).status).toBe(400);
+	expect(t.posts()).toEqual([]);
+	const done = await (
+		await t.call({ ...approve, confirm: { ...confirm, confirmName: NAME } })
+	).json();
+	expect(done.job.status).toBe("succeeded");
+	expect(t.posts()).toHaveLength(1);
+});
+
+it("is never exposed to MCP or generic invoke, and accepts no extra fields", async () => {
+	const t = await setup();
 	expect(await (await t.rpc("tools/list", {})).text()).not.toContain(
 		"tag_tailscale_nas",
 	);
@@ -388,10 +427,9 @@ it("is never exposed to AI, MCP or generic invoke, and accepts no extra fields",
 			})
 		).text(),
 	).not.toContain('"pending"');
-	for (const actor of ["mcp", "hub-ai"] as const)
-		await expect(
-			t.invokeAction("tag_tailscale_nas", { ...t.pick }, actor),
-		).rejects.toMatchObject({ status: 404 });
+	await expect(
+		t.invokeAction("tag_tailscale_nas", { ...t.pick }, "mcp"),
+	).rejects.toMatchObject({ status: 404 });
 	// Even a well-formed UI input cannot bypass the preview-bound path through generic invoke.
 	await expect(
 		t.invokeAction(

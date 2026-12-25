@@ -18,6 +18,13 @@ export function isAdmin(user: { role?: string | null }): boolean {
 		.some((role) => role.trim() === OWNER_ROLE);
 }
 
+const admins = new WeakSet<object>();
+
+/** Whether authorize() returned this very object for an administrator's request. */
+export function isAuthorizedAdmin(session: object): boolean {
+	return admins.has(session);
+}
+
 /**
  * Authorize a request from its verified cookie session only. Machine credentials are refused
  * even beside a valid cookie, since agents belong on /mcp. Writes also need a trusted Origin,
@@ -41,5 +48,6 @@ export async function authorize(
 	if (session.user.banned) return deny(403, "Account disabled");
 	if (need === "admin" && !isAdmin(session.user))
 		return deny(403, "Admin role required");
+	if (need === "admin") admins.add(session);
 	return session;
 }

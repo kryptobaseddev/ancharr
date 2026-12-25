@@ -12,7 +12,7 @@ Use [GitHub private vulnerability reporting](https://github.com/kryptobaseddev/a
 
 ## Set up a development checkout
 
-Use Node.js 22.12 or newer on macOS or Linux. From the root of a clean checkout, install pnpm 12.6.0 if needed, install the locked dependencies and start the development server.
+Use Node.js 22.18 or newer on macOS or Linux. From the root of a clean checkout, install pnpm 12.6.0 if needed, install the locked dependencies and start the development server.
 
 ```sh
 npm install --global pnpm@12.6.0

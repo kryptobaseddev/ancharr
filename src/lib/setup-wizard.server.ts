@@ -119,6 +119,23 @@ export function readWizard(userId: string) {
 	return { enabled: state.enabled, ...(state.users[userId] ?? empty) };
 }
 
+/** What an update makes of one account's guide. Reopening it clears only its finished outcome. */
+export function wizardAfter<T extends Omit<WizardProgress, "updatedAt">>(
+	current: T & { enabled: boolean },
+	update: WizardUpdate,
+): Omit<WizardProgress, "updatedAt"> & { enabled: boolean } {
+	return {
+		enabled: update.enabled ?? current.enabled,
+		goals: update.goals ?? current.goals,
+		outcome:
+			update.outcome !== undefined
+				? update.outcome
+				: update.enabled
+					? null
+					: current.outcome,
+	};
+}
+
 /**
  * Read, merge and atomically replace the file in one synchronous step, so
  * requests in this single-writer process cannot interleave. Fields that are
@@ -132,14 +149,13 @@ export function updateWizard(userId: string | undefined, update: WizardUpdate) {
 		(update.goals || update.outcome !== undefined || update.enabled)
 	) {
 		const current = state.users[userId] ?? empty;
+		const { goals, outcome } = wizardAfter(
+			{ ...current, enabled: state.enabled },
+			update,
+		);
 		state.users[userId] = {
-			goals: update.goals ?? current.goals,
-			outcome:
-				update.outcome !== undefined
-					? update.outcome
-					: update.enabled
-						? null
-						: current.outcome,
+			goals,
+			outcome,
 			updatedAt: new Date().toISOString(),
 		};
 	}

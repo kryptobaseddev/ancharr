@@ -9,12 +9,22 @@ import {
 	Server,
 	Upload,
 } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type RefObject,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
 import { driverLabels } from "#/lib/adapters/providers";
-import { type KnowledgeArchive, parseKnowledgeArchive } from "#/lib/kb/archive";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { isMark, isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
+import { readWorkspaceArchive } from "#/lib/kb/workspace-query";
+import { AssistantMemory } from "./assistant-memory";
 import { useCachedProviders } from "./connections";
 import { Details, type Fields } from "./hub-panels";
 import {
@@ -29,9 +39,11 @@ import {
 	type KnowledgeIssueKind,
 	MAX_IMPORT_BYTES,
 	prepareConfirmedImport,
+	requestKnowledge,
 	reviewKnowledgeImport,
 	stageKnowledgeImport,
 } from "./knowledge-import-review";
+import { KnowledgeNotices } from "./knowledge-notices";
 
 const kindLabels: Record<KnowledgeIssueKind, string> = {
 	host: "Host",
@@ -42,6 +54,12 @@ const kindLabels: Record<KnowledgeIssueKind, string> = {
 	drive: "Drive",
 };
 
+async function parseArchiveResponse(
+	response: Response,
+): Promise<KnowledgeArchive> {
+	return readWorkspaceArchive(await response.json());
+}
+
 function plural(count: number, singular: string, pluralWord = `${singular}s`) {
 	return `${count} ${count === 1 ? singular : pluralWord}`;
 }
@@ -51,6 +69,9 @@ function formatList(parts: string[]): string {
 	if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
 	return `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
 }
+
+const deletedNoteNotice =
+	"Deleted. You can undo this until you dismiss this message or leave the page.";
 
 /** Display private records only in the authenticated workspace. */
 export function KnowledgeExplorer({
@@ -69,6 +90,15 @@ export function KnowledgeExplorer({
 	const [markdown, setMarkdown] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
+	/** The run that brings back the note just deleted. */
+	const [removed, setRemoved] = useState<{
+		run: string;
+		returnFocus?: () => void;
+	}>();
+	const undo = useRef<HTMLButtonElement>(null);
+	const focusRequest = useRef<
+		{ from: Element | null; returnFocus?: () => void } | undefined
+	>(undefined);
 	const [pending, setPending] = useState<{
 		fileName: string;
 		archive: KnowledgeArchive;
@@ -94,20 +124,8 @@ export function KnowledgeExplorer({
 		if (pending && !sample && canManage) reviewHeading.current?.focus();
 	}, [pending, sample, canManage]);
 
-	async function request(format: string, body?: string) {
-		const response = await fetch(`/api/kb${format}`, {
-			method: body ? "POST" : "GET",
-			credentials: "same-origin",
-			headers: body ? { "Content-Type": "application/json" } : undefined,
-			body,
-			redirect: "error",
-			cache: "no-store",
-		});
-		if (!response.ok) throw response;
-		return response;
-	}
-
 	async function stageFile(selected: File) {
+		if (busy || sample || !canManage) return;
 		if (selected.size > MAX_IMPORT_BYTES) {
 			setPending(null);
 			setAckFor(null);
@@ -118,7 +136,7 @@ export function KnowledgeExplorer({
 		setNotice("");
 		try {
 			const rawText = await selected.text();
-			const staged = stageKnowledgeImport(
+			const staged = await stageKnowledgeImport(
 				archive,
 				selected.name,
 				rawText,
@@ -132,9 +150,13 @@ export function KnowledgeExplorer({
 			}
 			setPending({ fileName: staged.fileName, archive: staged.archive });
 			setAckFor(null);
-		} catch {
+		} catch (error) {
 			setPending(null);
 			setAckFor(null);
+			if (error instanceof Response && error.status === 401) {
+				onUnauthorized();
+				return;
+			}
 			setNotice("Could not read the selected file. No changes were written.");
 		} finally {
 			setBusy(false);
@@ -156,15 +178,21 @@ export function KnowledgeExplorer({
 	}
 
 	async function confirmImport() {
-		if (!pending || !review || !canConfirmKnowledgeImport(review, acknowledged))
+		if (
+			busy ||
+			sample ||
+			!canManage ||
+			!pending ||
+			!review ||
+			!canConfirmKnowledgeImport(review, acknowledged)
+		)
 			return;
 		setBusy(true);
 		setNotice("");
 		try {
-			const current = await request("?format=export");
-			const revision =
-				current.headers.get("X-Ancharr-KB-Revision") ?? undefined;
-			const fresh = parseKnowledgeArchive(await current.json());
+			const current = await requestKnowledge("?format=export");
+			const revision = current.headers.get("X-Ancharr-KB-Revision");
+			const fresh = await parseArchiveResponse(current);
 			const prepared = prepareConfirmedImport(
 				archive,
 				fresh,
@@ -172,14 +200,20 @@ export function KnowledgeExplorer({
 				revision,
 			);
 			if (prepared.kind === "changed") return await refreshPreview(fresh);
+			if (prepared.kind === "unverified") {
+				setNotice(
+					"Could not verify the latest revision. No changes were written.",
+				);
+				return;
+			}
 			if (prepared.kind === "too-large") {
 				setNotice(importTooLargeNotice);
 				return;
 			}
-			await request("", prepared.body);
+			await requestKnowledge("", prepared.body);
 			setMarkdown("");
-			const response = await request("?format=export");
-			onArchive(parseKnowledgeArchive(await response.json()));
+			const response = await requestKnowledge("?format=export");
+			onArchive(await parseArchiveResponse(response));
 			setPending(null);
 			setAckFor(null);
 			setNotice("Import complete. The latest records are shown.");
@@ -189,10 +223,15 @@ export function KnowledgeExplorer({
 				return;
 			}
 			if (error instanceof Response && error.status === 409) {
+				setAckFor(null);
 				try {
-					const response = await request("?format=export");
-					await refreshPreview(parseKnowledgeArchive(await response.json()));
-				} catch {
+					const response = await requestKnowledge("?format=export");
+					await refreshPreview(await parseArchiveResponse(response));
+				} catch (refreshError) {
+					if (refreshError instanceof Response && refreshError.status === 401) {
+						onUnauthorized();
+						return;
+					}
 					setNotice(importChangedNotice);
 				}
 				return;
@@ -207,15 +246,73 @@ export function KnowledgeExplorer({
 		}
 	}
 
+	useEffect(() => {
+		const request = focusRequest.current;
+		if (busy || !request) return;
+		focusRequest.current = undefined;
+		// A disabled or removed button can leave focus on the document. Respect
+		// anyone who has moved elsewhere while the server was responding.
+		if (
+			document.activeElement !== request.from &&
+			document.activeElement !== document.body
+		)
+			return;
+		if (removed) undo.current?.focus();
+		else request.returnFocus?.();
+	}, [busy, removed]);
+
+	/** The owner confirms or deletes a note the assistant wrote, or brings back a deleted one. */
+	async function decideNote(
+		action: "confirm" | "remove" | "undo-remove",
+		id: string,
+		returnFocus?: () => void,
+	) {
+		focusRequest.current = { from: document.activeElement, returnFocus };
+		setBusy(true);
+		setNotice("");
+		setRemoved(undefined);
+		try {
+			const bodies = {
+				confirm: { action, slug: id },
+				remove: { action, ref: `fact:${id}` },
+				"undo-remove": { action, run: id },
+			};
+			const response = await requestKnowledge(
+				"",
+				JSON.stringify(bodies[action]),
+			);
+			if (action === "remove") {
+				const { run } = (await response.json()) as { run?: string };
+				if (run) setRemoved({ run, returnFocus });
+			}
+			onArchive(
+				await parseArchiveResponse(await requestKnowledge("?format=export")),
+			);
+			setNotice(
+				{
+					confirm: "Confirmed. This note is now yours.",
+					remove: deletedNoteNotice,
+					"undo-remove": "The note is back.",
+				}[action],
+			);
+		} catch (error) {
+			if (error instanceof Response && error.status === 401)
+				return onUnauthorized();
+			setNotice("Could not change this note. Reload to see its current state.");
+		} finally {
+			setBusy(false);
+		}
+	}
+
 	async function run(action: "markdown" | "export") {
 		setBusy(true);
 		setNotice("");
 		try {
 			if (action === "markdown") {
-				setMarkdown(await (await request("?format=markdown")).text());
+				setMarkdown(await (await requestKnowledge("?format=markdown")).text());
 				return;
 			}
-			const response = await request("?format=export");
+			const response = await requestKnowledge("?format=export");
 			const link = document.createElement("a");
 			link.href = URL.createObjectURL(await response.blob());
 			link.download = "ancharr-kb.json";
@@ -245,6 +342,34 @@ export function KnowledgeExplorer({
 			<output className="block text-sm text-primary empty:hidden">
 				{busy ? "Working…" : notice}
 			</output>
+			{removed && (
+				<div className="flex flex-wrap gap-2">
+					<Button
+						ref={undo}
+						className="h-11"
+						variant="outline"
+						disabled={busy}
+						onClick={() =>
+							void decideNote("undo-remove", removed.run, removed.returnFocus)
+						}
+					>
+						Undo delete
+					</Button>
+					<Button
+						className="h-11"
+						variant="ghost"
+						disabled={busy}
+						aria-label="Dismiss the deleted-note message"
+						onClick={() => {
+							if (notice === deletedNoteNotice) setNotice("");
+							setRemoved(undefined);
+							removed.returnFocus?.();
+						}}
+					>
+						Dismiss
+					</Button>
+				</div>
+			)}
 			{!sample && canManage && (
 				<div className="flex flex-wrap gap-2">
 					<Button
@@ -268,12 +393,18 @@ export function KnowledgeExplorer({
 						className="h-11"
 						disabled={busy}
 						variant="secondary"
+						aria-describedby="kb-import-help"
 						onClick={() => file.current?.click()}
 					>
 						<Upload aria-hidden /> Import
 					</Button>
+					<p id="kb-import-help" className="hub-caption w-full">
+						Your hub checks the selected file for a preview. You decide whether
+						to import it.
+					</p>
 					<input
 						type="file"
+						disabled={busy}
 						hidden
 						ref={file}
 						aria-label="Choose knowledge archive JSON"
@@ -285,6 +416,16 @@ export function KnowledgeExplorer({
 						}}
 					/>
 				</div>
+			)}
+			{!sample && canManage && (
+				<KnowledgeNotices
+					busy={busy}
+					onReview={(selected) => void stageFile(selected)}
+					onUnauthorized={onUnauthorized}
+				/>
+			)}
+			{!sample && canManage && (
+				<AssistantMemory onUnauthorized={onUnauthorized} />
 			)}
 			{!sample && canManage && pending && review && (
 				<KnowledgeImportReview
@@ -307,7 +448,11 @@ export function KnowledgeExplorer({
 					{markdown}
 				</pre>
 			) : (
-				<Inventory archive={archive} />
+				<Inventory
+					archive={archive}
+					busy={busy}
+					onNote={!sample && canManage ? decideNote : undefined}
+				/>
 			)}
 			{!sample && <LiveReadings />}
 		</section>
@@ -708,30 +853,65 @@ function LiveReadings() {
 	);
 }
 
-function Inventory({
-	archive: { inventory, facts },
-}: {
-	archive: KnowledgeArchive;
-}) {
-	const [query, setQuery] = useState("");
-	const term = query.trim().toLowerCase();
-	const { domain, network } = inventory;
-	const groups = [
+const inventoryPageSize = 100;
+const inventoryCount = new Intl.NumberFormat("en-US");
+
+/** Index nested hardware and probe values such as memory size and port, excluding keys and flags. */
+function textValues(value: unknown): string {
+	if (typeof value === "string") return value;
+	if (typeof value === "number" && Number.isFinite(value)) return String(value);
+	if (!value || typeof value !== "object") return "";
+	return Object.values(value).map(textValues).filter(Boolean).join(" ");
+}
+
+/** Keep the original summary for Confirm or a failed Delete. A deleted row
+ * disconnects, so Undo and Dismiss use a surviving neighbor or search. */
+export function noteReturnFocus<
+	T extends Pick<HTMLElement, "focus" | "isConnected">,
+>(rows: ArrayLike<T>, index: number, search: RefObject<T | null>) {
+	const summaries = [rows[index], rows[index + 1], rows[index - 1]];
+	return () =>
+		(summaries.find((row) => row?.isConnected) ?? search.current)?.focus();
+}
+
+/** Index the entire archive once. The page limit applies only after filtering. */
+export function inventorySearch({ inventory, facts }: KnowledgeArchive) {
+	const links = new Map<string, NonNullable<typeof inventory.links>>();
+	for (const link of inventory.links ?? []) {
+		for (const id of new Set([link.from, link.to])) {
+			const attached = links.get(id);
+			if (attached) attached.push(link);
+			else links.set(id, [link]);
+		}
+	}
+
+	const index = [
 		{
 			name: "Hosts",
 			icon: Server,
 			items: (inventory.hosts ?? []).map((host) => ({
 				id: host.id,
 				label: host.name,
+				note: undefined,
+				extra: [
+					host.mac,
+					host.url,
+					host.ssh,
+					textValues(host.hardware),
+					textValues(host.probe),
+					...(links.get(host.id) ?? []).map((link) => link.type),
+					...(host.volumes ?? []).map((volume) => volume.filesystem),
+					...(host.drives ?? []).map((drive) => drive.dev),
+				],
 				meta: [host.ip, host.status].filter(Boolean).join(" · "),
 				details: [
 					host.role,
 					host.os,
 					host.statusNote,
 					host.aliasIps?.join(" · "),
-					...(inventory.links ?? [])
-						.filter((link) => link.from === host.id || link.to === host.id)
-						.map((link) => `${link.from} → ${link.to} · ${link.label}`),
+					...(links.get(host.id) ?? []).map(
+						(link) => `${link.from} → ${link.to} · ${link.label}`,
+					),
 					...(host.volumes ?? []).map((v) =>
 						[v.name, v.raid, v.capacity, v.state, v.note]
 							.filter(Boolean)
@@ -751,6 +931,8 @@ function Inventory({
 			items: (inventory.services ?? []).map((service) => ({
 				id: service.id,
 				label: service.name,
+				note: undefined,
+				extra: [textValues(service.probe)],
 				meta: service.domain ?? `${service.ip}:${service.port}`,
 				details: [
 					service.category,
@@ -768,13 +950,85 @@ function Inventory({
 			items: facts.map((fact) => ({
 				id: fact.slug,
 				label: fact.title,
-				meta: fact.category,
-				details: [fact.summary, fact.content, fact.tags?.join(" · ")],
+				extra: [fact.hostId, fact.serviceId, fact.source, fact.confidence],
+				meta: isUnconfirmed(fact)
+					? `${fact.category} · ${unconfirmedLabel(fact)}`
+					: fact.category,
+				note: isUnconfirmed(fact) ? fact.slug : undefined,
+				details: [
+					fact.summary,
+					fact.content,
+					fact.tags?.filter((tag) => !isMark(tag)).join(" · "),
+				],
 			})),
 		},
-	];
+	].map(({ items, ...group }) => ({
+		...group,
+		items: items.map(({ extra, details, ...item }) => ({
+			...item,
+			text: [item.id, item.label, item.meta, ...details, ...extra]
+				.join(" ")
+				.toLowerCase(),
+			details: details.filter(Boolean).join("\n"),
+		})),
+	}));
+
+	return (query: string, limit = inventoryPageSize) => {
+		const term = query.trim().toLowerCase();
+		let total = 0;
+		const groups = index.map(({ items, ...group }) => {
+			const matches = term
+				? items.filter((item) => item.text.includes(term))
+				: items;
+			const start = total;
+			total += matches.length;
+			return {
+				...group,
+				start,
+				count: matches.length,
+				items: matches.slice(0, Math.max(0, limit - start)),
+			};
+		});
+		return { groups, total, shown: Math.min(limit, total) };
+	};
+}
+
+export function Inventory({
+	archive,
+	busy = false,
+	onNote,
+}: {
+	archive: KnowledgeArchive;
+	busy?: boolean;
+	/** Missing for members and in the sample. */
+	onNote?: (
+		action: "confirm" | "remove",
+		slug: string,
+		returnFocus?: () => void,
+	) => void;
+}) {
+	const [query, setQuery] = useState("");
+	const [limit, setLimit] = useState(inventoryPageSize);
+	const countId = useId();
+	const firstAdded = useRef<HTMLElement>(null);
+	const list = useRef<HTMLDivElement>(null);
+	const searchInput = useRef<HTMLInputElement>(null);
+	function returnToRow(index: number) {
+		const rows =
+			list.current?.querySelectorAll<HTMLElement>("details > summary");
+		return noteReturnFocus(rows ?? [], index, searchInput);
+	}
+	const search = useMemo(() => inventorySearch(archive), [archive]);
+	const { groups, total, shown } = search(query, limit);
+	const { domain, network } = archive.inventory;
+
+	// Keep a keyboard reader at the first new row even when the button disappears.
+	useEffect(() => {
+		if (limit > inventoryPageSize) firstAdded.current?.focus();
+	}, [limit]);
+
 	return (
-		<div className="space-y-4">
+		<div ref={list} className="space-y-4">
 			<p className="text-sm text-(--ancharr-secondary) wrap-anywhere">
 				{[
 					domain,
@@ -793,19 +1047,32 @@ function Inventory({
 				<Input
 					className="h-11 pl-10"
 					type="search"
+					ref={searchInput}
 					aria-label="Search inventory"
 					placeholder="Search hosts, services and facts"
 					value={query}
-					onChange={(event) => setQuery(event.target.value)}
+					aria-describedby={countId}
+					onChange={(event) => {
+						setQuery(event.target.value);
+						setLimit(inventoryPageSize);
+					}}
 				/>
 			</div>
-			{groups.map(({ name, icon: Icon, items }) => {
-				const matches = items.filter((item) =>
-					[item.id, item.label, item.meta, ...item.details]
-						.join(" ")
-						.toLowerCase()
-						.includes(term),
-				);
+			<output
+				id={countId}
+				aria-live="polite"
+				className={
+					total > inventoryPageSize || query.trim()
+						? "hub-caption block"
+						: "sr-only"
+				}
+			>
+				{query.trim() && !total
+					? "No inventory records match your search."
+					: `Showing ${inventoryCount.format(shown)} of ${inventoryCount.format(total)}`}
+			</output>
+			{groups.map(({ name, icon: Icon, items, count, start }) => {
+				if (!count && query.trim()) return null;
 				return (
 					<section
 						key={name}
@@ -814,30 +1081,75 @@ function Inventory({
 						<h2 className="flex items-center gap-2 py-4 font-semibold">
 							<Icon aria-hidden className="size-5 text-primary" /> {name}
 							<span className="ml-auto text-sm font-normal text-muted-foreground">
-								{matches.length}
+								{inventoryCount.format(count)}
 							</span>
 						</h2>
-						{matches.map((item) => (
+						{items.map((item, index) => (
 							<details key={item.id} className="text-sm">
-								<summary className="cursor-pointer py-3.5 marker:text-primary hover:text-primary focus-visible:outline-2">
+								<summary
+									ref={
+										start + index === limit - inventoryPageSize
+											? firstAdded
+											: undefined
+									}
+									className="cursor-pointer py-3.5 marker:text-primary hover:text-primary focus-visible:outline-2"
+								>
 									{item.label}
 									<span className="ml-3 text-(--ancharr-secondary)">
 										{item.meta}
 									</span>
 								</summary>
 								<p className="pb-4 leading-6 whitespace-pre-line text-(--ancharr-secondary)">
-									{item.details.filter(Boolean).join("\n")}
+									{item.details}
 								</p>
+								{item.note !== undefined && onNote && (
+									<div className="flex flex-wrap gap-2 pb-4">
+										<Button
+											className="h-11"
+											disabled={busy}
+											aria-label={`Confirm ${item.label}`}
+											onClick={() =>
+												onNote("confirm", item.id, returnToRow(start + index))
+											}
+										>
+											Confirm
+										</Button>
+										<Button
+											className="h-11"
+											variant="outline"
+											disabled={busy}
+											aria-label={`Delete ${item.label}`}
+											onClick={() =>
+												onNote("remove", item.id, returnToRow(start + index))
+											}
+										>
+											Delete
+										</Button>
+									</div>
+								)}
 							</details>
 						))}
-						{!matches.length && (
+						{!items.length && (
 							<p className="py-4 text-sm text-muted-foreground">
-								{query ? "No matches" : "No records yet"}
+								{count
+									? `${inventoryCount.format(count)} not shown yet`
+									: "No records yet"}
 							</p>
 						)}
 					</section>
 				);
 			})}
+			{shown < total && (
+				<Button
+					type="button"
+					variant="outline"
+					className="h-11 w-full"
+					aria-describedby={countId}
+					onClick={() => setLimit((current) => current + inventoryPageSize)}
+				>
+					Show more
+				</Button>
+			)}
 		</div>
 	);
 }

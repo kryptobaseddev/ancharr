@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { drivers } from "#/lib/adapters/providers";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+import {
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+	testProof,
+} from "#/lib/test-auth";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -21,6 +27,7 @@ async function setup() {
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("ANCHARR_KB_DIR", join(dir, "kb"));
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	const schema = await import("#/db/schema");
 	const tools = await import("./tools");
 	const engine = await import("#/lib/routines/engine.server");
@@ -74,15 +81,16 @@ async function setup() {
 	return { db, schema, tools, engine, kb, rpc, call, fetch, job };
 }
 
-it("gives Hub AI and every MCP key scope the same tools, descriptions and model schemas", async () => {
+it("gives Hub AI every MCP tool with the same description and schema, and MCP none of its own", async () => {
 	const { tools, rpc } = await setup();
 	const agent = tools.agentActions;
 	const ai = tools.createAncharrAiTools();
-	expect(ai.map((tool) => tool.name)).toEqual(
-		agent.map((action) => action.name),
-	);
+	const hub = tools.assistantActions;
+	expect(ai.map((tool) => tool.name)).toEqual(hub.map((action) => action.name));
+	expect(hub.filter((action) => !action.hubOnly)).toEqual(agent);
+	expect(agent.length).toBeLessThan(hub.length);
 	for (const tool of ai) {
-		const action = agent.find((entry) => entry.name === tool.name);
+		const action = hub.find((entry) => entry.name === tool.name);
 		expect(tool.description).toBe(action?.description);
 		expect(tool.inputSchema).toBe(action?.input);
 	}
@@ -245,7 +253,11 @@ it("routine and finding proposals need proposal scope, owner approval and fail s
 		engine.listRoutines().find((r) => r.id === "stale-checks")?.intervalMinutes,
 	).not.toBe(360);
 	const pending = job(proposed.value.id);
-	await tools.approveProposal(pending.id, pending.planHash);
+	await tools.approveProposal(
+		pending.id,
+		pending.planHash,
+		await testProof("approve", "u-admin"),
+	);
 	expect(
 		engine.listRoutines().find((r) => r.id === "stale-checks")?.intervalMinutes,
 	).toBe(360);
@@ -266,7 +278,11 @@ it("routine and finding proposals need proposal scope, owner approval and fail s
 	engine.configureRoutine("storage-capacity", { intervalMinutes: 15 });
 	const lateJob = job(late.value.id);
 	await expect(
-		tools.approveProposal(lateJob.id, lateJob.planHash),
+		tools.approveProposal(
+			lateJob.id,
+			lateJob.planHash,
+			await testProof("approve", "u-admin"),
+		),
 	).rejects.toThrow();
 	expect(job(late.value.id).status).toBe("stale");
 
@@ -340,7 +356,11 @@ it("answers proposal status only for ids the same surface holds, with no targets
 	).result as { id: string }[];
 	expect(fromHubAi.map((row) => row.id)).toEqual([hubAiId]);
 
-	await tools.approveProposal(pending.id, pending.planHash);
+	await tools.approveProposal(
+		pending.id,
+		pending.planHash,
+		await testProof("approve", "u-admin"),
+	);
 	const after = (await call("proposals_status", { ids: [mcpId] })).value;
 	expect(after[0].status).toBe("succeeded");
 	expect(after[0].steps.map((s: { name: string }) => s.name)).toEqual([
@@ -402,7 +422,6 @@ it("pages saved readings past the per-call limit up to the stored 200-item readi
 
 it("reports the same knowledge revision the export carries", async () => {
 	const { kb, call } = await setup();
-	await kb.ensureKnowledgeBaseLoaded();
 	const { value } = await call("kb_revision", {}, testMcpKeys.read);
 	expect(value.revision).toBe(
 		kb.knowledgeRevision(await kb.exportKnowledgeBase()),
@@ -424,11 +443,21 @@ it("runs routines only after the owner approves an agent's run proposal", async 
 		(await call("routines_run_propose", {}, testMcpKeys.read)).status,
 	).toBe(403);
 	const pending = job(proposed.value.id);
-	const settled = await tools.approveProposal(pending.id, pending.planHash);
+	const settled = await tools.approveProposal(
+		pending.id,
+		pending.planHash,
+		await testProof("approve", "u-admin"),
+	);
 	expect(settled.status).toBe("succeeded");
 	expect(engine.listRuns(50).length).toBeGreaterThan(before);
 	expect(
-		(await tools.approveProposal(pending.id, pending.planHash)).status,
+		(
+			await tools.approveProposal(
+				pending.id,
+				pending.planHash,
+				await testProof("approve", "u-admin"),
+			)
+		).status,
 	).toBe("succeeded");
 	const [status] = (await call("proposals_status", { ids: [pending.id] }))
 		.value;
@@ -488,14 +517,25 @@ it("binds MCP proposals and their status to the issuing key without exposing it"
 	const approved = await tools.approveProposal(
 		first.id,
 		job(first.id).planHash,
+		await testProof("approve", "u-admin"),
 	);
 	expect(approved.status).toBe("succeeded");
 	expect(JSON.stringify(approved)).not.toMatch(/key-propose|agentKeyId/);
 	expect(
-		(await tools.approveProposal(first.id, job(first.id).planHash)).status,
+		(
+			await tools.approveProposal(
+				first.id,
+				job(first.id).planHash,
+				await testProof("approve", "u-admin"),
+			)
+		).status,
 	).toBe("succeeded");
 	await expect(
-		tools.approveProposal(other.id, job(other.id).planHash),
+		tools.approveProposal(
+			other.id,
+			job(other.id).planHash,
+			await testProof("approve", "u-admin"),
+		),
 	).rejects.toMatchObject({ status: 409 });
 	expect(job(other.id).status).toBe("stale");
 	const listed = JSON.stringify(
@@ -517,7 +557,11 @@ it("runs only the approved routines even when a run is already in flight", async
 	expect(proposed.target).not.toContain("pending-approvals");
 	const pending = job(proposed.id);
 	const inflight = engine.runRoutines("all", "manual");
-	const approval = tools.approveProposal(pending.id, pending.planHash);
+	const approval = tools.approveProposal(
+		pending.id,
+		pending.planHash,
+		await testProof("approve", "u-admin"),
+	);
 	engine.configureRoutine("pending-approvals", { enabled: true });
 	await inflight;
 	const settled = await approval;
@@ -566,6 +610,7 @@ it("upgrades an older jobs table in place and still approves its pending rows", 
 	const approved = await tools2.approveProposal(
 		legacyId,
 		row?.planHash as string,
+		await testProof("approve", "u-admin"),
 	);
 	expect(approved.status).toBe("succeeded");
 });

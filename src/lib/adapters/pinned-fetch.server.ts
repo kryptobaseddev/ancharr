@@ -1,0 +1,267 @@
+import { createHash } from "node:crypto";
+import http from "node:http";
+import net from "node:net";
+import { Readable } from "node:stream";
+import tls from "node:tls";
+import {
+	acceptCertificate,
+	dockerDaemonPorts,
+	type OriginPin,
+	pinnedOrigin,
+} from "./named-origin";
+import {
+	allowedMethodsForDriver,
+	createProviderRequest,
+	isReachable,
+	ProviderError,
+	type ProviderRequest,
+	validateProviderOrigin,
+} from "./provider-fetch.server";
+import type { CertificateProblem, Driver } from "./providers";
+
+/** Same refusals as an address connection, for an origin with a pin discovery recorded. */
+function validatePinnedOrigin(
+	driver: Driver,
+	rawUrl: string,
+	pin: OriginPin,
+): string {
+	const origin = driver === "tailscale" ? null : pinnedOrigin(rawUrl, pin);
+	if (!origin)
+		throw new ProviderError(
+			400,
+			"This connection needs a private address and certificate from a scan",
+		);
+	if (
+		driver === "docker" &&
+		dockerDaemonPorts.has(Number(new URL(origin).port))
+	)
+		throw new ProviderError(
+			400,
+			"Direct Docker daemon ports (2375/2376) are blocked",
+		);
+	return origin;
+}
+
+/** The origin of a saved connection. Without a pin only a private address is accepted. */
+export function connectionOrigin(
+	driver: Driver,
+	rawUrl: string,
+	pin?: OriginPin,
+): string {
+	return pin
+		? validatePinnedOrigin(driver, rawUrl, pin)
+		: validateProviderOrigin(driver, rawUrl);
+}
+
+/** SHA-256 of a peer's public key as SPKI DER, the same for RSA and EC certificates. */
+export function peerKeySha256(socket: tls.TLSSocket): string | null {
+	const key = socket.getPeerX509Certificate()?.publicKey;
+	return key
+		? createHash("sha256")
+				.update(key.export({ type: "spki", format: "der" }))
+				.digest("hex")
+		: null;
+}
+
+function endDate(socket: tls.TLSSocket): string | null {
+	const date = new Date(socket.getPeerX509Certificate()?.validTo ?? "");
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** Node's own verdict on the chain, the dates and the identity, or null when all are good. */
+function certificateProblem(socket: tls.TLSSocket): CertificateProblem | null {
+	if (socket.authorized) return null;
+	// Typed as an Error, but Node sets the error code as a string.
+	const code = String(socket.authorizationError);
+	if (code.includes("CERT_HAS_EXPIRED")) return "expired";
+	return code.includes("ERR_TLS_CERT_ALTNAME_INVALID") ? "name" : "authority";
+}
+
+/** Also the reading's detail, so callers can tell this failure from others. */
+export const CERTIFICATE_CHANGED =
+	"The certificate at this address changed. Confirm the connection again.";
+
+/**
+ * Where a pinned address is really dialled, and which root is trusted instead of Node's
+ * own list (which NODE_EXTRA_CA_CERTS extends); replaceable so tests reach a local server.
+ */
+export type Reach = (
+	address: string,
+	port: number,
+) => { host: string; port: number; ca?: Buffer };
+
+/** Stores a pin the certificate rule updated. If it throws, nothing is sent. */
+export type RememberPin = (next: OriginPin, used: OriginPin) => void;
+
+/** Connect to the pinned address and, for HTTPS, apply the certificate rule before any byte is sent. */
+function openSocket(
+	target: URL,
+	pin: OriginPin,
+	reach: Reach,
+	remember: (next: OriginPin) => void,
+	signal: AbortSignal | null | undefined,
+): Promise<net.Socket> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(signal.reason);
+		const secure = target.protocol === "https:";
+		const { ca, ...at } = reach(
+			pin.address,
+			Number(target.port) || (secure ? 443 : 80),
+		);
+		// An explicit rejectUnauthorized means NODE_TLS_REJECT_UNAUTHORIZED is never read.
+		const socket = secure
+			? tls.connect({
+					...at,
+					...(ca && { ca }),
+					// SNI carries names only; the identity is always checked against the origin.
+					...(net.isIP(target.hostname) === 0 && {
+						servername: target.hostname,
+					}),
+					checkServerIdentity: (_host, cert) =>
+						tls.checkServerIdentity(target.hostname, cert),
+					ALPNProtocols: ["http/1.1"],
+					// Judged below by acceptCertificate, because self-signed ones are common at home.
+					rejectUnauthorized: false,
+				})
+			: net.connect({ ...at, family: 4 });
+		const fail = (error: unknown) => {
+			signal?.removeEventListener("abort", abort);
+			socket.destroy();
+			reject(error);
+		};
+		const abort = () => fail(signal?.reason);
+		signal?.addEventListener("abort", abort, { once: true });
+		socket.once("error", fail);
+		socket.once(secure ? "secureConnect" : "connect", () => {
+			if (secure)
+				try {
+					const peer = socket as tls.TLSSocket;
+					const next = acceptCertificate(pin, {
+						keySha256: peerKeySha256(peer),
+						problem: certificateProblem(peer),
+						expiresAt: endDate(peer),
+					});
+					if (!next) throw new ProviderError(502, CERTIFICATE_CHANGED);
+					if (next !== pin) remember(next);
+				} catch (error) {
+					return fail(error);
+				}
+			signal?.removeEventListener("abort", abort);
+			resolve(socket);
+		});
+	});
+}
+
+/**
+ * A fetch for one pinned origin. The name goes out as Host and SNI only; the connection always
+ * goes to the pinned address, so a later DNS answer cannot move it. Redirects are returned
+ * unfollowed and createProviderRequest refuses them.
+ */
+export function pinnedFetch(
+	origin: string,
+	pin: OriginPin,
+	reach: Reach = (host, port) => ({ host, port }),
+	remember?: RememberPin,
+): typeof fetch {
+	let current = pin;
+	return async (input, init) => {
+		const target = new URL(input instanceof Request ? input.url : input);
+		if (target.origin !== origin || pinnedOrigin(origin, pin) !== origin)
+			throw new ProviderError(
+				400,
+				"Provider request escaped configured origin",
+			);
+		const body = init?.body ?? undefined;
+		if (body !== undefined && typeof body !== "string")
+			throw new ProviderError(400, "Unsupported provider request body");
+		const signal = init?.signal;
+		const used = current;
+		const socket = await openSocket(
+			target,
+			used,
+			reach,
+			(next) => {
+				remember?.(next, used);
+				current = next;
+			},
+			signal,
+		);
+		const headers = new Headers(init?.headers);
+		headers.set("host", target.host);
+		headers.set("connection", "close");
+		headers.set("accept-encoding", "identity");
+		if (body !== undefined)
+			headers.set("content-length", String(Buffer.byteLength(body)));
+		return new Promise<Response>((resolve, reject) => {
+			const abort = () => socket.destroy(signal?.reason);
+			signal?.addEventListener("abort", abort, { once: true });
+			socket.once("close", () => signal?.removeEventListener("abort", abort));
+			const request = http.request({
+				method: init?.method ?? "GET",
+				path: `${target.pathname}${target.search}`,
+				headers: Object.fromEntries(headers),
+				createConnection: () => socket,
+			});
+			request.once("error", reject);
+			request.once("response", (reply) => {
+				const status = reply.statusCode ?? 502;
+				const empty = status === 204 || status === 205 || status === 304;
+				if (empty) reply.resume();
+				const replyHeaders = new Headers();
+				for (const [name, value] of Object.entries(reply.headersDistinct))
+					for (const one of value ?? []) replyHeaders.append(name, one);
+				resolve(
+					new Response(
+						empty ? null : (Readable.toWeb(reply) as ReadableStream),
+						{ status, headers: replyHeaders },
+					),
+				);
+			});
+			request.end(body);
+		});
+	};
+}
+
+/**
+ * The transport for one connection. A caller that says how to reach a pinned address always gets
+ * the certificate check; an injected fetch replaces it only without that.
+ */
+export function transportFor(
+	origin: string,
+	pin: OriginPin | undefined,
+	options: { fetchImpl?: typeof fetch; reach?: Reach; remember?: RememberPin },
+): typeof fetch | undefined {
+	return pin && (options.reach || !options.fetchImpl)
+		? pinnedFetch(origin, pin, options.reach, options.remember)
+		: options.fetchImpl;
+}
+
+/** The bounded request helper for a connection; with a pin, for a name or a bare address alike. */
+export function connectionRequest(
+	driver: Driver,
+	origin: string,
+	pin: OriginPin | undefined,
+	options: {
+		fetchImpl?: typeof fetch;
+		allowedMethods?: readonly string[];
+		reach?: Reach;
+		remember?: RememberPin;
+	} = {},
+): ProviderRequest {
+	return createProviderRequest(origin, {
+		fetchImpl: transportFor(origin, pin, options),
+		allowedMethods: options.allowedMethods ?? allowedMethodsForDriver(driver),
+		...(pin &&
+			!options.fetchImpl && {
+				reachable: () => {
+					const { port, protocol } = new URL(origin);
+					const wanted = Number(port) || (protocol === "https:" ? 443 : 80);
+					return isReachable(
+						pin.address,
+						wanted,
+						options.reach?.(pin.address, wanted),
+					);
+				},
+			}),
+	});
+}

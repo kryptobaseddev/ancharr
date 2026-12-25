@@ -1,11 +1,95 @@
 import { queryOptions } from "@tanstack/react-query";
-import { parseKnowledgeArchive } from "#/lib/kb/archive";
+import type { KnowledgeArchive } from "./archive";
 
 export class WorkspaceUnauthorizedError extends Error {
 	constructor() {
 		super("Workspace session expired");
 		this.name = "WorkspaceUnauthorizedError";
 	}
+}
+
+/** The hub is running but its knowledge is not open. The message is fixed, owner-visible text. */
+export class KnowledgeUnavailableError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "KnowledgeUnavailableError";
+	}
+}
+
+type Row = Record<string, unknown>;
+
+function record(value: unknown): value is Row {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function rows(value: unknown, fields: string[], valid?: (row: Row) => boolean) {
+	return (
+		value === undefined ||
+		(Array.isArray(value) &&
+			value.every(
+				(row) =>
+					record(row) &&
+					fields.every(
+						(key) => typeof row[key] === "string" && row[key].length > 0,
+					) &&
+					(!valid || valid(row)),
+			))
+	);
+}
+
+function strings(value: unknown) {
+	return (
+		value === undefined ||
+		(Array.isArray(value) && value.every((item) => typeof item === "string"))
+	);
+}
+
+/** The server validates the archive. Guard the collections consumed by the UI before caching a response. */
+export function readWorkspaceArchive(value: unknown): KnowledgeArchive {
+	if (
+		!record(value) ||
+		Object.keys(value).length !== 3 ||
+		value.version !== 1 ||
+		!record(value.inventory) ||
+		!Array.isArray(value.facts)
+	)
+		throw new Error("Invalid workspace response");
+	const { owner, domain, hosts, links, services, network } = value.inventory;
+	if (
+		(owner !== undefined && typeof owner !== "string") ||
+		(domain !== undefined && typeof domain !== "string") ||
+		!rows(
+			hosts,
+			["id", "name", "role", "ip"],
+			(host) =>
+				strings(host.aliasIps) &&
+				rows(host.volumes, ["name"]) &&
+				rows(host.drives, ["bay"]),
+		) ||
+		!rows(
+			services,
+			["id", "name", "category", "ip", "url"],
+			({ port }) =>
+				typeof port === "number" &&
+				Number.isInteger(port) &&
+				port > 0 &&
+				port <= 65535,
+		) ||
+		!rows(links, ["from", "to", "label"]) ||
+		!rows(
+			value.facts,
+			["slug", "title", "category", "summary", "content"],
+			(fact) => strings(fact.tags),
+		) ||
+		(network !== undefined &&
+			(!record(network) ||
+				(network.dns !== undefined && !record(network.dns)) ||
+				(network.gateway !== undefined &&
+					(!record(network.gateway) ||
+						!rows(network.gateway.portForwards, ["target", "service"])))))
+	)
+		throw new Error("Invalid workspace response");
+	return value as KnowledgeArchive;
 }
 
 export function workspaceSnapshotQuery(userId: string) {
@@ -19,10 +103,19 @@ export function workspaceSnapshotQuery(userId: string) {
 				signal,
 			});
 			if (response.status === 401) throw new WorkspaceUnauthorizedError();
+			if (response.status === 503) {
+				const body: unknown = await response.json().catch(() => null);
+				if (
+					record(body) &&
+					body.code === "kb_unavailable" &&
+					typeof body.error === "string"
+				)
+					throw new KnowledgeUnavailableError(body.error);
+			}
 			if (!response.ok) throw new Error("Workspace unavailable");
 			return {
 				userId,
-				archive: parseKnowledgeArchive(await response.json()),
+				archive: readWorkspaceArchive(await response.json()),
 			};
 		},
 		staleTime: 30_000,

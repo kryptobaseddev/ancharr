@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+import {
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+} from "#/lib/test-auth";
 
 const TOKEN = "synthetic-overseerr-key";
 const ORIGIN = "http://192.168.1.30:5055";
@@ -61,6 +66,7 @@ async function setup() {
 		JSON.stringify({ domain: "example.org", hosts: [], services: [] }),
 	);
 	const { db, sqlite } = await import("#/db");
+	seedAccounts(sqlite);
 	onTestFinished(() => {
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });

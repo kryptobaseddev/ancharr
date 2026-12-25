@@ -11,12 +11,13 @@ import {
 	settleAction,
 	type WritePlan,
 } from "#/lib/actions/journal.server";
+import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
 import {
 	createProviderRequest,
 	ProviderError,
 	validateProviderOrigin,
 } from "./provider-fetch.server";
-import { decodeCredentials, parseStoredConfig } from "./registry.server";
+import { openSavedConnection, parseStoredConfig } from "./registry.server";
 
 /** Registry name of the only Overseerr write; approvals are routed here by this name. */
 export const OVERSEERR_REVIEW_ACTION = "overseerr_review_request";
@@ -120,6 +121,8 @@ function loadConnection(providerId: string) {
 		throw new ActionFailure(409, "Overseerr connection address is not allowed");
 	}
 	const stored = parseStoredConfig(row.configJson);
+	const refusal = connectionRefusal(origin, stored.pin?.address);
+	if (refusal) throw new ActionFailure(409, refusal);
 	if (!stored.credentialsEnc)
 		throw new ActionFailure(409, "Overseerr connection has no saved API key");
 	return {
@@ -358,19 +361,19 @@ export async function approveOverseerrReview(
 	// 1. Fresh recheck outside any transaction. A failed read leaves the plan pending.
 	const connection = loadConnection(input.providerId);
 	requireReviews(connection);
-	let token: string | undefined;
+	let saved: ReturnType<typeof openSavedConnection>;
 	try {
-		token = decodeCredentials(
-			connection.row.id,
-			connection.stored.credentialsEnc,
-		).token;
+		saved = openSavedConnection(connection.row.id, {
+			fetchImpl: deps?.fetchImpl,
+		});
 	} catch {
 		throw new ActionFailure(409, "Saved Overseerr API key is unavailable");
 	}
+	const { token } = saved.credentials;
 	if (!token)
 		throw new ActionFailure(409, "Saved Overseerr API key is unavailable");
 	const headers = { "X-Api-Key": token };
-	const fetchImpl = deps?.fetchImpl ?? fetch;
+	const fetchImpl = saved.fetchImpl ?? fetch;
 	const read = createProviderRequest(connection.origin, {
 		fetchImpl,
 		allowedMethods: ["GET"],

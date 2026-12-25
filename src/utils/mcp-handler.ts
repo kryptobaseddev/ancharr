@@ -23,7 +23,7 @@ const noStore = { "Cache-Control": "no-store" };
 export interface McpPrincipal {
 	kind: "api-key";
 	scope: AgentKeyScope;
-	keyId?: string;
+	keyId: string;
 }
 
 function errorResponse(status: number, code: number, message: string) {
@@ -77,6 +77,11 @@ export async function authenticateMcpRequest(
 		}
 		return { denied: unauthorizedResponse() };
 	}
+	if (
+		!verified.keyId?.trim() ||
+		(verified.scope !== "read" && verified.scope !== "propose")
+	)
+		return { denied: unauthorizedResponse() };
 	return {
 		principal: {
 			kind: "api-key",
@@ -113,6 +118,7 @@ function createAncharrMcpServer(principal: McpPrincipal) {
 					markdown ? "kb_get_context_pack" : "kb_list_" + resource,
 					{},
 					"mcp",
+					principal.keyId,
 				);
 				const text =
 					markdown &&

@@ -1,4 +1,9 @@
-import { type KnowledgeArchive, parseKnowledgeArchive } from "#/lib/kb/archive";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
+import {
+	assertSafeKnowledge,
+	KnowledgeValidationError,
+} from "#/lib/kb/knowledge-safety";
+import { readWorkspaceArchive } from "#/lib/kb/workspace-query";
 
 /** Matches the server HTTP import limit in src/lib/kb/http.server.ts. */
 export const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
@@ -982,17 +987,33 @@ export function reviewKnowledgeImport(
 	};
 }
 
+export async function requestKnowledge(
+	format: "" | "?format=export" | "?format=markdown" | "?format=memory",
+	body?: string,
+) {
+	const response = await fetch(`/api/kb${format}`, {
+		method: body ? "POST" : "GET",
+		credentials: "same-origin",
+		headers: body ? { "Content-Type": "application/json" } : undefined,
+		body,
+		redirect: "error",
+		cache: "no-store",
+	});
+	if (!response.ok) throw response;
+	return response;
+}
+
 /**
  * Parse and validate an uploaded archive file text without writing anything.
  * Rejects oversized files, malformed JSON, invalid shapes, and secret-like content
  * with fixed messages that never echo rejected input.
  */
-export function stageKnowledgeImport(
+export async function stageKnowledgeImport(
 	current: KnowledgeArchive,
 	fileName: string,
 	rawText: string,
 	byteSize = new TextEncoder().encode(rawText).byteLength,
-): StagedKnowledgeImport {
+): Promise<StagedKnowledgeImport> {
 	if (byteSize > MAX_IMPORT_BYTES) {
 		return {
 			ok: false,
@@ -1008,22 +1029,36 @@ export function stageKnowledgeImport(
 			error: "Choose a valid Ancharr JSON archive. No changes were written.",
 		};
 	}
-	let validated: KnowledgeArchive;
 	try {
-		validated = parseKnowledgeArchive(parsed);
-	} catch {
+		assertSafeKnowledge(parsed);
+		const body = JSON.stringify({ action: "preview", data: parsed });
+		if (new TextEncoder().encode(body).length > MAX_IMPORT_BYTES)
+			return { ok: false, error: importTooLargeNotice };
+		const response = await requestKnowledge("", body);
+		const validated = readWorkspaceArchive(await response.json());
+		return {
+			ok: true,
+			fileName: truncate(fileName || "import.json", 80),
+			archive: validated,
+			review: reviewKnowledgeImport(current, validated),
+		};
+	} catch (error) {
+		const status = error instanceof Response ? error.status : undefined;
+		if (status === 401) throw error;
+		if (status === 413) return { ok: false, error: importTooLargeNotice };
+		if (status === 403)
+			return {
+				ok: false,
+				error: "Administrator access is required to review this import.",
+			};
 		return {
 			ok: false,
 			error:
-				"Import rejected: invalid archive structure or restricted secret-like content. No changes were written.",
+				error instanceof KnowledgeValidationError || status === 400
+					? "Import rejected: invalid archive structure or restricted secret-like content. No changes were written."
+					: "Could not verify the preview with your hub. No changes were written.",
 		};
 	}
-	return {
-		ok: true,
-		fileName: truncate(fileName || "import.json", 80),
-		archive: validated,
-		review: reviewKnowledgeImport(current, validated),
-	};
 }
 
 /** Return true only when a reviewed archive is eligible and explicitly acknowledged if needed. */
@@ -1037,17 +1072,18 @@ export function canConfirmKnowledgeImport(
 /** Build the exact POST /api/kb import payload for an approved archive. */
 export function createImportRequestBody(
 	archive: KnowledgeArchive,
-	expected?: string,
+	expected: string,
 ) {
 	return {
 		action: "import" as const,
 		data: archive,
-		...(expected && { expected }),
+		expected,
 	};
 }
 
 export type ConfirmedImport =
 	| { kind: "changed" }
+	| { kind: "unverified" }
 	| { kind: "too-large" }
 	| { kind: "send"; body: string };
 
@@ -1059,10 +1095,12 @@ export function prepareConfirmedImport(
 	previewedAgainst: KnowledgeArchive,
 	fresh: KnowledgeArchive,
 	incoming: KnowledgeArchive,
-	revision?: string,
+	revision: string | null,
 ): ConfirmedImport {
 	if (canonicalJson(previewedAgainst) !== canonicalJson(fresh))
 		return { kind: "changed" };
+	if (!revision || !/^[0-9a-f]{64}$/.test(revision))
+		return { kind: "unverified" };
 	const body = JSON.stringify(createImportRequestBody(incoming, revision));
 	return new TextEncoder().encode(body).length > MAX_IMPORT_BYTES
 		? { kind: "too-large" }
