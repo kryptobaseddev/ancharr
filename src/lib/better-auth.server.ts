@@ -1236,7 +1236,9 @@ export async function ensureAuthConfigFresh(): Promise<void> {
 		else await refreshDynamicOAuthProviders();
 	} catch (error) {
 		console.error("Sign-in providers could not be reloaded", error);
-		// One of them may just have been switched off, so none is used until a reload works.
+		// One of them may just have been switched off, so none is used until a reload works,
+		// also when the database then reads the same as before.
+		oauthSync.appliedFingerprint = null;
 		(await auth.$context).socialProviders = [];
 	}
 }

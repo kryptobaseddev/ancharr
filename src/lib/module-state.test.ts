@@ -758,7 +758,9 @@ it("keeps sign-in going while a provider is silent, and brings it back in every 
 
 	// A reload that fails keeps sign-in working and trusts no provider.
 	const logged = vi.spyOn(console, "error").mockReturnValue(undefined);
-	copyA.sqlite.exec("DROP TABLE ancharr_oauth_providers");
+	copyA.sqlite.exec(
+		"ALTER TABLE ancharr_oauth_providers RENAME TO kept_oauth_providers",
+	);
 	const session = await copyA.authMod.auth.handler(
 		new Request(`${origin}/api/auth/get-session`),
 	);
@@ -766,4 +768,12 @@ it("keeps sign-in going while a provider is silent, and brings it back in every 
 	expect((await copyA.authMod.auth.$context).socialProviders).toEqual([]);
 	expect(logged).toHaveBeenCalled();
 	logged.mockRestore();
+	copyA.sqlite.exec("DROP TABLE IF EXISTS ancharr_oauth_providers");
+	copyA.sqlite.exec(
+		"ALTER TABLE kept_oauth_providers RENAME TO ancharr_oauth_providers",
+	);
+	expect((await setup(copyA)).status).toBe(200);
+	expect(
+		(await copyA.authMod.auth.$context).socialProviders.map(({ id }) => id),
+	).toEqual(["silent-oidc"]);
 }, 20_000);
