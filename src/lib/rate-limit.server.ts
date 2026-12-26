@@ -24,32 +24,56 @@ export type Limiter = ((key: string) => number) & {
 };
 
 const storeKey = Symbol.for("ancharr.rate-limit");
+const sqliteSlotKey = Symbol.for("ancharr.rate-limit.sqlite");
 const warnedKey = Symbol.for("ancharr.rate-limit.warned");
 const proxiesKey = Symbol.for("ancharr.rate-limit.proxies");
 /** Above this many windows the expired go first, then the oldest; a full map never refuses. */
 const maxWindows = 10_000;
 
-function sharedWindows(name: string): Map<string, Window> {
-	const holder = globalThis as {
-		[storeKey]?: Map<string, Map<string, Window>>;
-	};
+type SqliteLimiterSlot = {
+	db: Database.Database;
+	limiters: Map<string, Limiter>;
+};
+
+type SharedRoot = Map<string, Map<string, Window>> & {
+	[sqliteSlotKey]?: SqliteLimiterSlot;
+};
+
+function sharedRoot(): SharedRoot {
+	const holder = globalThis as { [storeKey]?: SharedRoot };
 	holder[storeKey] ??= new Map();
-	let windows = holder[storeKey].get(name);
+	return holder[storeKey];
+}
+
+function sharedWindows(name: string): Map<string, Window> {
+	const root = sharedRoot();
+	let windows = root.get(name);
 	if (!windows) {
 		windows = new Map();
-		holder[storeKey].set(name, windows);
+		root.set(name, windows);
 	}
 	return windows;
 }
 
-/** Creates an in-memory limiter; a name shares its windows with every loaded copy. */
+function activeSqliteLimiter(name: string | undefined): Limiter | undefined {
+	if (!name) return undefined;
+	const slot = sharedRoot()[sqliteSlotKey];
+	if (!slot || !slot.db.open) return undefined;
+	return slot.limiters.get(name);
+}
+
+/** Creates an in-memory limiter; a name shares its windows (and SQLite override) with every loaded copy. */
 export function createLimiter(
 	{ max, windowMs }: Limit,
 	now = Date.now,
 	name?: string,
 ): Limiter {
-	const windows = name ? sharedWindows(name) : new Map<string, Window>();
+	const fallback = new Map<string, Window>();
+	const getWindows = () => (name ? sharedWindows(name) : fallback);
 	const hit = (key: string): number => {
+		const sqliteBacked = activeSqliteLimiter(name);
+		if (sqliteBacked) return sqliteBacked(key);
+		const windows = getWindows();
 		const t = now();
 		let w = windows.get(key);
 		if (!w || t - w.start >= windowMs) {
@@ -71,11 +95,18 @@ export function createLimiter(
 	};
 	return Object.assign(hit, {
 		undo(key: string): void {
-			const w = windows.get(key);
+			const sqliteBacked = activeSqliteLimiter(name);
+			if (sqliteBacked) {
+				sqliteBacked.undo(key);
+				return;
+			}
+			const w = getWindows().get(key);
 			if (w && w.count > 0 && now() - w.start < windowMs) w.count -= 1;
 		},
 		peek(key: string): { count: number; wait: number } {
-			const w = windows.get(key);
+			const sqliteBacked = activeSqliteLimiter(name);
+			if (sqliteBacked) return sqliteBacked.peek(key);
+			const w = getWindows().get(key);
 			const t = now();
 			return w && t - w.start < windowMs
 				? { count: w.count, wait: Math.ceil((w.start + windowMs - t) / 1000) }
@@ -156,23 +187,23 @@ export function createSqliteLimiter(
 }
 
 const minute = 60_000;
-let failuresPerMinute: Limiter = createLimiter(
+const failuresPerMinute: Limiter = createLimiter(
 	{ max: 10, windowMs: minute },
 	Date.now,
 	"failures-minute",
 );
-let failuresPerHour: Limiter = createLimiter(
+const failuresPerHour: Limiter = createLimiter(
 	{ max: 60, windowMs: 60 * minute },
 	Date.now,
 	"failures-hour",
 );
 /** Failures of everyone together; past this only addresses that failed themselves wait. */
-let allFailures: Limiter = createLimiter(
+const allFailures: Limiter = createLimiter(
 	{ max: 300, windowMs: minute },
 	Date.now,
 	"failures-all",
 );
-let sensitiveLimiter: Limiter = createLimiter(
+const sensitiveLimiter: Limiter = createLimiter(
 	{ max: 6, windowMs: minute },
 	Date.now,
 	"sensitive-minute",
@@ -181,30 +212,33 @@ const setup = createLimiter({ max: 20, windowMs: minute });
 const actions = createLimiter({ max: 60, windowMs: minute });
 
 /**
- * Switch Ancharr's auth rate limiters onto SQLite-backed shared storage when
- * ANCHARR_RATE_LIMIT_STORAGE=database is configured for multi-process deployments.
+ * Switch Ancharr's auth rate limiters onto SQLite-backed shared storage across every loaded
+ * copy when ANCHARR_RATE_LIMIT_STORAGE=database is configured for multi-process deployments.
  */
 export function enableSqliteAuthRateLimits(db: Database.Database): void {
-	failuresPerMinute = createSqliteLimiter(
-		db,
-		{ max: 10, windowMs: minute },
-		"failures-minute",
-	);
-	failuresPerHour = createSqliteLimiter(
-		db,
-		{ max: 60, windowMs: 60 * minute },
-		"failures-hour",
-	);
-	allFailures = createSqliteLimiter(
-		db,
-		{ max: 300, windowMs: minute },
-		"failures-all",
-	);
-	sensitiveLimiter = createSqliteLimiter(
-		db,
-		{ max: 6, windowMs: minute },
-		"sensitive-minute",
-	);
+	const limiters = new Map<string, Limiter>([
+		[
+			"failures-minute",
+			createSqliteLimiter(db, { max: 10, windowMs: minute }, "failures-minute"),
+		],
+		[
+			"failures-hour",
+			createSqliteLimiter(
+				db,
+				{ max: 60, windowMs: 60 * minute },
+				"failures-hour",
+			),
+		],
+		[
+			"failures-all",
+			createSqliteLimiter(db, { max: 300, windowMs: minute }, "failures-all"),
+		],
+		[
+			"sensitive-minute",
+			createSqliteLimiter(db, { max: 6, windowMs: minute }, "sensitive-minute"),
+		],
+	]);
+	sharedRoot()[sqliteSlotKey] = { db, limiters };
 }
 
 // Password and second-factor checks; passkey and session routes stay unlimited.

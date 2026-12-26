@@ -56,6 +56,17 @@ it("classifies shared numeric strings and provider failure shapes", () => {
 	expect(providerFailureCause({ status: 404 }, "ollama")).toBe(
 		"ollama-model-missing",
 	);
+	expect(
+		providerFailureCause({
+			message: "exceeded your current quota. billing. retry in 17s",
+		}),
+	).toBe("rate-limited");
+	expect(
+		providerFailureCause(
+			{ message: "model requires more system memory 8GB than is available" },
+			"ollama",
+		),
+	).toBe("ollama-crashed");
 });
 
 it("groups versions into families", () => {
@@ -98,6 +109,9 @@ it("keeps only general chat families in latest choices", () => {
 		ids.slice(0, 6),
 	);
 	expect(latestPerFamily([entry("gpt-5.5-codex")])).toEqual([]);
+	expect(
+		latestPerFamily([entry("gpt-5.5-pro"), entry("gpt-5.5")]).map((m) => m.id),
+	).toEqual(["gpt-5.5", "gpt-5.5-pro"]);
 });
 
 it("lists OpenAI chat models newest first, with the adapter's reasoning levels", async () => {

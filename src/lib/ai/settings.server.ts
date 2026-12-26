@@ -15,6 +15,7 @@ import { providerFailureCause } from "./failures.server";
 import {
 	latestPerFamily,
 	listsModel,
+	ollamaCatalog,
 	ProviderFailure,
 	providerCatalog,
 } from "./models.server";
@@ -36,7 +37,10 @@ import {
 	reasoningLevels,
 } from "./settings";
 
-const headers = { "Cache-Control": "no-store" };
+const headers = {
+	"Cache-Control": "no-store, no-transform",
+	"X-Accel-Buffering": "no",
+};
 const providerSchema = z.enum(providers);
 const modelSchema = z
 	.string()
@@ -371,6 +375,55 @@ function checkResponse(cause: CheckCause | undefined, config?: ByokConfig) {
 	);
 }
 
+function keepAliveJson(
+	request: Request,
+	produce: () => Promise<Response>,
+): Response {
+	const produced = produce();
+	const encoder = new TextEncoder();
+	return new Response(
+		new ReadableStream<Uint8Array>({
+			async start(controller) {
+				const timer = setInterval(
+					() => controller.enqueue(encoder.encode(" ")),
+					15_000,
+				);
+				timer.unref?.();
+				const abort = () => {
+					clearInterval(timer);
+					controller.close();
+				};
+				request.signal.addEventListener("abort", abort, { once: true });
+				try {
+					controller.enqueue(encoder.encode(" "));
+					const response = await Promise.race([
+						produced,
+						new Promise<Response>((resolve) =>
+							request.signal.addEventListener(
+								"abort",
+								() => resolve(new Response(null)),
+								{ once: true },
+							),
+						),
+					]);
+					if (response.body)
+						for await (const chunk of response.body) controller.enqueue(chunk);
+					controller.close();
+				} catch (error) {
+					controller.error(error);
+				} finally {
+					clearInterval(timer);
+					request.signal.removeEventListener("abort", abort);
+				}
+			},
+		}),
+		{
+			status: 200,
+			headers: { ...headers, "Content-Type": "application/json" },
+		},
+	);
+}
+
 async function startCheck(request: Request): Promise<Response | undefined> {
 	if (request.method !== "POST")
 		return new Response(null, { status: 405, headers });
@@ -389,29 +442,31 @@ async function checkModel(request: Request): Promise<Response> {
 			{ status: 400, headers },
 		);
 
-	const before = latestModelEvent()?.id;
-	let config: ByokConfig | undefined;
-	let cause: CheckCause | undefined;
-	try {
-		config = savedConfig();
-		cause = await verify(config, request.signal, "model-unavailable");
-	} catch (error) {
-		cause = error instanceof CheckFailure ? error.cause : "settings";
-	}
-	return db.transaction(
-		() => {
-			const stale = before !== latestModelEvent()?.id;
-			if (stale) cause = "changed";
-			recordCheck(
-				stale ? "ai.check.stale" : "ai.check",
-				config ?? selection(),
-				cause,
-				config && modelRevision(config),
-			);
-			return checkResponse(cause, config);
-		},
-		{ behavior: "immediate" },
-	);
+	return keepAliveJson(request, async () => {
+		const before = latestModelEvent()?.id;
+		let config: ByokConfig | undefined;
+		let cause: CheckCause | undefined;
+		try {
+			config = savedConfig();
+			cause = await verify(config, request.signal, "model-unavailable");
+		} catch (error) {
+			cause = error instanceof CheckFailure ? error.cause : "settings";
+		}
+		return db.transaction(
+			() => {
+				const stale = before !== latestModelEvent()?.id;
+				if (stale) cause = "changed";
+				recordCheck(
+					stale ? "ai.check.stale" : "ai.check",
+					config ?? selection(),
+					cause,
+					config && modelRevision(config),
+				);
+				return checkResponse(cause, config);
+			},
+			{ behavior: "immediate" },
+		);
+	});
 }
 
 /** Save only when what the hub would then use is exactly what was tested; otherwise undo the save. */
@@ -476,18 +531,20 @@ async function testAndSave(request: Request): Promise<Response> {
 						: process.env[envKeys[provider]]?.trim()),
 		...(input.reasoning && { reasoning: input.reasoning }),
 	};
-	let cause = await verify(candidate, request.signal);
-	return db.transaction(
-		() => {
-			if (!cause && before !== latestModelEvent()?.id) cause = "changed";
-			if (!cause && saveTested(input, candidate))
-				return checkResponse(undefined);
-			cause ??= "changed";
-			recordCheck("ai.test", candidate, cause);
-			return checkResponse(cause, candidate);
-		},
-		{ behavior: "immediate" },
-	);
+	return keepAliveJson(request, async () => {
+		let cause = await verify(candidate, request.signal);
+		return db.transaction(
+			() => {
+				if (!cause && before !== latestModelEvent()?.id) cause = "changed";
+				if (!cause && saveTested(input, candidate))
+					return checkResponse(undefined);
+				cause ??= "changed";
+				recordCheck("ai.test", candidate, cause);
+				return checkResponse(cause, candidate);
+			},
+			{ behavior: "immediate" },
+		);
+	});
 }
 
 /**
@@ -510,12 +567,36 @@ async function modelCatalog(request: Request): Promise<Response> {
 			{ status: 400, headers },
 		);
 	const { provider, refresh } = parsed.data;
-	const { active, model, savedKey } = selection();
+	const { active, model, origin, savedKey } = selection();
 	const answer = (body: Omit<ModelCatalog, "provider">) =>
 		Response.json({ provider, ...body }, { headers });
-	// Ollama models are local tags; the owner types one.
-	if (provider === "ollama")
-		return answer({ models: [], latest: [], fetchedAt: null });
+	if (provider === "ollama") {
+		try {
+			const catalog = await ollamaCatalog(origin, request.signal);
+			return answer({
+				models: catalog.models,
+				latest: latestPerFamily(catalog.models, provider),
+				fetchedAt: catalog.fetchedAt.toISOString(),
+				...(active?.provider === provider && {
+					saved: { model, available: listsModel(catalog.ids, model) },
+				}),
+			});
+		} catch (error) {
+			const cause =
+				error instanceof ProviderFailure ? error.cause : "ollama-down";
+			return answer({
+				models: [],
+				latest: [],
+				fetchedAt: null,
+				cause,
+				error: checkCauseMessage(cause, {
+					provider,
+					model,
+					ollamaOrigin: origin,
+				}),
+			});
+		}
+	}
 	const credential = savedKey(provider);
 	const apiKey =
 		parsed.data.apiKey ||

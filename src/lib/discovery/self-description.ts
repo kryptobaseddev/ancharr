@@ -246,20 +246,22 @@ export function descriptionAt(
 		: null;
 }
 
-const fields = [
+const descriptionFields = [
 	"deviceType",
 	"friendlyName",
 	"manufacturer",
 	"modelName",
 	"modelDescription",
 ] as const;
-export type Description = Partial<Record<(typeof fields)[number], string>>;
+export type Description = Partial<
+	Record<(typeof descriptionFields)[number], string>
+>;
 
 /** The few fields the rules use. No XML parser: a document that defines anything is refused. */
 export function readDescription(body: string): Description | null {
 	if (/<!(?:DOCTYPE|ENTITY)/i.test(body)) return null;
 	const found: Description = {};
-	for (const field of fields) {
+	for (const field of descriptionFields) {
 		const at = body.indexOf(`<${field}>`);
 		const text = /^[^<]{1,300}(?=<\/)/.exec(
 			at < 0 ? "" : body.slice(at + field.length + 2, at + field.length + 310),

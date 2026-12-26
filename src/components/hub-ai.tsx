@@ -843,7 +843,7 @@ function Conversation({
 					{chatErrorMessage(error.message, started)}
 				</p>
 			)}
-			{isLoading && !changed && (
+			{isLoading && !hasReply && !changed && (
 				<output aria-live="polite" className="text-sm text-muted-foreground">
 					Waiting for {started.model}. You can stop this answer.
 				</output>

@@ -40,7 +40,6 @@ import { readCaptchaConfig } from "#/lib/auth-captcha.server";
 import {
 	authEmailConfigured,
 	deliverAuthEmail,
-	registerEmailConfigResolver,
 } from "#/lib/auth-email.server";
 import {
 	assertCanDeleteUser,
@@ -64,16 +63,13 @@ import {
 	readOAuthProxyConfig,
 	readOneTapConfig,
 } from "#/lib/auth-oauth.server";
+import { serverAuthSecretForSealing } from "#/lib/auth-secret.server";
 import {
 	getRuntimeAuthSettings,
 	type PublicAdminAuthSettings,
 	toPublicAdminAuthSettings,
 } from "#/lib/auth-settings.server";
-import {
-	authSmsConfigured,
-	deliverAuthSms,
-	registerSmsConfigResolver,
-} from "#/lib/auth-sms.server";
+import { authSmsConfigured, deliverAuthSms } from "#/lib/auth-sms.server";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
 import { checkBreachedPassword } from "#/lib/password-breach.server";
@@ -125,29 +121,8 @@ const jwtRotationSeconds = Number(
 if (!Number.isInteger(jwtRotationSeconds) || jwtRotationSeconds < 1)
 	throw new Error("ANCHARR_JWT_ROTATION_SECONDS must be a positive integer");
 
-/** Use BETTER_AUTH_SECRET when set, else a random secret created once beside the database. */
-function authSecret(): string {
-	let secret = process.env.BETTER_AUTH_SECRET?.trim();
-	if (!secret) {
-		const file = path.join(path.dirname(dbPath), ".better-auth-secret");
-		try {
-			fs.writeFileSync(file, randomBytes(32).toString("base64url"), {
-				flag: "wx",
-				mode: 0o600,
-			});
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		}
-		secret = fs.readFileSync(file, "utf8").trim();
-	}
-	if (secret.length < 32) throw new Error("Better Auth secret is too short");
-	return secret;
-}
-
-const resolvedSecret = authSecret();
-export function serverAuthSecretForSealing(): string {
-	return resolvedSecret;
-}
+const resolvedSecret = serverAuthSecretForSealing();
+export { serverAuthSecretForSealing };
 
 ensureGenericOAuthTable(sqlite);
 const builtInOAuth = buildBuiltInSocialProviders(process.env, authOrigin);
@@ -162,31 +137,32 @@ function liveSettings() {
 	return getRuntimeAuthSettings(sqlite, resolvedSecret, process.env);
 }
 
-registerEmailConfigResolver(() => {
-	const current = liveSettings();
-	return {
-		webhookUrl: current.emailWebhookUrl,
-		webhookToken: current.emailWebhookToken,
-		from: current.emailFrom,
-	};
-});
+type SharedOAuthState = {
+	publicProviders: PublicOAuthProvider[];
+	errors: Record<string, string>;
+	retryTimer: ReturnType<typeof setTimeout> | null;
+	retryAttempt: number;
+};
 
-registerSmsConfigResolver(() => {
-	const current = liveSettings();
-	return {
-		webhookUrl: current.smsWebhookUrl,
-		webhookToken: current.smsWebhookToken,
-		from: current.smsFrom,
-	};
-});
+const sharedOAuthKey = Symbol.for("ancharr.better-auth.oauth");
 
-let dynamicPublicOAuthProviders: PublicOAuthProvider[] = [
-	...builtInOAuth.enabledProviders,
-];
-let dynamicBuiltInStatuses: BuiltInProviderStatus[] = [
-	...builtInOAuth.statuses,
-];
-let dynamicOAuthErrors: Record<string, string> = {};
+function sharedOAuthState(): SharedOAuthState {
+	const holder = globalThis as {
+		[sharedOAuthKey]?: Map<string, SharedOAuthState>;
+	};
+	holder[sharedOAuthKey] ??= new Map();
+	let state = holder[sharedOAuthKey].get(dbPath);
+	if (!state) {
+		state = {
+			publicProviders: [...builtInOAuth.enabledProviders],
+			errors: {},
+			retryTimer: null,
+			retryAttempt: 0,
+		};
+		holder[sharedOAuthKey].set(dbPath, state);
+	}
+	return state;
+}
 
 const oneTapPluginOptions = {
 	clientId: oneTapConfig?.clientId ?? "",
@@ -246,7 +222,16 @@ function magicLinkEmail(value: string): string | undefined {
 }
 
 export function activeOAuthProviderIds(): Set<string> {
-	return new Set(dynamicPublicOAuthProviders.map((provider) => provider.id));
+	const configured = configuredEnabledOAuthProviderIds();
+	const currentFingerprint = readAuthConfigFingerprint();
+	if (oauthSync.appliedFingerprint !== currentFingerprint) {
+		return configured;
+	}
+	return new Set(
+		sharedOAuthState()
+			.publicProviders.map((provider) => provider.id)
+			.filter((id) => configured.has(id)),
+	);
 }
 
 /**
@@ -935,8 +920,19 @@ const options = {
 	],
 } satisfies BetterAuthOptions;
 
+function createFreshAuth() {
+	const instance = betterAuth(options);
+	const baseHandler = instance.handler.bind(instance);
+	return Object.assign(instance, {
+		handler: async (request: Request): Promise<Response> => {
+			await ensureAuthConfigFresh();
+			return baseHandler(request);
+		},
+	});
+}
+
 /** The Better Auth server instance; await {@link authReady} before calling it. */
-export const auth = betterAuth(options);
+export const auth = createFreshAuth();
 
 /** A signed-in user and session as returned by auth.api.getSession. */
 export type AuthSession = typeof auth.$Infer.Session;
@@ -945,52 +941,37 @@ type BetterAuthSocialProviderInstance = Awaited<
 	typeof auth.$context
 >["socialProviders"][number];
 
-const lastGoodGenericInstances = new Map<
-	string,
-	{
-		fingerprint: string;
-		instance: BetterAuthSocialProviderInstance;
-		publicProvider: PublicOAuthProvider;
+function readAuthConfigFingerprint(): string {
+	const hash = createHash("sha256");
+	try {
+		const providers = sqlite
+			.prepare(
+				"SELECT id, name, kind, enabled, validated_at, config_json, secret_sealed, updated_at FROM ancharr_oauth_providers ORDER BY id ASC",
+			)
+			.all();
+		hash.update(JSON.stringify(providers));
+	} catch {
+		hash.update("no-providers-table");
 	}
->();
-
-let oauthReloadInFlight: Promise<void> | null = null;
-let oauthReloadQueued: { timeoutMs: number; retryBaseMs: number } | null = null;
-let oauthRetryTimer: ReturnType<typeof setTimeout> | null = null;
-let oauthRetryAttempt = 0;
-
-function clearOAuthRetryTimer(): void {
-	if (oauthRetryTimer) {
-		clearTimeout(oauthRetryTimer);
-		oauthRetryTimer = null;
+	try {
+		const settings = sqlite
+			.prepare(
+				"SELECT config_json, secrets_sealed, updated_at FROM ancharr_auth_settings WHERE id = 'default'",
+			)
+			.get();
+		hash.update(JSON.stringify(settings ?? null));
+	} catch {
+		hash.update("no-settings-table");
 	}
+	return hash.digest("hex");
 }
 
-async function runSingleOAuthReload(
-	timeoutMs: number,
-	retryBaseMs: number,
-): Promise<void> {
-	clearOAuthRetryTimer();
+function buildMergedBuiltInOAuth() {
 	const dynamicSocial = loadDynamicBuiltInSocialProviders(
 		sqlite,
 		resolvedSecret,
 		authOrigin,
 	);
-	const reloaded = loadEnabledGenericOAuthConfigs(
-		sqlite,
-		resolvedSecret,
-		authOrigin,
-		process.env,
-	);
-	const nextErrors: Record<string, string> = {
-		...dynamicSocial.decryptionErrors,
-		...reloaded.decryptionErrors,
-	};
-
-	const live = liveSettings();
-	oneTapPluginOptions.clientId = live.oneTapClientId;
-
-	// Merge env-configured built-in providers with admin-managed built-in providers (admin wins).
 	const mergedSocialConfig: Record<string, unknown> = {};
 	const enabledBuiltInPublic: PublicOAuthProvider[] = [];
 	const mergedStatuses: BuiltInProviderStatus[] = [];
@@ -1032,6 +1013,63 @@ async function runSingleOAuthReload(
 		}
 	}
 
+	return {
+		dynamicSocial,
+		mergedSocialConfig,
+		enabledBuiltInPublic,
+		mergedStatuses,
+	};
+}
+
+const oauthSync: {
+	appliedFingerprint: string | null;
+	reloadInFlight: Promise<void> | null;
+	reloadQueued: { timeoutMs: number; retryBaseMs: number } | null;
+	lastGoodGenericInstances: Map<
+		string,
+		{
+			fingerprint: string;
+			instance: BetterAuthSocialProviderInstance;
+			publicProvider: PublicOAuthProvider;
+		}
+	>;
+} = {
+	appliedFingerprint: null,
+	reloadInFlight: null,
+	reloadQueued: null,
+	lastGoodGenericInstances: new Map(),
+};
+
+function clearOAuthRetryTimer(): void {
+	const shared = sharedOAuthState();
+	if (shared.retryTimer) {
+		clearTimeout(shared.retryTimer);
+		shared.retryTimer = null;
+	}
+}
+
+async function runSingleOAuthReload(
+	timeoutMs: number,
+	retryBaseMs: number,
+): Promise<void> {
+	clearOAuthRetryTimer();
+	const fingerprintAtStart = readAuthConfigFingerprint();
+	const { dynamicSocial, mergedSocialConfig, enabledBuiltInPublic } =
+		buildMergedBuiltInOAuth();
+	const reloaded = loadEnabledGenericOAuthConfigs(
+		sqlite,
+		resolvedSecret,
+		authOrigin,
+		process.env,
+	);
+	const nextErrors: Record<string, string> = {
+		...dynamicSocial.decryptionErrors,
+		...reloaded.decryptionErrors,
+	};
+
+	const live = liveSettings();
+	oneTapPluginOptions.clientId = live.oneTapEnabled ? live.oneTapClientId : "";
+
 	const context = await auth.$context;
 	let builtInInstances: typeof context.socialProviders = [];
 	if (Object.keys(mergedSocialConfig).length > 0) {
@@ -1057,9 +1095,9 @@ async function runSingleOAuthReload(
 	const activeConfigIds = new Set(
 		reloaded.configs.map((cfg) => cfg.providerId),
 	);
-	for (const id of [...lastGoodGenericInstances.keys()]) {
+	for (const id of [...oauthSync.lastGoodGenericInstances.keys()]) {
 		if (!activeConfigIds.has(id)) {
-			lastGoodGenericInstances.delete(id);
+			oauthSync.lastGoodGenericInstances.delete(id);
 		}
 	}
 
@@ -1071,9 +1109,13 @@ async function runSingleOAuthReload(
 		const pub = reloaded.publicProviders[i];
 		if (!cfg || !pub) continue;
 		const fingerprint = reloaded.fingerprints.get(cfg.providerId) ?? "";
-		const cached = lastGoodGenericInstances.get(cfg.providerId);
+		const cached = oauthSync.lastGoodGenericInstances.get(cfg.providerId);
 		const canReuseCached =
 			cached !== undefined && cached.fingerprint === fingerprint;
+		if (cached && !canReuseCached) {
+			// Config or secret changed: never reuse the previous instance.
+			oauthSync.lastGoodGenericInstances.delete(cfg.providerId);
+		}
 		try {
 			const plugin = genericOAuth({ config: [cfg] });
 			// Pass an isolated empty socialProviders list so plugin.init never duplicates
@@ -1095,7 +1137,7 @@ async function runSingleOAuthReload(
 				(provider) => provider.id === cfg.providerId,
 			);
 			if (matched) {
-				lastGoodGenericInstances.set(cfg.providerId, {
+				oauthSync.lastGoodGenericInstances.set(cfg.providerId, {
 					fingerprint,
 					instance: matched,
 					publicProvider: pub,
@@ -1125,25 +1167,26 @@ async function runSingleOAuthReload(
 	}
 
 	context.socialProviders = [...builtInInstances, ...loadedDynamic];
-	dynamicOAuthErrors = nextErrors;
-	dynamicBuiltInStatuses = mergedStatuses;
-	dynamicPublicOAuthProviders = [...enabledBuiltInPublic, ...loadedPublic];
+	const shared = sharedOAuthState();
+	shared.errors = nextErrors;
+	shared.publicProviders = [...enabledBuiltInPublic, ...loadedPublic];
+	oauthSync.appliedFingerprint = fingerprintAtStart;
 
 	if (hasTransientFailure && retryBaseMs > 0) {
-		oauthRetryAttempt = Math.min(oauthRetryAttempt + 1, 8);
+		shared.retryAttempt = Math.min(shared.retryAttempt + 1, 8);
 		const delayMs = Math.min(
-			retryBaseMs * 2 ** (oauthRetryAttempt - 1),
+			retryBaseMs * 2 ** (shared.retryAttempt - 1),
 			300_000,
 		);
-		oauthRetryTimer = setTimeout(() => {
-			oauthRetryTimer = null;
+		shared.retryTimer = setTimeout(() => {
+			shared.retryTimer = null;
 			void refreshDynamicOAuthProviders(timeoutMs, retryBaseMs).catch(
 				() => undefined,
 			);
 		}, delayMs);
-		oauthRetryTimer.unref?.();
+		shared.retryTimer.unref?.();
 	} else {
-		oauthRetryAttempt = 0;
+		shared.retryAttempt = 0;
 	}
 }
 
@@ -1157,12 +1200,12 @@ export async function refreshDynamicOAuthProviders(
 	timeoutMs = 3000,
 	retryBaseMs = 5000,
 ): Promise<void> {
-	if (oauthReloadInFlight) {
-		oauthReloadQueued = { timeoutMs, retryBaseMs };
-		await oauthReloadInFlight;
+	if (oauthSync.reloadInFlight) {
+		oauthSync.reloadQueued = { timeoutMs, retryBaseMs };
+		await oauthSync.reloadInFlight;
 		// Wait for any follow-up pass triggered for our queued request.
-		while (oauthReloadInFlight) {
-			await oauthReloadInFlight;
+		while (oauthSync.reloadInFlight) {
+			await oauthSync.reloadInFlight;
 		}
 		return;
 	}
@@ -1174,25 +1217,40 @@ export async function refreshDynamicOAuthProviders(
 		let latestError: unknown = null;
 		while (next) {
 			const current = next;
-			oauthReloadQueued = null;
+			oauthSync.reloadQueued = null;
 			try {
 				await runSingleOAuthReload(current.timeoutMs, current.retryBaseMs);
 				latestError = null;
 			} catch (error) {
 				latestError = error;
 			}
-			next = oauthReloadQueued;
+			next = oauthSync.reloadQueued;
 		}
 		if (latestError !== null) throw latestError;
 	})();
-	oauthReloadInFlight = run;
+	oauthSync.reloadInFlight = run;
 	try {
 		await run;
 	} finally {
-		if (oauthReloadInFlight === run) {
-			oauthReloadInFlight = null;
+		if (oauthSync.reloadInFlight === run) {
+			oauthSync.reloadInFlight = null;
 		}
 	}
+}
+
+/**
+ * Synchronize this loaded copy's Better Auth socialProviders and One Tap options with SQLite
+ * whenever another loaded copy (or process) modified OAuth providers or sign-in settings.
+ */
+export async function ensureAuthConfigFresh(): Promise<void> {
+	const currentFingerprint = readAuthConfigFingerprint();
+	if (
+		oauthSync.appliedFingerprint === currentFingerprint &&
+		!oauthSync.reloadInFlight
+	) {
+		return;
+	}
+	await refreshDynamicOAuthProviders();
 }
 
 /** Read-only OAuth & auth settings status snapshot for the admin settings screen. */
@@ -1205,9 +1263,10 @@ export function getOAuthStatusSnapshot(): {
 	sessionPolicy: typeof sessionPolicy;
 } {
 	const live = liveSettings();
+	const { mergedStatuses } = buildMergedBuiltInOAuth();
 	return {
-		builtInProviders: dynamicBuiltInStatuses,
-		providerErrors: dynamicOAuthErrors,
+		builtInProviders: mergedStatuses,
+		providerErrors: sharedOAuthState().errors,
 		authSettings: toPublicAdminAuthSettings(live),
 		oneTap:
 			live.oneTapEnabled && live.oneTapClientId
@@ -1387,6 +1446,7 @@ function localSetup(request: Request): boolean {
 export async function handleSetup(request: Request): Promise<Response> {
 	await authReady;
 	if (request.method === "GET") {
+		await ensureAuthConfigFresh();
 		const pending = needsSetup() && wizardEnabled();
 		const live = liveSettings();
 		const session = await auth.api.getSession({ headers: request.headers });
@@ -1406,7 +1466,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 				emailOtp: live.emailOtpEnabled && authEmailConfigured(),
 				phone: live.phoneEnabled && authSmsConfigured(),
 				captcha: configuredCaptcha?.config ?? null,
-				oauthProviders: dynamicPublicOAuthProviders,
+				oauthProviders: sharedOAuthState().publicProviders,
 				oneTapClientId:
 					live.oneTapEnabled && live.oneTapClientId
 						? live.oneTapClientId

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { toolDefinition } from "@tanstack/ai";
+import { EventType, toolDefinition } from "@tanstack/ai";
 import { fakeText } from "@tanstack/ai/testing";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -117,7 +117,9 @@ async function hub() {
 				Response.json({ data: [{ id: body.model }] }),
 			);
 			fake.setResponses([{ text: "OK" }]);
-			return handleAISettings(request("settings?test", body));
+			const response = await handleAISettings(request("settings?test", body));
+			await response.clone().arrayBuffer();
+			return response;
 		},
 	};
 }
@@ -828,6 +830,81 @@ it("stops a waiting answer without waiting for the silence limit", async () => {
 	const output = response.text();
 	controller.abort();
 	await expect(output).resolves.toBeDefined();
+});
+
+it("keeps the silence clock running while the model writes a tool call", async () => {
+	const { fake, chat, pass, adapter } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	const slow = fakeText();
+	adapter.mockReturnValue(slow);
+	fake.setResponses([{ text: "unused" }]);
+	const stream = slow.chatStream.bind(slow);
+	vi.spyOn(slow, "chatStream").mockImplementation(async function* (options) {
+		for await (const chunk of stream(options)) {
+			if (chunk.type === EventType.TOOL_CALL_END)
+				await new Promise((resolve) => setTimeout(resolve, 300_000));
+			yield chunk;
+		}
+	});
+	slow.setResponses([{ toolCalls: [{ name: "slow_tool", input: {} }] }]);
+	const response = await chat();
+	const output = response.text();
+	await vi.advanceTimersByTimeAsync(240_000);
+	expect(await output).toContain("No answer from llama3.2 for 4 minutes");
+});
+
+it("sends immediate SSE keep-alive comments and stops them on abort", async () => {
+	const { fake, chat, pass } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	fake.setResponses([async () => new Promise<never>(() => {})]);
+	const controller = new AbortController();
+	const response = await chat(turn, undefined, controller.signal);
+	expect(response.headers.get("x-accel-buffering")).toBe("no");
+	expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
+	if (!response.body) throw new Error("No response body");
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	const first = await reader.read();
+	expect(decoder.decode(first.value)).toBe(": waiting\n\n");
+	await vi.advanceTimersByTimeAsync(15_000);
+	const second = await reader.read();
+	expect(decoder.decode(second.value)).toBe(": waiting\n\n");
+	controller.abort();
+	await reader.cancel();
+});
+
+it("keeps a slow provider check alive with JSON whitespace and stops on abort", async () => {
+	const { fake, pass } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	fake.setResponses([async () => new Promise<never>(() => {})]);
+	const controller = new AbortController();
+	const { handleAISettings } = await import("./settings.server");
+	const response = await handleAISettings(
+		new Request("https://hub.example.org/api/ai/settings?check", {
+			method: "POST",
+			headers: sessionHeaders("admin"),
+			body: "{}",
+			signal: controller.signal,
+		}),
+	);
+	expect(response.headers.get("x-accel-buffering")).toBe("no");
+	expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
+	if (!response.body) throw new Error("No response body");
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	const first = await reader.read();
+	expect(decoder.decode(first.value)).toBe(" ");
+	await vi.advanceTimersByTimeAsync(15_000);
+	const second = await reader.read();
+	expect(decoder.decode(second.value)).toBe(" ");
+	controller.abort();
+	await reader.cancel();
 });
 
 it("pauses the silence clock while a tool is running", async () => {

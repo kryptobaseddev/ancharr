@@ -5,6 +5,7 @@ import {
 	maxIterations,
 	type StreamChunk,
 	toServerSentEventsResponse,
+	toServerSentEventsStream,
 } from "@tanstack/ai";
 import {
 	keepAuditContext,
@@ -33,8 +34,12 @@ import {
 } from "./provider.server";
 import { chatUnavailable, modelSwitchedOff } from "./settings";
 import { chatConfig, stillChecked } from "./settings.server";
+import { keepAliveStream } from "./stream-keep-alive.server";
 
-const headers = { "Cache-Control": "no-store" };
+const headers = {
+	"Cache-Control": "no-store, no-transform",
+	"X-Accel-Buffering": "no",
+};
 // Four minutes stays below undici's roughly five-minute header/body waits.
 const firstTokenMs = 240_000;
 const silenceMs = 240_000;
@@ -112,9 +117,16 @@ async function* safeStream(
 		told = read.length;
 		yield { type: EventType.CUSTOM, name: NOTES_FIELD, value: read };
 	}
+	const isAllowed = () => {
+		try {
+			return allowed();
+		} catch {
+			return true;
+		}
+	};
 	const failure = (error?: unknown): StreamChunk => ({
 		type: EventType.RUN_ERROR,
-		message: allowed()
+		message: isAllowed()
 			? providerFailureMessage(error, config)
 			: modelSwitchedOff,
 	});
@@ -130,7 +142,7 @@ async function* safeStream(
 			);
 			if (step.done) break;
 			const chunk = step.value;
-			if (chunk.type === EventType.TOOL_CALL_START)
+			if (chunk.type === EventType.TOOL_CALL_END)
 				runningTools.add(chunk.toolCallId);
 			if (chunk.type === EventType.TOOL_CALL_RESULT)
 				runningTools.delete(chunk.toolCallId);
@@ -142,10 +154,10 @@ async function* safeStream(
 				yield failure(chunk);
 				return;
 			}
-			if (chunk.type === EventType.RUN_FINISHED && !allowed()) break;
+			if (chunk.type === EventType.RUN_FINISHED && !isAllowed()) break;
 			yield chunk;
 		}
-		if (!allowed()) yield failure();
+		if (!isAllowed()) yield failure();
 	} catch (error) {
 		if (error instanceof ProviderFailure && error.cause === "stream-timeout")
 			controller.abort();
@@ -289,20 +301,23 @@ async function respond(request: Request): Promise<Response> {
 				wrapFetch,
 				debug: false,
 			});
-		return toServerSentEventsResponse(
-			safeStream(
-				// The owner may have switched the model off while its context was read.
-				model.allowed() ? answer() : nothing(),
-				model,
-				done,
-				keepAuditContext(unconfirmedNotes),
-				config,
+		return new Response(
+			keepAliveStream(
+				toServerSentEventsStream(
+					safeStream(
+						// The owner may have switched the model off while its context was read.
+						model.allowed() ? answer() : nothing(),
+						model,
+						done,
+						keepAuditContext(unconfirmedNotes),
+						config,
+					),
+					abortController,
+				),
+				": waiting\n\n",
+				request.signal,
 			),
-			{
-				abortController,
-				headers,
-				debug: false,
-			},
+			{ headers: { ...headers, "Content-Type": "text/event-stream" } },
 		);
 	} catch (error) {
 		model.stop();

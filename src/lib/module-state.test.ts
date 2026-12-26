@@ -5,6 +5,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { stubAuth } from "#/lib/test-auth";
 
 afterEach(() => {
+	vi.doUnmock("#/lib/better-auth.server");
 	vi.unstubAllEnvs();
 });
 
@@ -30,6 +31,20 @@ const allowed: Record<string, string> = {
 	"lib/audit-context.server.ts context": "marks the running call chain only",
 	"lib/adapters/registry.server.ts activePolls": "shared through globalThis",
 	"lib/better-auth.server.ts url": "read from the environment once, at load",
+	"lib/better-auth.server.ts oneTapPluginOptions":
+		"Better Auth oneTap plugin options object, synced from SQLite before each One Tap request and reload",
+	"lib/better-auth.server.ts oauthSync":
+		"per-copy Better Auth socialProviders cache and single-flight reload queue, synced against SQLite config fingerprint before requests",
+	"lib/captcha-client.ts configured":
+		"browser-only CAPTCHA config; bundled into _ssr/routes only and never mutated on server routes",
+	"lib/captcha-client.ts configurationKey":
+		"browser-only CAPTCHA config key; bundled into _ssr/routes only and never mutated on server routes",
+	"lib/captcha-client.ts responseToken":
+		"browser-only CAPTCHA token; bundled into _ssr/routes only and never mutated on server routes",
+	"lib/captcha-client.ts botIdInitialization":
+		"browser-only BotID init promise; bundled into _ssr/routes only and never mutated on server routes",
+	"lib/captcha-client.ts scriptLoads":
+		"browser-only CAPTCHA script load cache; bundled into _ssr/routes only and never mutated on server routes",
 	"lib/kb/akb/position.server.ts unsettled":
 		"marks an open knowledge file; each copy opens and checks its own",
 	"lib/kb/akb/runtime.server.ts registry": "shared through globalThis",
@@ -48,6 +63,7 @@ const allowed: Record<string, string> = {
 	"lib/rate-limit.server.ts failuresPerMinute": "shared through globalThis",
 	"lib/rate-limit.server.ts failuresPerHour": "shared through globalThis",
 	"lib/rate-limit.server.ts allFailures": "shared through globalThis",
+	"lib/rate-limit.server.ts sensitiveLimiter": "shared through globalThis",
 	"lib/rate-limit.server.ts setup": "used by routes only",
 	"lib/rate-limit.server.ts actions": "used by routes only",
 	"lib/routines/alive.ts shared": "shared through globalThis",
@@ -174,4 +190,470 @@ it("shows a setting changed in one loaded copy to the other", async () => {
 	);
 	release();
 	expect((await first).reading.ok).toBe(true);
+});
+
+it("propagates OAuth provider disable, delete, and secret rotation from one loaded copy to another", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-oauth-copies-"));
+	const dbFile = join(dir, "test.db");
+	const origin = "http://localhost:3991";
+	vi.stubEnv("DATABASE_URL", dbFile);
+	vi.stubEnv("ANCHARR_KB_DIR", dir);
+	vi.stubEnv("BETTER_AUTH_URL", origin);
+	vi.stubEnv("BETTER_AUTH_SECRET", "c".repeat(48));
+	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+
+	const discoveryDoc = {
+		issuer: "https://idp.copies.test",
+		authorization_endpoint: "https://idp.copies.test/authorize",
+		token_endpoint: "https://idp.copies.test/token",
+		userinfo_endpoint: "https://idp.copies.test/userinfo",
+		jwks_uri: "https://idp.copies.test/jwks.json",
+	};
+	const tokenSecrets: string[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url =
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.toString()
+						: input.url;
+			if (url === "https://idp.copies.test/.well-known/openid-configuration") {
+				return new Response(JSON.stringify(discoveryDoc), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (url === "https://idp.copies.test/token") {
+				const bodyText =
+					typeof init?.body === "string"
+						? init.body
+						: init?.body instanceof URLSearchParams
+							? init.body.toString()
+							: "";
+				const params = new URLSearchParams(bodyText);
+				const secretFromBody = params.get("client_secret");
+				const authHeader = new Headers(init?.headers).get("authorization");
+				const secretFromBasic = authHeader?.startsWith("Basic ")
+					? Buffer.from(authHeader.slice(6), "base64")
+							.toString("utf8")
+							.split(":")
+							.slice(1)
+							.join(":")
+					: null;
+				tokenSecrets.push(secretFromBody ?? secretFromBasic ?? "");
+				return new Response(
+					JSON.stringify({
+						access_token: "tok",
+						token_type: "Bearer",
+						expires_in: 300,
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				);
+			}
+			return new Response("not found", { status: 404 });
+		}),
+	);
+
+	const loadCopy = async () => {
+		vi.resetModules();
+		const { sqlite } = await import("#/db");
+		const authMod = await import("#/lib/better-auth.server");
+		const oauthMod = await import("#/lib/auth-oauth.server");
+		await authMod.authReady;
+		return { sqlite, authMod, oauthMod };
+	};
+
+	const copyA = await loadCopy();
+	const copyB = await loadCopy();
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+		copyA.sqlite.close();
+		copyB.sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const signInSocial = (
+		copy: Awaited<ReturnType<typeof loadCopy>>,
+		provider: string,
+	) =>
+		copy.authMod.auth.handler(
+			new Request(`${origin}/api/auth/sign-in/social`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: origin,
+					"Sec-Fetch-Site": "same-origin",
+				},
+				body: JSON.stringify({ provider, callbackURL: `${origin}/` }),
+			}),
+		);
+
+	// Copy A enables built-in GitHub and Generic OIDC provider.
+	copyA.oauthMod.saveBuiltInSocialProvider(
+		copyA.sqlite,
+		{
+			id: "github",
+			fields: { clientId: "gh-cid-1" },
+			clientSecret: "gh-secret-1",
+			enabled: true,
+		},
+		copyA.authMod.serverAuthSecretForSealing(),
+		origin,
+	);
+	copyA.oauthMod.saveGenericOAuthProvider(
+		copyA.sqlite,
+		{
+			id: "corp-oidc",
+			name: "Corp OIDC",
+			kind: "oidc",
+			clientId: "oidc-cid-1",
+			clientSecret: "oidc-secret-1",
+			discoveryUrl:
+				"https://idp.copies.test/.well-known/openid-configuration",
+			scopes: ["openid", "email"],
+			pkce: true,
+			requireEmailVerification: true,
+			requireIdTokenVerification: true,
+			disableProviderLogout: false,
+		},
+		copyA.authMod.serverAuthSecretForSealing(),
+		origin,
+	);
+	copyA.oauthMod.markGenericOAuthValidated(copyA.sqlite, "corp-oidc");
+	copyA.oauthMod.setGenericOAuthEnabled(
+		copyA.sqlite,
+		"corp-oidc",
+		true,
+		origin,
+		copyA.authMod.serverAuthSecretForSealing(),
+	);
+	await copyA.authMod.refreshDynamicOAuthProviders();
+
+	// Copy B sees both providers immediately and uses their initial secrets.
+	expect((await signInSocial(copyB, "github")).status).toBe(200);
+	expect((await signInSocial(copyB, "corp-oidc")).status).toBe(200);
+	const copyBCtxInitial = await copyB.authMod.auth.$context;
+	expect(
+		copyBCtxInitial.socialProviders.find((p) => p.id === "github")?.options
+			?.clientSecret,
+	).toBe("gh-secret-1");
+	const initialOidc = copyBCtxInitial.socialProviders.find(
+		(p) => p.id === "corp-oidc",
+	);
+	expect(initialOidc).toBeDefined();
+	await initialOidc?.validateAuthorizationCode({
+		code: "code-1",
+		redirectURI: `${origin}/api/auth/oauth2/callback/corp-oidc`,
+	});
+	expect(tokenSecrets).toEqual(["oidc-secret-1"]);
+
+	// Copy A rotates secrets for BOTH GitHub and Corp OIDC.
+	copyA.oauthMod.saveBuiltInSocialProvider(
+		copyA.sqlite,
+		{
+			id: "github",
+			fields: { clientId: "gh-cid-1" },
+			clientSecret: "gh-secret-2",
+			enabled: true,
+		},
+		copyA.authMod.serverAuthSecretForSealing(),
+		origin,
+	);
+	copyA.oauthMod.saveGenericOAuthProvider(
+		copyA.sqlite,
+		{
+			id: "corp-oidc",
+			name: "Corp OIDC",
+			kind: "oidc",
+			clientId: "oidc-cid-1",
+			clientSecret: "oidc-secret-2",
+			discoveryUrl:
+				"https://idp.copies.test/.well-known/openid-configuration",
+			scopes: ["openid", "email"],
+			pkce: true,
+			requireEmailVerification: true,
+			requireIdTokenVerification: true,
+			disableProviderLogout: false,
+		},
+		copyA.authMod.serverAuthSecretForSealing(),
+		origin,
+	);
+	copyA.oauthMod.markGenericOAuthValidated(copyA.sqlite, "corp-oidc");
+	copyA.oauthMod.setGenericOAuthEnabled(
+		copyA.sqlite,
+		"corp-oidc",
+		true,
+		origin,
+		copyA.authMod.serverAuthSecretForSealing(),
+	);
+	await copyA.authMod.refreshDynamicOAuthProviders();
+
+	// Copy B immediately picks up the rotated secrets on its next request (never old secrets).
+	expect((await signInSocial(copyB, "github")).status).toBe(200);
+	const copyBCtxRotated = await copyB.authMod.auth.$context;
+	expect(
+		copyBCtxRotated.socialProviders.find((p) => p.id === "github")?.options
+			?.clientSecret,
+	).toBe("gh-secret-2");
+	const rotatedOidc = copyBCtxRotated.socialProviders.find(
+		(p) => p.id === "corp-oidc",
+	);
+	expect(rotatedOidc).toBeDefined();
+	tokenSecrets.length = 0;
+	await rotatedOidc?.validateAuthorizationCode({
+		code: "code-2",
+		redirectURI: `${origin}/api/auth/oauth2/callback/corp-oidc`,
+	});
+	expect(tokenSecrets).toEqual(["oidc-secret-2"]);
+
+	// Copy A disables GitHub and deletes Corp OIDC.
+	copyA.oauthMod.setBuiltInSocialEnabled(copyA.sqlite, "github", false);
+	copyA.oauthMod.deleteGenericOAuthProvider(copyA.sqlite, "corp-oidc");
+	await copyA.authMod.refreshDynamicOAuthProviders();
+
+	// Copy B refuses sign-in through BOTH providers at once and omits them from /api/setup.
+	expect((await signInSocial(copyB, "github")).status).toBeGreaterThanOrEqual(
+		400,
+	);
+	expect(
+		(await signInSocial(copyB, "corp-oidc")).status,
+	).toBeGreaterThanOrEqual(400);
+	const setupAfter = (await (
+		await copyB.authMod.handleSetup(new Request(`${origin}/api/setup`))
+	).json()) as { authMethods: { oauthProviders: Array<{ id: string }> } };
+	expect(setupAfter.authMethods.oauthProviders).toEqual([]);
+});
+
+it("propagates changed email/SMS webhooks, switched-off sign-in methods, and sensitiveLimiter across loaded copies", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-settings-copies-"));
+	const dbFile = join(dir, "test.db");
+	const origin = "http://localhost:3992";
+	vi.stubEnv("DATABASE_URL", dbFile);
+	vi.stubEnv("ANCHARR_KB_DIR", dir);
+	vi.stubEnv("BETTER_AUTH_URL", origin);
+	vi.stubEnv("BETTER_AUTH_SECRET", "d".repeat(48));
+	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+
+	const delivered: Array<{ url: string; auth: string | null }> = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url =
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.toString()
+						: input.url;
+			const headers = new Headers(init?.headers);
+			delivered.push({ url, auth: headers.get("authorization") });
+			return new Response("ok", { status: 200 });
+		}),
+	);
+
+	const loadCopy = async () => {
+		vi.resetModules();
+		const { sqlite } = await import("#/db");
+		const authMod = await import("#/lib/better-auth.server");
+		const settingsMod = await import("#/lib/auth-settings.server");
+		const emailMod = await import("#/lib/auth-email.server");
+		const smsMod = await import("#/lib/auth-sms.server");
+		const rateMod = await import("#/lib/rate-limit.server");
+		await authMod.authReady;
+		return { sqlite, authMod, settingsMod, emailMod, smsMod, rateMod };
+	};
+
+	const copyA = await loadCopy();
+	const copyB = await loadCopy();
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+		delete (globalThis as Record<symbol, unknown>)[
+			Symbol.for("ancharr.rate-limit")
+		];
+		copyA.sqlite.close();
+		copyB.sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	// Copy A configures webhooks + enables optional sign-in methods.
+	copyA.settingsMod.saveRuntimeAuthSettings(
+		copyA.sqlite,
+		{
+			emailWebhookUrl: "https://hook-a.example.test/mail",
+			emailWebhookToken: "mail-token-a",
+			smsWebhookUrl: "https://hook-a.example.test/sms",
+			smsWebhookToken: "sms-token-a",
+			magicLinkEnabled: true,
+			emailOtpEnabled: true,
+			phoneEnabled: true,
+			usernameEnabled: true,
+			anonymousEnabled: true,
+			oneTapEnabled: true,
+			oneTapClientId: "google-cid-a",
+		},
+		copyA.authMod.serverAuthSecretForSealing(),
+		process.env,
+	);
+
+	// Copy B delivers via hook-a immediately.
+	await copyB.emailMod.sendAuthEmail({
+		kind: "magic-link",
+		to: "owner@example.test",
+		subject: "Sign in",
+		text: "Link",
+	});
+	await copyB.smsMod.sendAuthSms({
+		kind: "phone-verification",
+		to: "+15551234567",
+		code: "123456",
+	});
+	expect(delivered).toEqual([
+		{ url: "https://hook-a.example.test/mail", auth: "Bearer mail-token-a" },
+		{ url: "https://hook-a.example.test/sms", auth: "Bearer sms-token-a" },
+	]);
+
+	// Copy A switches webhooks to hook-b and turns off all optional sign-in methods.
+	copyA.settingsMod.saveRuntimeAuthSettings(
+		copyA.sqlite,
+		{
+			emailWebhookUrl: "https://hook-b.example.test/mail",
+			emailWebhookToken: "mail-token-b",
+			smsWebhookUrl: "https://hook-b.example.test/sms",
+			smsWebhookToken: "sms-token-b",
+			magicLinkEnabled: false,
+			emailOtpEnabled: false,
+			phoneEnabled: false,
+			usernameEnabled: false,
+			anonymousEnabled: false,
+			oneTapEnabled: false,
+		},
+		copyA.authMod.serverAuthSecretForSealing(),
+		process.env,
+	);
+
+	// Copy B immediately delivers to hook-b (never hook-a).
+	delivered.length = 0;
+	await copyB.emailMod.sendAuthEmail({
+		kind: "email-otp",
+		to: "owner@example.test",
+		subject: "Code",
+		text: "654321",
+	});
+	await copyB.smsMod.sendAuthSms({
+		kind: "password-reset",
+		to: "+15551234567",
+		code: "654321",
+	});
+	expect(delivered).toEqual([
+		{ url: "https://hook-b.example.test/mail", auth: "Bearer mail-token-b" },
+		{ url: "https://hook-b.example.test/sms", auth: "Bearer sms-token-b" },
+	]);
+
+	// Copy B immediately refuses every switched-off sign-in method and hides them in /api/setup.
+	const postCopyB = (path: string, body: Record<string, unknown>) =>
+		copyB.authMod.auth.handler(
+			new Request(`${origin}/api/auth${path}`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: origin,
+					"Sec-Fetch-Site": "same-origin",
+				},
+				body: JSON.stringify(body),
+			}),
+		);
+	expect(
+		(await postCopyB("/sign-in/magic-link", { email: "owner@example.test" }))
+			.status,
+	).toBe(403);
+	expect(
+		(
+			await postCopyB("/email-otp/send-verification-otp", {
+				email: "owner@example.test",
+				type: "sign-in",
+			})
+		).status,
+	).toBe(403);
+	expect(
+		(
+			await postCopyB("/sign-in/phone-number", {
+				phoneNumber: "+15551234567",
+				password: "Password12345!",
+			})
+		).status,
+	).toBe(403);
+	expect(
+		(
+			await postCopyB("/sign-in/username", {
+				username: "owner",
+				password: "Password12345!",
+			})
+		).status,
+	).toBe(403);
+	expect((await postCopyB("/sign-in/anonymous", {})).status).toBe(403);
+	expect(
+		(await postCopyB("/one-tap/callback", { idToken: "fake" })).status,
+	).toBe(404);
+
+	const setupB = (await (
+		await copyB.authMod.handleSetup(new Request(`${origin}/api/setup`))
+	).json()) as {
+		authMethods: {
+			username: boolean;
+			anonymous: boolean;
+			magicLink: boolean;
+			emailOtp: boolean;
+			phone: boolean;
+			oneTapClientId: string | null;
+		};
+	};
+	expect(setupB.authMethods).toMatchObject({
+		username: false,
+		anonymous: false,
+		magicLink: false,
+		emailOtp: false,
+		phone: false,
+		oneTapClientId: null,
+	});
+
+	// sensitiveLimiter counts across loaded copies: first in memory, then with SQLite storage.
+	delete (globalThis as Record<symbol, unknown>)[
+		Symbol.for("ancharr.rate-limit")
+	];
+	const ok = async () => new Response("{}", { status: 200 });
+	const hitMagic = (copy: Awaited<ReturnType<typeof loadCopy>>, ip: string) =>
+		copy.rateMod.guardAuthRequest(
+			new Request(`${origin}/api/auth/sign-in/magic-link`, {
+				method: "POST",
+				body: "{}",
+			}),
+			ip,
+			ok,
+		);
+	for (let i = 0; i < 4; i++)
+		expect((await hitMagic(copyA, "198.51.100.10")).status).toBe(200);
+	for (let i = 0; i < 2; i++)
+		expect((await hitMagic(copyB, "198.51.100.10")).status).toBe(200);
+	expect((await hitMagic(copyB, "198.51.100.10")).status).toBe(429);
+
+	// SQLite storage: Copy A enables SQLite rate limits, and Copy B shares the exact SQLite counter.
+	delete (globalThis as Record<symbol, unknown>)[
+		Symbol.for("ancharr.rate-limit")
+	];
+	copyA.rateMod.enableSqliteAuthRateLimits(copyA.sqlite);
+	for (let i = 0; i < 4; i++)
+		expect((await hitMagic(copyA, "198.51.100.11")).status).toBe(200);
+	for (let i = 0; i < 2; i++)
+		expect((await hitMagic(copyB, "198.51.100.11")).status).toBe(200);
+	expect((await hitMagic(copyB, "198.51.100.11")).status).toBe(429);
+	const row = copyB.sqlite
+		.prepare(
+			"SELECT count FROM ancharr_rate_limit WHERE bucket = 'sensitive-minute' AND key = '198.51.100.11:/sign-in/magic-link'",
+		)
+		.get() as { count: number } | undefined;
+	expect(row?.count).toBe(7);
 });

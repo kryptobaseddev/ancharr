@@ -45,6 +45,18 @@ function models(provider: Cloud, ids: string[], init?: ResponseInit) {
 	vi.mocked(fetch).mockResolvedValueOnce(Response.json(body, init));
 }
 
+function tags(ids: string[]) {
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({
+			models: ids.map((id) => ({
+				name: id,
+				model: id,
+				details: { family: id.split(":")[0] },
+			})),
+		}),
+	);
+}
+
 async function hub() {
 	vi.resetModules();
 	stubAuth();
@@ -557,6 +569,25 @@ it("distinguishes Ollama not running from a model that is not installed", async 
 	});
 });
 
+it("handles empty and unreachable Ollama tags without a fixed model", async () => {
+	const { request } = await hub();
+	const catalog = async (body: unknown) =>
+		(await request("?models", body)).json();
+	tags([]);
+	const empty = await catalog({ provider: "ollama" });
+	expect(empty).toMatchObject({ provider: "ollama", models: [], latest: [] });
+	expect(Date.parse(empty.fetchedAt)).not.toBeNaN();
+	vi.mocked(fetch).mockRejectedValueOnce(new Error("fetch failed"));
+	const down = await catalog({ provider: "ollama" });
+	expect(down).toMatchObject({
+		provider: "ollama",
+		models: [],
+		latest: [],
+		cause: "ollama-down",
+	});
+	expect(down.error).toContain("http://127.0.0.1:11434");
+});
+
 it("lists the live catalog, caches it, and flags a saved model the provider dropped", async () => {
 	const { request, test, check, settings, fake } = await hub();
 	const catalog = async (body: unknown) =>
@@ -565,9 +596,12 @@ it("lists the live catalog, caches it, and flags a saved model the provider drop
 		models: [],
 		cause: "no-key",
 	});
-	expect(await catalog({ provider: "ollama" })).toMatchObject({
+	tags(["llama3.2", "qwen3:8b"]);
+	const installed = await catalog({ provider: "ollama" });
+	expect(installed).toMatchObject({
 		provider: "ollama",
-		models: [],
+		models: [{ id: "llama3.2" }, { id: "qwen3:8b" }],
+		latest: [{ id: "llama3.2" }, { id: "qwen3:8b" }],
 	});
 	models("openai", [openai.model]);
 	fake.setResponses([{ text: "OK" }]);

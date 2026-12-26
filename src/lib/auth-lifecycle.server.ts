@@ -104,11 +104,17 @@ export function assertFreshSession(
 	}
 }
 
-let lastSessionPrune = 0;
+const pruneKey = Symbol.for("ancharr.auth-lifecycle.prune");
 
-/** Reset the hourly throttle (used in tests). */
+function pruneState(): { last: number } {
+	const holder = globalThis as { [pruneKey]?: { last: number } };
+	holder[pruneKey] ??= { last: 0 };
+	return holder[pruneKey];
+}
+
+/** Reset the hourly throttle across all loaded copies (used in tests). */
 export function resetSessionPruneThrottle(): void {
-	lastSessionPrune = 0;
+	pruneState().last = 0;
 }
 
 /**
@@ -127,17 +133,17 @@ export function pruneExpiredSessions(
 			    OR (typeof(expiresAt) = 'text' AND expiresAt <= ?)`,
 		)
 		.run(nowMs, isoNow);
-	lastSessionPrune = nowMs;
+	pruneState().last = nowMs;
 	return result.changes;
 }
 
-/** Prune expired sessions at most once per hour on hot auth paths. */
+/** Prune expired sessions at most once per hour across all loaded copies on hot auth paths. */
 export function pruneExpiredSessionsThrottled(
 	db: Database.Database,
 	nowMs = Date.now(),
 	intervalMs = 60 * 60 * 1000,
 ): number {
-	if (nowMs - lastSessionPrune < intervalMs) return 0;
+	if (nowMs - pruneState().last < intervalMs) return 0;
 	return pruneExpiredSessions(db, nowMs);
 }
 

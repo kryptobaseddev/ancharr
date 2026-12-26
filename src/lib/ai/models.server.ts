@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { supportedReasoningLevels } from "@tanstack/ai";
 import { createOpenaiChat } from "@tanstack/ai-openai";
-import { ProviderFailure } from "./failures.server";
+import { ProviderFailure, providerFailureCause } from "./failures.server";
 import type {
 	ByokProvider,
 	CatalogModel,
@@ -239,9 +239,13 @@ function newestFirst(
 }
 
 /** The newest general chat model in each family that is not deprecated or a preview. */
-export function latestPerFamily(models: CatalogModel[]): CatalogModel[] {
+export function latestPerFamily(
+	models: CatalogModel[],
+	provider?: ByokProvider,
+): CatalogModel[] {
 	const latest = new Map<string, CatalogModel>();
 	const generalChat = (m: CatalogModel) =>
+		provider === "ollama" ||
 		/^gpt-(?:\d+(?:\.\d+)?|4o)(?:-(?:mini|nano|pro))?(?:-\d{4}-?\d{2}-?\d{2})?$/i.test(
 			m.id,
 		) ||
@@ -253,7 +257,11 @@ export function latestPerFamily(models: CatalogModel[]): CatalogModel[] {
 		if (!latest.has(m.family)) latest.set(m.family, m);
 	for (const m of models.filter((m) => generalChat(m) && !m.deprecated))
 		if (!latest.has(m.family)) latest.set(m.family, m);
-	return [...latest.values()];
+	const pro = (m: CatalogModel) =>
+		provider !== "ollama" && m.id.startsWith("gpt-") && m.id.endsWith("-pro")
+			? 1
+			: 0;
+	return [...latest.values()].sort((a, b) => pro(a) - pro(b));
 }
 
 export interface Catalog {
@@ -290,6 +298,65 @@ export async function providerCatalog(
 	if (cache.size > 50) cache.clear();
 	cache.set(key, catalog);
 	return catalog;
+}
+
+/** Installed Ollama models, with no fixed model ID assumed. */
+export async function ollamaCatalog(
+	origin: string,
+	signal: AbortSignal,
+): Promise<Catalog> {
+	try {
+		const response = await fetch(`${origin}/api/tags`, {
+			redirect: "error",
+			signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+		});
+		if (!response.ok) {
+			const message = await response.text().catch(() => "");
+			throw new ProviderFailure(
+				providerFailureCause({ status: response.status, message }, "ollama") ??
+					"unreachable",
+			);
+		}
+		const body = (await response.json().catch(() => null)) as {
+			models?: {
+				name?: unknown;
+				model?: unknown;
+				details?: { family?: unknown };
+			}[];
+		} | null;
+		const models = (body?.models ?? []).flatMap((raw) => {
+			const id =
+				typeof raw.model === "string"
+					? raw.model
+					: typeof raw.name === "string"
+						? raw.name
+						: undefined;
+			if (!id) return [];
+			const family =
+				typeof raw.details?.family === "string"
+					? raw.details.family
+					: modelFamily(id);
+			return [
+				{
+					id,
+					displayName: id,
+					family,
+					deprecated: false,
+					reasoningLevels: [],
+				},
+			];
+		});
+		return {
+			ids: models.map((model) => model.id),
+			models,
+			fetchedAt: new Date(),
+		};
+	} catch (error) {
+		if (error instanceof ProviderFailure) throw error;
+		throw new ProviderFailure(
+			providerFailureCause(error, "ollama") ?? "ollama-down",
+		);
+	}
 }
 
 /** Test hook: forget every cached list. */

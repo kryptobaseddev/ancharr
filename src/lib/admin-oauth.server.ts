@@ -32,6 +32,7 @@ import {
 	authReady,
 	configuredEnabledOAuthProviderIds,
 	currentSessionPolicy,
+	ensureAuthConfigFresh,
 	getOAuthStatusSnapshot,
 	OWNER_ROLE,
 	refreshDynamicOAuthProviders,
@@ -130,6 +131,7 @@ async function respond(
 	fetchImpl: typeof fetch,
 ): Promise<Response> {
 	if (method === "GET") {
+		await ensureAuthConfigFresh();
 		const snapshot = getOAuthStatusSnapshot();
 		const sealingSecret = serverAuthSecretForSealing();
 		const listed = listGenericOAuthProvidersSafe(

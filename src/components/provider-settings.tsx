@@ -162,7 +162,11 @@ export function ProviderSettings({
 	const [provider, setProvider] = useState<ByokProvider>(
 		settings?.provider ?? "ollama",
 	);
-	const [model, setModel] = useState(settings?.model ?? localDefaultModel);
+	const [model, setModel] = useState(
+		settings?.source === "default"
+			? ""
+			: (settings?.model ?? localDefaultModel),
+	);
 	const [allow, setAllow] = useState(settings?.cloudContextAllowed ?? false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
@@ -219,7 +223,7 @@ export function ProviderSettings({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload only when the provider changes
 	useEffect(() => {
 		setCatalog(null);
-		if (settings && cloud) void loadModels();
+		if (settings) void loadModels();
 	}, [provider, Boolean(settings)]);
 	useEffect(() => {
 		setModel((current) => catalogModelChoice(current, catalog, provider));
@@ -252,7 +256,7 @@ export function ProviderSettings({
 					setModel(
 						name === settings?.provider
 							? settings.model
-							: name === "ollama"
+							: name === "ollama" && settings?.source !== "default"
 								? localDefaultModel
 								: "",
 					);

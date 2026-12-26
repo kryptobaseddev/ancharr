@@ -89,6 +89,12 @@ export function providerFailureCause(
 			: undefined);
 	const message = field(error, "message");
 	if (
+		typeof message === "string" &&
+		/exceeded your current quota.*billing/i.test(message) &&
+		/retry in|perminute/i.test(message)
+	)
+		return "rate-limited";
+	if (
 		http === 401 ||
 		reason === "invalid_api_key" ||
 		type === "UNAUTHENTICATED" ||
@@ -127,7 +133,7 @@ export function providerFailureCause(
 	if (
 		provider === "ollama" &&
 		typeof message === "string" &&
-		/out of memory|process (has )?terminated|crash|runner.*( exited| died)/i.test(
+		/out of memory|requires more system memory.*than is available|process (has )?terminated|crash|runner.*( exited| died)/i.test(
 			message,
 		)
 	)

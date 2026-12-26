@@ -357,7 +357,8 @@ export function givenName(
 /**
  * Words only the device wrote that do not look like a name. Hub AI reads a confirmed name as the
  * owner's word, so a sentence is never confirmed along with others. A host name joins its words
- * with dashes. An earlier record does not tell who gave the name, so it counts as the device.
+ * with dashes, such as living-room-apple-tv-2, so it may have one more. An earlier record does not
+ * tell who gave the name, so it counts as the device.
  */
 export function needsOwnSave(work: SetupWork, name: string): boolean {
 	const suggested = suggestedName(work);
@@ -367,7 +368,8 @@ export function needsOwnSave(work: SetupWork, name: string): boolean {
 		suggested.from !== "owner" &&
 		name.trim() === suggested.name.trim() &&
 		([...name.trim()].length > 40 ||
-			(name.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).length > 4)
+			(name.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).length >
+				(/\s/.test(name.trim()) ? 4 : 5))
 	);
 }
 

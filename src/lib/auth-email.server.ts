@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { dbPath } from "#/db";
+import { dbPath, sqlite } from "#/db";
+import { serverAuthSecretForSealing } from "#/lib/auth-secret.server";
+import { getRuntimeAuthSettings } from "#/lib/auth-settings.server";
 
 export type AuthEmailKind =
 	| "email-verification"
@@ -16,12 +18,6 @@ type AuthEmail = {
 	text: string;
 };
 
-export type EmailDeliveryConfig = {
-	webhookUrl: string;
-	webhookToken: string;
-	from: string;
-};
-
 const envWebhookValue = process.env.ANCHARR_EMAIL_WEBHOOK_URL?.trim();
 const envWebhook = envWebhookValue ? new URL(envWebhookValue) : undefined;
 if (envWebhook && !["https:", "http:"].includes(envWebhook.protocol))
@@ -31,48 +27,36 @@ if (envWebhook?.username || envWebhook?.password)
 
 const outbox = path.join(path.dirname(dbPath), ".auth-email-outbox");
 
-let runtimeResolver: (() => EmailDeliveryConfig) | null = null;
-
-/** Register a dynamic config resolver backed by Admin Panel settings (ancharr_auth_settings). */
-export function registerEmailConfigResolver(
-	resolver: () => EmailDeliveryConfig,
-): void {
-	runtimeResolver = resolver;
-}
-
 function activeEmailConfig(): {
 	webhook?: URL;
 	token?: string;
 	from?: string;
 } {
-	if (runtimeResolver) {
-		const cfg = runtimeResolver();
-		const urlRaw = cfg.webhookUrl.trim();
-		if (urlRaw) {
-			try {
-				const parsed = new URL(urlRaw);
-				if (
-					["https:", "http:"].includes(parsed.protocol) &&
-					!parsed.username &&
-					!parsed.password
-				) {
-					return {
-						webhook: parsed,
-						token: cfg.webhookToken.trim() || undefined,
-						from: cfg.from.trim() || undefined,
-					};
-				}
-			} catch {
-				// Invalid dynamic URL falls back to unconfigured.
+	const cfg = getRuntimeAuthSettings(
+		sqlite,
+		serverAuthSecretForSealing(),
+		process.env,
+	);
+	const urlRaw = cfg.emailWebhookUrl.trim();
+	if (urlRaw) {
+		try {
+			const parsed = new URL(urlRaw);
+			if (
+				["https:", "http:"].includes(parsed.protocol) &&
+				!parsed.username &&
+				!parsed.password
+			) {
+				return {
+					webhook: parsed,
+					token: cfg.emailWebhookToken.trim() || undefined,
+					from: cfg.emailFrom.trim() || undefined,
+				};
 			}
+		} catch {
+			// Invalid dynamic URL falls back to unconfigured.
 		}
-		return { from: cfg.from.trim() || undefined };
 	}
-	return {
-		webhook: envWebhook,
-		token: process.env.ANCHARR_EMAIL_WEBHOOK_TOKEN?.trim() || undefined,
-		from: process.env.ANCHARR_EMAIL_FROM?.trim() || undefined,
-	};
+	return { from: cfg.emailFrom.trim() || undefined };
 }
 
 export function authEmailConfigured(): boolean {
