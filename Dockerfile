@@ -36,7 +36,7 @@ RUN pnpm build
 FROM node:${NODE_VERSION} AS runner
 LABEL org.opencontainers.image.title="Ancharr" \
 	org.opencontainers.image.description="AI-native homelab and *arr media command hub" \
-	org.opencontainers.image.licenses="AGPL-3.0-only"
+	org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
 WORKDIR /app
 # Bind 0.0.0.0 inside the container namespace so Docker loopback publishing (127.0.0.1:3077:3077)

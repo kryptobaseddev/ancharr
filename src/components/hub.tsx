@@ -41,6 +41,7 @@ import {
 	useEffect,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
@@ -59,7 +60,10 @@ import {
 	providersQueryKey,
 	useConnections,
 } from "./connections";
-import type { ServiceSuggestion } from "./container-inventory-model";
+import type {
+	ContainerLogTarget,
+	ServiceSuggestion,
+} from "./container-inventory-model";
 import { GettingStarted, LiveSetup } from "./getting-started";
 import {
 	exitWizard,
@@ -733,6 +737,9 @@ const NetworkTopology = lazyScreen(async () => ({
 const ContainerInventory = lazyScreen(async () => ({
 	default: (await import("./container-inventory")).ContainerInventory,
 }));
+const ContainerLogsPanel = lazyScreen(async () => ({
+	default: (await import("./container-logs")).ContainerLogsPanel,
+}));
 const SmartHome = lazyScreen(async () => ({
 	default: (await import("./smart-home")).SmartHome,
 }));
@@ -795,7 +802,10 @@ type Panel =
 			tagNasHost?: HubHost;
 	  }
 	| { title: string; tagNas: HubHost }
-	| { title: string; routeSetup: RouteTarget | undefined };
+	| { title: string; routeSetup: RouteTarget | undefined }
+	| { title: string; containerLogs: ContainerLogTarget };
+
+const neverChanges = () => () => undefined;
 
 /** The lazy screens content() renders for one address, behind the same sample and access gates. */
 export function pageScreens(hash: string, access: NavAccess) {
@@ -825,7 +835,8 @@ export function pageScreens(hash: string, access: NavAccess) {
 		case "routines":
 			return [Routines];
 		case "devices":
-			return deviceId !== undefined ? [DeviceDetail] : [InventoryTable];
+			if (deviceId !== undefined) return [DeviceDetail];
+			return [!sample && signedIn ? DeviceInventoryDb : InventoryTable];
 		case "network":
 			return [ServiceHostChart, NetworkTopology];
 		case "containers":
@@ -1225,6 +1236,7 @@ export function HubAIView({
 				draft={handoff?.draft ?? draft}
 				draftId={handoff?.id}
 				context={handoff?.context}
+				containerLogs={handoff?.containerLogs}
 				initialView={handoff?.initialView}
 				onReturnToSource={onReturnToSource}
 				onAdminKeys={onAdminKeys}
@@ -1287,6 +1299,11 @@ function Workspace({
 	const deferredPanel = useDeferredValue(requestedPanel);
 	const panel = requestedPanel && deferredPanel;
 	const [query, setQuery] = useState("");
+	const onMac = useSyncExternalStore(
+		neverChanges,
+		() => /Mac|iPad/.test(navigator.platform),
+		() => false,
+	);
 	const [paused, setPaused] = useState<string[]>([]);
 	const [approved, setApproved] = useState(false);
 	const [assistantHandoff, setAssistantHandoff] = useState<AssistantHandoff>();
@@ -1512,6 +1529,7 @@ function Workspace({
 				? {
 						...current,
 						context: undefined,
+						containerLogs: undefined,
 						draft: stripContextualPrefix(current.draft, current.context),
 					}
 				: undefined,
@@ -2691,6 +2709,8 @@ function Workspace({
 							{!sample && session ? (
 								<DeviceInventoryDb
 									userId={session.user.id}
+									hosts={hosts}
+									canEdit={isAdmin}
 									services={services}
 									selectDevice={device}
 									selectService={service}
@@ -2796,6 +2816,15 @@ function Workspace({
 												setPanel({
 													title: "Link service",
 													addService: suggestion,
+												})
+										: undefined
+								}
+								onViewLogs={
+									!sample && isAdmin
+										? (target) =>
+												setPanel({
+													title: `Logs · ${target.containerName}`,
+													containerLogs: target,
 												})
 										: undefined
 								}
@@ -3075,7 +3104,7 @@ function Workspace({
 							type="button"
 							className="hub-search"
 							aria-label="Search dashboard"
-							aria-keyshortcuts="Meta+k Control+k"
+							aria-keyshortcuts="Alt+K"
 							onClick={() => {
 								setPanel("search");
 								setQuery("");
@@ -3084,7 +3113,7 @@ function Workspace({
 							<Search aria-hidden className="size-5" />
 							<span className="hidden text-sm md:inline">Search</span>
 							<kbd className="hidden text-xs text-muted-foreground md:inline">
-								⌘ K
+								{onMac ? "⌥ K" : "Alt K"}
 							</kbd>
 						</button>
 						<button
@@ -3187,15 +3216,14 @@ function Workspace({
 					<SuspenseBoundary fallback={null}>
 						<WorkspaceHotkeys
 							canAddDevice={canAddDevice}
+							// A key never replaces an open dialog: it may hold a half-filled form.
 							onSearch={() => {
-								setPanel((previous) =>
-									previous === "add" ? previous : "search",
-								);
+								setPanel((open) => open ?? "search");
 								setQuery("");
 							}}
-							onAddDevice={() => setPanel("add")}
+							onAddDevice={() => setPanel((open) => open ?? "add")}
 							onHelp={() => {
-								setPanel("search");
+								setPanel((open) => open ?? "search");
 								setQuery("");
 							}}
 						/>
@@ -3453,6 +3481,24 @@ function Workspace({
 									onManageConnections={() => go("connections")}
 									onUnauthorized={onUnauthorized}
 									onClose={() => setPanel(undefined)}
+								/>
+							) : panel && "containerLogs" in panel ? (
+								<ContainerLogsPanel
+									target={panel.containerLogs}
+									onUnauthorized={onUnauthorized}
+									onAskAboutLogs={
+										!sample && isAdmin
+											? (selection) => {
+													setPanel(undefined);
+													openAssistantHandoff({
+														draft: `Explain the recent logs for container ${selection.containerName}.`,
+														context: assistantContext,
+														containerLogs: selection,
+														initialView: "chat",
+													});
+												}
+											: undefined
+									}
 								/>
 							) : panel ? (
 								<>

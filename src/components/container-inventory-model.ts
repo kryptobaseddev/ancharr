@@ -1,3 +1,4 @@
+import { extractContainerId } from "#/lib/adapters/docker-logs";
 import type { Provider } from "#/lib/adapters/providers";
 import type { HubService } from "./hub-data";
 
@@ -37,9 +38,18 @@ export interface ServiceSuggestion {
 	portsKnown: boolean;
 }
 
+export interface ContainerLogTarget {
+	providerId: string;
+	providerName: string;
+	containerId: string;
+	containerName: string;
+}
+
 export interface ContainerRow {
 	key: string;
 	providerId: string;
+	/** Validated hex container ID when present in a confirmed Docker reading. */
+	containerId?: string;
 	source: string;
 	checkedAt: string;
 	stale: boolean;
@@ -163,6 +173,7 @@ export function containerInventory(
 			rows.push({
 				key,
 				providerId: provider.id,
+				containerId: extractContainerId(item.id) ?? undefined,
 				source: provider.name,
 				checkedAt: reading?.checkedAt ?? "",
 				stale,

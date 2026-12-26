@@ -1,6 +1,6 @@
 # Contributing to Ancharr
 
-You retain ownership of your original work. By submitting it for inclusion in Ancharr, you agree to license it under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+You retain ownership of your original work. By submitting it for inclusion in Ancharr, you agree to license it under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
 - Submit only material you own or have permission to contribute. Identify third-party material and preserve its license and notices.
 - Keep the change focused and include the checks you ran and any remaining limitations.

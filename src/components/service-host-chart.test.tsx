@@ -23,6 +23,7 @@ it("provides exact accessible counts, including unassigned services", () => {
 			hosts={hosts}
 			services={[
 				service("plex", "nas"),
+				service("photos", "nas"),
 				service("dns", "gateway"),
 				service("other"),
 			]}
@@ -30,8 +31,10 @@ it("provides exact accessible counts, including unassigned services", () => {
 	);
 	expect(html).toContain("Exact values are available in the table below.");
 	expect(html).toContain("Show exact service counts");
-	expect(html).toContain("Unassigned");
-	expect(html).toContain("3 recorded services");
+	expect(html).toMatch(/Media NAS<\/th><td class="py-2 text-right">2<\/td>/);
+	expect(html).toMatch(/Gateway<\/th><td class="py-2 text-right">1<\/td>/);
+	expect(html).toMatch(/Unassigned<\/th><td class="py-2 text-right">1<\/td>/);
+	expect(html).toContain("4 recorded services");
 });
 
 it("renders an explicit empty state", () => {

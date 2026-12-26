@@ -416,7 +416,7 @@
   .hub-status.warn { color: var(--ancharr-warning); background: #382d21; }
   .hub-link { display: inline-flex; align-items: center; color: var(--primary); min-height: 44px; font-size: 14px; }
   .hub-link:hover { text-decoration: underline; text-underline-offset: 4px; }
-  .hub-card header .hub-link { margin-block: -9px; }
+  .hub-card header .hub-link { margin-block: -9px; overflow-wrap: normal; }
   .hub-fields { font-size: 14px; margin-top: 8px; }
   .hub-fields > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-block: 12px; }
   .hub-fields dt { color: var(--subtle); flex-shrink: 0; }

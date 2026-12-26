@@ -10,11 +10,10 @@ import {
 } from "@tanstack/react-db";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { homeKinds } from "#/lib/discovery/self-description";
 import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
 import type { HubHost, HubService } from "./hub-data";
 import { InventoryTable } from "./inventory-table";
-import { saveKind, undoKind } from "./kind-choice";
+import { KindProblem, saveKind, undoKind } from "./kind-choice";
 
 export const deviceCollectionQueryKey = (userId: string) =>
 	["workspace-archive", userId, "db", "devices"] as const;
@@ -49,8 +48,9 @@ export function deviceCollection(
 					);
 					setJobs((jobs) => ({ ...jobs, [mutation.original.id]: job }));
 				}
-				await collection.utils.refetch();
+				// The collection reads the workspace, so that has to be read again first.
 				await onSaved().catch(() => undefined);
+				await collection.utils.refetch();
 			},
 		}),
 	);
@@ -58,6 +58,10 @@ export function deviceCollection(
 
 type Props = {
 	userId: string;
+	/** The devices the rest of the page shows now. */
+	hosts: HubHost[];
+	/** Only administrators may change a kind. */
+	canEdit: boolean;
 	services: HubService[];
 	selectDevice: (host: HubHost) => void;
 	selectService: (service: HubService) => void;
@@ -65,7 +69,8 @@ type Props = {
 };
 
 function DeviceCollectionView(props: Props) {
-	const { userId, services, selectDevice, selectService, onSaved } = props;
+	const { userId, services, selectDevice, selectService, onSaved, canEdit } =
+		props;
 	const [kind, setKind] = useState("all");
 	const [notice, setNotice] = useState("");
 	const [jobs, setJobs] = useState<Record<string, string>>({});
@@ -74,7 +79,12 @@ function DeviceCollectionView(props: Props) {
 		[userId, onSaved],
 	);
 	const collection = useDbClient().collection(descriptor);
-	const { data: hosts = [], isLoading } = useLiveQuery({
+	// Whatever changes the workspace, such as a scan or an added device, changes this list too.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: new devices are the reason to read again
+	useEffect(() => {
+		void collection.utils.refetch().catch(() => undefined);
+	}, [collection, props.hosts]);
+	const { data } = useLiveQuery({
 		query: (q) =>
 			kind === "all"
 				? q.from({ host: descriptor }).orderBy(({ host }) => host.name, "asc")
@@ -84,6 +94,12 @@ function DeviceCollectionView(props: Props) {
 						.orderBy(({ host }) => host.name, "asc"),
 	});
 
+	// Until the collection has read them, or when it cannot, the page's own devices count.
+	const hosts = data && collection.size ? data : props.hosts;
+	const kinds = [...new Set(props.hosts.map(({ role }) => role))].sort();
+	const say = (error: unknown, otherwise: string) =>
+		setNotice((error instanceof KindProblem && error.text) || otherwise);
+
 	async function changeKind(host: HubHost, role: string) {
 		setNotice("");
 		try {
@@ -92,8 +108,9 @@ function DeviceCollectionView(props: Props) {
 			});
 			await transaction.when("settled");
 			setNotice(`Saved kind for ${host.name}.`);
-		} catch {
-			setNotice(
+		} catch (error) {
+			say(
+				error,
 				`Could not save kind for ${host.name}. The change was rolled back.`,
 			);
 		}
@@ -116,8 +133,8 @@ function DeviceCollectionView(props: Props) {
 				return next;
 			});
 			setNotice(`Restored the previous kind for ${host.name}.`);
-		} catch {
-			setNotice(`Could not undo the kind change for ${host.name}.`);
+		} catch (error) {
+			say(error, `Could not undo the kind change for ${host.name}.`);
 		}
 	}
 
@@ -131,7 +148,7 @@ function DeviceCollectionView(props: Props) {
 					onChange={(event) => setKind(event.target.value)}
 				>
 					<option value="all">All kinds</option>
-					{homeKinds.map((item) => (
+					{kinds.map((item) => (
 						<option value={item} key={item}>
 							{item}
 						</option>
@@ -144,21 +161,17 @@ function DeviceCollectionView(props: Props) {
 			>
 				{notice}
 			</output>
-			{isLoading ? (
-				<section className="hub-card" aria-busy="true">
-					<p className="hub-caption">Loading devices…</p>
-				</section>
-			) : (
-				<InventoryTable
-					hosts={hosts}
-					services={services}
-					selectDevice={selectDevice}
-					selectService={selectService}
-					onRoleChange={changeKind}
-					onUndoRole={undo}
-					undoRoleIds={new Set(Object.keys(jobs))}
-				/>
-			)}
+			<InventoryTable
+				hosts={hosts}
+				services={services}
+				selectDevice={selectDevice}
+				selectService={selectService}
+				{...(canEdit && {
+					onRoleChange: changeKind,
+					onUndoRole: undo,
+					undoRoleIds: new Set(Object.keys(jobs)),
+				})}
+			/>
 		</div>
 	);
 }

@@ -23,10 +23,11 @@ it("cleans the old account client on switch and unmount", async () => {
 			userId,
 			archive: { version: 1, inventory: { hosts }, facts: [] },
 		});
-	const cleanup = vi
-		.spyOn(DbClient.prototype, "cleanup")
-		.mockResolvedValue(undefined);
+	const cleanup = vi.spyOn(DbClient.prototype, "cleanup");
+	const opened = vi.spyOn(DbClient.prototype, "collection");
 	const props = {
+		hosts,
+		canEdit: true,
 		services: [],
 		selectDevice: () => undefined,
 		selectService: () => undefined,
@@ -42,10 +43,16 @@ it("cleans the old account client on switch and unmount", async () => {
 		tree = create(view("owner"));
 	});
 	expect(cleanup).not.toHaveBeenCalled();
+	const owners = opened.mock.results[0]?.value;
+	await act(async () => {
+		await vi.waitFor(() => expect(owners.size).toBe(1));
+	});
 	await act(async () => {
 		tree.update(view("other"));
 	});
 	expect(cleanup).toHaveBeenCalledTimes(1);
+	await vi.waitFor(() => expect(owners.size).toBe(0));
+	expect(owners.status).toBe("cleaned-up");
 	await act(async () => tree.unmount());
 	expect(cleanup).toHaveBeenCalledTimes(2);
 });

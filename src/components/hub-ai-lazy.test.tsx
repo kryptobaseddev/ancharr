@@ -67,7 +67,9 @@ it("keeps a failed preload quiet, and asks again once somebody opens the screen"
 	if (!View) throw new Error("expected a failed view");
 	expect(() => renderToStaticMarkup(<View />)).toThrow(/^View unavailable$/);
 	// Opened and failed: only the owner's reload asks once more.
-	expect(await Failed.open()).toBe(View);
+	// The boundary shows the failure at once; nothing waits.
+	expect(Failed.open()).toBeUndefined();
+	expect(() => renderToStaticMarkup(<Failed />)).toThrow(/^View unavailable$/);
 	expect(await Failed.preload()).toBe(View);
 	expect(load).toHaveBeenCalledTimes(2);
 });

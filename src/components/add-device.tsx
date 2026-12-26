@@ -537,7 +537,11 @@ export function AddDevice({
 										minLength={2}
 										maxLength={80}
 										aria-invalid={!field.state.meta.isValid}
-										aria-describedby="device-name-error"
+										aria-describedby={
+											field.state.meta.errors.length
+												? "device-name-error"
+												: undefined
+										}
 									/>
 									<FieldError
 										id="device-name-error"
@@ -565,7 +569,11 @@ export function AddDevice({
 										required
 										inputMode="decimal"
 										aria-invalid={!field.state.meta.isValid}
-										aria-describedby="device-ip-error"
+										aria-describedby={
+											field.state.meta.errors.length
+												? "device-ip-error"
+												: undefined
+										}
 									/>
 									<FieldError
 										id="device-ip-error"
@@ -616,7 +624,11 @@ export function AddDevice({
 												field.handleChange(event.target.value)
 											}
 											aria-invalid={!field.state.meta.isValid}
-											aria-describedby="device-port-error"
+											aria-describedby={
+												field.state.meta.errors.length
+													? "device-port-error"
+													: undefined
+											}
 										/>
 										<FieldError
 											id="device-port-error"
@@ -660,7 +672,11 @@ export function AddDevice({
 										aria-invalid={
 											!field.state.meta.isValid || hostname.state === "taken"
 										}
-										aria-describedby="device-label-error device-label-status"
+										aria-describedby={
+											field.state.meta.errors.length
+												? "device-label-error device-label-status"
+												: "device-label-status"
+										}
 									/>
 									<span className="hub-caption whitespace-nowrap">
 										.{domain}

@@ -24,20 +24,21 @@ export function lazyScreen<P extends object>(
 				return loaded;
 			},
 			() => {
-				if (!opened) request = undefined;
-				return function Unavailable(): never {
+				function Unavailable(): never {
 					throw new Error("View unavailable");
-				};
+				}
+				// Without a view the screen would wait for ever, and its boundary say nothing.
+				if (opened) loaded = Unavailable;
+				else request = undefined;
+				return Unavailable;
 			},
 		);
 		return request;
 	}
-	/** Sibling waits stay void-valued and stable across renders. */
-	let settled: Promise<ComponentType<P> | undefined> | undefined;
+	/** The request a render waits for, or nothing once the code is here. */
 	function open() {
 		opened = true;
-		settled ??= preload();
-		return loaded ? undefined : settled;
+		return loaded ? undefined : preload();
 	}
 	function Screen(props: P) {
 		if (!loaded) throw open();

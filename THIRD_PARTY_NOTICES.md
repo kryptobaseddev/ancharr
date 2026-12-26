@@ -1,6 +1,6 @@
 # Third-party notices
 
-Ancharr's original code uses [AGPL-3.0-only](LICENSE). Third-party materials retain their own licenses and notices.
+Ancharr's original code uses [PolyForm-Noncommercial-1.0.0](LICENSE). Third-party materials retain their own licenses and notices.
 
 ## Inter font
 

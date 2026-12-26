@@ -8,6 +8,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 it("preserves successful content and the caller’s pending fallback", () => {
@@ -77,6 +78,21 @@ it("asks again after a load that failed before anybody opened the screen", async
 	await Screen.preload();
 	expect(await show(<Screen />)).toEqual(["Loading", "Ready"]);
 	expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("says that a screen failed to load, instead of waiting for ever", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => undefined);
+	const load = vi.fn(ready).mockRejectedValue(new Error("/private/chunk.js"));
+	const Screen = lazyScreen(load);
+	function Page() {
+		useScreens([Screen]);
+		return <Screen />;
+	}
+	const [first, then] = await show(<Page />);
+	expect(first).toBe("Loading");
+	expect(JSON.stringify(then)).toContain("Reload page");
+	expect(JSON.stringify(then)).not.toMatch(/private|chunk/);
+	expect(load).toHaveBeenCalledTimes(1);
 });
 
 it("waits for all siblings together", async () => {

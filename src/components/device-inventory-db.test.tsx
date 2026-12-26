@@ -31,7 +31,7 @@ const hosts: HubHost[] = [
 	},
 ];
 
-function fixture() {
+function fixture(onSaved: () => Promise<void> = async () => undefined) {
 	const queryClient = new QueryClient();
 	queryClient.setQueryData(workspaceSnapshotQuery("owner").queryKey, {
 		userId: "owner",
@@ -39,13 +39,9 @@ function fixture() {
 	});
 	const client = new DbClient({ queryClient });
 	let jobs: Record<string, string> = {};
-	const descriptor = deviceCollection(
-		"owner",
-		async () => undefined,
-		(update) => {
-			jobs = update(jobs);
-		},
-	);
+	const descriptor = deviceCollection("owner", onSaved, (update) => {
+		jobs = update(jobs);
+	});
 	const collection = client.collection(descriptor);
 	return { queryClient, client, descriptor, collection, jobs: () => jobs };
 }
@@ -100,6 +96,30 @@ it("applies an optimistic kind change and keeps the approved server truth", asyn
 	expect(save).toHaveBeenCalledWith("nas", "NAS");
 	expect(collection.get("nas")?.role).toBe("NAS");
 	expect(jobs()).toEqual({ nas: "job-1" });
+	await client.cleanup();
+});
+
+it("loads parent server truth before refreshing the collection", async () => {
+	const { queryClient, client, collection } = fixture(async () => {
+		queryClient.setQueryData(workspaceSnapshotQuery("owner").queryKey, {
+			userId: "owner",
+			archive: {
+				version: 1,
+				inventory: {
+					hosts: hosts.map((host) =>
+						host.id === "nas" ? { ...host, role: "NAS" } : host,
+					),
+				},
+				facts: [],
+			},
+		});
+	});
+	await collection.preload();
+	const transaction = collection.update("nas", (draft) => {
+		draft.role = "NAS";
+	});
+	await transaction.when("settled");
+	expect(collection.get("nas")?.role).toBe("NAS");
 	await client.cleanup();
 });
 

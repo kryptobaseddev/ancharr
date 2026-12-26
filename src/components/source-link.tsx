@@ -8,7 +8,7 @@ export function SourceLink() {
 			target="_blank"
 			rel="noopener noreferrer"
 		>
-			Ancharr v{ANCHARR_VERSION} source code (AGPL-3.0)
+			Ancharr v{ANCHARR_VERSION} source code
 		</a>
 	);
 }

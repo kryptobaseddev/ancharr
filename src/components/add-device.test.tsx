@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
 import { AddDevice, NasConnection, OnboardingReview } from "./add-device";
@@ -8,6 +9,8 @@ import {
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const device = {
 	name: "UGREEN DXP8800 Plus",
@@ -127,12 +130,78 @@ it("prefills only the sample flow and starts at the device step", () => {
 	const sample = renderToStaticMarkup(<AddDevice {...props} sample />);
 	const admin = renderToStaticMarkup(<AddDevice {...props} sample={false} />);
 	expect(sample).toContain('value="Backup NAS"');
+	for (const id of ["name", "ip", "port"]) {
+		expect(sample).not.toContain(`aria-describedby="device-${id}-error"`);
+	}
 	expect(admin).not.toContain('value="Backup NAS"');
 	for (const html of [sample, admin]) {
 		expect(html).toContain('aria-label="Setup steps"');
 		expect(html).toContain("Planned · 192.0.2.53");
 		expect(html).not.toContain('id="device-label"');
 	}
+});
+
+it("links field errors only while they exist, including hostname status", async () => {
+	const props = {
+		inventory,
+		onSaved: async () => {},
+		onView: () => {},
+		onUnauthorized: () => {},
+	};
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(<AddDevice {...props} sample />);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const element = (id: string) =>
+		mounted.root.findAll(
+			(node) => typeof node.type === "string" && node.props.id === id,
+		)[0];
+	const change = (id: string, value: string) => {
+		element(id).props.onChange({ target: { value } });
+	};
+	const submit = async () => {
+		await act(async () => {
+			mounted.root.findByType("form").props.onSubmit({
+				preventDefault() {},
+				stopPropagation() {},
+			});
+		});
+	};
+
+	for (const id of ["name", "ip", "port"]) {
+		expect(element(`device-${id}`).props["aria-describedby"]).toBeUndefined();
+	}
+	act(() => {
+		change("device-name", "x");
+		change("device-ip", "invalid");
+		change("device-port", "0");
+	});
+	await submit();
+	for (const id of ["name", "ip", "port"]) {
+		const errorId = `device-${id}-error`;
+		expect(element(`device-${id}`).props["aria-describedby"]).toBe(errorId);
+		expect(element(errorId).props.role).toBe("alert");
+	}
+
+	act(() => {
+		change("device-name", "Backup NAS");
+		change("device-ip", "192.168.1.53");
+		change("device-port", "9443");
+	});
+	await submit();
+	expect(element("device-label").props["aria-describedby"]).toBe(
+		"device-label-status",
+	);
+	expect(element("device-label-status").props["aria-live"]).toBe("polite");
+	act(() => change("device-label", "-invalid"));
+	await submit();
+	expect(element("device-label").props["aria-describedby"]).toBe(
+		"device-label-error device-label-status",
+	);
+	expect(element("device-label-error").props.role).toBe("alert");
+	expect(element("device-label-status").props["aria-live"]).toBe("polite");
 });
 
 const dsm: Provider = {

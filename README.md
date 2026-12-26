@@ -2,7 +2,7 @@
 
 **The AI-Native Homelab & `*arr` Media Command Hub.**
 
-Ancharr is an open-source, mobile-first PWA built from the ground up on **TanStack Start**, **TanStack AI (BYOK)**, **Drizzle SQLite**, and an **authenticated MCP server**. It gives both humans and AI agents a single living control plane for:
+Ancharr is a source-available, mobile-first PWA built from the ground up on **TanStack Start**, **TanStack AI (BYOK)**, **Drizzle SQLite**, and an **authenticated MCP server**. It gives both humans and AI agents a single living control plane for:
 
 - **Living Homelab Knowledge Base (KB):** Stores your network topology, static IPs, NAS RAID pools, physical drive bays, Docker containers, `*arr` stack, safety caveats, and runbooks in one versioned knowledge base with history, sources and undo. An AI agent you connect can read the setup recorded there, so you do not have to explain it again.
 - **Authenticated MCP Server (`POST /mcp`):** Exposes `ancharr://kb/*` resources and typed homelab tools to Claude, Antigravity, Cursor, Codex, or custom agents over JSON-RPC, authenticated with revocable per-agent keys.
@@ -495,43 +495,41 @@ Keep the tracked `.npmrc` and `pnpm-workspace.yaml`. The `allowBuilds` list perm
 
 - **Server and routing:** Start and Router provide SSR, file routes, server functions, and API routes. Authorize every private read at its data boundary.
 - **Server state:** [Query](https://tanstack.com/query/latest/docs/framework/react/overview) loads the private workspace in the browser from `/api/kb?format=workspace`. Keys include the account ID, and requests are aborted and caches evicted on sign-out or account changes. Keep private archives in browser-only Query caches and authorize each API read.
-- **Inventory:** [Table](https://tanstack.com/table/latest/docs/framework/react/overview) owns filtering and sorting, Virtual mounts visible rows, and Pacer debounces the filter value. Query remains the data owner.
+- **Inventory:** [Table](https://tanstack.com/table/latest/docs/framework/react/overview) owns filtering and sorting, Virtual mounts visible rows, and Pacer debounces the filter value. DB filters the device list by kind and applies a change at once, with rollback when the server refuses. Query remains the data owner.
 - **Input and navigation:** Form owns Add Device drafts and validation. Hotkeys owns workspace shortcuts and preserves local form keyboard behavior.
 - **AI content:** AI streams chat. Markdown renders assistant text with raw HTML and images disabled. Highlight lazy-loads code tokens after a fence completes.
 - **Visualization:** Charts renders Network service counts with an exact HTML table fallback.
-- **State and tooling:** Store provides internal state for AI, Table, and Pacer. Intent discovers package-provided skills. Devtools run only in development and are excluded from production.
+- **State and tooling:** Store provides internal state for AI, Table, and Pacer. Intent discovers package-provided skills. Oracles checks page navigation in tests. Devtools run only in development and are excluded from production.
 
 See the [TanStack CLI documentation](https://tanstack.com/cli/latest/docs/overview), [Intent documentation](https://tanstack.com/intent/latest/docs/overview), and [Nitro v3 documentation](https://v3.nitro.build/) for current workflows. Installed package types are the final API authority, especially for v0 libraries.
 
 ### Inspect catalogs and docs as JSON
 
-The TanStack CLI is optional. Regular development and CI use the locked dependencies without installing it. The pinned CLI below still pulls versions of [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) and [diff](https://github.com/advisories/GHSA-73rr-hh4g-fpgx) with known advisories. Run it only with trusted inputs in a disposable checkout without credentials.
+The TanStack CLI is a pinned development dependency, so `pnpm install` brings it along. The app and its image do not use it. It still pulls versions of [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) and [diff](https://github.com/advisories/GHSA-73rr-hh4g-fpgx) with known advisories. Run it only with trusted inputs, in a checkout without credentials.
 
 ```bash
-pnpm dlx @tanstack/cli@0.72.16 libraries --json
-pnpm dlx @tanstack/cli@0.72.16 ecosystem --json
-pnpm dlx @tanstack/cli@0.72.16 create --list-add-ons --framework react --json
-pnpm dlx @tanstack/cli@0.72.16 create --addon-details drizzle --json
-pnpm dlx @tanstack/cli@0.72.16 search-docs "server functions" --library start --framework react --limit 5 --json
-pnpm dlx @tanstack/cli@0.72.16 doc start framework/react/guide/server-functions --json
+pnpm exec tanstack libraries --json
+pnpm exec tanstack ecosystem --json
+pnpm exec tanstack create --list-add-ons --framework react --json
+pnpm exec tanstack create --addon-details drizzle --json
+pnpm exec tanstack search-docs "server functions" --library start --framework react --limit 5 --json
+pnpm exec tanstack doc start framework/react/guide/server-functions --json
 ```
 
-CLI `0.72.16` currently reports a partner-schema mismatch for `ecosystem --json`. Use the verified [official partners API](https://tanstack.com/api/data/partners) when that occurs.
+CLI `0.72.16` reported a partner-schema mismatch for `ecosystem --json`. Use the verified [official partners API](https://tanstack.com/api/data/partners) when that occurs.
 
 ```bash
 curl -fsSL https://tanstack.com/api/data/partners
 ```
 
-Start add-on work in a clean checkout, then run `pnpm dlx @tanstack/cli@0.72.16 add <add-on>`. Keep `.cta.json` tracked with React, `file-router`, Vite, pnpm, Tailwind, SQLite options, and `includeExamples: false`. Preserve existing `chosenAddOns`, and select only one exclusive auth, ORM, deployment, or linter add-on.
+Start add-on work in a clean checkout, then run `pnpm exec tanstack add <add-on>`. Keep `.cta.json` tracked with React, `file-router`, Vite, pnpm, Tailwind, SQLite options, and `includeExamples: false`. Preserve existing `chosenAddOns`, and select only one exclusive auth, ORM, deployment, or linter add-on.
 
 The CLI installs dependencies, updates the lockfile, runs Intent setup, and can regenerate files for existing add-ons. Review the complete diff, lifecycle hooks, environment templates, and `.cta.json` before accepting it. Keep Start enabled because router-only mode omits server integrations and deployment. Check generated examples against installed library majors.
 
 ### Evaluate library fit before adding dependencies
 
-- **TanStack DB:** Drizzle and Query already cover persistence and fetched server state. Current views have no live client joins or sync collections.
 - **TanStack Redact:** Redact provides an alternative React runtime. Ancharr's current runtime already supports the app.
 - **TanStack Config:** It supports library publishing and maintenance. Ancharr's application tooling already covers these needs.
-- **TanStack Oracles:** Current verification uses focused unit and integration tests. No behavioral-model workload currently justifies Oracles.
 
 ---
 
@@ -558,7 +556,7 @@ The 51 mobile and desktop reference screens and their design tokens are kept in 
 
 The [public source repository](https://github.com/kryptobaseddev/ancharr) contains the application, agent and packaging. The sign-in and account screens link to the source tag for the running release.
 
-Ancharr is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). If you modify Ancharr and run it as a network service, prominently offer remote users free access to the corresponding source of your modified version. See section 13 of the license.
+From version 0.7.0, Ancharr is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may read the code, run Ancharr at home, change it and contribute. Commercial use is not permitted. Versions up to 0.6.0 were released under AGPL-3.0-only and keep that license.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, verification and private security reporting.
 
