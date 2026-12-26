@@ -313,8 +313,7 @@ it("propagates OAuth provider disable, delete, and secret rotation from one load
 			kind: "oidc",
 			clientId: "oidc-cid-1",
 			clientSecret: "oidc-secret-1",
-			discoveryUrl:
-				"https://idp.copies.test/.well-known/openid-configuration",
+			discoveryUrl: "https://idp.copies.test/.well-known/openid-configuration",
 			scopes: ["openid", "email"],
 			pkce: true,
 			requireEmailVerification: true,
@@ -372,8 +371,7 @@ it("propagates OAuth provider disable, delete, and secret rotation from one load
 			kind: "oidc",
 			clientId: "oidc-cid-1",
 			clientSecret: "oidc-secret-2",
-			discoveryUrl:
-				"https://idp.copies.test/.well-known/openid-configuration",
+			discoveryUrl: "https://idp.copies.test/.well-known/openid-configuration",
 			scopes: ["openid", "email"],
 			pkce: true,
 			requireEmailVerification: true,

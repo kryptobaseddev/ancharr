@@ -37,10 +37,7 @@ import { oneTimeToken } from "better-auth/plugins/one-time-token";
 import { z } from "zod";
 import { dbPath, reconcileUpgradedUserTable, sqlite } from "#/db";
 import { readCaptchaConfig } from "#/lib/auth-captcha.server";
-import {
-	authEmailConfigured,
-	deliverAuthEmail,
-} from "#/lib/auth-email.server";
+import { authEmailConfigured, deliverAuthEmail } from "#/lib/auth-email.server";
 import {
 	assertCanDeleteUser,
 	assertFreshSession,
