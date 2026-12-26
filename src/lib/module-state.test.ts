@@ -655,3 +655,115 @@ it("propagates changed email/SMS webhooks, switched-off sign-in methods, and sen
 		.get() as { count: number } | undefined;
 	expect(row?.count).toBe(7);
 });
+
+it("keeps sign-in going while a provider is silent, and brings it back in every copy", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-oauth-silent-"));
+	const origin = "http://localhost:3992";
+	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
+	vi.stubEnv("ANCHARR_KB_DIR", dir);
+	vi.stubEnv("BETTER_AUTH_URL", origin);
+	vi.stubEnv("BETTER_AUTH_SECRET", "d".repeat(48));
+	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+	let online = false;
+	const discovery = vi.fn(async () => {
+		if (!online) return new Promise<Response>(() => undefined);
+		return Response.json({
+			issuer: "https://idp.silent.test",
+			authorization_endpoint: "https://idp.silent.test/authorize",
+			token_endpoint: "https://idp.silent.test/token",
+			jwks_uri: "https://idp.silent.test/jwks.json",
+		});
+	});
+	vi.stubGlobal("fetch", discovery);
+	const loadCopy = async () => {
+		vi.resetModules();
+		const { sqlite } = await import("#/db");
+		const authMod = await import("#/lib/better-auth.server");
+		await authMod.authReady;
+		await authMod.refreshDynamicOAuthProviders();
+		return { sqlite, authMod };
+	};
+	const copyA = await loadCopy();
+	const oauth = await import("#/lib/auth-oauth.server");
+	const copyB = await loadCopy();
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+		copyA.sqlite.close();
+		copyB.sqlite.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const secret = copyA.authMod.serverAuthSecretForSealing();
+	oauth.saveGenericOAuthProvider(
+		copyA.sqlite,
+		{
+			id: "silent-oidc",
+			name: "Silent OIDC",
+			kind: "oidc",
+			clientId: "cid",
+			clientSecret: "secret",
+			discoveryUrl: "https://idp.silent.test/.well-known/openid-configuration",
+			scopes: ["openid", "email"],
+			pkce: true,
+			requireEmailVerification: true,
+			requireIdTokenVerification: true,
+			disableProviderLogout: false,
+		},
+		secret,
+		origin,
+	);
+	oauth.markGenericOAuthValidated(copyA.sqlite, "silent-oidc");
+	oauth.setGenericOAuthEnabled(
+		copyA.sqlite,
+		"silent-oidc",
+		true,
+		origin,
+		secret,
+	);
+	const setup = (copy: typeof copyA) =>
+		copy.authMod.handleSetup(new Request(`${origin}/api/setup`));
+
+	// Requests during the first reload wait for that one and start no other.
+	discovery.mockClear();
+	const first = copyA.authMod.refreshDynamicOAuthProviders(300, 0);
+	const joined = await Promise.all([setup(copyA), setup(copyA), first]);
+	expect(joined[0].status).toBe(200);
+	expect(discovery).toHaveBeenCalledTimes(1);
+
+	// Once the settings are known, a retry of the silent provider holds nobody up.
+	let retried = false;
+	const retry = copyA.authMod.refreshDynamicOAuthProviders(1500, 0).then(() => {
+		retried = true;
+	});
+	expect((await setup(copyA)).status).toBe(200);
+	expect(retried).toBe(false);
+	await retry;
+
+	// Each copy retries for itself, so the provider comes back in both.
+	const waiting = [copyA, copyB].map((copy) =>
+		copy.authMod.refreshDynamicOAuthProviders(100, 150),
+	);
+	await Promise.all(waiting);
+	online = true;
+	await vi.waitFor(
+		async () => {
+			for (const copy of [copyA, copyB])
+				expect(
+					(await copy.authMod.auth.$context).socialProviders.map(
+						({ id }) => id,
+					),
+				).toEqual(["silent-oidc"]);
+		},
+		{ timeout: 4000 },
+	);
+
+	// A reload that fails keeps sign-in working and trusts no provider.
+	const logged = vi.spyOn(console, "error").mockReturnValue(undefined);
+	copyA.sqlite.exec("DROP TABLE ancharr_oauth_providers");
+	const session = await copyA.authMod.auth.handler(
+		new Request(`${origin}/api/auth/get-session`),
+	);
+	expect(session.status).toBe(200);
+	expect((await copyA.authMod.auth.$context).socialProviders).toEqual([]);
+	expect(logged).toHaveBeenCalled();
+	logged.mockRestore();
+}, 20_000);

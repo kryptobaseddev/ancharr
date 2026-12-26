@@ -299,7 +299,36 @@ docker buildx build \
 - Keep `ANCHARR_MASTER_KEY` in a separate backup from the database (see **Configure Hub AI**).
 - Nobody supporting Ancharr needs your secrets, keys, recovery codes or database. Never paste them into issues, chats or AI conversations.
 
-### Authentication methods, OAuth & live provider rollback
+### More ways to sign in
+
+Your password and passkeys always keep working. Everything else is off until an administrator turns it on under **Admin settings → Sign-in methods & identity providers**. Nobody can create an account by themselves: first invite the person, then they connect the new way of signing in to their account.
+
+**Example: sign in with Google**
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), create an *OAuth client ID* of the type *Web application*.
+2. As the *authorized redirect URI*, enter `https://ancharr.example.com/api/auth/callback/google`, with your own address. Admin settings show the exact address to copy.
+3. In Ancharr's Admin settings, open **Google**, paste the client ID and client secret, and turn it on.
+4. Each person signs in as usual once and presses **Link Google** under **Account → Access links**. After that, the Google button works for them.
+
+Authentik, Keycloak and others work the same way: add them under *Generic OAuth / OIDC provider*, press **Validate**, then **Enable**. If a provider makes trouble, press **Disable**; it takes effect at once.
+
+**Example: codes or links by email**
+
+Ancharr does not send email itself. It hands each message to an address of yours, for example a small workflow in n8n or Node-RED that sends it on. Enter that address as *Email webhook URL*. Ancharr sends it a `POST` with this content, and with `Authorization: Bearer <token>` if you set a token:
+
+```json
+{
+  "kind": "email-otp",
+  "to": "person@example.com",
+  "subject": "…",
+  "text": "…",
+  "from": "ancharr@example.com"
+}
+```
+
+Any answer from 200 to 299 counts as sent. Each person must first confirm their address under **Account**. Text messages work the same way, with `kind`, `to`, `code` and `from`; they confirm a phone number or reset a password. People then sign in with phone number and password.
+
+### Sign-in reference for administrators
 
 Ancharr uses Better Auth (`1.7.31`) with closed enrollment (`disableSignUp: true`), server-owned roles, fresh-session step-up (`ANCHARR_SESSION_FRESH_AGE`), passkeys (`ANCHARR_PASSKEY_USER_VERIFICATION=preferred` by default), local TOTP QR + encrypted recovery codes + 30-day trusted-device option, verified email & self-service recovery, safe account deletion with final-method & last-admin protection, admin user/session management, and optional shared SQLite rate-limit storage (`ANCHARR_RATE_LIMIT_STORAGE=database`). HIBP breached-password checking defaults to `disabled` in all environments so a self-hosted hub makes zero external calls unless opted in.
 
@@ -314,7 +343,7 @@ Every optional sign-in method and external provider is **plug-and-play in Admin 
 #### Activating and rolling back live external providers
 
 1. Configure provider credentials only in **Admin settings → Sign-in methods & identity providers**, `.env.local`, or your container secret manager (never in source control, logs, or chat).
-2. Run `node scripts/verify-live-auth-provider.mjs --dry-run` to inspect env-configured providers and exact callback URLs without printing any secret.
+2. In a source checkout (the script is not in the container), run `node scripts/verify-live-auth-provider.mjs --dry-run` to inspect env-configured providers and exact callback URLs without printing any secret.
 3. For Generic OAuth/OIDC providers, click **Validate** before **Enable**; then link the provider to your existing account in **Account → Access links** (requires a fresh session) and verify closed enrollment refuses unknown users.
 4. **Rollback**: click **Disable** or **Remove** in **Admin settings → Sign-in methods & identity providers** (takes effect immediately without restart), or unset env variables and restart. Password and passkey sign-in always remain intact.
 

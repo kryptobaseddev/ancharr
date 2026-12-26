@@ -549,13 +549,14 @@ export function isPrivateOrLocalAddress(parsed: URL): boolean {
 
 export function privateAddressWarningForUrls(
 	urls: Array<string | undefined>,
+	advice = "Only confirm if this is your own self-hosted identity provider.",
 ): string | undefined {
 	for (const raw of urls) {
 		if (!raw?.trim()) continue;
 		try {
 			const parsed = new URL(raw.trim());
 			if (isPrivateOrLocalAddress(parsed)) {
-				return `Endpoint "${parsed.hostname}" points to a private or local network address. Only confirm if this is your own self-hosted identity provider.`;
+				return `Endpoint "${parsed.hostname}" points to a private or local network address. ${advice}`;
 			}
 		} catch {
 			// Validation handles malformed URLs separately.

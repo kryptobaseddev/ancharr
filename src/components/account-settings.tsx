@@ -15,6 +15,7 @@ import {
 import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
+import { authErrorText } from "#/lib/auth-error-text";
 import { useAuthMethods } from "#/lib/auth-methods";
 import { revokeCurrentPushSubscription } from "#/lib/push-client";
 import { AccountSwitch } from "./account-switch";
@@ -805,6 +806,16 @@ function AccessLinks() {
 	useEffect(() => {
 		void load();
 	}, [load]);
+	useEffect(() => {
+		// A refused link comes back here with its reason in the address.
+		const url = new URL(window.location.href);
+		const code = url.searchParams.get("error");
+		if (code === null) return;
+		setError(authErrorText(code));
+		url.searchParams.delete("error");
+		url.searchParams.delete("error_description");
+		window.history.replaceState(null, "", url);
+	}, []);
 	const linkedProviders = new Set(items?.map((item) => item.providerId) ?? []);
 	const availableToLink = methods.oauthProviders.filter(
 		(provider) => !linkedProviders.has(provider.id),
@@ -848,7 +859,7 @@ function AccessLinks() {
 									setError("");
 									setNotice("");
 									const result = await authClient.unlinkAccount({
-										accountId: item.accountId,
+										accountId: item.id,
 									});
 									if (result.error)
 										setError(
@@ -885,6 +896,7 @@ function AccessLinks() {
 								const result = await authClient.linkSocial({
 									provider: provider.id,
 									callbackURL: `${window.location.origin}/#settings`,
+									errorCallbackURL: `${window.location.origin}/#settings`,
 								});
 								if (result.error)
 									setError(

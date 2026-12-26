@@ -670,7 +670,7 @@ export function OAuthAdmin({
 							<strong className="block">Email magic links</strong>
 							<span className="text-xs text-muted-foreground">
 								{settingsDraft.emailWebhookUrl.trim()
-									? "Uses the configured email webhook."
+									? "Uses the configured email webhook. Each person must first confirm their address under Account."
 									: "Requires an email webhook URL below."}
 							</span>
 						</span>
@@ -691,7 +691,7 @@ export function OAuthAdmin({
 							<strong className="block">Email one-time codes</strong>
 							<span className="text-xs text-muted-foreground">
 								{settingsDraft.emailWebhookUrl.trim()
-									? "Hashed 5-minute OTP sign-in & recovery."
+									? "A code that works for 5 minutes. Each person must first confirm their address under Account."
 									: "Requires an email webhook URL below."}
 							</span>
 						</span>
@@ -1350,6 +1350,17 @@ export function OAuthAdmin({
 						<KeyRound aria-hidden className="mr-1.5 inline size-4" /> Add or
 						update Generic OAuth / OIDC provider
 					</h4>
+					{data?.builtInProviders[0] && (
+						<p className="min-w-0 text-xs text-muted-foreground sm:col-span-2">
+							Enter this callback address at your provider:{" "}
+							<code className="break-all">
+								{data.builtInProviders[0].callbackUrl.replace(
+									/[^/]+$/,
+									draft.id.trim() || "provider-id",
+								)}
+							</code>
+						</p>
+					)}
 					<div className="grid min-w-0 gap-1">
 						<Label htmlFor="oauth-id">Provider ID</Label>
 						<Input

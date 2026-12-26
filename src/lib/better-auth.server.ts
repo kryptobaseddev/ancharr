@@ -134,33 +134,6 @@ function liveSettings() {
 	return getRuntimeAuthSettings(sqlite, resolvedSecret, process.env);
 }
 
-type SharedOAuthState = {
-	publicProviders: PublicOAuthProvider[];
-	errors: Record<string, string>;
-	retryTimer: ReturnType<typeof setTimeout> | null;
-	retryAttempt: number;
-};
-
-const sharedOAuthKey = Symbol.for("ancharr.better-auth.oauth");
-
-function sharedOAuthState(): SharedOAuthState {
-	const holder = globalThis as {
-		[sharedOAuthKey]?: Map<string, SharedOAuthState>;
-	};
-	holder[sharedOAuthKey] ??= new Map();
-	let state = holder[sharedOAuthKey].get(dbPath);
-	if (!state) {
-		state = {
-			publicProviders: [...builtInOAuth.enabledProviders],
-			errors: {},
-			retryTimer: null,
-			retryAttempt: 0,
-		};
-		holder[sharedOAuthKey].set(dbPath, state);
-	}
-	return state;
-}
-
 const oneTapPluginOptions = {
 	clientId: oneTapConfig?.clientId ?? "",
 	disableSignUp: true,
@@ -225,8 +198,8 @@ export function activeOAuthProviderIds(): Set<string> {
 		return configured;
 	}
 	return new Set(
-		sharedOAuthState()
-			.publicProviders.map((provider) => provider.id)
+		oauthSync.publicProviders
+			.map((provider) => provider.id)
 			.filter((id) => configured.has(id)),
 	);
 }
@@ -1018,8 +991,18 @@ function buildMergedBuiltInOAuth() {
 	};
 }
 
+/**
+ * Everything here belongs to this copy's own provider instances: a retry or a button shared with
+ * another copy would not say what this one can sign in with. SQLite keeps the copies alike.
+ */
 const oauthSync: {
+	publicProviders: PublicOAuthProvider[];
+	errors: Record<string, string>;
+	retryTimer: ReturnType<typeof setTimeout> | null;
+	retryAttempt: number;
 	appliedFingerprint: string | null;
+	/** What the running reload read when it started. */
+	reloadingFingerprint: string | null;
 	reloadInFlight: Promise<void> | null;
 	reloadQueued: { timeoutMs: number; retryBaseMs: number } | null;
 	lastGoodGenericInstances: Map<
@@ -1031,17 +1014,21 @@ const oauthSync: {
 		}
 	>;
 } = {
+	publicProviders: [...builtInOAuth.enabledProviders],
+	errors: {},
+	retryTimer: null,
+	retryAttempt: 0,
 	appliedFingerprint: null,
+	reloadingFingerprint: null,
 	reloadInFlight: null,
 	reloadQueued: null,
 	lastGoodGenericInstances: new Map(),
 };
 
 function clearOAuthRetryTimer(): void {
-	const shared = sharedOAuthState();
-	if (shared.retryTimer) {
-		clearTimeout(shared.retryTimer);
-		shared.retryTimer = null;
+	if (oauthSync.retryTimer) {
+		clearTimeout(oauthSync.retryTimer);
+		oauthSync.retryTimer = null;
 	}
 }
 
@@ -1051,6 +1038,7 @@ async function runSingleOAuthReload(
 ): Promise<void> {
 	clearOAuthRetryTimer();
 	const fingerprintAtStart = readAuthConfigFingerprint();
+	oauthSync.reloadingFingerprint = fingerprintAtStart;
 	const { dynamicSocial, mergedSocialConfig, enabledBuiltInPublic } =
 		buildMergedBuiltInOAuth();
 	const reloaded = loadEnabledGenericOAuthConfigs(
@@ -1164,26 +1152,25 @@ async function runSingleOAuthReload(
 	}
 
 	context.socialProviders = [...builtInInstances, ...loadedDynamic];
-	const shared = sharedOAuthState();
-	shared.errors = nextErrors;
-	shared.publicProviders = [...enabledBuiltInPublic, ...loadedPublic];
+	oauthSync.errors = nextErrors;
+	oauthSync.publicProviders = [...enabledBuiltInPublic, ...loadedPublic];
 	oauthSync.appliedFingerprint = fingerprintAtStart;
 
 	if (hasTransientFailure && retryBaseMs > 0) {
-		shared.retryAttempt = Math.min(shared.retryAttempt + 1, 8);
+		oauthSync.retryAttempt = Math.min(oauthSync.retryAttempt + 1, 8);
 		const delayMs = Math.min(
-			retryBaseMs * 2 ** (shared.retryAttempt - 1),
+			retryBaseMs * 2 ** (oauthSync.retryAttempt - 1),
 			300_000,
 		);
-		shared.retryTimer = setTimeout(() => {
-			shared.retryTimer = null;
+		oauthSync.retryTimer = setTimeout(() => {
+			oauthSync.retryTimer = null;
 			void refreshDynamicOAuthProviders(timeoutMs, retryBaseMs).catch(
 				() => undefined,
 			);
 		}, delayMs);
-		shared.retryTimer.unref?.();
+		oauthSync.retryTimer.unref?.();
 	} else {
-		shared.retryAttempt = 0;
+		oauthSync.retryAttempt = 0;
 	}
 }
 
@@ -1240,14 +1227,18 @@ export async function refreshDynamicOAuthProviders(
  * whenever another loaded copy (or process) modified OAuth providers or sign-in settings.
  */
 export async function ensureAuthConfigFresh(): Promise<void> {
-	const currentFingerprint = readAuthConfigFingerprint();
-	if (
-		oauthSync.appliedFingerprint === currentFingerprint &&
-		!oauthSync.reloadInFlight
-	) {
-		return;
+	const current = readAuthConfigFingerprint();
+	// A reload that only retries a silent provider must not hold up anybody's sign-in.
+	if (oauthSync.appliedFingerprint === current) return;
+	try {
+		if (oauthSync.reloadInFlight && oauthSync.reloadingFingerprint === current)
+			await oauthSync.reloadInFlight;
+		else await refreshDynamicOAuthProviders();
+	} catch (error) {
+		console.error("Sign-in providers could not be reloaded", error);
+		// One of them may just have been switched off, so none is used until a reload works.
+		(await auth.$context).socialProviders = [];
 	}
-	await refreshDynamicOAuthProviders();
 }
 
 /** Read-only OAuth & auth settings status snapshot for the admin settings screen. */
@@ -1263,7 +1254,7 @@ export function getOAuthStatusSnapshot(): {
 	const { mergedStatuses } = buildMergedBuiltInOAuth();
 	return {
 		builtInProviders: mergedStatuses,
-		providerErrors: sharedOAuthState().errors,
+		providerErrors: oauthSync.errors,
 		authSettings: toPublicAdminAuthSettings(live),
 		oneTap:
 			live.oneTapEnabled && live.oneTapClientId
@@ -1463,7 +1454,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 				emailOtp: live.emailOtpEnabled && authEmailConfigured(),
 				phone: live.phoneEnabled && authSmsConfigured(),
 				captcha: configuredCaptcha?.config ?? null,
-				oauthProviders: sharedOAuthState().publicProviders,
+				oauthProviders: oauthSync.publicProviders,
 				oneTapClientId:
 					live.oneTapEnabled && live.oneTapClientId
 						? live.oneTapClientId

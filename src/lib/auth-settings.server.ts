@@ -385,10 +385,10 @@ export function toPublicAdminAuthSettings(
 	settings: RuntimeAuthSettings,
 ): PublicAdminAuthSettings {
 	const { emailWebhookToken, smsWebhookToken, ...rest } = settings;
-	const webhookWarning = privateAddressWarningForUrls([
-		rest.emailWebhookUrl,
-		rest.smsWebhookUrl,
-	]);
+	const webhookWarning = privateAddressWarningForUrls(
+		[rest.emailWebhookUrl, rest.smsWebhookUrl],
+		"That is fine if this is your own service for sending email or text messages.",
+	);
 	return {
 		...rest,
 		hasEmailWebhookToken: Boolean(emailWebhookToken),

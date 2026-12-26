@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { authClient } from "#/lib/auth-client";
+import { authErrorText } from "#/lib/auth-error-text";
 import { useAuthMethods } from "#/lib/auth-methods";
 import { AuthCaptcha } from "./auth-captcha";
 import { EmailOtpAccess } from "./email-otp";
@@ -309,12 +310,11 @@ export function AuthScreen({
 	);
 	const lastLoginText = lastLoginLabel(lastLogin);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState(() =>
-		typeof window !== "undefined" &&
-		new URLSearchParams(window.location.search).has("error")
-			? "This sign-in or reset link is invalid or expired. Request a new link."
-			: "",
-	);
+	const [error, setError] = useState(() => {
+		if (typeof window === "undefined") return "";
+		const code = new URLSearchParams(window.location.search).get("error");
+		return code === null ? "" : authErrorText(code);
+	});
 	const [notice, setNotice] = useState("");
 	const [recovery, setRecovery] = useState<{
 		mode:
@@ -892,13 +892,15 @@ export function AuthScreen({
 									>
 										Email
 									</button>
-									<button
-										type="button"
-										aria-pressed={signInMethod === "username"}
-										onClick={() => setSignInMethod("username")}
-									>
-										Username
-									</button>
+									{methods.username && (
+										<button
+											type="button"
+											aria-pressed={signInMethod === "username"}
+											onClick={() => setSignInMethod("username")}
+										>
+											Username
+										</button>
+									)}
 									{methods.phone && (
 										<button
 											type="button"
