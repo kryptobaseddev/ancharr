@@ -71,7 +71,7 @@ import {
 	scheduleIntervals,
 } from "./providers";
 import type { ProviderKind } from "./types";
-import { upstreamsOf } from "./upstreams.server";
+import { upstreamsOf, whereItLeads } from "./upstreams.server";
 
 const noStore = { "Cache-Control": "no-store" };
 const MAX_ITEMS = 200;
@@ -1394,14 +1394,17 @@ function withConnections(effect: RangeEffect) {
 	for (const { id, name, baseUrl, address } of providers) {
 		const host = new URL(baseUrl).hostname;
 		const pin = connectionPin(id);
-		const upstreams = pin ? upstreamsOf(baseUrl, pin, providers) : [];
-		const results = [address ?? host, ...(upstreams ?? [])].map((ip) =>
+		const { ips, partly } = pin
+			? whereItLeads(baseUrl, pin, providers)
+			: { ips: [], partly: false };
+		const results = [address ?? host, ...(ips ?? [])].map((ip) =>
 			effectStops(effect, ip, address !== undefined),
 		);
 		if (results.includes(true)) stops.push({ id, name });
-		else if (results.includes(false)) keeps.push({ id, name });
-		else if (!upstreams && effect.exceptionAdded)
+		// One route may still lead there, whatever the others do.
+		else if ((!ips || partly) && effect.exceptionAdded)
 			unknown.push({ id, name, host });
+		else if (results.includes(false)) keeps.push({ id, name });
 	}
 	return { ...effect, stops, keeps, unknown };
 }

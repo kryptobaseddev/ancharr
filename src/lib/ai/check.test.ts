@@ -636,6 +636,10 @@ it("reads an Ollama name without a tag as latest and offers every chat model", a
 	expect(listed.saved).toEqual({ model: "llama3.2", available: true });
 	expect(listed.error).toBeUndefined();
 	expect(await settings()).toMatchObject({ model: "llama3.2" });
+	// Installed, but it cannot chat.
+	expect((await list([["llama3.2:latest", "bert"]])).saved.available).toBe(
+		false,
+	);
 	// Another tag is another model.
 	expect((await list([["llama3.2:1b", "llama"]])).saved.available).toBe(false);
 	fake.setResponses([{ text: "OK" }]);

@@ -10,7 +10,9 @@ import {
 	routeUpstream,
 } from "#/lib/discovery/seeds";
 import type { Lead } from "#/lib/discovery/types";
+import { maxItems } from "./infra.server";
 import type { OriginPin } from "./named-origin";
+import type { ReadingItem } from "./providers";
 
 /**
  * The devices a proxy at this address passes a connection's name on to, from the proxy's own
@@ -20,28 +22,73 @@ import type { OriginPin } from "./named-origin";
  */
 export function upstreamsOf(
 	origin: string,
-	{ address, upstreams: before = [] }: Pick<OriginPin, "address" | "upstreams">,
+	{ address, upstreams: before }: Pick<OriginPin, "address" | "upstreams">,
 	connections: readonly LeadConnection[],
 ): string[] | null {
+	return whereItLeads(origin, { address, upstreams: before }, connections).ips;
+}
+
+/** The connections that pass names on. */
+const forwards: ReadonlySet<string> = new Set(["npm", "caddy"]);
+
+/** The same, and whether the proxies' own readings name every device the name may lead to. */
+export function whereItLeads(
+	origin: string,
+	{ address, upstreams: before = [] }: Pick<OriginPin, "address" | "upstreams">,
+	connections: readonly LeadConnection[],
+): {
+	ips: string[] | null;
+	/**
+	 * Every device a request for the name may reach, whichever proxy or route at the address takes
+	 * it. Null unless the proxies' own readings say all of it.
+	 */
+	devices: string[] | null;
+	/** A proxy has a route for the name, but not all of where it leads can be told. */
+	partly: boolean;
+} {
 	const { hostname } = new URL(origin);
-	if (isIpv4(hostname)) return [];
-	const routes = connections
-		.filter((c) => c.reading?.ok && connectionAddress(c) === address)
-		.flatMap((c) => c.reading?.items ?? [])
-		.filter((item) => item.kind === "route" && item.status !== "disabled");
-	const exact = routes.filter((r) => routeNames(r).includes(hostname));
-	const covering = exact.length
-		? exact
-		: routes.filter((r) => routeNames(r).some((n) => nameCovers(n, hostname)));
+	if (isIpv4(hostname)) return { ips: [], devices: [], partly: false };
+	const proxies = connections.filter(
+		(c) => forwards.has(c.driver) && connectionAddress(c) === address,
+	);
 	const containers = containersOnHost(connections, [address]);
-	const read = covering.map((route) => {
+	const placesOf = (route: ReadingItem) => {
 		const host = routeUpstream(route)?.host ?? "";
 		return isIpv4(host)
 			? [host]
 			: containers(host).flatMap(({ item }) => containerAddresses(item));
+	};
+	const names = proxies.map(({ reading }) => {
+		const active = (reading?.ok ? reading.items : []).filter(
+			(item) => item.kind === "route" && item.status !== "disabled",
+		);
+		const exact = active.filter((r) => routeNames(r).includes(hostname));
+		const wild = active.filter((r) =>
+			routeNames(r).some((n) => nameCovers(n, hostname)),
+		);
+		return {
+			covering: exact.length ? exact : wild,
+			// The order of the routes decides too, and one without a name takes every name.
+			others: active.filter(
+				(r) =>
+					wild.includes(r) ||
+					r.labels?.unread === "names" ||
+					(!routeNames(r).length && (routeUpstream(r) || r.labels?.unread)),
+			),
+		};
 	});
-	if (read.length && read.every((ips) => ips.length))
-		return unique(read.flat());
+	const read = names.flatMap(({ covering }) => covering.map(placesOf));
+	const complete = read.length > 0 && read.every((ips) => ips.length);
+	const all = names.flatMap(({ covering, others }) => [...covering, ...others]);
+	const told =
+		complete &&
+		proxies.every(
+			({ reading }) => reading?.ok && reading.items.length < maxItems,
+		) &&
+		all.every((r) => !r.labels?.unread && placesOf(r).length);
+	const devices = told ? unique(all.flatMap(placesOf)) : null;
+	if (complete)
+		return { ips: unique(read.flat()), devices, partly: devices === null };
 	const row = sqlite
 		.prepare<[string, string], { lead: string }>(
 			`SELECT lead_json AS lead FROM discovery_candidates
@@ -51,7 +98,12 @@ export function upstreamsOf(
 		.get(hostname, address);
 	const scanned = row ? ((JSON.parse(row.lead) as Lead).upstreams ?? []) : [];
 	const known = unique([...read.flat(), ...scanned, ...before]);
-	return known.length ? known : null;
+	return {
+		ips: known.length ? known : null,
+		devices: null,
+		// The scan placed what the reading leaves open.
+		partly: read.length > 0 && !scanned.length,
+	};
 }
 
 const unique = (ips: string[]) => [...new Set(ips)].sort();

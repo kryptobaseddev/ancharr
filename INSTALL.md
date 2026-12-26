@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.6.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.7.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.6.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.7.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.6.0' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.7.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -184,7 +184,7 @@ The script checks for a local Docker context, verifies the selected port and aut
 
 If the script was interrupted before it reported a result, do not run `docker compose up`, which may start the old volumes. Run `docker compose start`, then run the upgrade script again; it takes the volumes from the running container.
 
-Rollback starts the previous version again on the volumes it used before that upgrade. It does not merge later writes from the newer volumes. Export or back up any changes you need before a manual rollback.
+Rollback starts the previous version again on the volumes it used before that upgrade. It does not merge later writes from the newer volumes. Export or back up any changes you need before a manual rollback. Always go back with the script: an older version started by hand on the newer volumes does not know guest sessions, and treats a guest as a member.
 
 To go back to the state before a specific upgrade, replace the marked value with its directory name. The existence check must pass before the quoted rollback invocation runs:
 

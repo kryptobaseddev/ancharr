@@ -1136,6 +1136,25 @@ it("supports provisioned usernames and sample-only guest account conversion", as
 			password: owner.password,
 		}),
 	);
+	// A person who already has an account chooses a user name once.
+	expect(
+		(await call("/update-user", { username: "The.Owner" }, adminCookie)).status,
+	).toBe(200);
+	expect(
+		(
+			await call("/sign-in/username", {
+				username: "the.owner",
+				password: owner.password,
+			})
+		).status,
+	).toBe(200);
+	expect(
+		(await call("/update-user", { username: "other" }, adminCookie)).status,
+	).toBe(400);
+	// The password of a proxy is refused with a reason, not with a server error.
+	const proxied = await setup(undefined, { Authorization: "Basic c3ludGg=" });
+	expect(proxied.status).toBe(403);
+	expect((await proxied.json()).error).toContain("in front of Ancharr");
 	expect(
 		(
 			await call(

@@ -354,6 +354,26 @@ it("loads only the active generation, isolates cached readers and scopes AKB sea
 	unread();
 });
 
+it("shows a newly saved fact immediately in the live context pack", async () => {
+	const { kb, owner } = await fixture();
+	const fact = {
+		slug: "live-context",
+		category: "runbook",
+		title: "T005 AC4 live mutation",
+		summary: "Visible immediately",
+		content: "Read directly from AKB.",
+	};
+	await owner(async () =>
+		kb.importKnowledgeBase(
+			{ version: 1, inventory: {}, facts: [fact] },
+			await testProof("import"),
+		),
+	);
+	expect(
+		await kb.compileAgentContextPack(reader, "T005 AC4 live mutation"),
+	).toContain(fact.title);
+}, 15_000);
+
 it("binds registry reads and citation checks to the authenticated user or key", async () => {
 	const { runtime, owner } = await fixture();
 	const { invokeAction } = await import("#/lib/mcp/tools");

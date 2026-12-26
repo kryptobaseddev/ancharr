@@ -16,6 +16,7 @@ const config = defineConfig({
 			compressPublicAssets: { gzip: true, brotli: true },
 			rollupConfig: { external: [/^@sentry\//] },
 			plugins: [
+				"./src/server/log-output.ts",
 				"./src/server/knowledge.ts",
 				"./src/server/provider-freshness.ts",
 				"./src/server/routines.ts",

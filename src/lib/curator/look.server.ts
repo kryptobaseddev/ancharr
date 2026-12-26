@@ -265,7 +265,24 @@ async function engineFor(allowed: Approval, options: LookOptions) {
 			(await inner.connect(ip, port, budget.timeoutMs, signal)) !== "timeout"
 		);
 	};
-	return { run, knock, budget, signal, spent: () => contacts };
+	/** The status of "/" at a name. The guard asks the owner's list for the proxy and all behind it. */
+	const status = async (app: AppQuestion, until: AbortSignal) => {
+		count();
+		const reply = await inner.http({
+			scheme: app.scheme,
+			ip: app.ip,
+			port: app.port,
+			path: "/",
+			hostHeader: app.name,
+			...(app.scheme === "https" && { sni: app.name }),
+			upstreams: app.upstreams,
+			timeoutMs: budget.timeoutMs,
+			maxBytes: 1024,
+			signal: AbortSignal.any([signal, until]),
+		});
+		return reply.status;
+	};
+	return { run, knock, status, budget, signal, spent: () => contacts };
 }
 
 /** A timer may fire a moment before its time. */
@@ -323,6 +340,51 @@ export async function knockAt(
 		}
 	}
 	await Promise.all(Array.from({ length: budget.concurrency }, worker));
+	return answers;
+}
+
+/** One app behind a proxy, asked by its name. */
+export interface AppQuestion {
+	/** The recorded service. */
+	id: string;
+	/** Where its proxy answers. */
+	ip: string;
+	port: number;
+	name: string;
+	scheme: "http" | "https";
+	/** Every device the proxy may pass the name on to. */
+	upstreams: string[];
+}
+
+/** How many of them one look asks. */
+export const maxApps = 64;
+
+/** The HTTP status each name answers with. One that could not be asked, or gave none, is missing. */
+export async function askApps(
+	allowed: Approval,
+	apps: readonly AppQuestion[],
+	options: LookOptions,
+): Promise<ReadonlyMap<string, number>> {
+	const { status, signal } = await engineFor(allowed, options);
+	const answers = new Map<string, number>();
+	const queue = apps.slice(0, maxApps);
+	// A proxy waits for an app that is down, so this has an end of its own.
+	const until = AbortSignal.timeout(
+		Math.max(1, Math.min(20_000, (options.until ?? Infinity) - Date.now())),
+	);
+	async function worker(): Promise<void> {
+		for (let next = queue.shift(); next; next = queue.shift()) {
+			if (signal.aborted || until.aborted) return;
+			const { id } = next;
+			await status(next, until).then(
+				(code) => {
+					if (code >= 100) answers.set(id, code);
+				},
+				() => undefined,
+			);
+		}
+	}
+	await Promise.all(Array.from({ length: 4 }, worker));
 	return answers;
 }
 

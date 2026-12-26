@@ -560,7 +560,9 @@ async function modelCatalog(request: Request): Promise<Response> {
 				...(active?.provider === provider && {
 					saved: {
 						model,
-						available: catalog.ids.map(ollamaName).includes(ollamaName(model)),
+						available: catalog.models
+							.map(({ id }) => ollamaName(id))
+							.includes(ollamaName(model)),
 					},
 				}),
 			});
