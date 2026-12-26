@@ -54,7 +54,14 @@ function watchModel(config: ReturnType<typeof chatConfig>) {
 		}
 		return !withdrawn;
 	};
-	const timer = setInterval(allowed, watchMs);
+	const timer = setInterval(() => {
+		try {
+			allowed();
+		} catch {
+			// The settings could not be read this time. An error in a timer would end the whole hub; the
+			// next reading, or the one before the answer ends, decides.
+		}
+	}, watchMs);
 	timer.unref?.();
 	return { controller, allowed, stop: () => clearInterval(timer) };
 }

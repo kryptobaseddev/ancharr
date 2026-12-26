@@ -59,12 +59,18 @@ export interface DeviceName {
 export function deviceName(work: SetupWork): DeviceName | null {
 	const device = record(work.detail.device);
 	const name = text(device.name);
-	if (name && device.confirmed === true) return { name, from: "owner" };
+	const placeholder = name && placeholders.includes(bareName(name));
+	// Saying what a device is confirms its record, also while setup's own words are still its name.
+	// Those end in the address; "NAS" alone is a name somebody typed.
+	if (
+		name &&
+		device.confirmed === true &&
+		!(placeholder && name !== bareName(name))
+	)
+		return { name, from: "owner" };
 	const known = knownAs(work);
 	if (known) return { name: known, from: "network" };
-	return name && !placeholders.includes(bareName(name))
-		? { name, from: "record" }
-		: null;
+	return name && !placeholder ? { name, from: "record" } : null;
 }
 
 export interface MapHost {

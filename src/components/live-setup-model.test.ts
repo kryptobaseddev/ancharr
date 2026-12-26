@@ -47,6 +47,23 @@ it("draws found services by network and device in address order", () => {
 		from: "network",
 	});
 	expect(map[1].hosts[1].called).toBeNull();
+	// The owner said what it is, not what it is called.
+	const called = (name: string, more = {}) =>
+		networkMap([
+			{
+				...unknown,
+				detail: {
+					...unknown.detail,
+					...more,
+					device: { name, confirmed: true },
+				},
+			},
+		])[0].hosts[0].called;
+	expect(called("Unidentified device at 192.168.50.9")).toBeNull();
+	expect(
+		called("Unidentified device at 192.168.50.9", { knownAs: "tv.home.lan" }),
+	).toEqual({ name: "tv.home.lan", from: "network" });
+	expect(called("NAS")).toEqual({ name: "NAS", from: "owner" });
 });
 
 it("names only recognized services and keeps device text as a quote", () => {

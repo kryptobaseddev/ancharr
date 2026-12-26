@@ -294,7 +294,8 @@ export const capabilityMatrix: CapabilityRow[] = [
 		area: "AI",
 		setting:
 			"Name a device or service a setup run found, or confirm the service it suspects",
-		surface: "POST /api/ai/settings?agent op=name, op=confirm-service",
+		surface:
+			"POST /api/ai/settings?agent op=name, op=names, op=undo-names, op=confirm-service",
 		status: owner(
 			"Saved as the owner's own statement. The assistant uses kb_save.",
 		),

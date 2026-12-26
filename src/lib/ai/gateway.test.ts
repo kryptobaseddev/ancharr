@@ -423,6 +423,18 @@ it("sends nothing when consent is withdrawn while the context is read", async ()
 	expect(fake.state.callCount).toBe(calls);
 });
 
+it("goes on when the settings cannot be read for a moment while an answer is open", async () => {
+	const { fake, chat, sqlite, saveKey } = await hub();
+	await saveKey({ ...cloud, apiKey: privateKey });
+	fake.setResponses([{ text: "All fine" }]);
+	const response = await chat();
+	// Vitest fails the run if the watch, which reads once a second, throws outside a request.
+	sqlite.exec("ALTER TABLE audit_log RENAME TO audit_log_away");
+	await new Promise((resolve) => setTimeout(resolve, 1200));
+	sqlite.exec("ALTER TABLE audit_log_away RENAME TO audit_log");
+	expect(await response.text()).toMatch(/"delta":"fine"[\s\S]*RUN_FINISHED/);
+});
+
 it("asks no further after a tool call once consent is withdrawn, and keeps what was done", async () => {
 	const { fake, chat, sqlite, saveKey } = await hub();
 	await saveKey({ ...cloud, apiKey: privateKey });
