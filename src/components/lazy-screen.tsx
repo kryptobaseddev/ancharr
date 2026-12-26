@@ -3,7 +3,6 @@ import {
 	type ComponentType,
 	Suspense,
 	type SuspenseProps,
-	use,
 	useEffect,
 	useState,
 } from "react";
@@ -33,15 +32,17 @@ export function lazyScreen<P extends object>(
 		);
 		return request;
 	}
-	/** The request a render waits for, or nothing once the code is here. */
+	/** Sibling waits stay void-valued and stable across renders. */
+	let settled: Promise<ComponentType<P> | undefined> | undefined;
 	function open() {
 		opened = true;
-		return loaded ? undefined : preload();
+		settled ??= preload();
+		return loaded ? undefined : settled;
 	}
 	function Screen(props: P) {
-		const waiting = open();
-		const View = waiting ? use(waiting) : loaded;
-		return View && <View {...props} />;
+		if (!loaded) throw open();
+		const View = loaded;
+		return <View {...props} />;
 	}
 	return Object.assign(Screen, { preload, open });
 }
@@ -63,7 +64,7 @@ export function useScreens(
 	screens: readonly { open: () => Promise<unknown> | undefined }[],
 ) {
 	const requests = screens.map((screen) => screen.open());
-	for (const request of requests) if (request) use(request);
+	for (const request of requests) if (request) throw request;
 }
 
 /** Announce a navigation immediately. Only sustained waits need visible feedback, below the header

@@ -766,6 +766,15 @@ const ServiceHostChart = lazyScreen(async () => ({
 const InventoryTable = lazyScreen(async () => ({
 	default: (await import("./inventory-table")).InventoryTable,
 }));
+const DeviceInventoryDb = lazyScreen(async () => ({
+	default: (await import("./device-inventory-db")).DeviceInventoryDb,
+}));
+const WorkspaceHotkeys = lazyScreen(async () => ({
+	default: (await import("./workspace-hotkeys")).WorkspaceHotkeys,
+}));
+const ShortcutHelp = lazyScreen(async () => ({
+	default: (await import("./workspace-hotkeys")).ShortcutHelp,
+}));
 const SourceSuggestions = lazyScreen(async () => ({
 	default: (await import("./source-suggestions")).SourceSuggestions,
 }));
@@ -1609,36 +1618,13 @@ function Workspace({
 	const canAddDevice =
 		(sample || isAdmin) && (page === "overview" || page === "devices");
 	useEffect(() => {
-		// Two shortcuts only: a local listener keeps the hotkeys library out of first load.
 		function onKey(event: KeyboardEvent) {
-			if (event.repeat || event.altKey) return;
-			if (event.key === "Escape" && requestedPanel && !panel) {
+			if (event.key === "Escape" && requestedPanel && !panel)
 				setPanel(undefined);
-				return;
-			}
-			const mod = /Mac|iPhone|iPad/.test(navigator.platform)
-				? event.metaKey && !event.ctrlKey
-				: event.ctrlKey && !event.metaKey;
-			if (!mod) return;
-			// Match the key or, on non-Latin layouts, its physical position.
-			const key =
-				event.code === "KeyK"
-					? "k"
-					: event.code === "KeyA"
-						? "a"
-						: event.key.toLowerCase();
-			if (key === "k" && !event.shiftKey) {
-				event.preventDefault();
-				setPanel((previous) => (previous === "add" ? previous : "search"));
-				setQuery("");
-			} else if (key === "a" && event.shiftKey && canAddDevice) {
-				event.preventDefault();
-				setPanel("add");
-			}
 		}
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [canAddDevice, requestedPanel, panel]);
+	}, [requestedPanel, panel]);
 
 	const workspaceScope = `${session?.user.id ?? "signed-out"}:${sample ? "sample" : "private"}`;
 	const lastWorkspaceScope = useRef(workspaceScope);
@@ -1955,6 +1941,9 @@ function Workspace({
 						<span className="hub-caption">{row.type}</span>
 					</button>
 				))}
+				<SuspenseBoundary fallback={null}>
+					<ShortcutHelp />
+				</SuspenseBoundary>
 			</>
 		);
 	}
@@ -1962,7 +1951,7 @@ function Workspace({
 	const addButton = (
 		<Button
 			className="hub-add"
-			aria-keyshortcuts="Meta+Shift+A Control+Shift+A"
+			aria-keyshortcuts="Alt+Shift+A"
 			{...intent(AddDevice)}
 			onClick={() => setPanel("add")}
 		>
@@ -2699,12 +2688,22 @@ function Workspace({
 								</section>
 							}
 						>
-							<InventoryTable
-								hosts={hosts}
-								services={services}
-								selectDevice={device}
-								selectService={service}
-							/>
+							{!sample && session ? (
+								<DeviceInventoryDb
+									userId={session.user.id}
+									services={services}
+									selectDevice={device}
+									selectService={service}
+									onSaved={refreshArchive}
+								/>
+							) : (
+								<InventoryTable
+									hosts={hosts}
+									services={services}
+									selectDevice={device}
+									selectService={service}
+								/>
+							)}
 						</SuspenseBoundary>
 					</>
 				);
@@ -3183,6 +3182,24 @@ function Workspace({
 						onSetupPath={runAssistantSetupPath}
 						onSampleAction={sample ? workspaceAction : undefined}
 					/>
+				)}
+				{!welcome && !networkSetup && (
+					<SuspenseBoundary fallback={null}>
+						<WorkspaceHotkeys
+							canAddDevice={canAddDevice}
+							onSearch={() => {
+								setPanel((previous) =>
+									previous === "add" ? previous : "search",
+								);
+								setQuery("");
+							}}
+							onAddDevice={() => setPanel("add")}
+							onHelp={() => {
+								setPanel("search");
+								setQuery("");
+							}}
+						/>
+					</SuspenseBoundary>
 				)}
 				{canAsk && askShown && assistantHandoff && (
 					// Another user or workspace gets a new panel by structure, never the old one for a frame.

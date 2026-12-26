@@ -111,6 +111,32 @@ it("reports per-source state, stale and future checks, and suggests only safe li
 	expect(by("c:container:radarr")?.suggestion).toBeUndefined();
 });
 
+it("indexes candidates and duplicates instead of rescanning services per container", () => {
+	let reads = 0;
+	const observed = recorded.map(
+		(service) =>
+			new Proxy(service, {
+				get(target, key, receiver) {
+					if (key === "container") reads += 1;
+					return Reflect.get(target, key, receiver);
+				},
+			}),
+	);
+	const many = Array.from({ length: 50 }, () =>
+		item("jellyfin", { state: "running", ports: "8096:8096" }),
+	);
+	const { rows } = containerInventory(
+		[
+			docker("a", "2030-01-02T11:00:00Z", many),
+			docker("b", "2030-01-02T11:00:00Z", many),
+		],
+		observed,
+		now,
+	);
+	expect(rows.every((row) => row.duplicate)).toBe(true);
+	expect(reads).toBeLessThanOrEqual(recorded.length);
+});
+
 it("flags capped sources and filters by state and search", () => {
 	const many = Array.from({ length: 200 }, (_, i) =>
 		item(`c${i}`, { state: "running" }),
