@@ -60,10 +60,7 @@ import {
 	providersQueryKey,
 	useConnections,
 } from "./connections";
-import type {
-	ContainerLogTarget,
-	ServiceSuggestion,
-} from "./container-inventory-model";
+import type { ServiceSuggestion } from "./container-inventory-model";
 import { GettingStarted, LiveSetup } from "./getting-started";
 import {
 	exitWizard,
@@ -737,9 +734,6 @@ const NetworkTopology = lazyScreen(async () => ({
 const ContainerInventory = lazyScreen(async () => ({
 	default: (await import("./container-inventory")).ContainerInventory,
 }));
-const ContainerLogsPanel = lazyScreen(async () => ({
-	default: (await import("./container-logs")).ContainerLogsPanel,
-}));
 const SmartHome = lazyScreen(async () => ({
 	default: (await import("./smart-home")).SmartHome,
 }));
@@ -802,8 +796,7 @@ type Panel =
 			tagNasHost?: HubHost;
 	  }
 	| { title: string; tagNas: HubHost }
-	| { title: string; routeSetup: RouteTarget | undefined }
-	| { title: string; containerLogs: ContainerLogTarget };
+	| { title: string; routeSetup: RouteTarget | undefined };
 
 const neverChanges = () => () => undefined;
 
@@ -1236,7 +1229,6 @@ export function HubAIView({
 				draft={handoff?.draft ?? draft}
 				draftId={handoff?.id}
 				context={handoff?.context}
-				containerLogs={handoff?.containerLogs}
 				initialView={handoff?.initialView}
 				onReturnToSource={onReturnToSource}
 				onAdminKeys={onAdminKeys}
@@ -1529,7 +1521,6 @@ function Workspace({
 				? {
 						...current,
 						context: undefined,
-						containerLogs: undefined,
 						draft: stripContextualPrefix(current.draft, current.context),
 					}
 				: undefined,
@@ -2819,15 +2810,6 @@ function Workspace({
 												})
 										: undefined
 								}
-								onViewLogs={
-									!sample && isAdmin
-										? (target) =>
-												setPanel({
-													title: `Logs · ${target.containerName}`,
-													containerLogs: target,
-												})
-										: undefined
-								}
 							/>
 						</SuspenseBoundary>
 						{serviceGrid(containers)}
@@ -3481,24 +3463,6 @@ function Workspace({
 									onManageConnections={() => go("connections")}
 									onUnauthorized={onUnauthorized}
 									onClose={() => setPanel(undefined)}
-								/>
-							) : panel && "containerLogs" in panel ? (
-								<ContainerLogsPanel
-									target={panel.containerLogs}
-									onUnauthorized={onUnauthorized}
-									onAskAboutLogs={
-										!sample && isAdmin
-											? (selection) => {
-													setPanel(undefined);
-													openAssistantHandoff({
-														draft: `Explain the recent logs for container ${selection.containerName}.`,
-														context: assistantContext,
-														containerLogs: selection,
-														initialView: "chat",
-													});
-												}
-											: undefined
-									}
 								/>
 							) : panel ? (
 								<>

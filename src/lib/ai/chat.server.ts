@@ -7,14 +7,6 @@ import {
 	toServerSentEventsResponse,
 	toServerSentEventsStream,
 } from "@tanstack/ai";
-import { CONTAINER_LOGS_FIELD } from "#/lib/adapters/docker-logs";
-import {
-	type DockerLogsDeps,
-	formatUntrustedContainerLogsForPrompt,
-	readDockerContainerLogs,
-	selectedContainerLogsSchema,
-} from "#/lib/adapters/docker-logs.server";
-import { ProviderError } from "#/lib/adapters/provider-fetch.server";
 import {
 	keepAuditContext,
 	keepRequestOpen,
@@ -196,16 +188,8 @@ async function* reloadReply(
 
 async function* nothing(): AsyncGenerator<StreamChunk> {}
 
-/** Optional server-only overrides for isolated synthetic tests. */
-export interface ChatHandlerDeps {
-	dockerLogs?: DockerLogsDeps;
-}
-
 /** Server-owned tools and consent are independent of client-supplied AG-UI metadata. */
-export async function handleAIChat(
-	request: Request,
-	deps?: ChatHandlerDeps,
-): Promise<Response> {
+export async function handleAIChat(request: Request): Promise<Response> {
 	// Only POST carries the Origin check in authorize; refuse every other method first.
 	if (request.method !== "POST")
 		return new Response(null, { status: 405, headers });
@@ -214,15 +198,12 @@ export async function handleAIChat(
 	if (viewer instanceof Response) return viewer;
 	return runAsSignedInUser(
 		viewer,
-		() => respond(request, deps),
+		() => respond(request),
 		async () => !((await authorize(request, "admin")) instanceof Response),
 	);
 }
 
-async function respond(
-	request: Request,
-	deps?: ChatHandlerDeps,
-): Promise<Response> {
+async function respond(request: Request): Promise<Response> {
 	let config: ReturnType<typeof chatConfig>;
 	let body: unknown;
 	try {
@@ -268,38 +249,6 @@ async function respond(
 			{ error: "Test the provider in AI providers before chatting." },
 			{ status: 409, headers },
 		);
-
-	// Container logs stay out of AI context unless the admin explicitly selected one container.
-	const rawSelectedLogs = params.forwardedProps[CONTAINER_LOGS_FIELD];
-	let selectedContainerLogsPrompt: string | undefined;
-	if (rawSelectedLogs !== undefined) {
-		const parsedLogs = selectedContainerLogsSchema.safeParse(rawSelectedLogs);
-		if (!parsedLogs.success) {
-			return Response.json(
-				{ error: "Invalid container log selection" },
-				{ status: 400, headers },
-			);
-		}
-		try {
-			const fetched = await readDockerContainerLogs(parsedLogs.data, {
-				...deps?.dockerLogs,
-				signal: deps?.dockerLogs?.signal ?? request.signal,
-			});
-			selectedContainerLogsPrompt =
-				formatUntrustedContainerLogsForPrompt(fetched);
-		} catch (error) {
-			if (error instanceof ProviderError) {
-				return Response.json(
-					{ error: error.message },
-					{ status: error.status, headers },
-				);
-			}
-			return Response.json(
-				{ error: "Could not read Docker container logs" },
-				{ status: 502, headers },
-			);
-		}
-	}
 	// What the assistant does while it answers still belongs to this request, and nothing after it.
 	const done = keepRequestOpen();
 	const model = watchModel(config);
@@ -343,7 +292,6 @@ async function respond(
 					"Routines run on their cadence or when an admin runs them in Ancharr. To keep watching something new, add a custom check with custom_check_propose.",
 					kb,
 					...(memory ? [memory] : []),
-					...(selectedContainerLogsPrompt ? [selectedContainerLogsPrompt] : []),
 				],
 				tools: createAncharrAiTools(() => {
 					if (!model.allowed()) throw new ModelWithdrawn();

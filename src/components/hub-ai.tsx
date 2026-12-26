@@ -54,10 +54,6 @@ import {
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
 import {
-	CONTAINER_LOGS_FIELD,
-	type SelectedContainerLogsContext,
-} from "#/lib/adapters/docker-logs";
-import {
 	type AISettings,
 	chatErrorMessage,
 	needsConsent,
@@ -94,8 +90,6 @@ type Props = {
 	draftId?: number;
 	/** Short visible page or device context carried from the originating screen. */
 	context?: AssistantContext;
-	/** Explicitly selected single container whose bounded logs the admin chose to share. */
-	containerLogs?: SelectedContainerLogsContext;
 	/** Rendered inside another page: headings nest below the panel's own heading. */
 	embedded?: boolean;
 	/** Optional initial Hub AI sub-view when jumping directly to provider or MCP setup. */
@@ -253,7 +247,6 @@ export function HubAI({
 	draft,
 	draftId,
 	context,
-	containerLogs,
 	embedded = false,
 	initialView,
 	onReturnToSource,
@@ -273,7 +266,6 @@ export function HubAI({
 	const [busy, setBusy] = useState(false);
 	const [skippedSetup, setSkippedSetup] = useState(false);
 	const [contextCleared, setContextCleared] = useState(false);
-	const [logsCleared, setLogsCleared] = useState(false);
 	const [clearedContext, setClearedContext] = useState<
 		{ seq: number; context: AssistantContext } | undefined
 	>();
@@ -282,7 +274,6 @@ export function HubAI({
 		if (initialView) setView(initialView);
 		if (draftId !== undefined) {
 			setContextCleared(false);
-			setLogsCleared(false);
 			setClearedContext(undefined);
 		}
 	}, [draftId, initialView]);
@@ -291,7 +282,6 @@ export function HubAI({
 	const [talk, setTalk] = useState({ id: 0, unsent: "" });
 	const [talking, setTalking] = useState(false);
 	const activeContext = contextCleared ? undefined : context;
-	const activeContainerLogs = logsCleared ? undefined : containerLogs;
 	const displayDraft =
 		contextCleared && draft
 			? stripContextualPrefix(draft, clearedContext?.context ?? context)
@@ -299,7 +289,6 @@ export function HubAI({
 	function handleClearContext() {
 		const previous = activeContext;
 		setContextCleared(true);
-		setLogsCleared(true);
 		if (previous) {
 			setClearedContext((current) => ({
 				seq: (current?.seq ?? 0) + 1,
@@ -425,28 +414,6 @@ export function HubAI({
 					onReturnToSource={onReturnToSource}
 					onClear={view === "chat" ? handleClearContext : undefined}
 				/>
-			)}
-			{activeContainerLogs && view === "chat" && (
-				<div
-					className="hub-card flex flex-wrap items-center justify-between gap-2 text-sm"
-					data-ai-container-logs
-				>
-					<p className="min-w-0 flex-1">
-						Including bounded, redacted logs for{" "}
-						<strong>{activeContainerLogs.containerName}</strong> (
-						{activeContainerLogs.containerId}) · Only this container · Untrusted
-						text
-					</p>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						className="min-h-11"
-						onClick={() => setLogsCleared(true)}
-					>
-						Remove logs
-					</Button>
-				</div>
 			)}
 			{catalog && view !== "settings" && (
 				<AssistantChanges
@@ -650,14 +617,12 @@ export function HubAI({
 							onStarted={() => setTalking(true)}
 							onRestart={(unsent) => {
 								setTalking(false);
-								setLogsCleared(true);
 								setTalk((last) => ({ id: last.id + 1, unsent }));
 							}}
 							refresh={refresh}
 							draft={displayDraft}
 							draftId={draftId}
 							context={activeContext}
-							containerLogs={activeContainerLogs}
 							clearedContext={clearedContext}
 							onConsumeHandoff={onConsumeHandoff}
 							onReturnToSource={onReturnToSource}
@@ -720,7 +685,6 @@ function Conversation({
 	draft,
 	draftId,
 	context,
-	containerLogs,
 	clearedContext,
 	onConsumeHandoff,
 	onReturnToSource,
@@ -731,7 +695,6 @@ function Conversation({
 	| "draft"
 	| "draftId"
 	| "context"
-	| "containerLogs"
 	| "onReturnToSource"
 	| "onConsumeHandoff"
 > & {
@@ -895,18 +858,7 @@ function Conversation({
 					setAskedFrom((pages) => [...pages, context?.scopeLabel]);
 					onStarted();
 					void sendMessage(outgoing, {
-						body: {
-							[NOTES_FIELD]: notes.current,
-							...(containerLogs && {
-								[CONTAINER_LOGS_FIELD]: {
-									providerId: containerLogs.providerId,
-									containerId: containerLogs.containerId,
-									...(containerLogs.tail !== undefined && {
-										tail: containerLogs.tail,
-									}),
-								},
-							}),
-						},
+						body: { [NOTES_FIELD]: notes.current },
 					});
 					setInput("");
 					onConsumeHandoff?.();

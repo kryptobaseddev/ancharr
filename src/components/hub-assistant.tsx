@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
-import type { SelectedContainerLogsContext } from "#/lib/adapters/docker-logs";
 import {
 	canAccessPage,
 	DESKTOP_PAGES,
@@ -68,8 +67,6 @@ export interface AssistantHandoff {
 	id: number;
 	draft: string;
 	context?: AssistantContext;
-	/** Explicitly user-selected single container whose bounded logs may be included in Hub AI. */
-	containerLogs?: SelectedContainerLogsContext;
 	initialView?: "chat" | "settings" | "mcp";
 }
 

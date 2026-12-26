@@ -11,7 +11,6 @@ import { useMemo, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
 import {
 	type ContainerFilter,
-	type ContainerLogTarget,
 	type ContainerRow,
 	containerInventory,
 	matchesFilter,
@@ -98,7 +97,6 @@ export function ContainerInventory({
 	inspect,
 	manage,
 	onLink,
-	onViewLogs,
 	now = Date.now(),
 }: {
 	model: {
@@ -114,8 +112,6 @@ export function ContainerInventory({
 	manage?: () => void;
 	/** Admin outside the sample only. */
 	onLink?: (suggestion: ServiceSuggestion) => void;
-	/** Admin outside the sample only: opens bounded read-only logs for one container. */
-	onViewLogs?: (target: ContainerLogTarget) => void;
 	now?: number;
 }) {
 	const [query, setQuery] = useState("");
@@ -145,53 +141,25 @@ export function ContainerInventory({
 	const running = rows.filter((row) => row.state === "running").length;
 	const truncated = sources.some((s) => s.truncated);
 	const open = (row: ContainerRow) => inspect(row.name, containerFields(row));
-	const link = (row: ContainerRow) => {
-		const logsButton =
-			model.isAdmin && !model.sample && onViewLogs && row.containerId ? (
-				<button
-					type="button"
-					className="hub-link"
-					data-container-logs={row.key}
-					onClick={() =>
-						row.containerId &&
-						onViewLogs({
-							providerId: row.providerId,
-							providerName: row.source,
-							containerId: row.containerId,
-							containerName: row.name,
-						})
-					}
-				>
-					View logs
-				</button>
-			) : null;
-		const hubCell =
-			onLink && row.suggestion ? (
-				<button
-					type="button"
-					className="hub-link"
-					data-container-link={row.key}
-					onClick={() => row.suggestion && onLink(row.suggestion)}
-				>
-					Link service
-				</button>
-			) : (
-				<span className={row.candidates.length ? "" : "hub-caption"}>
-					{hubText(row)}
-					{row.stale &&
-						!row.candidates.length &&
-						onLink &&
-						" · Check again to link"}
-				</span>
-			);
-		if (!logsButton) return hubCell;
-		return (
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-				{hubCell}
-				{logsButton}
-			</div>
+	const link = (row: ContainerRow) =>
+		onLink && row.suggestion ? (
+			<button
+				type="button"
+				className="hub-link"
+				data-container-link={row.key}
+				onClick={() => row.suggestion && onLink(row.suggestion)}
+			>
+				Link service
+			</button>
+		) : (
+			<span className={row.candidates.length ? "" : "hub-caption"}>
+				{hubText(row)}
+				{row.stale &&
+					!row.candidates.length &&
+					onLink &&
+					" · Check again to link"}
+			</span>
 		);
-	};
 
 	return (
 		<section

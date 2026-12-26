@@ -23,7 +23,6 @@ import { Route as ApiAdminOauthRouteImport } from './routes/api.admin.oauth'
 import { Route as ApiAiChatRouteImport } from './routes/api.ai.chat'
 import { Route as ApiAiSettingsRouteImport } from './routes/api.ai.settings'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
-import { Route as ApiDockerLogsRouteImport } from './routes/api.docker.logs'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -95,11 +94,6 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiDockerLogsRoute = ApiDockerLogsRouteImport.update({
-  id: '/api/docker/logs',
-  path: '/api/docker/logs',
-  getParentRoute: () => rootRouteImport,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -116,7 +110,6 @@ export interface FileRoutesByFullPath {
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
-  '/api/docker/logs': typeof ApiDockerLogsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -133,7 +126,6 @@ export interface FileRoutesByTo {
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
-  '/api/docker/logs': typeof ApiDockerLogsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -151,7 +143,6 @@ export interface FileRoutesById {
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
-  '/api/docker/logs': typeof ApiDockerLogsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -170,7 +161,6 @@ export interface FileRouteTypes {
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
-    | '/api/docker/logs'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -187,7 +177,6 @@ export interface FileRouteTypes {
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
-    | '/api/docker/logs'
   id:
     | '__root__'
     | '/'
@@ -204,7 +193,6 @@ export interface FileRouteTypes {
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
-    | '/api/docker/logs'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -222,7 +210,6 @@ export interface RootRouteChildren {
   ApiAiChatRoute: typeof ApiAiChatRoute
   ApiAiSettingsRoute: typeof ApiAiSettingsRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
-  ApiDockerLogsRoute: typeof ApiDockerLogsRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -325,13 +312,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/docker/logs': {
-      id: '/api/docker/logs'
-      path: '/api/docker/logs'
-      fullPath: '/api/docker/logs'
-      preLoaderRoute: typeof ApiDockerLogsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
 
@@ -350,7 +330,6 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAiChatRoute: ApiAiChatRoute,
   ApiAiSettingsRoute: ApiAiSettingsRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
-  ApiDockerLogsRoute: ApiDockerLogsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

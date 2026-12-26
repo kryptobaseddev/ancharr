@@ -9,7 +9,6 @@ type ApiPath =
 	| `/api/ai/settings?agent${string}`
 	| "/api/actions"
 	| "/api/providers"
-	| `/api/docker/logs?${string}`
 	| "/api/routines";
 
 /**
