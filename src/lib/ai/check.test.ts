@@ -577,6 +577,13 @@ it("handles empty and unreachable Ollama tags without a fixed model", async () =
 	const empty = await catalog({ provider: "ollama" });
 	expect(empty).toMatchObject({ provider: "ollama", models: [], latest: [] });
 	expect(Date.parse(empty.fetchedAt)).not.toBeNaN();
+	expect(empty.error).toMatch(/^Ollama has no model installed\./);
+	tags(["nomic-embed-text:latest", "bge-m3:latest"]);
+	const embedding = await catalog({ provider: "ollama" });
+	expect(embedding).toMatchObject({ models: [], latest: [] });
+	expect(embedding.error).toMatch(
+		/^The models installed in Ollama cannot chat/,
+	);
 	vi.mocked(fetch).mockRejectedValueOnce(new Error("fetch failed"));
 	const down = await catalog({ provider: "ollama" });
 	expect(down).toMatchObject({
@@ -586,6 +593,53 @@ it("handles empty and unreachable Ollama tags without a fixed model", async () =
 		cause: "ollama-down",
 	});
 	expect(down.error).toContain("http://127.0.0.1:11434");
+});
+
+it("reads an Ollama name without a tag as latest and offers every chat model", async () => {
+	const { request, check, settings, fake } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	vi.stubEnv("ANCHARR_AI_MODEL", "llama3.2");
+	fake.setResponses([{ text: "OK" }]);
+	expect(
+		await (
+			await request("?test", {
+				provider: "ollama",
+				model: "llama3.2",
+				cloudContextAllowed: false,
+			})
+		).json(),
+	).toMatchObject({ ok: true });
+	const list = async (names: [id: string, family: string][]) => {
+		vi.mocked(fetch).mockResolvedValueOnce(
+			Response.json({
+				models: names.map(([id, family]) => ({
+					name: id,
+					model: id,
+					details: { family },
+				})),
+			}),
+		);
+		return (await request("?models", { provider: "ollama" })).json();
+	};
+	const listed = await list([
+		["nomic-embed-text:latest", "nomic-bert"],
+		["all-minilm:latest", "bert"],
+		["llama3.1:latest", "llama"],
+		["llama3.2:latest", "llama"],
+		["mistral:latest", "llama"],
+	]);
+	expect(listed.latest.map(({ id }: { id: string }) => id)).toEqual([
+		"llama3.1:latest",
+		"llama3.2:latest",
+		"mistral:latest",
+	]);
+	expect(listed.saved).toEqual({ model: "llama3.2", available: true });
+	expect(listed.error).toBeUndefined();
+	expect(await settings()).toMatchObject({ model: "llama3.2" });
+	// Another tag is another model.
+	expect((await list([["llama3.2:1b", "llama"]])).saved.available).toBe(false);
+	fake.setResponses([{ text: "OK" }]);
+	expect(await check()).toMatchObject({ ok: true });
 });
 
 it("lists the live catalog, caches it, and flags a saved model the provider dropped", async () => {

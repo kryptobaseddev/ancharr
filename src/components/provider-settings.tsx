@@ -11,6 +11,7 @@ import {
 	localDefaultModel,
 	type ModelCatalog,
 	needsConsent,
+	ollamaName,
 	type ProviderCheck,
 	providers,
 	type ReasoningLevel,
@@ -147,6 +148,81 @@ export function UnavailableModelNotice({
 	);
 }
 
+/** The models the provider lists now, or in plain words why there are none. */
+export function ModelList({
+	provider,
+	model,
+	listed,
+	listing,
+	onRefresh,
+	onChoose,
+}: {
+	provider: ByokProvider;
+	model: string;
+	listed: ModelCatalog | null;
+	listing: boolean;
+	onRefresh: (form: HTMLFormElement | null) => void;
+	onChoose: (model: string) => void;
+}) {
+	const ollama = provider === "ollama";
+	const chosen = listed?.latest.find(({ id }) =>
+		ollama ? ollamaName(id) === ollamaName(model) : id === model,
+	);
+	return (
+		<div className="space-y-2 text-sm">
+			<div className="flex items-center justify-between gap-3">
+				<label htmlFor="hub-ai-latest">
+					{ollama ? "Installed models" : "Latest models"}
+				</label>
+				<Button
+					type="button"
+					variant="outline"
+					className="h-11"
+					disabled={listing}
+					onClick={(event) => onRefresh(event.currentTarget.form)}
+				>
+					{listing ? "Refreshing…" : "Refresh models"}
+				</Button>
+			</div>
+			{listed && listed.latest.length > 0 ? (
+				<select
+					id="hub-ai-latest"
+					className="h-11 w-full rounded-md border bg-background px-3"
+					value={chosen?.id ?? ""}
+					onChange={(event) => {
+						if (event.target.value) onChoose(event.target.value);
+					}}
+				>
+					<option value="">Custom model ID</option>
+					{listed.latest.map((entry) => (
+						<option key={entry.id} value={entry.id}>
+							{entry.displayName === entry.id
+								? entry.id
+								: `${entry.displayName} · ${entry.id}`}
+						</option>
+					))}
+				</select>
+			) : (
+				<p id="hub-ai-latest" className="text-muted-foreground">
+					{listing
+						? "Loading models from the provider…"
+						: (listed?.error ??
+							(listed?.fetchedAt
+								? "This provider listed no usable chat models. Enter a custom model ID or refresh."
+								: ollama
+									? "Could not read the installed models. Refresh to try again."
+									: "Add a key, then refresh to list this provider’s models."))}
+				</p>
+			)}
+			{listed?.fetchedAt && (
+				<p className="text-muted-foreground">
+					Listed {new Date(listed.fetchedAt).toLocaleTimeString()}
+				</p>
+			)}
+		</div>
+	);
+}
+
 /** Save a provider only after the hub has tested it with the submitted key. */
 export function ProviderSettings({
 	heading: Heading = "h2",
@@ -253,13 +329,7 @@ export function ProviderSettings({
 				onClick={() => {
 					if (name === provider) return;
 					setProvider(name);
-					setModel(
-						name === settings?.provider
-							? settings.model
-							: name === "ollama" && settings?.source !== "default"
-								? localDefaultModel
-								: "",
-					);
+					setModel(name === settings?.provider ? settings.model : "");
 					setReasoning(
 						name === settings?.provider ? (settings.reasoning ?? null) : null,
 					);
@@ -350,66 +420,22 @@ export function ProviderSettings({
 			</div>
 			{settings && (
 				<>
-					{cloud && (
-						<div className="space-y-2 text-sm">
-							<div className="flex items-center justify-between gap-3">
-								<label htmlFor="hub-ai-latest">Latest models</label>
-								<Button
-									type="button"
-									variant="outline"
-									className="h-11"
-									disabled={listing}
-									onClick={(event) => {
-										const key = event.currentTarget.form
-											?.querySelector<HTMLInputElement>("[name=apiKey]")
-											?.value.trim();
-										void loadModels(true, key || undefined);
-									}}
-								>
-									{listing ? "Refreshing…" : "Refresh models"}
-								</Button>
-							</div>
-							{listed && listed.latest.length > 0 ? (
-								<select
-									id="hub-ai-latest"
-									className="h-11 w-full rounded-md border bg-background px-3"
-									value={
-										listed.latest.some((entry) => entry.id === model)
-											? model
-											: ""
-									}
-									onChange={(event) => {
-										if (!event.target.value) return;
-										setModel(event.target.value);
-										setAllow(false);
-									}}
-								>
-									<option value="">Custom model ID</option>
-									{listed.latest.map((entry) => (
-										<option key={entry.id} value={entry.id}>
-											{entry.displayName === entry.id
-												? entry.id
-												: `${entry.displayName} · ${entry.id}`}
-										</option>
-									))}
-								</select>
-							) : (
-								<p id="hub-ai-latest" className="text-muted-foreground">
-									{listing
-										? "Loading models from the provider…"
-										: (listed?.error ??
-											(listed?.fetchedAt
-												? "This provider listed no usable chat models. Enter a custom model ID or refresh."
-												: "Add a key, then refresh to list this provider’s models."))}
-								</p>
-							)}
-							{listed?.fetchedAt && (
-								<p className="text-muted-foreground">
-									Listed {new Date(listed.fetchedAt).toLocaleTimeString()}
-								</p>
-							)}
-						</div>
-					)}
+					<ModelList
+						provider={provider}
+						model={model}
+						listed={listed}
+						listing={listing}
+						onRefresh={(form) => {
+							const key = form
+								?.querySelector<HTMLInputElement>("[name=apiKey]")
+								?.value.trim();
+							void loadModels(true, key || undefined);
+						}}
+						onChoose={(next) => {
+							setModel(next);
+							setAllow(false);
+						}}
+					/>
 					<label htmlFor="hub-ai-model" className="block space-y-2 text-sm">
 						<span>{cloud ? "Model ID" : "Model"}</span>
 						<Input

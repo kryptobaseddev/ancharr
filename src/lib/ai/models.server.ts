@@ -239,13 +239,9 @@ function newestFirst(
 }
 
 /** The newest general chat model in each family that is not deprecated or a preview. */
-export function latestPerFamily(
-	models: CatalogModel[],
-	provider?: ByokProvider,
-): CatalogModel[] {
+export function latestPerFamily(models: CatalogModel[]): CatalogModel[] {
 	const latest = new Map<string, CatalogModel>();
 	const generalChat = (m: CatalogModel) =>
-		provider === "ollama" ||
 		/^gpt-(?:\d+(?:\.\d+)?|4o)(?:-(?:mini|nano|pro))?(?:-\d{4}-?\d{2}-?\d{2})?$/i.test(
 			m.id,
 		) ||
@@ -258,9 +254,7 @@ export function latestPerFamily(
 	for (const m of models.filter((m) => generalChat(m) && !m.deprecated))
 		if (!latest.has(m.family)) latest.set(m.family, m);
 	const pro = (m: CatalogModel) =>
-		provider !== "ollama" && m.id.startsWith("gpt-") && m.id.endsWith("-pro")
-			? 1
-			: 0;
+		m.id.startsWith("gpt-") && m.id.endsWith("-pro") ? 1 : 0;
 	return [...latest.values()].sort((a, b) => pro(a) - pro(b));
 }
 
@@ -300,7 +294,7 @@ export async function providerCatalog(
 	return catalog;
 }
 
-/** Installed Ollama models, with no fixed model ID assumed. */
+/** Every installed Ollama name, and the models that can chat: an embedding model cannot. */
 export async function ollamaCatalog(
 	origin: string,
 	signal: AbortSignal,
@@ -324,6 +318,7 @@ export async function ollamaCatalog(
 				details?: { family?: unknown };
 			}[];
 		} | null;
+		const ids: string[] = [];
 		const models = (body?.models ?? []).flatMap((raw) => {
 			const id =
 				typeof raw.model === "string"
@@ -332,10 +327,12 @@ export async function ollamaCatalog(
 						? raw.name
 						: undefined;
 			if (!id) return [];
+			ids.push(id);
 			const family =
 				typeof raw.details?.family === "string"
 					? raw.details.family
 					: modelFamily(id);
+			if (/^(nomic-)?bert/i.test(family) || /embed|bge/i.test(id)) return [];
 			return [
 				{
 					id,
@@ -347,7 +344,7 @@ export async function ollamaCatalog(
 			];
 		});
 		return {
-			ids: models.map((model) => model.id),
+			ids,
 			models,
 			fetchedAt: new Date(),
 		};

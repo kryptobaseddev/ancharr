@@ -15,15 +15,16 @@ export function keepAliveStream(
 			const timer = setInterval(write, intervalMs);
 			timer.unref?.();
 			let closed = false;
-			const close = () => {
+			const end = (close: boolean) => {
 				if (closed) return;
 				closed = true;
 				clearInterval(timer);
-				controller.close();
+				if (close) controller.close();
 				void reader.cancel().catch(() => undefined);
 			};
-			const abort = () => close();
-			stop = abort;
+			const abort = () => end(true);
+			// A cancelled stream is closed already; closing it again would throw.
+			stop = () => end(false);
 			signal?.addEventListener("abort", abort, { once: true });
 			try {
 				write();
@@ -32,7 +33,7 @@ export function keepAliveStream(
 					if (done) break;
 					controller.enqueue(value);
 				}
-				close();
+				end(true);
 			} catch (error) {
 				clearInterval(timer);
 				controller.error(error);

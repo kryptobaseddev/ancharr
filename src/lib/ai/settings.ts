@@ -2,6 +2,9 @@
 export const providers = ["ollama", "anthropic", "openai", "gemini"] as const;
 export type ByokProvider = (typeof providers)[number];
 export const localDefaultModel = "llama3.2";
+/** Ollama reads a name without a tag as ":latest" and lists it with that tag. */
+export const ollamaName = (model: string): string =>
+	/:[^/]*$/.test(model) ? model : `${model}:latest`;
 
 /** What the owner reads when the model answering them was switched off or changed. */
 export const modelSwitchedOff =
@@ -35,7 +38,7 @@ export interface ModelCatalog {
 	provider: ByokProvider;
 	/** Newest first. */
 	models: CatalogModel[];
-	/** The newest usable model in each family. */
+	/** The newest usable model in each family; for Ollama every installed chat model. */
 	latest: CatalogModel[];
 	fetchedAt: string | null;
 	/** The saved model for this provider, and whether the provider still lists it. */

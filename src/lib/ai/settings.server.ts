@@ -33,9 +33,11 @@ import {
 	localDefaultModel,
 	type ModelCatalog,
 	needsConsent,
+	ollamaName,
 	providers,
 	reasoningLevels,
 } from "./settings";
+import { keepAliveStream } from "./stream-keep-alive.server";
 
 const headers = {
 	"Cache-Control": "no-store, no-transform",
@@ -380,48 +382,23 @@ function keepAliveJson(
 	produce: () => Promise<Response>,
 ): Response {
 	const produced = produce();
-	const encoder = new TextEncoder();
-	return new Response(
-		new ReadableStream<Uint8Array>({
-			async start(controller) {
-				const timer = setInterval(
-					() => controller.enqueue(encoder.encode(" ")),
-					15_000,
-				);
-				timer.unref?.();
-				const abort = () => {
-					clearInterval(timer);
-					controller.close();
-				};
-				request.signal.addEventListener("abort", abort, { once: true });
-				try {
-					controller.enqueue(encoder.encode(" "));
-					const response = await Promise.race([
-						produced,
-						new Promise<Response>((resolve) =>
-							request.signal.addEventListener(
-								"abort",
-								() => resolve(new Response(null)),
-								{ once: true },
-							),
-						),
-					]);
-					if (response.body)
-						for await (const chunk of response.body) controller.enqueue(chunk);
-					controller.close();
-				} catch (error) {
-					controller.error(error);
-				} finally {
-					clearInterval(timer);
-					request.signal.removeEventListener("abort", abort);
-				}
-			},
-		}),
-		{
-			status: 200,
-			headers: { ...headers, "Content-Type": "application/json" },
+	const body = new ReadableStream<Uint8Array>({
+		async start(controller) {
+			try {
+				const response = await produced;
+				if (response.body)
+					for await (const chunk of response.body) controller.enqueue(chunk);
+				controller.close();
+			} catch (error) {
+				// Does nothing when the reader has already gone.
+				controller.error(error);
+			}
 		},
-	);
+	});
+	return new Response(keepAliveStream(body, " ", request.signal), {
+		status: 200,
+		headers: { ...headers, "Content-Type": "application/json" },
+	});
 }
 
 async function startCheck(request: Request): Promise<Response | undefined> {
@@ -575,10 +552,16 @@ async function modelCatalog(request: Request): Promise<Response> {
 			const catalog = await ollamaCatalog(origin, request.signal);
 			return answer({
 				models: catalog.models,
-				latest: latestPerFamily(catalog.models, provider),
+				latest: catalog.models,
 				fetchedAt: catalog.fetchedAt.toISOString(),
+				...(!catalog.models.length && {
+					error: `${catalog.ids.length ? "The models installed in Ollama cannot chat" : "Ollama has no model installed"}. Install a chat model there, for example with “ollama pull ${localDefaultModel}”, then refresh.`,
+				}),
 				...(active?.provider === provider && {
-					saved: { model, available: listsModel(catalog.ids, model) },
+					saved: {
+						model,
+						available: catalog.ids.map(ollamaName).includes(ollamaName(model)),
+					},
 				}),
 			});
 		} catch (error) {

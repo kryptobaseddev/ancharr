@@ -10,6 +10,7 @@ import {
 import {
 	catalogModelChoice,
 	LastCheck,
+	ModelList,
 	ProviderSettings,
 	submittedReasoning,
 	UnavailableModelNotice,
@@ -70,6 +71,47 @@ it("offers an explicit one-press replacement when a saved model disappears", () 
 	expect(html).toContain("saved-model is unavailable");
 	expect(html).toContain("Use gpt-5.5-mini");
 	expect(html).toContain('type="button"');
+});
+
+it("shows Ollama's installed models, or why there are none", () => {
+	const draw = (catalog: Partial<ModelCatalog> | null, model = "llama3.2") =>
+		renderToStaticMarkup(
+			<ModelList
+				provider="ollama"
+				model={model}
+				listed={
+					catalog && {
+						provider: "ollama",
+						models: [],
+						latest: [],
+						fetchedAt: null,
+						...catalog,
+					}
+				}
+				listing={false}
+				onRefresh={noop}
+				onChoose={noop}
+			/>,
+		);
+	const entry = (id: string) => ({
+		id,
+		displayName: id,
+		family: "llama",
+		deprecated: false,
+		reasoningLevels: [],
+	});
+	const html = draw({
+		latest: [entry("mistral:latest"), entry("llama3.2:latest")],
+		fetchedAt: "2026-12-24T04:00:00.000Z",
+	});
+	expect(html).toContain("Installed models");
+	expect(html).toContain('<option value="llama3.2:latest" selected="">');
+	expect(html).toContain('<option value="mistral:latest">');
+	expect(draw({ error: "Ollama is not running at home." })).toContain(
+		"Ollama is not running at home.",
+	);
+	expect(draw(null)).toContain("Could not read the installed models.");
+	expect(draw(null)).not.toContain("Add a key");
 });
 
 it("shows only fixed chat failure text, never a raw provider response", () => {

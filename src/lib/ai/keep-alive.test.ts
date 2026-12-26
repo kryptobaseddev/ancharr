@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { keepAliveStream } from "./stream-keep-alive.server";
 
 async function listen(server: Server): Promise<number> {
@@ -78,4 +78,22 @@ it("keeps a proxy connection open before the first answer byte", async () => {
 	expect(after.status).toBe(200);
 	expect(after.text).toContain(": waiting");
 	expect(after.text).toContain("done");
+});
+
+it("stops its timer and its source when the reader goes away", async () => {
+	vi.useFakeTimers();
+	try {
+		const cancelled = vi.fn();
+		const kept = keepAliveStream(
+			new ReadableStream<Uint8Array>({ cancel: cancelled }),
+			" ",
+			undefined,
+			5,
+		);
+		await kept.cancel();
+		expect(cancelled).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
 });
