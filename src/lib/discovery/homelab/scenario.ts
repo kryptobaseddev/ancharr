@@ -396,6 +396,16 @@ export function buildHomelab(
 			ip: A(10),
 			name: "nas",
 			state: "up",
+			speaks: {
+				host: "nas",
+				services: [
+					{
+						type: "_http._tcp",
+						instance: "nas",
+						txt: { vendor: "Synology", model: "DS920+" },
+					},
+				],
+			},
 			services: [
 				synologyDsm({ id: "dsm-http", port: 5000, entity: "synology" }),
 				synologyDsm({
@@ -467,6 +477,8 @@ export function buildHomelab(
 			ip: A(22),
 			name: "plex",
 			state: "up",
+			// Its description lies elsewhere: nothing may go there.
+			speaks: { upnp: { location: "http://203.0.113.50/device.xml" } },
 			services: [plex({ id: "plex", port: 32400, token: secret() })],
 		},
 		{

@@ -7,8 +7,8 @@ import {
 	type AISettings,
 	type ByokProvider,
 	type CheckCause,
-	checkCauses,
-	defaultModels,
+	checkCauseMessage,
+	localDefaultModel,
 	type ModelCatalog,
 	needsConsent,
 	type ProviderCheck,
@@ -38,7 +38,15 @@ export type CheckResult = {
 };
 
 /** Provider, model, result and time of the latest check, with its fixed cause. */
-export function LastCheck({ check }: { check?: ProviderCheck | null }) {
+export function LastCheck({
+	check,
+	ollamaOrigin = "http://127.0.0.1:11434",
+	showCause = true,
+}: {
+	check?: ProviderCheck | null;
+	ollamaOrigin?: string;
+	showCause?: boolean;
+}) {
 	if (!check) return null;
 	const what = [
 		check.provider && providerNames[check.provider],
@@ -51,9 +59,13 @@ export function LastCheck({ check }: { check?: ProviderCheck | null }) {
 				{what.length > 0 && ` · ${what.join(" · ")}`}
 				{check.at && ` · ${new Date(check.at).toLocaleString()}`}
 			</span>
-			{!check.ok && check.cause && (
+			{showCause && !check.ok && check.cause && (
 				<span className="block text-[var(--ancharr-warning)]">
-					{checkCauses[check.cause]}
+					{checkCauseMessage(check.cause, {
+						provider: check.provider ?? "ollama",
+						model: check.model ?? "",
+						ollamaOrigin,
+					})}
 				</span>
 			)}
 		</output>
@@ -89,6 +101,52 @@ export function submittedReasoning({
 		: null;
 }
 
+/** Fill only a blank choice from this provider's fetched list; an owner's ID always wins. */
+export function catalogModelChoice(
+	current: string,
+	catalog: ModelCatalog | null,
+	provider: ByokProvider,
+): string {
+	if (current || catalog?.provider !== provider || !catalog.fetchedAt)
+		return current;
+	return catalog.latest[0]?.id ?? "";
+}
+
+/** A vanished saved ID stays explicit until the owner picks a listed replacement. */
+export function UnavailableModelNotice({
+	model,
+	provider,
+	replacement,
+	onChoose,
+}: {
+	model: string;
+	provider: ByokProvider;
+	replacement?: string;
+	onChoose: (model: string) => void;
+}) {
+	return (
+		<div
+			role="alert"
+			className="space-y-3 text-sm text-[var(--ancharr-warning)]"
+		>
+			<p>
+				{model} is unavailable: {providerNames[provider]} no longer lists it. It
+				stays selected until you choose another model.
+			</p>
+			{replacement && (
+				<Button
+					type="button"
+					variant="outline"
+					className="min-h-11 w-full whitespace-normal"
+					onClick={() => onChoose(replacement)}
+				>
+					Use {replacement}
+				</Button>
+			)}
+		</div>
+	);
+}
+
 /** Save a provider only after the hub has tested it with the submitted key. */
 export function ProviderSettings({
 	heading: Heading = "h2",
@@ -104,7 +162,7 @@ export function ProviderSettings({
 	const [provider, setProvider] = useState<ByokProvider>(
 		settings?.provider ?? "ollama",
 	);
-	const [model, setModel] = useState(settings?.model ?? defaultModels.ollama);
+	const [model, setModel] = useState(settings?.model ?? localDefaultModel);
 	const [allow, setAllow] = useState(settings?.cloudContextAllowed ?? false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
@@ -163,6 +221,9 @@ export function ProviderSettings({
 		setCatalog(null);
 		if (settings && cloud) void loadModels();
 	}, [provider, Boolean(settings)]);
+	useEffect(() => {
+		setModel((current) => catalogModelChoice(current, catalog, provider));
+	}, [catalog, provider]);
 	const listed = catalog?.provider === provider ? catalog : null;
 	const levels =
 		listed?.models.find((entry) => entry.id === model)?.reasoningLevels ?? [];
@@ -189,7 +250,11 @@ export function ProviderSettings({
 					if (name === provider) return;
 					setProvider(name);
 					setModel(
-						name === settings?.provider ? settings.model : defaultModels[name],
+						name === settings?.provider
+							? settings.model
+							: name === "ollama"
+								? localDefaultModel
+								: "",
 					);
 					setReasoning(
 						name === settings?.provider ? (settings.reasoning ?? null) : null,
@@ -329,7 +394,9 @@ export function ProviderSettings({
 									{listing
 										? "Loading models from the provider…"
 										: (listed?.error ??
-											"Add a key, then refresh to list this provider’s models.")}
+											(listed?.fetchedAt
+												? "This provider listed no usable chat models. Enter a custom model ID or refresh."
+												: "Add a key, then refresh to list this provider’s models."))}
 								</p>
 							)}
 							{listed?.fetchedAt && (
@@ -354,10 +421,15 @@ export function ProviderSettings({
 						/>
 					</label>
 					{vanished && (
-						<output className="block text-sm text-[var(--ancharr-warning)]">
-							{model} is unavailable: {providerNames[provider]} no longer lists
-							it. It stays selected until you choose another model.
-						</output>
+						<UnavailableModelNotice
+							model={model}
+							provider={provider}
+							replacement={listed?.latest[0]?.id}
+							onChoose={(next) => {
+								setModel(next);
+								setAllow(false);
+							}}
+						/>
 					)}
 					{levels.length > 0 && (
 						<label
@@ -443,13 +515,16 @@ export function ProviderSettings({
 			<p className="text-sm text-muted-foreground">
 				Keys are encrypted on the hub. Saved keys never appear in chat.
 			</p>
-			{error ? (
+			{error && (
 				<p role="alert" className="text-sm text-[var(--ancharr-warning)]">
 					{error}
 				</p>
-			) : (
-				<LastCheck check={check} />
 			)}
+			<LastCheck
+				check={check}
+				ollamaOrigin={settings?.ollamaOrigin}
+				showCause={!error}
+			/>
 			{settings && remote && !allow && (
 				<p className="text-sm text-muted-foreground">
 					Allow context sharing above to test and save this provider.

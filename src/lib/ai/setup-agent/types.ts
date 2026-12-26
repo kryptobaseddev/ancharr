@@ -3,6 +3,7 @@
  * The server assigns every tier, actor and target; the model never supplies them.
  */
 import type { Driver } from "#/lib/adapters/providers";
+import type { HomeKind } from "#/lib/discovery/self-description";
 import type { Relation } from "#/lib/topology/relations";
 
 /** Code drives the phases in this order; the model decides only within a phase. */
@@ -263,7 +264,23 @@ export interface RecordName {
 	confirmed: boolean;
 }
 
+/** A device that answered this run's scans, with what is known about it so far. */
+export interface SeenDevice {
+	ip: string;
+	/** The scan asked it what it is. Older versions never did. */
+	asked?: true;
+	/** What the home's servers call it, or else the device itself. */
+	knownAs?: string;
+	/** That name is only the device's own. */
+	ownName?: true;
+	/** What the device says it is: its own claim, not confirmed. */
+	says?: { kind?: HomeKind; product?: string };
+	/** Its record. */
+	device?: { name: string; confirmed: boolean };
+}
+
 export interface RunView {
+	devices: SeenDevice[];
 	run: SetupRun;
 	work: WorkItem[];
 	questions: SetupQuestion[];

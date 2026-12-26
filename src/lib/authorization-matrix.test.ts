@@ -92,7 +92,7 @@ it("setup: GET is public, POST enrolls once and ignores member or admin sessions
 	for (const method of ["PUT", "PATCH", "DELETE"])
 		expect((await setup(method, owner)).status).toBe(405);
 	expect(users()).toBe(0);
-	expect(await (await setup("GET")).json()).toEqual({ needsSetup: true });
+	expect(await (await setup("GET")).json()).toMatchObject({ needsSetup: true });
 	expect(
 		(
 			await setup("POST", {
@@ -118,7 +118,7 @@ it("setup: GET is public, POST enrolls once and ignores member or admin sessions
 			.join("; ");
 	};
 	for (const cookie of ["", await signIn(member), await signIn(owner)]) {
-		expect(await (await setup("GET", undefined, cookie)).json()).toEqual({
+		expect(await (await setup("GET", undefined, cookie)).json()).toMatchObject({
 			needsSetup: false,
 		});
 		const again = await setup(

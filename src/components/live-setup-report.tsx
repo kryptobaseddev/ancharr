@@ -19,18 +19,22 @@ import {
 	foundAt,
 	foundCounts,
 	givenName,
+	ITS_OWN_NAME,
 	isSettled,
 	keptPrivate,
 	lastNames,
 	limitNotes,
 	lookNote,
 	namesToConfirm,
+	needsOwnSave,
 	planOutcome,
 	planTitle,
 	plural,
 	possibleServices,
+	saysItIs,
 	serviceName,
 	suggestedName,
+	toldCounts,
 	toName,
 	undoneTogether,
 } from "./live-setup-model";
@@ -245,12 +249,17 @@ function NameForm({
 	const [work] = group;
 	const suggested = suggestedName(work);
 	const name = typed ?? suggested?.name ?? "";
+	// Behind a proxy the address, and what it says, are the proxy's.
+	const says = work.detail.hostHeader ? null : saysItIs(work);
 	const reported = [
 		...new Set(group.flatMap((item) => serviceName(item).reported ?? [])),
 	];
 	const fromNetwork = suggested !== null && name === suggested.name;
+	const itself = fromNetwork && suggested.from === "itself";
+	const alone = needsOwnSave(work, name);
 	const described = [
-		fromNetwork && FROM_NETWORK,
+		fromNetwork && (itself ? `${id}-itself` : FROM_NETWORK),
+		alone && `${id}-alone`,
 		error && `${id}-error`,
 	].filter(Boolean);
 	async function save(command: SetupCommand) {
@@ -296,9 +305,21 @@ function NameForm({
 						Name for{" "}
 						{work.detail.serviceId ? foundAt(work, view.work).place : work.ip}
 					</Label>
+					{says && <p className="hub-caption wrap-anywhere">{says}</p>}
 					{reported.map((text) => (
 						<Reported key={text} text={text} />
 					))}
+					{itself && (
+						<p id={`${id}-itself`} className="hub-caption">
+							{ITS_OWN_NAME}
+						</p>
+					)}
+					{alone && (
+						<p id={`${id}-alone`} className="hub-caption">
+							Too long for a name, so “Confirm all” leaves it out. Save it here
+							if it is right.
+						</p>
+					)}
 					<div className="flex gap-2">
 						<Input
 							id={id}
@@ -392,7 +413,7 @@ export function Unidentified({
 				</h2>
 				<p className="hub-caption">
 					{groups.length
-						? `Setup recorded ${plural(groups.length, "device")} without knowing what ${groups.length === 1 ? "it is" : "they are"}. ${ready.length ? "Names from your network are filled in: check them, then confirm. " : ""}This is optional.`
+						? `Setup recorded ${plural(groups.length, "device")} without knowing what ${groups.length === 1 ? "it is" : "they are"}. ${ready.length ? "Names that are known are filled in: check them, then confirm. " : ""}This is optional.`
 						: "Everything has a name now."}
 				</p>
 			</header>
@@ -433,9 +454,9 @@ export function Unidentified({
 					{error}
 				</p>
 			)}
-			{ready.length > 0 && (
+			{ready.some(([work]) => suggestedName(work)?.from !== "itself") && (
 				<p id={FROM_NETWORK} className="hub-caption">
-					From your network, not confirmed yet
+					From your network or the device itself, not confirmed yet
 				</p>
 			)}
 			{groups.length > 0 && (
@@ -472,6 +493,7 @@ export function Report({
 	const hidden = keptPrivate(view);
 	const connected = work.filter((item) => item.detail.connected === true);
 	const { services, unknown } = foundCounts(view);
+	const { told, silent } = toldCounts(view);
 	async function run(changeId?: string) {
 		if (busy) return;
 		setBusy(changeId ?? "all");
@@ -498,6 +520,18 @@ export function Report({
 					<div>
 						<dt>Not identified</dt>
 						<dd>{plural(unknown, "device")}</dd>
+					</div>
+				)}
+				{told > 0 && (
+					<div>
+						<dt>Say what they are</dt>
+						<dd>{plural(told, "device")}</dd>
+					</div>
+				)}
+				{silent > 0 && (
+					<div>
+						<dt>Do not say</dt>
+						<dd>{plural(silent, "device")}</dd>
 					</div>
 				)}
 				<div>

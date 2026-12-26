@@ -719,6 +719,35 @@ describe("what connected servers know about a device", () => {
 		expect(show({}, { randomMac: true })).toContain("made up by the device");
 	});
 
+	it("quotes the device itself, apart from who saw it", () => {
+		const html = show(
+			{},
+			{
+				observations: [
+					...known.observations,
+					{
+						source: "The device itself",
+						by: "device",
+						ip: "192.0.2.1",
+						at: at(2),
+						kind: "Router or access point",
+						product: "Example R1",
+					},
+				],
+			},
+		);
+		expect(html).toMatch(
+			/<dt>In its own words<\/dt><dd>Says it is a router or access point \(Example R1\), asked .* \(not confirmed\)<\/dd>/,
+		);
+		expect(html).not.toContain("The device itself");
+		expect(show({})).not.toContain("In its own words");
+		// The heading says "From your network", which this name is not.
+		expect(show({}, { name: "office", ownName: true })).toContain(
+			"<dd>office (name the device gives itself, not confirmed)</dd>",
+		);
+		expect(show({})).toContain("<dt>Known as</dt><dd>gateway.lan</dd>");
+	});
+
 	it("never replaces what the owner wrote", () => {
 		const same = show({
 			mac: "A4-AE-11-00-00-01",

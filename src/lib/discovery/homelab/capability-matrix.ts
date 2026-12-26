@@ -422,6 +422,40 @@ export const capabilityMatrix: CapabilityRow[] = [
 		status: owner(accounts),
 	},
 	{
+		area: "Account",
+		setting: "Email change, password recovery and account deletion",
+		surface:
+			"/api/auth/change-email, request-password-reset, reset-password, delete-user",
+		status: owner(accounts),
+	},
+	{
+		area: "Account",
+		setting: "Phone number and SMS verification",
+		surface: "/api/auth/phone-number/*",
+		status: owner(accounts),
+	},
+	{
+		area: "Sign-in",
+		setting:
+			"Sign-in methods, password breach check, Google One Tap and email/SMS webhooks",
+		surface: "POST /api/admin/oauth action=save-settings",
+		status: owner(accounts),
+	},
+	{
+		area: "Sign-in",
+		setting: "Built-in social identity providers (credentials and toggle)",
+		surface:
+			"POST /api/admin/oauth action=save-social, action=toggle-social, action=delete-social",
+		status: owner(accounts),
+	},
+	{
+		area: "Sign-in",
+		setting: "Generic OAuth / OIDC identity providers",
+		surface:
+			"POST /api/admin/oauth action=save, action=validate, action=toggle, action=delete",
+		status: owner(accounts),
+	},
+	{
 		area: "Users",
 		setting: "Create a user",
 		surface: "/api/auth/admin/create-user",

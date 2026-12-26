@@ -12,6 +12,7 @@ import {
 	foundAt,
 	foundCounts,
 	hostPlace,
+	ITS_OWN_NAME,
 	type MapRelations,
 	mapRelations,
 	networkMap,
@@ -22,6 +23,7 @@ import {
 	restsOn,
 	serviceName,
 	servicePlace,
+	toldCounts,
 	unanswered,
 } from "./live-setup-model";
 import type { SetupRunView, SetupWork } from "./setup-agent-client";
@@ -215,7 +217,8 @@ function ServiceRow({
 
 /** The network drawn as it is found: hub, networks, devices, services. A list to a screen reader. */
 export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
-	const networks = networkMap(view.work);
+	const networks = networkMap(view.work, view.devices);
+	const { silent: untold } = toldCounts(view);
 	const links = view.changes.filter(
 		(change) => change.kind === "link" && change.status === "applied",
 	);
@@ -240,6 +243,12 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 							? "Devices appear here as they answer."
 							: "No device has answered yet."}
 				</p>
+				{untold > 0 && !active && (
+					<p className="hub-caption">
+						{plural(untold, "device")} answered but did not say what{" "}
+						{untold === 1 ? "it is" : "they are"}.
+					</p>
+				)}
 				{silent > 0 && (
 					<p className="hub-caption">
 						{plural(silent, "address", "addresses")} gave no answer. That is not
@@ -304,8 +313,22 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 											{host.called && (
 												<p className="hub-caption px-3 pb-2">
 													{host.ip}
-													{host.called.from !== "owner" &&
-														" · Name from your network, not confirmed"}
+													{
+														{
+															owner: "",
+															network:
+																" · Name from your network, not confirmed",
+															record:
+																" · Name from an earlier record, not confirmed",
+															itself: ` · ${ITS_OWN_NAME}`,
+															device: " · Not confirmed",
+														}[host.called.from]
+													}
+												</p>
+											)}
+											{host.says && (
+												<p className="hub-caption px-3 pb-2 wrap-anywhere">
+													{host.says}
 												</p>
 											)}
 											<div className="px-3">

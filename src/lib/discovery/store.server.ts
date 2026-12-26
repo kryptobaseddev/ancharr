@@ -17,6 +17,7 @@ import {
 import { runDiscovery, runFollowUp } from "./engine";
 import { type HostNetwork, hostNetwork, planExclusions } from "./host.server";
 import { inScope, NotApproved, rangeHosts, validateScope } from "./scope";
+import { type AskedHost, homeKinds } from "./self-description";
 import { untrusted } from "./text";
 import { ContactRefused, type DiscoveryTransport } from "./transport";
 import type {
@@ -365,6 +366,12 @@ export async function guarded(
 			mayAsk(servers);
 			return inner.resolve(name, servers, signal);
 		},
+		...(inner.ask && {
+			ask: async (question) => {
+				allowed(question.ip);
+				return inner.ask?.(question) ?? [];
+			},
+		}),
 	};
 }
 
@@ -405,6 +412,8 @@ async function drive(
 		...(options.gateway && { gateway: options.gateway }),
 		...(options.resolvers && { resolvers: [...options.resolvers] }),
 		...(options.ports && { ports: [...options.ports] }),
+		...(options.known && { known: [...options.known] }),
+		...((!options.transport || options.transport.ask) && { asked: true }),
 	};
 	db.insert(discoveryRuns)
 		.values({
@@ -538,8 +547,11 @@ async function drive(
 
 type StoredOptions = Pick<
 	RunDiscoveryOptions,
-	"seeds" | "gateway" | "resolvers" | "ports"
->;
+	"seeds" | "gateway" | "resolvers" | "ports" | "known"
+> & {
+	/** The scan asks devices what they are. A resume keeps what the first start wrote. */
+	asked?: true;
+};
 
 const unfinished: DiscoveryStatus[] = ["pending", "running"];
 /** States a run can be resumed from; completed and failed runs start again instead. */
@@ -659,6 +671,69 @@ export function markInterruptedRuns(now = Date.now()): number {
 			),
 		)
 		.run().changes;
+}
+
+const claimKinds = ["self-kind", "self-product", "self-name", "reverse-dns"];
+
+/**
+ * Every address whose newest scan got an answer, with what the device said about itself then. A
+ * later scan it said nothing in, or gave no answer to, ends what it said before.
+ */
+export function askedHosts(runs?: readonly string[]): AskedHost[] {
+	if (runs?.length === 0) return [];
+	const last = new Map<
+		string,
+		{ runId: string; state: string; at: string | null; options: string }
+	>();
+	for (const { ip, ...row } of db
+		.select({
+			ip: discoveryHosts.ip,
+			state: discoveryHosts.state,
+			runId: discoveryRuns.id,
+			at: discoveryRuns.startedAt,
+			options: discoveryRuns.optionsJson,
+		})
+		.from(discoveryHosts)
+		.innerJoin(discoveryRuns, eq(discoveryRuns.id, discoveryHosts.runId))
+		.where(runs && inArray(discoveryRuns.id, [...runs]))
+		.orderBy(discoveryRuns.startedAt)
+		.all())
+		last.set(ip, row);
+	const claims = db
+		.select()
+		.from(discoveryObservations)
+		.where(
+			and(
+				inArray(discoveryObservations.runId, [
+					...new Set([...last.values()].map(({ runId }) => runId)),
+				]),
+				inArray(discoveryObservations.kind, claimKinds),
+			),
+		)
+		.orderBy(desc(discoveryObservations.at))
+		.all();
+	return [...last]
+		.filter(([, { state }]) => state === "answered")
+		.map(([ip, { runId, at, options }]) => {
+			const said = claims.filter((o) => o.ip === ip && o.runId === runId);
+			const by = (kind: ObservationKind) =>
+				said.find((o) => o.kind === kind)?.value ?? null;
+			const own = said.find(({ kind }) => kind !== "reverse-dns");
+			return {
+				ip,
+				at: said[0]?.at ?? at ?? "",
+				asked: (JSON.parse(options) as StoredOptions).asked === true,
+				says: own
+					? {
+							kind: homeKinds.find((kind) => kind === by("self-kind")) ?? null,
+							product: by("self-product"),
+							name: by("self-name"),
+							source: own.source === "upnp" ? "upnp" : "mdns",
+						}
+					: null,
+				dnsName: by("reverse-dns"),
+			};
+		});
 }
 
 /** At boot: mark abandoned runs, then look again a minute later while live ones remain. */

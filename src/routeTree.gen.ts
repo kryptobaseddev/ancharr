@@ -19,6 +19,7 @@ import { Route as ApiProvidersRouteImport } from './routes/api.providers'
 import { Route as ApiPushRouteImport } from './routes/api.push'
 import { Route as ApiRoutinesRouteImport } from './routes/api.routines'
 import { Route as ApiSetupRouteImport } from './routes/api.setup'
+import { Route as ApiAdminOauthRouteImport } from './routes/api.admin.oauth'
 import { Route as ApiAiChatRouteImport } from './routes/api.ai.chat'
 import { Route as ApiAiSettingsRouteImport } from './routes/api.ai.settings'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
@@ -73,6 +74,11 @@ const ApiSetupRoute = ApiSetupRouteImport.update({
   path: '/api/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAdminOauthRoute = ApiAdminOauthRouteImport.update({
+  id: '/api/admin/oauth',
+  path: '/api/admin/oauth',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAiChatRoute = ApiAiChatRouteImport.update({
   id: '/api/ai/chat',
   path: '/api/ai/chat',
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/api/admin/oauth': typeof ApiAdminOauthRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/api/admin/oauth': typeof ApiAdminOauthRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/api/admin/oauth': typeof ApiAdminOauthRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -148,6 +157,7 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/api/admin/oauth'
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
@@ -163,6 +173,7 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/api/admin/oauth'
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
@@ -178,6 +189,7 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/api/admin/oauth'
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
@@ -194,6 +206,7 @@ export interface RootRouteChildren {
   ApiPushRoute: typeof ApiPushRoute
   ApiRoutinesRoute: typeof ApiRoutinesRoute
   ApiSetupRoute: typeof ApiSetupRoute
+  ApiAdminOauthRoute: typeof ApiAdminOauthRoute
   ApiAiChatRoute: typeof ApiAiChatRoute
   ApiAiSettingsRoute: typeof ApiAiSettingsRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -271,6 +284,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/admin/oauth': {
+      id: '/api/admin/oauth'
+      path: '/api/admin/oauth'
+      fullPath: '/api/admin/oauth'
+      preLoaderRoute: typeof ApiAdminOauthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/ai/chat': {
       id: '/api/ai/chat'
       path: '/api/ai/chat'
@@ -306,6 +326,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPushRoute: ApiPushRoute,
   ApiRoutinesRoute: ApiRoutinesRoute,
   ApiSetupRoute: ApiSetupRoute,
+  ApiAdminOauthRoute: ApiAdminOauthRoute,
   ApiAiChatRoute: ApiAiChatRoute,
   ApiAiSettingsRoute: ApiAiSettingsRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

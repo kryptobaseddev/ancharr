@@ -1,7 +1,9 @@
 import { BlockList, isIP } from "node:net";
+import type Database from "better-sqlite3";
 
 /**
- * In-process fixed-window limits, shared through globalThis by every loaded copy of this module.
+ * Fixed-window rate limits, shared through globalThis by every loaded copy of this module
+ * (or backed by SQLite when ANCHARR_RATE_LIMIT_STORAGE=database for multi-process deployments).
  * Password and second-factor checks count failures per client address, so a flood from one
  * address never keeps the owner out from another. The address is the socket peer; a forwarded
  * address counts only from a proxy listed in ANCHARR_TRUSTED_PROXIES or, when that is empty, the one
@@ -40,7 +42,7 @@ function sharedWindows(name: string): Map<string, Window> {
 	return windows;
 }
 
-/** Creates a limiter; a name shares its windows with every loaded copy. */
+/** Creates an in-memory limiter; a name shares its windows with every loaded copy. */
 export function createLimiter(
 	{ max, windowMs }: Limit,
 	now = Date.now,
@@ -82,33 +84,167 @@ export function createLimiter(
 	});
 }
 
+/**
+ * Creates a SQLite-backed fixed-window limiter for shared / multi-process deployments
+ * (`ANCHARR_RATE_LIMIT_STORAGE=database`). Uses immediate transactions so concurrent processes
+ * share accurate counters and prune expired windows safely.
+ */
+export function createSqliteLimiter(
+	db: Database.Database,
+	{ max, windowMs }: Limit,
+	bucket: string,
+	now = Date.now,
+): Limiter {
+	// ancharr_rate_limit is provisioned centrally in src/db/index.ts.
+	const selectRow = db.prepare(
+		"SELECT window_start, count FROM ancharr_rate_limit WHERE bucket = ? AND key = ?",
+	);
+	const upsertRow = db.prepare(
+		`INSERT INTO ancharr_rate_limit (bucket, key, window_start, count)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(bucket, key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count`,
+	);
+	const pruneExpired = db.prepare(
+		"DELETE FROM ancharr_rate_limit WHERE bucket = ? AND window_start <= ?",
+	);
+
+	const hitTx = db.transaction((key: string): number => {
+		const t = now();
+		const row = selectRow.get(bucket, key) as
+			| { window_start: number; count: number }
+			| undefined;
+		let start = t;
+		let count = 1;
+		if (row && t - row.window_start < windowMs) {
+			start = row.window_start;
+			count = row.count + 1;
+		} else {
+			pruneExpired.run(bucket, t - windowMs);
+		}
+		upsertRow.run(bucket, key, start, count);
+		return count > max ? Math.ceil((start + windowMs - t) / 1000) : 0;
+	});
+
+	const undoTx = db.transaction((key: string): void => {
+		const t = now();
+		const row = selectRow.get(bucket, key) as
+			| { window_start: number; count: number }
+			| undefined;
+		if (row && row.count > 0 && t - row.window_start < windowMs) {
+			upsertRow.run(bucket, key, row.window_start, row.count - 1);
+		}
+	});
+
+	const hit = (key: string): number => hitTx.immediate(key);
+	return Object.assign(hit, {
+		undo(key: string): void {
+			undoTx.immediate(key);
+		},
+		peek(key: string): { count: number; wait: number } {
+			const t = now();
+			const row = selectRow.get(bucket, key) as
+				| { window_start: number; count: number }
+				| undefined;
+			return row && t - row.window_start < windowMs
+				? {
+						count: row.count,
+						wait: Math.ceil((row.window_start + windowMs - t) / 1000),
+					}
+				: { count: 0, wait: 0 };
+		},
+	});
+}
+
 const minute = 60_000;
-const failuresPerMinute = createLimiter(
+let failuresPerMinute: Limiter = createLimiter(
 	{ max: 10, windowMs: minute },
 	Date.now,
 	"failures-minute",
 );
-const failuresPerHour = createLimiter(
+let failuresPerHour: Limiter = createLimiter(
 	{ max: 60, windowMs: 60 * minute },
 	Date.now,
 	"failures-hour",
 );
 /** Failures of everyone together; past this only addresses that failed themselves wait. */
-const allFailures = createLimiter(
+let allFailures: Limiter = createLimiter(
 	{ max: 300, windowMs: minute },
 	Date.now,
 	"failures-all",
 );
+let sensitiveLimiter: Limiter = createLimiter(
+	{ max: 6, windowMs: minute },
+	Date.now,
+	"sensitive-minute",
+);
 const setup = createLimiter({ max: 20, windowMs: minute });
 const actions = createLimiter({ max: 60, windowMs: minute });
 
+/**
+ * Switch Ancharr's auth rate limiters onto SQLite-backed shared storage when
+ * ANCHARR_RATE_LIMIT_STORAGE=database is configured for multi-process deployments.
+ */
+export function enableSqliteAuthRateLimits(db: Database.Database): void {
+	failuresPerMinute = createSqliteLimiter(
+		db,
+		{ max: 10, windowMs: minute },
+		"failures-minute",
+	);
+	failuresPerHour = createSqliteLimiter(
+		db,
+		{ max: 60, windowMs: 60 * minute },
+		"failures-hour",
+	);
+	allFailures = createSqliteLimiter(
+		db,
+		{ max: 300, windowMs: minute },
+		"failures-all",
+	);
+	sensitiveLimiter = createSqliteLimiter(
+		db,
+		{ max: 6, windowMs: minute },
+		"sensitive-minute",
+	);
+}
+
 // Password and second-factor checks; passkey and session routes stay unlimited.
 const guessable =
-	/\/(sign-in\/email|two-factor\/verify-(totp|backup-code|otp))$/;
+	/\/(sign-in\/(email|username|phone-number)|verify-password|two-factor\/verify-(totp|backup-code|otp))$/;
 
-/** Ancharr's own paths; Better Auth's limiter leaves them alone. */
+const sensitivePostPaths = new Set([
+	"/request-password-reset",
+	"/reset-password",
+	"/send-verification-email",
+	"/change-email",
+	"/change-password",
+	"/delete-user",
+	"/sign-in/anonymous",
+	"/sign-in/magic-link",
+	"/email-otp/send-verification-otp",
+	"/sign-in/email-otp",
+	"/email-otp/request-password-reset",
+	"/forget-password/email-otp",
+	"/email-otp/reset-password",
+	"/email-otp/verify-email",
+	"/email-otp/check-verification-otp",
+	"/email-otp/request-email-change",
+	"/email-otp/change-email",
+	"/phone-number/send-otp",
+	"/phone-number/verify",
+	"/phone-number/request-password-reset",
+	"/phone-number/reset-password",
+	"/two-factor/send-otp",
+	"/one-tap/callback",
+]);
+
+const sensitiveGetPaths = new Set(["/magic-link/verify"]);
+
+/** Ancharr's own failure-counted paths; Better Auth's limiter leaves them alone. */
 export const guardedAuthPaths = [
 	"/sign-in/email",
+	"/sign-in/username",
+	"/sign-in/phone-number",
+	"/verify-password",
 	"/two-factor/verify-totp",
 	"/two-factor/verify-backup-code",
 	"/two-factor/verify-otp",
@@ -234,9 +370,15 @@ function tooMany(retryAfter: number, body: Record<string, string>): Response {
 
 const waitMessage = "Too many attempts. Wait a minute, then try again.";
 
+function authSubpath(urlString: string): string {
+	const pathname = new URL(urlString).pathname.replace(/\/+$/, "");
+	return pathname.replace(/^\/api\/auth/, "");
+}
+
 /**
  * Runs a Better Auth request with the client address attached. Password and second-factor
  * attempts each hold a place in their address's allowance until answered; a success gives it back.
+ * Delivery and redemption paths are also throttled per address.
  */
 export async function guardAuthRequest(
 	request: Request,
@@ -263,12 +405,27 @@ export async function guardAuthRequest(
 		signal: request.signal,
 		duplex: "half",
 	} as RequestInit);
-	if (
-		request.method !== "POST" ||
-		!guessable.test(new URL(request.url).pathname.replace(/\/+$/, ""))
-	)
-		return handler(forwarded);
+	const path = authSubpath(request.url);
 	const key = counterKey(address);
+
+	if (request.method === "GET" && sensitiveGetPaths.has(path)) {
+		const wait = sensitiveLimiter(`${key}:${path}`);
+		if (wait)
+			return tooMany(wait, { code: "TOO_MANY_REQUESTS", message: waitMessage });
+		return handler(forwarded);
+	}
+
+	if (request.method !== "POST") return handler(forwarded);
+
+	if (sensitivePostPaths.has(path)) {
+		const wait = sensitiveLimiter(`${key}:${path}`);
+		if (wait)
+			return tooMany(wait, { code: "TOO_MANY_REQUESTS", message: waitMessage });
+		return handler(forwarded);
+	}
+
+	if (!guessable.test(path)) return handler(forwarded);
+
 	const failedBefore = failuresPerMinute.peek(key).count > 0;
 	const everyone = allFailures.peek("all");
 	const wait =

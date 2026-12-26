@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { providerFailureCause } from "./failures.server";
 import {
 	clearCatalogCache,
 	latestPerFamily,
@@ -6,6 +7,7 @@ import {
 	normalizeModel,
 	providerCatalog,
 } from "./models.server";
+import type { CatalogModel } from "./settings";
 
 const key = "synthetic-test-key";
 const signal = new AbortController().signal;
@@ -21,6 +23,41 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it("classifies shared numeric strings and provider failure shapes", () => {
+	expect(providerFailureCause({ status: "429" })).toBe("rate-limited");
+	expect(providerFailureCause({ code: "503" })).toBe("unreachable");
+	expect(
+		providerFailureCause({ rawEvent: { error: { type: "rate_limit_error" } } }),
+	).toBe("rate-limited");
+	expect(
+		providerFailureCause({
+			message: JSON.stringify({ error: { code: "404" } }),
+		}),
+	).toBe("model-unavailable");
+	expect(
+		providerFailureCause({
+			message: JSON.stringify({ error: { code: 400 } }),
+			status: 400,
+		}),
+	).toBeUndefined();
+	expect(
+		providerFailureCause({
+			message: JSON.stringify({
+				error: { details: [{ reason: "API_KEY_INVALID" }] },
+			}),
+		}),
+	).toBe("invalid-key");
+	expect(
+		providerFailureCause({ status: 400, errorType: "overloaded_error" }),
+	).toBe("unreachable");
+	expect(providerFailureCause(new TypeError("fetch failed"), "ollama")).toBe(
+		"ollama-down",
+	);
+	expect(providerFailureCause({ status: 404 }, "ollama")).toBe(
+		"ollama-model-missing",
+	);
+});
+
 it("groups versions into families", () => {
 	expect(modelFamily("gpt-5.4-mini")).toBe("gpt-mini");
 	expect(modelFamily("gpt-5.5-mini")).toBe("gpt-mini");
@@ -31,14 +68,52 @@ it("groups versions into families", () => {
 	expect(modelFamily("o3-mini")).toBe("o-mini");
 });
 
+it("keeps only general chat families in latest choices", () => {
+	const entry = (id: string): CatalogModel => ({
+		id,
+		displayName: id,
+		family: id,
+		deprecated: false,
+		reasoningLevels: [],
+	});
+	const ids = [
+		"gpt-5.5-mini",
+		"gpt-4o",
+		"claude-sonnet-5",
+		"gemini-4-pro",
+		"gemini-3.5-flash",
+		"gemini-3.5-flash-lite",
+		"gpt-5.5-codex",
+		"gpt-4o-live",
+		"gpt-4o-deep-research",
+		"gpt-4o-tts",
+		"gpt-4o-computer-use",
+		"nano-banana",
+		"lyria-2",
+		"learnlm-2",
+		"gemini-robotics-er-1",
+		"gemma-3",
+	];
+	expect(latestPerFamily(ids.map(entry)).map((m) => m.id)).toEqual(
+		ids.slice(0, 6),
+	);
+	expect(latestPerFamily([entry("gpt-5.5-codex")])).toEqual([]);
+});
+
 it("lists OpenAI chat models newest first, with the adapter's reasoning levels", async () => {
 	vi.mocked(fetch).mockResolvedValueOnce(
 		Response.json({
 			object: "list",
 			data: [
 				{ id: "gpt-4o", created: 100, shutdown_date: null },
-				{ id: "gpt-5.4-mini", created: 300, shutdown_date: null },
+				{
+					id: "gpt-5.4-mini",
+					created: 300,
+					shutdown_date: null,
+				},
 				{ id: "text-embedding-3-small", created: 400 },
+				{ id: "gpt-4o-instruct", created: 500 },
+				{ id: "ft:gpt-4o-mini:owner", created: 450 },
 				{ id: "gpt-4o-mini", created: 200, shutdown_date: "2027-01-01" },
 			],
 		}),
@@ -55,6 +130,9 @@ it("lists OpenAI chat models newest first, with the adapter's reasoning levels",
 	expect(mini.reasoningLevels).toEqual(
 		expect.arrayContaining(["low", "medium", "high"]),
 	);
+	expect(
+		normalizeModel("openai", { id: "gpt-5.4-mini" })?.reasoningLevels,
+	).toEqual(expect.arrayContaining(["low", "medium", "high"]));
 	expect(old.deprecated).toBe(true);
 	expect(plain.reasoningLevels).toEqual([]);
 	// A deprecated model never stands in for its family when a usable one exists.
@@ -138,8 +216,8 @@ it("keeps only Gemini generateContent models and pages with the token", async ()
 			Response.json({
 				models: [
 					{
-						name: "models/gemini-4-neon",
-						displayName: "Gemini 4 Neon",
+						name: "models/gemini-4-flash",
+						displayName: "Gemini 4 Flash",
 						supportedGenerationMethods: ["generateContent", "countTokens"],
 						thinking: true,
 					},
@@ -159,6 +237,18 @@ it("keeps only Gemini generateContent models and pages with the token", async ()
 						displayName: "Gemini 3.5 Flash",
 						supportedGenerationMethods: ["generateContent"],
 					},
+					{
+						name: "models/gemma-3-27b-it",
+						supportedGenerationMethods: ["generateContent"],
+					},
+					{
+						name: "models/gemini-robotics-er-1",
+						supportedGenerationMethods: ["generateContent"],
+					},
+					{
+						name: "models/gemini-3-image",
+						supportedGenerationMethods: ["generateContent"],
+					},
 				],
 			}),
 		);
@@ -168,9 +258,9 @@ it("keeps only Gemini generateContent models and pages with the token", async ()
 	);
 	expect(catalog.models).toEqual([
 		{
-			id: "gemini-4-neon",
-			displayName: "Gemini 4 Neon",
-			family: "gemini-neon",
+			id: "gemini-4-flash",
+			displayName: "Gemini 4 Flash",
+			family: "gemini-flash",
 			deprecated: false,
 			reasoningLevels: ["low", "medium", "high"],
 		},
@@ -182,7 +272,16 @@ it("keeps only Gemini generateContent models and pages with the token", async ()
 			reasoningLevels: [],
 		},
 	]);
+	expect(latestPerFamily(catalog.models).map((m) => m.id)).toEqual([
+		"gemini-4-flash",
+	]);
 	expect(normalizeModel("gemini", { name: "models/x" })).toBeNull();
+	expect(
+		normalizeModel("gemini", {
+			name: "models/gemma-3-27b-it",
+			supportedGenerationMethods: ["generateContent"],
+		}),
+	).toBeNull();
 });
 
 it("caches a list briefly per key and refreshes on demand", async () => {

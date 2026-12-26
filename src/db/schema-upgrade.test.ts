@@ -219,6 +219,51 @@ for (const fixture of fixtures)
 	);
 
 it.skipIf(dump)(
+	"preserves saved proxy_answers rows when upgrading to the current schema",
+	async () => {
+		const dir = tempDir();
+		const file = join(dir, "test.db");
+		const old = new Database(file);
+		old.exec(
+			readFileSync(
+				join(import.meta.dirname, "fixtures", "schema-0.4.0-curator.sql"),
+				"utf8",
+			),
+		);
+		old.exec(`
+			CREATE TABLE proxy_answers (
+				address TEXT PRIMARY KEY,
+				container TEXT NOT NULL,
+				trusted INTEGER NOT NULL,
+				answered_by TEXT NOT NULL,
+				answered_at INTEGER NOT NULL
+			);
+			INSERT INTO proxy_answers (address, container, trusted, answered_by, answered_at)
+			VALUES ('172.18.0.5', 'nginx-proxy-manager', 1, 'u-owner', 1735171200);
+		`);
+		old.close();
+
+		const sqlite = await openWithModules(file, dir);
+		const upgraded = shape(sqlite);
+		expect(upgraded.proxy_answers).toBeDefined();
+		const rows = sqlite
+			.prepare(
+				"SELECT address, container, trusted, answered_by, answered_at FROM proxy_answers",
+			)
+			.all();
+		expect(rows).toEqual([
+			{
+				address: "172.18.0.5",
+				container: "nginx-proxy-manager",
+				trusted: 1,
+				answered_by: "u-owner",
+				answered_at: 1735171200,
+			},
+		]);
+	},
+);
+
+it.skipIf(dump)(
 	"starts a scan on a database integrate/0.4.0 created before the heartbeat",
 	async () => {
 		const dir = tempDir();

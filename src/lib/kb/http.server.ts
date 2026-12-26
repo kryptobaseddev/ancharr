@@ -6,7 +6,8 @@ import { knownDevices } from "#/lib/adapters/registry.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize, isAdmin } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
-import { deviceAt } from "#/lib/discovery/identity";
+import { deviceAt, withAsked } from "#/lib/discovery/identity";
+import { askedHosts } from "#/lib/discovery/store.server";
 import { readJson } from "#/lib/json.server";
 import {
 	undoAgentKnowledge,
@@ -166,7 +167,7 @@ async function readKnowledge(url: URL): Promise<Response> {
 		// export and no prompt carries it.
 		case "devices": {
 			const { hosts } = await getFullKnowledgeSnapshot();
-			const known = knownDevices();
+			const known = withAsked(knownDevices(), askedHosts());
 			const devices = Object.fromEntries(
 				hosts.flatMap(({ id, ip }) => {
 					const device = deviceAt(known, ip);

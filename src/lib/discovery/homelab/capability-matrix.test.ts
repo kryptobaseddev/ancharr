@@ -42,6 +42,7 @@ it.each([
 	["src/lib/routines/http.server.ts", "/api/routines"],
 	["src/lib/kb/http.server.ts", "/api/kb"],
 	["src/lib/push.server.ts", "/api/push"],
+	["src/lib/admin-oauth.server.ts", "/api/admin/oauth"],
 ])("lists every action in %s", (path, endpoint) => {
 	const actions = [
 		...source(path).matchAll(/action: z\.literal\("([a-z-]+)"\)/g),

@@ -452,6 +452,7 @@ describe("T172 entry points over the lab", () => {
 					reverseDns: (...args) =>
 						crashed ? never() : live.reverseDns(...args),
 					resolve: (...args) => (crashed ? never() : live.resolve(...args)),
+					ask: (question) => (crashed ? never() : live.ask(question)),
 				};
 				const finished: string[] = [];
 				const runId = "t177-resume";

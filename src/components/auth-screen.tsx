@@ -7,8 +7,12 @@ import {
 	ShieldCheck,
 	UserRound,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { authClient } from "#/lib/auth-client";
+import { useAuthMethods } from "#/lib/auth-methods";
+import { AuthCaptcha } from "./auth-captcha";
+import { EmailOtpAccess } from "./email-otp";
+import { PhonePasswordReset } from "./phone-auth";
 import { SetupApproval } from "./setup-approval";
 import { SourceLink } from "./source-link";
 import { Button } from "./ui/button";
@@ -20,6 +24,8 @@ type Props = {
 	localSetup?: boolean;
 	onSample: () => void;
 	onSetupComplete: () => void;
+	onComplete?: () => void;
+	onCancel?: () => void;
 };
 
 async function setupError(response: Response) {
@@ -42,6 +48,41 @@ async function setupError(response: Response) {
 
 const mismatch = "Passwords don’t match. Enter the same password twice.";
 const lengthHint = "Use 12–128 characters.";
+
+export function lastLoginLabel(method: string | null): string {
+	switch (method) {
+		case "email":
+			return "Email and password";
+		case "username":
+			return "Username and password";
+		case "phone":
+			return "Phone and password";
+		case "passkey":
+			return "Passkey";
+		case "magic-link":
+			return "Email sign-in link";
+		case "email-otp":
+			return "Email one-time code";
+		case "anonymous":
+			return "Guest session";
+		case "github":
+			return "GitHub";
+		case "google":
+			return "Google";
+		case "microsoft":
+			return "Microsoft";
+		case "apple":
+			return "Apple";
+		case "gitlab":
+			return "GitLab";
+		case "discord":
+			return "Discord";
+		case "oidc":
+			return "OpenID Connect";
+		default:
+			return "";
+	}
+}
 
 export function setupPasswordError(password: string, confirmation: string) {
 	if (password.length < 12 || password.length > 128) return lengthHint;
@@ -105,19 +146,300 @@ export function SetupPasswords({ error }: { error: string }) {
 	);
 }
 
+type RecoveryProps = {
+	mode:
+		| "request"
+		| "reset"
+		| "magic-link"
+		| "email-otp"
+		| "otp-reset"
+		| "phone-reset";
+	token: string;
+	onCancel: () => void;
+	onComplete: (message: string) => void;
+	onUseOtp?: () => void;
+};
+
+function PasswordRecovery({
+	mode,
+	token,
+	onCancel,
+	onComplete,
+	onUseOtp,
+}: RecoveryProps) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+
+	async function request(event: React.FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (busy) return;
+		const email = String(
+			new FormData(event.currentTarget).get("email") ?? "",
+		).trim();
+		setBusy(true);
+		setError("");
+		const result =
+			mode === "magic-link"
+				? await authClient.signIn.magicLink({
+						email,
+						callbackURL: `${window.location.origin}/`,
+					})
+				: await authClient.requestPasswordReset({
+						email,
+						redirectTo: `${window.location.origin}/#reset-password`,
+					});
+		if (result.error)
+			setError(
+				result.error.message ||
+					"Could not request an email link. Check the connection and retry.",
+			);
+		else
+			onComplete(
+				mode === "magic-link"
+					? "If an account matches that email, a sign-in link has been sent."
+					: "If an account matches that email, a password reset link has been sent.",
+			);
+		setBusy(false);
+	}
+
+	async function reset(event: React.FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (busy) return;
+		const form = new FormData(event.currentTarget);
+		const password = String(form.get("password") ?? "");
+		const issue = setupPasswordError(
+			password,
+			String(form.get("confirmPassword") ?? ""),
+		);
+		if (issue) {
+			setError(issue);
+			return;
+		}
+		setBusy(true);
+		setError("");
+		const result = await authClient.resetPassword({
+			newPassword: password,
+			token,
+		});
+		if (result.error)
+			setError(
+				result.error.message ||
+					"This reset link could not be used. Request a new link and retry.",
+			);
+		else onComplete("Password updated. Sign in with your new password.");
+		setBusy(false);
+	}
+
+	return (
+		<>
+			<form
+				key={mode}
+				className="auth-form"
+				onSubmit={mode === "reset" ? reset : request}
+			>
+				{mode !== "reset" ? (
+					<>
+						<Label htmlFor="recovery-email">Email</Label>
+						<Input
+							id="recovery-email"
+							name="email"
+							type="email"
+							autoComplete="username"
+							placeholder="you@example.com"
+							autoFocus
+							required
+						/>
+					</>
+				) : (
+					<SetupPasswords error={error} />
+				)}
+				<Button className="h-12 w-full" disabled={busy}>
+					{busy
+						? "Please wait…"
+						: mode === "request"
+							? "Send reset link"
+							: mode === "magic-link"
+								? "Send sign-in link"
+								: "Update password"}
+				</Button>
+			</form>
+			{onUseOtp && mode === "request" && (
+				<Button
+					type="button"
+					variant="ghost"
+					className="h-11 w-full"
+					disabled={busy}
+					onClick={onUseOtp}
+				>
+					Use a one-time email code
+				</Button>
+			)}
+			<Button
+				type="button"
+				variant="ghost"
+				className="h-11 w-full"
+				disabled={busy}
+				onClick={onCancel}
+			>
+				Back to sign in
+			</Button>
+			{error && error !== mismatch && (
+				<p className="auth-error" role="alert">
+					{error}
+				</p>
+			)}
+		</>
+	);
+}
+
 export function AuthScreen({
 	needsSetup,
 	localSetup = false,
 	onSample,
 	onSetupComplete,
+	onComplete,
+	onCancel,
 }: Props) {
+	const methods = useAuthMethods();
+	const addingAccount = !!onComplete;
+	const [lastLogin] = useState(() =>
+		typeof document === "undefined"
+			? null
+			: authClient.getLastUsedLoginMethod(),
+	);
+	const lastLoginText = lastLoginLabel(lastLogin);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
+	const [error, setError] = useState(() =>
+		typeof window !== "undefined" &&
+		new URLSearchParams(window.location.search).has("error")
+			? "This sign-in or reset link is invalid or expired. Request a new link."
+			: "",
+	);
+	const [notice, setNotice] = useState("");
+	const [recovery, setRecovery] = useState<{
+		mode:
+			| "request"
+			| "reset"
+			| "magic-link"
+			| "email-otp"
+			| "otp-reset"
+			| "phone-reset";
+		token: string;
+	} | null>(() => {
+		if (typeof window === "undefined") return null;
+		const params = new URLSearchParams(window.location.search);
+		const token = params.get("token");
+		return token ? { mode: "reset", token } : null;
+	});
 	const [challenge, setChallenge] = useState(false);
 	const [method, setMethod] = useState<"totp" | "recovery">("totp");
 	const [code, setCode] = useState("");
 	const [trustDevice, setTrustDevice] = useState(false);
 	const [owner, setOwner] = useState({ step: 1, name: "", email: "" });
+	const [signInMethod, setSignInMethod] = useState<
+		"email" | "username" | "phone"
+	>("email");
+
+	useEffect(() => {
+		if (
+			needsSetup ||
+			recovery ||
+			challenge ||
+			addingAccount ||
+			!methods.oneTapClientId
+		)
+			return;
+		let active = true;
+		type GoogleGsi = {
+			accounts?: {
+				id?: {
+					initialize: (config: {
+						client_id: string;
+						callback: (res: { credential?: string }) => void;
+						auto_select?: boolean;
+					}) => void;
+					prompt: () => void;
+					cancel: () => void;
+				};
+			};
+		};
+		const startOneTap = () => {
+			const gsi = (window as unknown as { google?: GoogleGsi }).google;
+			if (!active || !gsi?.accounts?.id || !methods.oneTapClientId) return;
+			gsi.accounts.id.initialize({
+				client_id: methods.oneTapClientId,
+				auto_select: false,
+				callback: async (response) => {
+					if (!active || !response.credential) return;
+					setBusy(true);
+					setError("");
+					try {
+						const res = await fetch("/api/auth/one-tap/callback", {
+							method: "POST",
+							credentials: "same-origin",
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify({ idToken: response.credential }),
+							cache: "no-store",
+							redirect: "error",
+						});
+						if (!res.ok) {
+							setError(
+								"Google One Tap sign-in was refused. Make sure your account is linked.",
+							);
+						} else {
+							window.location.reload();
+						}
+					} catch {
+						setError("Could not complete Google One Tap sign-in.");
+					} finally {
+						setBusy(false);
+					}
+				},
+			});
+			gsi.accounts.id.prompt();
+		};
+		if ((window as unknown as { google?: GoogleGsi }).google?.accounts?.id) {
+			startOneTap();
+		} else {
+			const existing = document.querySelector<HTMLScriptElement>(
+				'script[src="https://accounts.google.com/gsi/client"]',
+			);
+			const script = existing ?? document.createElement("script");
+			if (!existing) {
+				script.src = "https://accounts.google.com/gsi/client";
+				script.async = true;
+				script.defer = true;
+				document.head.appendChild(script);
+			}
+			script.addEventListener("load", startOneTap, { once: true });
+		}
+		return () => {
+			active = false;
+			(
+				window as unknown as { google?: GoogleGsi }
+			).google?.accounts?.id?.cancel();
+		};
+	}, [needsSetup, recovery, challenge, addingAccount, methods.oneTapClientId]);
+
+	useEffect(() => {
+		if (
+			needsSetup ||
+			recovery ||
+			challenge ||
+			!window.PublicKeyCredential?.isConditionalMediationAvailable
+		)
+			return;
+		let active = true;
+		void window.PublicKeyCredential.isConditionalMediationAvailable()
+			.then((available) => {
+				if (available && active)
+					return authClient.signIn.passkey({ autoFill: true });
+			})
+			.catch(() => undefined);
+		return () => {
+			active = false;
+		};
+	}, [needsSetup, recovery, challenge]);
 
 	async function setup(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -127,7 +449,7 @@ export function AuthScreen({
 			const name = String(form.get("name") ?? "").trim();
 			const email = String(form.get("email") ?? "").trim();
 			if (!name) {
-				setError("Enter a username.");
+				setError("Enter a display name.");
 				return;
 			}
 			setError("");
@@ -187,11 +509,23 @@ export function AuthScreen({
 		const form = new FormData(event.currentTarget);
 		setBusy(true);
 		setError("");
+		const password = String(form.get("password") ?? "");
 		try {
-			const result = await authClient.signIn.email({
-				email: String(form.get("email") ?? "").trim(),
-				password: String(form.get("password") ?? ""),
-			});
+			const result =
+				signInMethod === "phone"
+					? await authClient.signIn.phoneNumber({
+							phoneNumber: String(form.get("phoneNumber") ?? "").trim(),
+							password,
+						})
+					: signInMethod === "username"
+						? await authClient.signIn.username({
+								username: String(form.get("username") ?? "").trim(),
+								password,
+							})
+						: await authClient.signIn.email({
+								email: String(form.get("email") ?? "").trim(),
+								password,
+							});
 			if (result.error) throw new Error(result.error.message);
 			if (
 				result.data &&
@@ -200,7 +534,7 @@ export function AuthScreen({
 			) {
 				setCode("");
 				setChallenge(true);
-			}
+			} else onComplete?.();
 		} catch (cause) {
 			setError(
 				cause instanceof Error
@@ -222,8 +556,51 @@ export function AuthScreen({
 				result.error.message ||
 					"Passkey sign in was not completed. Try again or use your password.",
 			);
-		}
+		} else onComplete?.();
 		setBusy(false);
+	}
+
+	async function guest() {
+		if (busy) return;
+		setBusy(true);
+		setError("");
+		const result = await authClient.signIn.anonymous();
+		if (result.error)
+			setError(result.error.message || "Could not start a guest session.");
+		setBusy(false);
+	}
+
+	async function social(providerId: string) {
+		if (busy) return;
+		setBusy(true);
+		setError("");
+		const result = await authClient.signIn.social({
+			provider: providerId,
+			callbackURL: `${window.location.origin}/`,
+		});
+		if (result.error) {
+			setError(
+				result.error.message ||
+					`Could not start ${providerId} sign-in. Verify your account is linked.`,
+			);
+			setBusy(false);
+		}
+	}
+
+	function cancelRecovery() {
+		setRecovery(null);
+		setError("");
+		setNotice("");
+	}
+
+	function completeRecovery(message: string) {
+		setRecovery(null);
+		setError("");
+		setNotice(message);
+		const url = new URL(window.location.href);
+		url.searchParams.delete("token");
+		url.searchParams.delete("error");
+		window.history.replaceState(null, "", url);
 	}
 
 	async function verify(event: React.FormEvent<HTMLFormElement>) {
@@ -248,7 +625,7 @@ export function AuthScreen({
 						? "That authenticator code was not accepted. Check the time on your device and try again."
 						: "That recovery code was not accepted. Each code can be used once."),
 			);
-		}
+		} else onComplete?.();
 		setBusy(false);
 	}
 
@@ -277,7 +654,11 @@ export function AuthScreen({
 					{challenge ? (
 						"Two-factor authentication"
 					) : needsSetup ? (
-						<>Step {owner.step} of 3</>
+						<>Step {owner.step} of 2</>
+					) : recovery ? (
+						"Account recovery"
+					) : addingAccount ? (
+						"Account switching"
 					) : (
 						"Owner access"
 					)}
@@ -289,7 +670,21 @@ export function AuthScreen({
 							? owner.step === 1
 								? "Create your owner account"
 								: "Choose a password"
-							: "Welcome home"}
+							: recovery
+								? recovery.mode === "phone-reset"
+									? "Reset password by SMS"
+									: recovery.mode === "email-otp"
+										? "Sign in with an email code"
+										: recovery.mode === "otp-reset"
+											? "Reset with an email code"
+											: recovery.mode === "magic-link"
+												? "Sign in by email"
+												: recovery.mode === "request"
+													? "Reset your password"
+													: "Choose a new password"
+								: addingAccount
+									? "Add an account"
+									: "Welcome home"}
 				</h1>
 				<p className="auth-intro" id="auth-intro">
 					{challenge ? (
@@ -303,6 +698,12 @@ export function AuthScreen({
 								<strong className="break-all">{owner.email}</strong>.
 							</>
 						)
+					) : recovery && recovery.mode !== "reset" ? (
+						"Enter your email. The response is the same whether or not an account exists."
+					) : recovery ? (
+						"Choose a new 12–128 character password. Other sessions will be signed out."
+					) : addingAccount ? (
+						"Sign in to another account. Your current account stays available in account switching."
 					) : (
 						"Sign in to open your private home lab workspace."
 					)}
@@ -390,7 +791,7 @@ export function AuthScreen({
 					>
 						{owner.step === 1 ? (
 							<>
-								<Label htmlFor="setup-name">Username</Label>
+								<Label htmlFor="setup-name">Display name</Label>
 								<Input
 									id="setup-name"
 									name="name"
@@ -448,17 +849,111 @@ export function AuthScreen({
 							</>
 						)}
 					</form>
+				) : recovery ? (
+					recovery.mode === "phone-reset" ? (
+						<PhonePasswordReset
+							onCancel={cancelRecovery}
+							onComplete={completeRecovery}
+						/>
+					) : recovery.mode === "email-otp" || recovery.mode === "otp-reset" ? (
+						<EmailOtpAccess
+							mode={recovery.mode === "email-otp" ? "sign-in" : "reset"}
+							onCancel={cancelRecovery}
+							onComplete={(message) => {
+								completeRecovery(message);
+								if (recovery.mode === "email-otp") onComplete?.();
+							}}
+						/>
+					) : (
+						<PasswordRecovery
+							mode={recovery.mode}
+							token={recovery.token}
+							onCancel={cancelRecovery}
+							onComplete={completeRecovery}
+							onUseOtp={
+								methods.emailOtp
+									? () => setRecovery({ mode: "otp-reset", token: "" })
+									: undefined
+							}
+						/>
+					)
 				) : (
 					<>
 						<form className="auth-form" onSubmit={signIn}>
-							<Label htmlFor="sign-in-email">Email</Label>
+							{(methods.username || methods.phone) && (
+								<fieldset
+									className="auth-segmented min-w-0"
+									aria-label="Sign-in identifier"
+								>
+									<button
+										type="button"
+										aria-pressed={signInMethod === "email"}
+										onClick={() => setSignInMethod("email")}
+									>
+										Email
+									</button>
+									<button
+										type="button"
+										aria-pressed={signInMethod === "username"}
+										onClick={() => setSignInMethod("username")}
+									>
+										Username
+									</button>
+									{methods.phone && (
+										<button
+											type="button"
+											aria-pressed={signInMethod === "phone"}
+											onClick={() => setSignInMethod("phone")}
+										>
+											Phone
+										</button>
+									)}
+								</fieldset>
+							)}
+							<Label
+								htmlFor={
+									signInMethod === "email"
+										? "sign-in-email"
+										: signInMethod === "username"
+											? "sign-in-username"
+											: "sign-in-phone"
+								}
+							>
+								{signInMethod === "email"
+									? "Email"
+									: signInMethod === "username"
+										? "Username"
+										: "Phone number"}
+							</Label>
 							<Input
-								id="sign-in-email"
-								name="email"
-								type="email"
+								key={signInMethod}
+								id={
+									signInMethod === "email"
+										? "sign-in-email"
+										: signInMethod === "username"
+											? "sign-in-username"
+											: "sign-in-phone"
+								}
+								name={signInMethod === "phone" ? "phoneNumber" : signInMethod}
+								type={
+									signInMethod === "email"
+										? "email"
+										: signInMethod === "phone"
+											? "tel"
+											: "text"
+								}
 								className="h-12"
-								autoComplete="username webauthn"
-								placeholder="you@example.com"
+								autoComplete={
+									signInMethod === "phone" ? "tel" : "username webauthn"
+								}
+								autoCapitalize="none"
+								placeholder={
+									signInMethod === "email"
+										? "you@example.com"
+										: signInMethod === "phone"
+											? "+15551234567"
+											: "Your username"
+								}
 								required
 								autoFocus
 							/>
@@ -476,41 +971,157 @@ export function AuthScreen({
 								<ArrowRight aria-hidden />
 							</Button>
 						</form>
+						{lastLoginText && !addingAccount && (
+							<p className="hub-caption text-center">
+								Last used sign-in: {lastLoginText}
+							</p>
+						)}
+						{signInMethod === "email" && methods.emailRecovery && (
+							<Button
+								type="button"
+								variant="ghost"
+								className="h-11 w-full"
+								disabled={busy}
+								onClick={() => {
+									setRecovery({ mode: "request", token: "" });
+									setError("");
+									setNotice("");
+								}}
+							>
+								Forgot password?
+							</Button>
+						)}
+						{signInMethod === "phone" && methods.phone && (
+							<Button
+								type="button"
+								variant="ghost"
+								className="h-11 w-full"
+								disabled={busy}
+								onClick={() => {
+									setRecovery({ mode: "phone-reset", token: "" });
+									setError("");
+									setNotice("");
+								}}
+							>
+								Reset password by SMS
+							</Button>
+						)}
+						{methods.magicLink && signInMethod === "email" && (
+							<Button
+								type="button"
+								variant="ghost"
+								className="h-11 w-full"
+								disabled={busy}
+								onClick={() => {
+									setRecovery({ mode: "magic-link", token: "" });
+									setError("");
+									setNotice("");
+								}}
+							>
+								Email me a sign-in link
+							</Button>
+						)}
+						{methods.emailOtp && signInMethod === "email" && (
+							<Button
+								type="button"
+								variant="ghost"
+								className="h-11 w-full"
+								disabled={busy}
+								onClick={() => {
+									setRecovery({ mode: "email-otp", token: "" });
+									setError("");
+									setNotice("");
+								}}
+							>
+								Use an email code
+							</Button>
+						)}
 						<div className="auth-divider">
 							<span>or</span>
 						</div>
-						<Button
-							type="button"
-							variant="outline"
-							className="h-12 w-full"
-							disabled={busy}
-							onClick={() => void passkey()}
-						>
-							<KeyRound aria-hidden /> Use a passkey
-						</Button>
+						<div className="grid gap-2">
+							<Button
+								type="button"
+								variant="outline"
+								className="h-12 w-full"
+								disabled={busy}
+								onClick={() => void passkey()}
+							>
+								<KeyRound aria-hidden /> Use a passkey
+							</Button>
+							{methods.oauthProviders.map((provider) => (
+								<Button
+									key={provider.id}
+									type="button"
+									variant="outline"
+									className="h-12 w-full"
+									disabled={busy}
+									onClick={() => void social(provider.id)}
+								>
+									Continue with {provider.name}
+								</Button>
+							))}
+							{methods.anonymous && !addingAccount && (
+								<>
+									<Button
+										type="button"
+										variant="ghost"
+										className="h-12 w-full"
+										disabled={busy}
+										onClick={() => void guest()}
+									>
+										<UserRound aria-hidden /> Continue as guest
+									</Button>
+									<p className="auth-hint text-center">
+										Guest sessions can explore sample data only. Sign in later
+										to convert the guest session.
+									</p>
+								</>
+							)}
+						</div>
 					</>
 				)}
+				{!needsSetup && !challenge && methods.captcha && (
+					<AuthCaptcha config={methods.captcha} />
+				)}
+				{notice && <output className="auth-success">{notice}</output>}
 				{error && error !== mismatch && (
 					<p className="auth-error" role="alert">
 						{error}
 					</p>
 				)}
 			</section>
-			<section className="auth-sample" aria-label="Sample dashboard">
-				<div>
-					<strong>Just looking around?</strong>
-					<p>Explore example devices and activity. No private data is shown.</p>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					className="h-11"
-					disabled={busy}
-					onClick={onSample}
-				>
-					<Eye aria-hidden /> Explore sample dashboard
-				</Button>
-			</section>
+			{addingAccount ? (
+				<section className="auth-sample" aria-label="Cancel account addition">
+					<Button
+						type="button"
+						variant="ghost"
+						className="h-11"
+						disabled={busy}
+						onClick={onCancel}
+					>
+						<ArrowLeft aria-hidden /> Cancel account addition
+					</Button>
+				</section>
+			) : (
+				<section className="auth-sample" aria-label="Sample dashboard">
+					<div>
+						<strong>Just looking around?</strong>
+						<p>
+							Explore example devices and activity. No private data is shown.
+						</p>
+					</div>
+					<Button
+						type="button"
+						variant="ghost"
+						className="h-11"
+						disabled={busy}
+						onClick={onSample}
+					>
+						<Eye aria-hidden /> Explore sample dashboard
+					</Button>
+				</section>
+			)}
 			<SourceLink />
 		</main>
 	);

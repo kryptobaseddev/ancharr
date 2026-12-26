@@ -12,6 +12,7 @@ import {
 	servarrRoutes,
 	simulatedLab,
 } from "#/lib/discovery/simulated-lab";
+import { speak } from "#/lib/discovery/simulated-speaker";
 import type {
 	Candidate,
 	DiscoveryResult,
@@ -2506,5 +2507,64 @@ it("refuses a typed name that is no plain name, and tells an old page to reload"
 	h.store.appendEvent(h.run.id, "note", "report", "192.168.1.4 ".repeat(60));
 	expect(h.store.readEvents(h.run.id, 0, 5000).at(-1)?.text).toMatch(
 		/ 192\.168\.1\.4…$/,
+	);
+});
+
+it("shows what devices say they are, and records none of it as a fact", async () => {
+	const h = await hub();
+	const device =
+		(host: string, type: string, txt: Record<string, string>) =>
+		(port: number, payload: Uint8Array) =>
+			speak(
+				{ host, services: [{ type, instance: "One", txt }] },
+				port,
+				payload,
+			);
+	const transport = simulatedLab({
+		"192.168.1.3": {
+			ports: { 80: () => page("Welcome") },
+			udp: device("office", "_ipp._tcp", { ty: "Example P1 series" }),
+		},
+		"192.168.1.4": {
+			ports: {},
+			udp: device("attic", "_googlecast._tcp", { md: "Chromecast", ca: "5" }),
+		},
+		"192.168.1.5": { ports: {} },
+	});
+	await new h.runner.SetupRunner({
+		deps: { model: null, providers, transport, probe: async () => null },
+	}).kick(h.run.id);
+	const view = h.topology.runView(h.run.id);
+	const printer = {
+		knownAs: "office",
+		ownName: true,
+		says: { kind: "Printer", product: "Example P1" },
+		device: { name: "office", confirmed: false },
+	};
+	expect(view?.devices).toEqual([
+		{ ip: "192.168.1.3", asked: true, ...printer },
+		// No service of it answers, so there is no record of it.
+		{
+			ip: "192.168.1.4",
+			asked: true,
+			knownAs: "attic",
+			ownName: true,
+			says: { kind: "TV", product: "Chromecast" },
+		},
+		{ ip: "192.168.1.5", asked: true },
+	]);
+	expect(view?.work.find((w) => w.kind === "candidate")?.detail).toMatchObject(
+		printer,
+	);
+	const { readKnowledgeSnapshotFromDb } = await import(
+		"#/lib/kb/engine.server"
+	);
+	const knowledge = readKnowledgeSnapshotFromDb();
+	expect(knowledge.hosts).toMatchObject([
+		{ ip: "192.168.1.3", name: "office", role: "Kind not known" },
+	]);
+	// What the device says goes to the screen, and into no record and no event an AI model reads.
+	expect(JSON.stringify([knowledge, view?.events])).not.toMatch(
+		/Example P1|Chromecast|Printer/,
 	);
 });

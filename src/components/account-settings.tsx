@@ -1,3 +1,4 @@
+import { getAuthenticatorName } from "@better-auth/passkey";
 import {
 	Check,
 	Copy,
@@ -6,13 +7,20 @@ import {
 	Link2,
 	LogOut,
 	MonitorSmartphone,
+	Pencil,
 	Plus,
 	ShieldCheck,
 	Trash2,
 } from "lucide-react";
+import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
+import { useAuthMethods } from "#/lib/auth-methods";
 import { revokeCurrentPushSubscription } from "#/lib/push-client";
+import { AccountSwitch } from "./account-switch";
+import { EmailOtpSettings } from "./email-otp";
+import { FreshSessionDialog, isFreshSessionError } from "./fresh-session";
+import { PhoneSettings } from "./phone-auth";
 import { PushSettings } from "./push-settings";
 import { SourceLink } from "./source-link";
 import { Button } from "./ui/button";
@@ -30,6 +38,7 @@ type Props = {
 	session: AuthSession;
 	onSignOut: () => Promise<void>;
 	onViewSample: () => void;
+	onAddAccount: () => void;
 };
 
 function RecoveryCodes({
@@ -98,9 +107,15 @@ function RecoveryCodes({
 	);
 }
 
-function Passkeys() {
+function Passkeys({
+	onFreshSession,
+}: {
+	onFreshSession: (retry: () => Promise<void>) => void;
+}) {
 	const [items, setItems] = useState<Passkey[]>();
 	const [name, setName] = useState("");
+	const [editing, setEditing] = useState<string>();
+	const [editName, setEditName] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
@@ -114,23 +129,53 @@ function Passkeys() {
 		void load();
 	}, [load]);
 
-	async function add(event: React.FormEvent<HTMLFormElement>) {
-		event.preventDefault();
-		if (busy) return;
+	async function addPasskey(passkeyName: string) {
 		setBusy(true);
 		setError("");
 		setNotice("");
 		const result = await authClient.passkey.addPasskey({
-			name: name.trim() || undefined,
+			name: passkeyName || undefined,
 		});
 		if (result.error) {
-			setError(
-				result.error.message ||
-					"Passkey enrollment was not completed. You can try again.",
-			);
+			if (isFreshSessionError(result.error)) {
+				setError("Sign in again to add this passkey.");
+				onFreshSession(() => addPasskey(passkeyName));
+			} else {
+				setError(
+					result.error.message ||
+						"Passkey enrollment was not completed. You can try again.",
+				);
+			}
 		} else {
 			setName("");
 			setNotice("Passkey added. You can use it the next time you sign in.");
+			await load();
+		}
+		setBusy(false);
+	}
+
+	function add(event: React.FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (busy) return;
+		void addPasskey(name.trim());
+	}
+
+	async function rename(event: React.FormEvent<HTMLFormElement>, id: string) {
+		event.preventDefault();
+		const nextName = editName.trim();
+		if (busy || !nextName) return;
+		setBusy(true);
+		setError("");
+		setNotice("");
+		const result = await authClient.passkey.updatePasskey({
+			id,
+			name: nextName,
+		});
+		if (result.error)
+			setError(result.error.message || "Could not rename this passkey.");
+		else {
+			setEditing(undefined);
+			setNotice("Passkey renamed.");
 			await load();
 		}
 		setBusy(false);
@@ -166,44 +211,109 @@ function Passkeys() {
 				</Button>
 			</form>
 			<div className="auth-list" aria-busy={busy}>
-				{items?.map((item) => (
-					<div className="auth-list-row" key={item.id}>
-						<span>
-							<strong>{item.name || "Passkey"}</strong>
-							<small>
-								{item.deviceType === "multiDevice" ? "Synced" : "This device"}
-								{item.createdAt
-									? ` · Added ${new Date(item.createdAt).toLocaleDateString()}`
-									: ""}
-							</small>
-						</span>
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon"
-							className="size-11"
-							aria-label={`Remove ${item.name || "passkey"}`}
-							disabled={busy}
-							onClick={async () => {
-								if (!window.confirm("Remove this passkey?")) return;
-								setBusy(true);
-								setError("");
-								const result = await authClient.passkey.deletePasskey({
-									id: item.id,
-								});
-								if (result.error)
-									setError(result.error.message || "Could not remove passkey.");
-								else {
-									setNotice("Passkey removed.");
-									await load();
-								}
-								setBusy(false);
-							}}
-						>
-							<Trash2 aria-hidden />
-						</Button>
-					</div>
-				))}
+				{items?.map((item) => {
+					const label =
+						item.name || getAuthenticatorName(item.aaguid) || "Passkey";
+					return (
+						<div className="auth-list-row" key={item.id}>
+							{editing === item.id ? (
+								<form
+									className="auth-form compact w-full"
+									onSubmit={(event) => void rename(event, item.id)}
+								>
+									<Label htmlFor={`passkey-edit-${item.id}`}>
+										Passkey name
+									</Label>
+									<Input
+										id={`passkey-edit-${item.id}`}
+										className="h-11"
+										value={editName}
+										onChange={(event) => setEditName(event.target.value)}
+										maxLength={80}
+										autoFocus
+										required
+									/>
+									<div className="auth-button-row">
+										<Button
+											className="h-11"
+											disabled={busy || !editName.trim()}
+										>
+											Save name
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											className="h-11"
+											disabled={busy}
+											onClick={() => setEditing(undefined)}
+										>
+											Cancel
+										</Button>
+									</div>
+								</form>
+							) : (
+								<>
+									<span>
+										<strong>{label}</strong>
+										<small>
+											{item.deviceType === "multiDevice"
+												? "Synced"
+												: "This device"}
+											{item.createdAt
+												? ` · Added ${new Date(item.createdAt).toLocaleDateString()}`
+												: ""}
+										</small>
+									</span>
+									<div className="flex shrink-0">
+										<Button
+											type="button"
+											variant="ghost"
+											size="icon"
+											className="size-11"
+											aria-label={`Rename ${label}`}
+											disabled={busy}
+											onClick={() => {
+												setEditing(item.id);
+												setEditName(label);
+												setError("");
+												setNotice("");
+											}}
+										>
+											<Pencil aria-hidden />
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="icon"
+											className="size-11"
+											aria-label={`Remove ${label}`}
+											disabled={busy}
+											onClick={async () => {
+												if (!window.confirm("Remove this passkey?")) return;
+												setBusy(true);
+												setError("");
+												const result = await authClient.passkey.deletePasskey({
+													id: item.id,
+												});
+												if (result.error)
+													setError(
+														result.error.message || "Could not remove passkey.",
+													);
+												else {
+													setNotice("Passkey removed.");
+													await load();
+												}
+												setBusy(false);
+											}}
+										>
+											<Trash2 aria-hidden />
+										</Button>
+									</div>
+								</>
+							)}
+						</div>
+					);
+				})}
 				{items && !items.length && (
 					<p className="hub-caption">No passkeys enrolled yet.</p>
 				)}
@@ -217,6 +327,56 @@ function Passkeys() {
 			)}
 		</section>
 	);
+}
+
+function TotpQrCode({ uri }: { uri: string }) {
+	const [source, setSource] = useState("");
+	const [failed, setFailed] = useState(false);
+	useEffect(() => {
+		let active = true;
+		setSource("");
+		setFailed(false);
+		QRCode.toDataURL(uri, {
+			errorCorrectionLevel: "M",
+			margin: 2,
+			width: 224,
+			color: { dark: "#17211dff", light: "#f7faf8ff" },
+		})
+			.then((dataUrl) => {
+				if (active) setSource(dataUrl);
+			})
+			.catch(() => {
+				if (active) setFailed(true);
+			});
+		return () => {
+			active = false;
+		};
+	}, [uri]);
+	if (failed)
+		return (
+			<p className="auth-error" role="alert">
+				Could not render the QR code. Use the setup key below instead.
+			</p>
+		);
+	return source ? (
+		<img
+			className="auth-qr"
+			src={source}
+			alt="QR code for adding Ancharr to your authenticator"
+			width={224}
+			height={224}
+		/>
+	) : (
+		<output className="hub-caption">Generating QR code locally…</output>
+	);
+}
+
+export function authenticatorSecret(uri: string): string {
+	try {
+		return new URL(uri).searchParams.get("secret") ?? uri;
+	} catch {
+		return uri;
+	}
 }
 
 function Authenticator({ session }: { session: AuthSession }) {
@@ -341,12 +501,13 @@ function Authenticator({ session }: { session: AuthSession }) {
 					<div>
 						<h3>1. Add Ancharr to your authenticator</h3>
 						<p>
-							Use this setup key or URI manually. Keep it private while setup is
-							in progress.
+							Scan the QR code or use the setup key manually. Both are generated
+							locally and stay private while setup is in progress.
 						</p>
+						<TotpQrCode uri={uri} />
 						<Label htmlFor="totp-secret">Setup key</Label>
 						<code id="totp-secret" className="auth-secret">
-							{new URL(uri).searchParams.get("secret") ?? uri}
+							{authenticatorSecret(uri)}
 						</code>
 						<details>
 							<summary>Show full authenticator URI</summary>
@@ -418,16 +579,32 @@ function Authenticator({ session }: { session: AuthSession }) {
 	);
 }
 
-function Sessions({ session }: { session: AuthSession }) {
+function Sessions({
+	session,
+	onFreshSession,
+}: {
+	session: AuthSession;
+	onFreshSession: (retry: () => Promise<void>) => void;
+}) {
 	const [items, setItems] = useState<AuthSession["session"][]>();
+	const [freshRequired, setFreshRequired] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const load = useCallback(async () => {
 		const result = await authClient.listSessions();
-		if (result.error)
-			setError(result.error.message || "Could not load sessions.");
-		else setItems(result.data ?? []);
+		if (result.error) {
+			setFreshRequired(isFreshSessionError(result.error));
+			setError(
+				isFreshSessionError(result.error)
+					? "Sign in again to view and manage active sessions."
+					: result.error.message || "Could not load sessions.",
+			);
+		} else {
+			setFreshRequired(false);
+			setError("");
+			setItems(result.data ?? []);
+		}
 	}, []);
 	useEffect(() => {
 		void load();
@@ -460,6 +637,16 @@ function Sessions({ session }: { session: AuthSession }) {
 					</p>
 				</div>
 			</header>
+			{freshRequired && (
+				<Button
+					type="button"
+					variant="outline"
+					className="mb-3 h-11"
+					onClick={() => onFreshSession(load)}
+				>
+					Sign in again to manage sessions
+				</Button>
+			)}
 			<div className="auth-list" aria-busy={busy}>
 				{items?.map((item) => {
 					const current = item.token === session.session.token;
@@ -525,10 +712,88 @@ function Sessions({ session }: { session: AuthSession }) {
 	);
 }
 
+function OneTimeAccessToken() {
+	const [token, setToken] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [copied, setCopied] = useState(false);
+	const [error, setError] = useState("");
+	return (
+		<section className="hub-card auth-settings-section">
+			<header>
+				<span className="hub-icon text-primary">
+					<Link2 aria-hidden />
+				</span>
+				<div>
+					<h2 className="hub-heading">One-time access token</h2>
+					<p className="hub-caption">
+						Inherits this session and expires after three minutes. Shown once,
+						never stored in browser storage or added to a URL.
+					</p>
+				</div>
+			</header>
+			<Button
+				type="button"
+				variant="outline"
+				className="h-11"
+				disabled={busy}
+				onClick={async () => {
+					setBusy(true);
+					setError("");
+					const result = await authClient.oneTimeToken.generate();
+					if (result.error)
+						setError(
+							result.error.message || "Could not create a one-time token.",
+						);
+					else if (result.data?.token) {
+						setToken(result.data.token);
+						setCopied(false);
+					}
+					setBusy(false);
+				}}
+			>
+				Create one-time access token
+			</Button>
+			{token && (
+				<>
+					<code className="auth-secret select-all">{token}</code>
+					<div className="flex flex-wrap gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							className="h-11"
+							onClick={async () => {
+								await navigator.clipboard.writeText(token);
+								setCopied(true);
+							}}
+						>
+							{copied ? "Copied" : "Copy token"}
+						</Button>
+						<Button
+							type="button"
+							variant="ghost"
+							className="h-11"
+							onClick={() => setToken("")}
+						>
+							Hide token
+						</Button>
+					</div>
+				</>
+			)}
+			{error && (
+				<p className="auth-error" role="alert">
+					{error}
+				</p>
+			)}
+		</section>
+	);
+}
+
 function AccessLinks() {
+	const methods = useAuthMethods();
 	const [items, setItems] = useState<LinkedAccount[]>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	const [notice, setNotice] = useState("");
 	const load = useCallback(async () => {
 		const result = await authClient.listAccounts();
 		if (result.error)
@@ -540,6 +805,10 @@ function AccessLinks() {
 	useEffect(() => {
 		void load();
 	}, [load]);
+	const linkedProviders = new Set(items?.map((item) => item.providerId) ?? []);
+	const availableToLink = methods.oauthProviders.filter(
+		(provider) => !linkedProviders.has(provider.id),
+	);
 	return (
 		<section className="hub-card auth-settings-section">
 			<header>
@@ -549,7 +818,10 @@ function AccessLinks() {
 				<div>
 					<h2 className="hub-heading">Access links</h2>
 					<p className="hub-caption">
-						Authentication methods linked to this account.
+						Authentication methods linked to this account. Your last remaining
+						sign-in method cannot be removed. External OAuth sign-in uses your
+						provider&apos;s own MFA rather than Ancharr&apos;s password TOTP
+						code.
 					</p>
 				</div>
 			</header>
@@ -573,14 +845,19 @@ function AccessLinks() {
 								onClick={async () => {
 									if (!window.confirm("Unlink this sign-in method?")) return;
 									setBusy(true);
+									setError("");
+									setNotice("");
 									const result = await authClient.unlinkAccount({
-										accountId: item.id,
+										accountId: item.accountId,
 									});
 									if (result.error)
 										setError(
 											result.error.message || "Could not unlink account.",
 										);
-									else await load();
+									else {
+										setNotice("Sign-in method unlinked.");
+										await load();
+									}
 									setBusy(false);
 								}}
 							>
@@ -593,6 +870,35 @@ function AccessLinks() {
 					<p className="hub-caption">Loading access links…</p>
 				)}
 			</div>
+			{availableToLink.length > 0 && (
+				<div className="flex flex-wrap gap-2 pt-2">
+					{availableToLink.map((provider) => (
+						<Button
+							key={provider.id}
+							type="button"
+							variant="outline"
+							className="h-11"
+							disabled={busy}
+							onClick={async () => {
+								setBusy(true);
+								setError("");
+								const result = await authClient.linkSocial({
+									provider: provider.id,
+									callbackURL: `${window.location.origin}/#settings`,
+								});
+								if (result.error)
+									setError(
+										result.error.message || `Could not link ${provider.name}.`,
+									);
+								setBusy(false);
+							}}
+						>
+							Link {provider.name}
+						</Button>
+					))}
+				</div>
+			)}
+			{notice && <output className="auth-success">{notice}</output>}
 			{error && (
 				<p className="auth-error" role="alert">
 					{error}
@@ -602,14 +908,151 @@ function AccessLinks() {
 	);
 }
 
-export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
+function DeleteAccountSection({
+	session,
+	onFreshSession,
+	onDeleted,
+}: {
+	session: AuthSession;
+	onFreshSession: (retry: () => Promise<void>) => void;
+	onDeleted: () => Promise<void>;
+}) {
+	const [password, setPassword] = useState("");
+	const [confirmEmail, setConfirmEmail] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+
+	async function performDelete(givenPassword: string) {
+		setBusy(true);
+		setError("");
+		const result = await authClient.deleteUser(
+			givenPassword ? { password: givenPassword } : {},
+		);
+		if (result.error) {
+			if (isFreshSessionError(result.error)) {
+				setError("Sign in again to delete your account.");
+				onFreshSession(() => performDelete(givenPassword));
+			} else {
+				setError(
+					result.error.message ||
+						"Could not delete this account. The last active admin cannot be removed.",
+				);
+			}
+			setBusy(false);
+			return;
+		}
+		setPassword("");
+		setConfirmEmail("");
+		await onDeleted().catch(() => undefined);
+		setBusy(false);
+	}
+
+	async function submit(event: React.FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (busy) return;
+		if (
+			confirmEmail.trim().toLowerCase() !== session.user.email.toLowerCase()
+		) {
+			setError("Enter your account email exactly to confirm deletion.");
+			return;
+		}
+		if (
+			!window.confirm(
+				"Permanently delete your Ancharr account and sign out all sessions?",
+			)
+		)
+			return;
+		await performDelete(password);
+	}
+
+	return (
+		<section className="hub-card auth-settings-section">
+			<header>
+				<span className="hub-icon text-destructive">
+					<Trash2 aria-hidden />
+				</span>
+				<div>
+					<h2 className="hub-heading">Delete account</h2>
+					<p className="hub-caption">
+						Permanently removes your account, sessions, trusted devices, and API
+						keys. The final active administrator cannot be deleted.
+					</p>
+				</div>
+			</header>
+			<form className="auth-form compact" onSubmit={submit}>
+				<Label htmlFor="delete-account-email">
+					Confirm your email ({session.user.email})
+				</Label>
+				<Input
+					id="delete-account-email"
+					type="email"
+					className="h-11"
+					value={confirmEmail}
+					onChange={(event) => setConfirmEmail(event.target.value)}
+					placeholder={session.user.email}
+					required
+				/>
+				<Label htmlFor="delete-account-password">
+					Current password (or leave blank to use a fresh session)
+				</Label>
+				<Input
+					id="delete-account-password"
+					type="password"
+					autoComplete="current-password"
+					className="h-11"
+					value={password}
+					onChange={(event) => setPassword(event.target.value)}
+				/>
+				<Button
+					type="submit"
+					variant="destructive"
+					className="h-11"
+					disabled={busy || !confirmEmail.trim()}
+				>
+					{busy ? "Deleting account…" : "Delete my account"}
+				</Button>
+			</form>
+			{error && (
+				<p className="auth-error" role="alert">
+					{error}
+				</p>
+			)}
+		</section>
+	);
+}
+
+export function AccountSettings({
+	session,
+	onSignOut,
+	onViewSample,
+	onAddAccount,
+}: Props) {
 	const { refetch } = authClient.useSession();
+	const methods = useAuthMethods();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
+	const [freshRetry, setFreshRetry] = useState<(() => Promise<void>) | null>(
+		null,
+	);
+	const onFreshSession = useCallback((retry: () => Promise<void>) => {
+		setFreshRetry(() => retry);
+	}, []);
 
 	return (
 		<div className="account-settings">
+			{freshRetry && (
+				<FreshSessionDialog
+					email={session.user.email}
+					onCancel={() => setFreshRetry(null)}
+					onVerified={async () => {
+						const retry = freshRetry;
+						await refetch();
+						setFreshRetry(null);
+						await retry();
+					}}
+				/>
+			)}
 			<div>
 				<h1 className="hub-title">Account</h1>
 				<p className="mt-2 text-sm text-(--ancharr-secondary)">
@@ -668,6 +1111,81 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 						const form = new FormData(formElement);
 						setBusy(true);
 						setError("");
+						const result = await authClient.changeEmail({
+							newEmail: String(form.get("newEmail") ?? "").trim(),
+							callbackURL: `${window.location.origin}/#settings`,
+						});
+						if (result.error)
+							setError(
+								result.error.message || "Could not start the email change.",
+							);
+						else {
+							formElement.reset();
+							setNotice(
+								session.user.emailVerified
+									? "Check your current email to approve this change, then verify the new address."
+									: "Check your new email for a verification link to complete the change.",
+							);
+						}
+						setBusy(false);
+					}}
+				>
+					<h3>Change email</h3>
+					<Label htmlFor="new-email">New email</Label>
+					<Input
+						id="new-email"
+						name="newEmail"
+						type="email"
+						autoComplete="email"
+						className="h-11"
+						maxLength={254}
+						required
+					/>
+					<p className="hub-caption">
+						{session.user.emailVerified
+							? "Approval is sent to your current address before the new address is verified."
+							: "Verify the new address to complete the change."}
+					</p>
+					<Button variant="outline" className="h-11" disabled={busy}>
+						Start email change
+					</Button>
+					{!session.user.emailVerified && (
+						<Button
+							type="button"
+							variant="ghost"
+							className="h-11"
+							disabled={busy}
+							onClick={async () => {
+								setBusy(true);
+								setError("");
+								const result = await authClient.sendVerificationEmail({
+									email: session.user.email,
+									callbackURL: `${window.location.origin}/#settings`,
+								});
+								if (result.error)
+									setError(
+										result.error.message ||
+											"Could not send the verification email.",
+									);
+								else
+									setNotice(
+										"Check your email for a verification link. The response is the same for every account.",
+									);
+								setBusy(false);
+							}}
+						>
+							Verify current email
+						</Button>
+					)}
+				</form>
+				<form
+					className="auth-form compact"
+					onSubmit={async (event) => {
+						event.preventDefault();
+						const formElement = event.currentTarget;
+						const form = new FormData(formElement);
+						setBusy(true);
+						setError("");
 						const result = await authClient.changePassword({
 							currentPassword: String(form.get("currentPassword") ?? ""),
 							newPassword: String(form.get("newPassword") ?? ""),
@@ -707,6 +1225,18 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 						Change password
 					</Button>
 				</form>
+				{methods.emailOtp && (
+					<EmailOtpSettings
+						email={session.user.email}
+						verified={session.user.emailVerified}
+					/>
+				)}
+				{methods.phone && (
+					<PhoneSettings
+						phoneNumber={session.user.phoneNumber ?? null}
+						verified={session.user.phoneNumberVerified ?? false}
+					/>
+				)}
 				{notice && <output className="auth-success">{notice}</output>}
 				{error && (
 					<p className="auth-error" role="alert">
@@ -714,11 +1244,20 @@ export function AccountSettings({ session, onSignOut, onViewSample }: Props) {
 					</p>
 				)}
 			</section>
-			<Passkeys />
+			<Passkeys onFreshSession={onFreshSession} />
 			<Authenticator session={session} />
 			<PushSettings />
-			<Sessions session={session} />
+			<Sessions session={session} onFreshSession={onFreshSession} />
+			{methods.multiSession && (
+				<AccountSwitch session={session} onAddAccount={onAddAccount} />
+			)}
 			<AccessLinks />
+			{methods.oneTimeToken && <OneTimeAccessToken />}
+			<DeleteAccountSection
+				session={session}
+				onFreshSession={onFreshSession}
+				onDeleted={onSignOut}
+			/>
 			<section className="hub-card auth-settings-section">
 				<Button
 					type="button"

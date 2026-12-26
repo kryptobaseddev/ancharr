@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeText } from "@tanstack/ai/testing";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { defaultModels } from "#/lib/ai/settings";
 import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
 
 afterEach(() => {
@@ -14,7 +13,7 @@ afterEach(() => {
 
 const cloud = {
 	provider: "openai",
-	model: defaultModels.openai,
+	model: "gpt-5.4-mini",
 	cloudContextAllowed: true,
 };
 

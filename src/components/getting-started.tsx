@@ -857,6 +857,28 @@ export function GettingStarted({
 					);
 				})}
 			</ol>
+			<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-background p-4">
+				<div className="flex items-start gap-3">
+					<span className="hub-icon shrink-0 bg-accent text-primary">
+						<KeyRound aria-hidden />
+					</span>
+					<div className="min-w-0">
+						<h2 className="font-semibold">Optional: Sign-in methods</h2>
+						<p className="hub-caption mt-1">
+							Optional: let people sign in with Google, GitHub or an e-mail
+							link. Your password keeps working.
+						</p>
+					</div>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					className="h-11"
+					onClick={() => onNavigate("admin")}
+				>
+					Open sign-in settings
+				</Button>
+			</div>
 			<div className="flex flex-wrap items-center gap-3">
 				<Button
 					type="button"

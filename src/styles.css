@@ -1036,6 +1036,7 @@
   .auth-totp p, .auth-recovery p { font-size: 13.5px; color: var(--ancharr-secondary); margin-bottom: 8px; }
   .auth-totp details { margin-top: 8px; font-size: 13px; color: var(--ancharr-secondary); }
   .auth-totp summary { cursor: pointer; min-height: 36px; display: inline-flex; align-items: center; color: var(--primary); }
+  .auth-qr { display: block; width: min(224px, 100%); height: auto; margin: 12px auto; border-radius: 10px; }
   .auth-secret {
     display: block;
     margin-top: 6px;

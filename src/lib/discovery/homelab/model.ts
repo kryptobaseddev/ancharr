@@ -1,4 +1,5 @@
 import type { Driver } from "#/lib/adapters/providers";
+import type { Speaker } from "#/lib/discovery/simulated-speaker";
 import type { SimCertificateName } from "./sim-certificates";
 
 /** One HTTP request as a simulated service sees it. */
@@ -99,6 +100,8 @@ export interface SimHost {
 	filtered?: boolean;
 	latencyMs?: number;
 	services: SimService[];
+	/** What it says about itself when it is asked directly. */
+	speaks?: Speaker;
 }
 
 /** A DNS view: answers by name, as one resolver sees them. */

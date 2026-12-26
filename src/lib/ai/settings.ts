@@ -1,16 +1,13 @@
 /** Browser-safe metadata. Credentials stay on the hub. */
 export const providers = ["ollama", "anthropic", "openai", "gemini"] as const;
 export type ByokProvider = (typeof providers)[number];
-export const defaultModels = {
-	ollama: "llama3.2",
-	anthropic: "claude-haiku-5-5",
-	openai: "gpt-5.4-mini",
-	gemini: "gemini-4-neon",
-};
+export const localDefaultModel = "llama3.2";
 
 /** What the owner reads when the model answering them was switched off or changed. */
 export const modelSwitchedOff =
 	"You switched this AI model off, so this answer stops here.";
+export const chatUnavailable =
+	"The model could not respond. Check the selected model and provider settings, then try again.";
 
 /** How hard a model thinks, least to most; the same order TanStack AI clamps in. */
 export const reasoningLevels = [
@@ -56,6 +53,18 @@ export const checkCauses = {
 		"The provider rejected this API key. Paste a current key and test again.",
 	"model-access":
 		"This key cannot use the selected model. Choose a model the key has access to.",
+	"model-unavailable":
+		"The selected model is unavailable. Choose a currently listed model in AI providers, then test it.",
+	"ollama-down":
+		"Ollama is not running at the saved endpoint. Start Ollama there, then try again.",
+	"ollama-model-missing":
+		"The selected model is not installed in Ollama. Pull it with Ollama, then try again.",
+	"ollama-crashed":
+		"Ollama stopped or ran out of memory. Restart it, then try a model that fits this hub's memory.",
+	"ollama-tools":
+		"The selected model does not support tools in Ollama. Choose a model with tool support, then try again.",
+	"no-credit":
+		"The provider account has no available credit or billing is not set up. Review billing or add credit, then try again.",
 	reasoning:
 		"The selected model does not support this reasoning level. Choose another level.",
 	"rate-limited":
@@ -65,6 +74,8 @@ export const checkCauses = {
 	refused:
 		"The provider refused the check. Review the key's project, billing and region settings.",
 	timeout: "The model check timed out or was cancelled. Try again.",
+	"stream-timeout":
+		"The model stopped responding before completing its answer. Check the provider connection and try again.",
 	"no-reply":
 		"The model did not answer. Check the model name, provider key and connection.",
 	hub: "The model answered, but the hub briefing could not be read. Check hub health.",
@@ -72,6 +83,53 @@ export const checkCauses = {
 	settings: "Could not load the saved model or key. Review provider settings.",
 } as const;
 export type CheckCause = keyof typeof checkCauses;
+
+export interface ProviderFailureContext {
+	provider: ByokProvider;
+	model: string;
+	ollamaOrigin: string;
+}
+
+/** Fixed actionable text, with only the owner's saved Ollama origin/model added. */
+export function checkCauseMessage(
+	cause: CheckCause,
+	config?: ProviderFailureContext,
+): string {
+	if (cause === "ollama-down")
+		return `Ollama is not running at ${config?.ollamaOrigin ?? "the saved endpoint"}. Start Ollama there, then try again.`;
+	if (cause === "ollama-model-missing")
+		return `${config?.model || "The selected model"} is not installed in Ollama. Pull it with Ollama, then try again.`;
+	if (cause === "ollama-tools")
+		return `${config?.model || "The selected model"} does not support tools in Ollama. Choose a model with tool support, then try again.`;
+	if (cause === "stream-timeout")
+		return `No answer from ${config?.model || "the model"} for 4 minutes. It may still be loading or thinking. Try again, or choose a smaller or faster model.`;
+	if (cause === "timeout" && config)
+		return `No answer from ${config.model} for ${config.provider === "ollama" ? 4 : 1} minute${config.provider === "ollama" ? "s" : ""}. It may still be loading or thinking. Try again, or choose a smaller or faster model.`;
+	return checkCauses[cause];
+}
+
+const fixedChatErrors = new Set<string>(Object.values(checkCauses));
+
+/** Only server-authored fixed causes reach the chat alert; browser and provider text stays out. */
+export function chatErrorMessage(
+	message: string,
+	config?: ProviderFailureContext,
+): string {
+	const dynamic = config
+		? [
+				checkCauseMessage("ollama-down", config),
+				checkCauseMessage("ollama-model-missing", config),
+				checkCauseMessage("ollama-tools", config),
+				checkCauseMessage("stream-timeout", config),
+				checkCauseMessage("timeout", config),
+			]
+		: [];
+	return message === modelSwitchedOff ||
+		fixedChatErrors.has(message) ||
+		dynamic.includes(message)
+		? message
+		: chatUnavailable;
+}
 
 /** The latest provider check, passed or failed, for the owner to read. */
 export interface ProviderCheck {
@@ -97,7 +155,7 @@ export interface AISettings {
 	/** A live model and read-only tool check passed for this configuration. */
 	checked?: boolean;
 	lastCheck?: ProviderCheck | null;
-	/** "default": no owner choice yet, only the built-in fallback. */
+	/** "default": no owner choice yet; a cloud provider without a model is unchosen too. */
 	source: "saved" | "environment" | "default";
 	/** Latest successful read-only MCP tool call, from the audit log. */
 	lastMcpRead: { action: string; at: string } | null;
@@ -134,7 +192,7 @@ export function needsConsent(
 
 /** Classify the settings without contacting a provider. */
 export function modelSetupState(settings: AISettings): ModelSetupState {
-	if (settings.source === "default") return "unchosen";
+	if (settings.source === "default" || !settings.model) return "unchosen";
 	const remote = needsConsent(
 		settings.provider,
 		settings.model,

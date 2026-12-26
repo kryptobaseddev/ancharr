@@ -2,9 +2,15 @@ import {
 	knownDevices,
 	listPublicProviders,
 } from "#/lib/adapters/registry.server";
-import { deviceAt, type KnownDevice } from "#/lib/discovery/identity";
+import {
+	type DeviceAt,
+	deviceAt,
+	type KnownDevice,
+	ownWords,
+	withAsked,
+} from "#/lib/discovery/identity";
 import { connectionAddress, nameCovers } from "#/lib/discovery/seeds";
-import { getDiscoveryRun } from "#/lib/discovery/store.server";
+import { askedHosts, getDiscoveryRun } from "#/lib/discovery/store.server";
 import type { Candidate, DiscoveryResult } from "#/lib/discovery/types";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import { readKnowledgeSnapshotFromDb } from "#/lib/kb/engine.server";
@@ -18,7 +24,7 @@ import { buildView } from "#/lib/topology/view";
 import type { PlanRequest } from "./plan.server";
 import { isProxyPort } from "./published-ports.server";
 import { discoveryRuns, viewRun } from "./store.server";
-import type { RecordName, RunView, SetupRun } from "./types";
+import type { RecordName, RunView, SeenDevice, SetupRun } from "./types";
 
 function scans(runId: string): DiscoveryResult[] {
 	return discoveryRuns(runId).flatMap((id) => getDiscoveryRun(id) ?? []);
@@ -179,17 +185,20 @@ function recordNames(
 	];
 }
 
+/** The devices the home's servers know, with what this run's scans heard from them. */
+export const devicesOf = (runId: string): KnownDevice[] =>
+	withAsked(knownDevices(), askedHosts(discoveryRuns(runId)));
+
 /**
- * What the home's servers call the device a run found at an address. A device they last saw longer
+ * What the home's servers, or else the device itself, call what a run found at an address. A device they last saw longer
  * than an hour before the run can be another one than what answered it.
  */
 export const seenAs = (
 	devices: readonly KnownDevice[],
 	ip: string,
 	{ createdAt }: Pick<SetupRun, "createdAt">,
-): string | undefined =>
-	deviceAt(devices, ip, { since: createdAt, graceMs: 60 * 60_000 })?.name ??
-	undefined;
+): DeviceAt | null =>
+	deviceAt(devices, ip, { since: createdAt, graceMs: 60 * 60_000 });
 
 /** The run as its screen shows it, with the lines of the network map. */
 export function runView(runId: string, after = 0): RunView | null {
@@ -213,28 +222,39 @@ export function runView(runId: string, after = 0): RunView | null {
 		return { ...change, after: shown };
 	});
 	// Beside the run and not in it: what the home's servers call a device can come later.
-	const devices = knownDevices();
+	const asked = askedHosts(discoveryRuns(runId));
+	const devices = withAsked(knownDevices(), asked);
 	const snapshot = recorded();
-	const work = view.work.map((w) => {
-		const { ip } = w;
-		if (w.kind !== "candidate" || !ip) return w;
-		const knownAs = seenAs(devices, ip, view.run);
+	const about = (ip: string): Omit<SeenDevice, "ip" | "asked"> => {
+		const { name: knownAs, ownName } = seenAs(devices, ip, view.run) ?? {};
+		const own = deviceAt(devices, ip);
+		const { kind, product } = (own && ownWords(own, ip)) ?? {};
 		const host = snapshot?.hosts.find(
 			(h) => h.ip === ip || h.aliasIps.includes(ip),
 		);
-		const device = host && { name: host.name, confirmed: !isUnconfirmed(host) };
 		return {
-			...w,
-			detail: {
-				...w.detail,
-				...(knownAs && { knownAs }),
-				...(device && { device }),
-			},
+			...(knownAs && { knownAs, ...(ownName && { ownName }) }),
+			...((kind || product) && {
+				says: { ...(kind && { kind }), ...(product && { product }) },
+			}),
+			...(host && {
+				device: { name: host.name, confirmed: !isUnconfirmed(host) },
+			}),
 		};
-	});
+	};
+	const work = view.work.map((w) =>
+		w.kind === "candidate" && w.ip
+			? { ...w, detail: { ...w.detail, ...about(w.ip) } }
+			: w,
+	);
 	return {
 		...view,
 		work,
+		devices: asked.map((one) => ({
+			ip: one.ip,
+			...(one.asked && { asked: true }),
+			...about(one.ip),
+		})),
 		plans,
 		changes,
 		relations: snapshot ? relationsOf(snapshot, listPublicProviders()) : [],

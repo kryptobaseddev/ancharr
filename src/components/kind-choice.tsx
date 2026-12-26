@@ -1,5 +1,10 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { object, oneOf, string, uuid } from "#/lib/checks";
+import {
+	type HomeKind,
+	homeKinds,
+	inItsWords,
+} from "#/lib/discovery/self-description";
 import { sessionRequest } from "#/lib/owner-request";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -13,19 +18,6 @@ export const receipt = object({
 		status: oneOf(["pending", "succeeded"]),
 	}),
 });
-
-export const homeKinds = [
-	"Printer",
-	"TV",
-	"Phone or tablet",
-	"Computer",
-	"Camera",
-	"Speaker",
-	"Router or access point",
-	"Smart home device",
-	"Server",
-	"NAS",
-] as const;
 
 /** The reason to show, or null when the session has ended. */
 export class KindProblem extends Error {
@@ -110,6 +102,7 @@ export function KindChoice({
 	hostId,
 	kind: present,
 	unknown,
+	proposed,
 	change,
 	onSaved,
 	onUnauthorized,
@@ -119,6 +112,8 @@ export function KindChoice({
 	kind: string;
 	/** Nobody has said yet what it is. */
 	unknown: boolean;
+	/** What the device says it is: offered, never taken as the answer. */
+	proposed?: { kind?: HomeKind; product?: string };
 	/** The page's own button that asks to change a kind that is recorded. */
 	change?: {
 		asked: boolean;
@@ -147,6 +142,11 @@ export function KindChoice({
 
 	const changing = !!change?.asked && !unknown;
 	if (!unknown && !saved && !changing && !refused) return null;
+	const offered = proposed?.kind;
+	const words = inItsWords({
+		kind: offered ?? null,
+		product: proposed?.product ?? null,
+	});
 	const choosing = changing || (open && !saved);
 	// The change stands whether or not the page can read it back now.
 	const refresh = () => onSaved().catch(() => undefined);
@@ -300,18 +300,31 @@ export function KindChoice({
 				</p>
 			) : (
 				<>
-					<p className="hub-caption">
-						Ancharr could not tell what kind of device this is.
+					<p className="hub-caption wrap-anywhere">
+						{words
+							? `${words}. That is the device's own word, and nobody has confirmed it.`
+							: "Ancharr could not tell what kind of device this is."}
 					</p>
+					{offered && (
+						<Button
+							type="button"
+							className="h-auto min-h-12 w-full whitespace-normal"
+							disabled={busy}
+							onClick={() => void choose(offered)}
+						>
+							Yes, save as {offered}
+						</Button>
+					)}
 					<Button
 						type="button"
+						variant={offered ? "outline" : "default"}
 						className="h-12 w-full"
 						onClick={() => {
 							pressed.current = true;
 							setOpen(true);
 						}}
 					>
-						Say what it is
+						{offered ? "It is something else" : "Say what it is"}
 					</Button>
 				</>
 			)}

@@ -1,10 +1,18 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { AISettings, ModelCatalog } from "#/lib/ai/settings";
 import {
+	type AISettings,
+	chatErrorMessage,
+	checkCauseMessage,
+	checkCauses,
+	type ModelCatalog,
+} from "#/lib/ai/settings";
+import {
+	catalogModelChoice,
 	LastCheck,
 	ProviderSettings,
 	submittedReasoning,
+	UnavailableModelNotice,
 } from "./provider-settings";
 
 const base: AISettings = {
@@ -19,6 +27,73 @@ const base: AISettings = {
 	recent: [],
 };
 const noop = () => undefined;
+
+it("chooses a new cloud model from the live catalog, never a built-in cloud default", () => {
+	const live: ModelCatalog = {
+		provider: "openai",
+		models: [],
+		latest: [
+			{
+				id: "gpt-5.5-mini",
+				displayName: "GPT 5.5 mini",
+				family: "gpt-mini",
+				deprecated: false,
+				reasoningLevels: [],
+			},
+		],
+		fetchedAt: "2026-12-24T04:00:00.000Z",
+	};
+	expect(catalogModelChoice("", live, "openai")).toBe("gpt-5.5-mini");
+	expect(catalogModelChoice("owner-custom-id", live, "openai")).toBe(
+		"owner-custom-id",
+	);
+	expect(catalogModelChoice("saved-model", live, "openai")).toBe("saved-model");
+	expect(catalogModelChoice("", live, "anthropic")).toBe("");
+	expect(catalogModelChoice("", { ...live, latest: [] }, "openai")).toBe("");
+	for (const down of [
+		null,
+		{ ...live, latest: [], fetchedAt: null, cause: "unreachable" as const },
+	])
+		expect(catalogModelChoice("", down, "openai")).toBe("");
+});
+
+it("offers an explicit one-press replacement when a saved model disappears", () => {
+	const html = renderToStaticMarkup(
+		<UnavailableModelNotice
+			model="saved-model"
+			provider="openai"
+			replacement="gpt-5.5-mini"
+			onChoose={noop}
+		/>,
+	);
+	expect(html).toContain('role="alert"');
+	expect(html).toContain("saved-model is unavailable");
+	expect(html).toContain("Use gpt-5.5-mini");
+	expect(html).toContain('type="button"');
+});
+
+it("shows only fixed chat failure text, never a raw provider response", () => {
+	expect(chatErrorMessage(checkCauses["invalid-key"])).toBe(
+		checkCauses["invalid-key"],
+	);
+	const raw =
+		"synthetic-key https://private-provider.example/v1/chat raw provider response";
+	const safe = chatErrorMessage(raw);
+	expect(safe).toContain("The model could not respond");
+	expect(safe).not.toContain("synthetic-key");
+	expect(safe).not.toContain("private-provider.example");
+	expect(safe).not.toContain("raw provider response");
+	const config = {
+		provider: "ollama" as const,
+		model: "llama3.2",
+		ollamaOrigin: "http://127.0.0.1:11434",
+	};
+	const down = checkCauseMessage("ollama-down", config);
+	expect(chatErrorMessage(down, config)).toBe(down);
+	expect(chatErrorMessage(down)).toContain("The model could not respond");
+	const waiting = checkCauseMessage("stream-timeout", config);
+	expect(chatErrorMessage(waiting, config)).toBe(waiting);
+});
 
 it("offers save and test, and a re-test of the saved provider", () => {
 	const html = renderToStaticMarkup(
@@ -101,6 +176,21 @@ it("shows the last check's provider, model, result, time and fixed cause", () =>
 	);
 	expect(passed).toContain("Last check passed · Ollama · llama3.2");
 	expect(renderToStaticMarkup(<LastCheck check={null} />)).toBe("");
+	const ollama = renderToStaticMarkup(
+		<LastCheck
+			check={{
+				provider: "ollama",
+				model: "llama3.2",
+				ok: false,
+				cause: "ollama-down",
+				at: "2026-12-24T04:00:00.000Z",
+			}}
+			ollamaOrigin="http://127.0.0.1:11434"
+		/>,
+	);
+	expect(ollama).toContain("Last check failed · Ollama · llama3.2");
+	expect(ollama).toContain("Ollama is not running at http://127.0.0.1:11434");
+	expect(ollama).toContain("2026");
 });
 
 it("offers to take consent back for the saved remote provider, by name", () => {

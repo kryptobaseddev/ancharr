@@ -19,6 +19,7 @@ import {
 	runStatus,
 	serviceName,
 	stalledSince,
+	toldCounts,
 	undoneTogether,
 } from "./live-setup-model";
 import type { SetupPlanItem } from "./setup-agent-client";
@@ -64,6 +65,46 @@ it("draws found services by network and device in address order", () => {
 		called("Unidentified device at 192.168.50.9", { knownAs: "tv.home.lan" }),
 	).toEqual({ name: "tv.home.lan", from: "network" });
 	expect(called("NAS")).toEqual({ name: "NAS", from: "owner" });
+	// What the device says about itself comes after every other name.
+	const says = { says: { kind: "Printer", product: "Example P1" } };
+	expect(called("Unidentified device at 192.168.50.9", says)).toEqual({
+		name: "Example P1",
+		from: "device",
+	});
+	expect(
+		called("Unidentified device at 192.168.50.9", {
+			...says,
+			knownAs: "tv.home.lan",
+		}),
+	).toMatchObject({ from: "network" });
+	expect(called("Desk", says)).toEqual({ name: "Desk", from: "owner" });
+});
+
+it("shows devices without a service when they say what they are, and counts the others", () => {
+	const devices = [
+		{ ip: "192.168.50.30", says: { kind: "TV" as const } },
+		{ ip: "192.168.50.31" },
+		{ ip: "192.168.50.32", device: { name: "Lamp", confirmed: true } },
+		{ ip: radarr.ip as string },
+		{ ip: unknown.ip as string },
+	];
+	const [network] = networkMap([radarr, unknown], devices);
+	expect(network.hosts.map(({ ip, says }) => [ip, says])).toEqual([
+		[unknown.ip, null],
+		[radarr.ip, null],
+		["192.168.50.30", "Says it is a TV"],
+		["192.168.50.32", null],
+	]);
+	// Radarr's device is known by what runs on it, the lamp by its owner.
+	const asked = devices.map((one) => ({ ...one, asked: true as const }));
+	expect(toldCounts(view({ work: [radarr, unknown], devices: asked }))).toEqual(
+		{ told: 1, silent: 2 },
+	);
+	// A run of an older version asked nobody.
+	expect(toldCounts(view({ work: [radarr, unknown], devices }))).toEqual({
+		told: 0,
+		silent: 0,
+	});
 });
 
 it("names only recognized services and keeps device text as a quote", () => {

@@ -4,6 +4,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
+import { speak } from "#/lib/discovery/simulated-speaker";
 import { forgeCertificate } from "./cert-forge";
 import { clockHooks, whileBusy } from "./clock";
 import {
@@ -23,7 +24,7 @@ import { simCertificate } from "./sim-certificates";
 export interface LedgerEntry {
 	at: number;
 	/** forward: a proxy in the lab passing a request on to its upstream. */
-	op: "connect" | "fetch" | "tls" | "banner" | "dns" | "forward";
+	op: "connect" | "fetch" | "tls" | "banner" | "dns" | "forward" | "ask";
 	/** Destination address or origin host (lower case). */
 	target: string;
 	port: number;
@@ -541,6 +542,31 @@ export class SimTransport {
 		} finally {
 			socket.destroy();
 		}
+	}
+
+	/** One datagram to one address. A closed port refuses at once on port 5353, as a connected socket sees it. */
+	async ask(
+		ip: string,
+		port: number,
+		payload: Uint8Array,
+		options: { signal?: AbortSignal; timeoutMs?: number } = {},
+	): Promise<Uint8Array[]> {
+		const state = this.network.hostState(ip);
+		this.network.record({
+			op: "ask",
+			target: ip,
+			port,
+			detail: "",
+			known: state !== "absent",
+		});
+		const host = this.network.lab.hosts.find((entry) => entry.ip === ip);
+		const replies =
+			state === "up" && host?.speaks ? speak(host.speaks, port, payload) : [];
+		if (!replies.length && !(state === "up" && port === 5353 && !host?.speaks))
+			await waitForAbort(
+				this.wait(ip, options.signal, options.timeoutMs ?? 1500),
+			).catch(() => undefined);
+		return replies;
 	}
 
 	/** Read a raw TCP greeting (at most 4 KiB). */

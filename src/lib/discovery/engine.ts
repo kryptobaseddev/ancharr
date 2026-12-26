@@ -1,3 +1,4 @@
+import { dnsAnswer, dnsQuery } from "./dns-message";
 import {
 	claimThreshold,
 	type Fingerprint,
@@ -17,6 +18,17 @@ import {
 	ScopeError,
 	validateScope,
 } from "./scope";
+import {
+	type Description,
+	describe,
+	descriptionAt,
+	firstQuestions,
+	type Heard,
+	hear,
+	nextQuestions,
+	readDescription,
+	searchMessage,
+} from "./self-description";
 import { untrusted } from "./text";
 import {
 	type ConnectResult,
@@ -324,6 +336,7 @@ async function discover(
 		inScope(options.gateway, scope) &&
 		!finished.has(options.gateway);
 	const live = new Set<string>();
+	const known = new Set(options.known);
 	const started = new Set<string>();
 	const resolvers = (options.resolvers ?? []).filter(
 		(ip) => isIpv4(ip) && inScope(ip, scope),
@@ -538,11 +551,13 @@ async function discover(
 			? await check(ip, [...new Set([...livenessPorts, ...ports])])
 			: liveness;
 		await identifyOpen(ip, results);
+		const spoke = (answered || known.has(ip)) && (await handleAsk(ip));
 		// A contact cut off by the end of the run looks like silence, so this host is not finished.
 		if (stop.aborted) throw new BudgetSpent();
 		hostsDone++;
-		(answered ? answeredHosts : unansweredHosts).push(ip);
-		emit({ type: "host", ip, state: answered ? "answered" : "unanswered" });
+		const state = answered || spoke ? "answered" : "unanswered";
+		(state === "answered" ? answeredHosts : unansweredHosts).push(ip);
+		emit({ type: "host", ip, state });
 	}
 
 	async function handleTarget(
@@ -898,6 +913,99 @@ async function discover(
 			observe(ip, null, "dns", "reverse-dns", name);
 			addZone(name);
 		}
+	}
+
+	/**
+	 * Ask a device itself what it is: at most two mDNS messages and one UPnP search with its
+	 * descriptions, each a contact like any other. Returns whether it answered at all.
+	 */
+	async function handleAsk(ip: string): Promise<boolean> {
+		if (!transport.ask) return false;
+		await handleRdns(ip);
+		let spoke = false;
+		const ask = async (
+			port: 5353 | 1900,
+			payload: Uint8Array,
+		): Promise<Uint8Array[]> => {
+			try {
+				return await contact(
+					ip,
+					async () =>
+						(await transport.ask?.({
+							ip,
+							port,
+							payload,
+							timeoutMs: budget.timeoutMs,
+							signal: stop,
+						})) ?? [],
+				);
+			} catch (error) {
+				rethrow(error);
+				return [];
+			}
+		};
+		const mdns = async (questions: ReturnType<typeof firstQuestions>) => {
+			const [id] = crypto.getRandomValues(new Uint16Array(1));
+			const answers = (await ask(5353, dnsQuery(id, questions))).flatMap(
+				(bytes) => {
+					const records = dnsAnswer(bytes, id);
+					return records ? [records] : [];
+				},
+			);
+			spoke ||= answers.length > 0;
+			return answers.flat();
+		};
+		let heard: Heard | null = null;
+		const first = await mdns(firstQuestions(ip));
+		if (first.length > 0) {
+			heard = hear(first, ip);
+			const next = nextQuestions(heard);
+			if (next.length > 0) heard = hear([...first, ...(await mdns(next))], ip);
+		}
+		const places = new Map(
+			(await ask(1900, searchMessage(ip))).flatMap((reply) => {
+				const at = descriptionAt(reply, ip);
+				return at ? [[`${at.port}${at.path}`, at] as const] : [];
+			}),
+		);
+		spoke ||= places.size > 0;
+		const descriptions: Description[] = [];
+		for (const { port, path } of [...places.values()].slice(0, 2))
+			try {
+				const reply = await contact(ip, () =>
+					transport.http({
+						scheme: "http",
+						ip,
+						port,
+						path,
+						timeoutMs: budget.timeoutMs,
+						maxBytes: textLimits.bodyBytes,
+						signal: stop,
+					}),
+				);
+				// A redirect is not followed, and nothing else than the document itself counts.
+				const description =
+					reply.status === 200 ? readDescription(reply.body) : null;
+				if (description) descriptions.push(description);
+			} catch (error) {
+				rethrow(error);
+			}
+		const says = describe(heard, descriptions);
+		if (says)
+			for (const [kind, value] of [
+				["self-kind", says.kind],
+				["self-product", says.product],
+				["self-name", says.name],
+			] as const)
+				if (value)
+					observe(
+						ip,
+						says.source === "mdns" ? 5353 : 1900,
+						says.source,
+						kind,
+						value,
+					);
+		return spoke;
 	}
 
 	function* sweep(): Generator<Work> {

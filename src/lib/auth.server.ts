@@ -45,6 +45,8 @@ export async function authorize(
 	}
 	const session = await auth.api.getSession({ headers: request.headers });
 	if (!session) return deny(401, "Sign in required");
+	if (session.user.isAnonymous)
+		return deny(403, "Guest sessions only access the sample dashboard");
 	if (session.user.banned) return deny(403, "Account disabled");
 	if (need === "admin" && !isAdmin(session.user))
 		return deny(403, "Admin role required");

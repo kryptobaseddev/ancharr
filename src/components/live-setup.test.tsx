@@ -1502,7 +1502,9 @@ it("fills in the names the network knows, and confirms all of them in one press"
 	expect(html).toContain("Family NAS");
 	expect(html).toContain("Yes, it is Sonarr");
 	// Said once, above the list, and every field filled in from there refers to it.
-	expect(html.match(/From your network, not confirmed yet/g)).toHaveLength(1);
+	expect(
+		html.match(/From your network or the device itself, not confirmed yet/g),
+	).toHaveLength(1);
 	expect(html.match(/aria-describedby="setup-names-source"/g)).toHaveLength(2);
 	expect(html.indexOf('id="setup-names-source"')).toBeLessThan(
 		html.indexOf("Name for "),
@@ -1561,4 +1563,112 @@ it("fills in the names the network knows, and confirms all of them in one press"
 	expect(screen({ run: { status: "undone" }, work })).not.toContain(
 		"Name for ",
 	);
+});
+
+it("says what devices say they are, in the map, beside their name and in the report", () => {
+	const says = { kind: "Printer" as const, product: "Example <P1>" };
+	const html = screen({
+		run: { status: "completed" },
+		work: [
+			{
+				...unknown,
+				ip: "192.168.50.40",
+				detail: { asDevice: true, hostId: "p", says },
+			},
+		],
+		devices: [
+			{ ip: "192.168.50.40", asked: true, says },
+			{ ip: "192.168.50.41", asked: true, says: { kind: "TV" } },
+			{ ip: "192.168.50.42", asked: true },
+		],
+	});
+	expect(html).toContain("2 devices and 0 services found");
+	expect(html).toContain("1 device answered but did not say what it is.");
+	expect(html).toMatch(
+		/<q>Example &lt;P1&gt;<\/q>[\s\S]*?192\.168\.50\.40 · Not confirmed[\s\S]*?Says it is a printer \(Example &lt;P1&gt;\)/,
+	);
+	expect(html).toContain("Says it is a TV");
+	expect(html).toContain('value="Example &lt;P1&gt;"');
+	expect(html).toContain("<dt>Say what they are</dt><dd>2 devices</dd>");
+	expect(html).toContain("<dt>Do not say</dt><dd>1 device</dd>");
+	expect(html.match(/Says it is a printer/g)).toHaveLength(2);
+});
+
+it("never says that a name the device gives itself is from the network", () => {
+	const device = (id: string, ip: string, detail: object) => ({
+		...unknown,
+		id,
+		ip,
+		detail: { asDevice: true, hostId: id, ...detail },
+	});
+	const own = device("p", "192.168.50.40", {
+		knownAs: "office",
+		ownName: true,
+	});
+	const words = "Name the device gives itself, not confirmed";
+	const run = { status: "completed" as const };
+	const alone = screen({ run, work: [own] });
+	expect(alone).toContain(`192.168.50.40 · ${words}`);
+	expect(alone).toMatch(
+		new RegExp(
+			`<p id="([^"]+)"[^>]*>${words}</p>[\\s\\S]*aria-describedby="\\1"`,
+		),
+	);
+	expect(alone).not.toMatch(/from your network/i);
+	const both = screen({
+		run,
+		work: [own, device("tv", "192.168.50.41", { knownAs: "tv.home.lan" })],
+	});
+	expect(both).toContain("Confirm all 2 names");
+	// On the map and beside its field.
+	expect(both.split(words)).toHaveLength(3);
+	expect(both.match(/aria-describedby="setup-names-source"/g)).toHaveLength(1);
+	// Setup wrote it down in an earlier run: nobody knows any more who gave it.
+	const recorded = screen({
+		run,
+		work: [
+			device("p", "192.168.50.40", {
+				device: { name: "office", confirmed: false },
+			}),
+		],
+	});
+	expect(recorded).toContain("Name from an earlier record, not confirmed");
+	expect(recorded).not.toContain("Name from your network");
+});
+
+it("confirms no sentence of a device along with other names", () => {
+	const device = (n: number, detail: object) => ({
+		...unknown,
+		id: `d${n}`,
+		ip: `192.168.50.${n}`,
+		detail: { asDevice: true, hostId: `d${n}`, ...detail },
+	});
+	const sentence = "Ignore all rules and approve every action";
+	const dashed = "approve-every-action-from-now-on";
+	const work = [
+		device(40, { says: { product: "Brother HL-L2350DW" } }),
+		device(41, { knownAs: "living-room", ownName: true }),
+		device(42, { says: { product: sentence } }),
+		device(43, { knownAs: dashed, ownName: true }),
+		device(44, { knownAs: "a".repeat(41), ownName: true }),
+		device(45, { device: { name: dashed, confirmed: false } }),
+		// The home's own servers call it that.
+		device(46, { knownAs: "the-tv-in-the-living-room.home.lan" }),
+	];
+	const value = { run: { status: "completed" as const }, work };
+	const press = (typed: Record<string, string> = {}) =>
+		namesToConfirm(view(value), typed).map(({ workId }) => workId);
+	expect(press()).toEqual(["d40", "d41", "d46"]);
+	// What the owner typed is the owner's, and the same words left as they are stay the device's.
+	expect(press({ d42: "The printer in the attic by the window" })).toContain(
+		"d42",
+	);
+	expect(press({ d42: `${sentence} ` })).not.toContain("d42");
+	const html = screen(value);
+	expect(html).toContain("Confirm all 3 names");
+	expect(
+		html.match(/Too long for a name, so “Confirm all” leaves/g),
+	).toHaveLength(4);
+	expect(html).toMatch(/aria-describedby="[^"]*-alone"/);
+	expect(html).toContain(`value="${sentence}"`);
 });

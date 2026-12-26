@@ -109,7 +109,10 @@ export type ObservationSource =
 	| "tls"
 	| "dns"
 	| "seed"
-	| "lead";
+	| "lead"
+	/** The device itself, asked directly. */
+	| "mdns"
+	| "upnp";
 
 export type ObservationKind =
 	| "port-open"
@@ -123,7 +126,11 @@ export type ObservationKind =
 	| "tls-key"
 	| "reverse-dns"
 	| "forward-dns"
-	| "seed";
+	| "seed"
+	/** What a device says about itself: one of the fixed kinds, brand and model, its host name. */
+	| "self-kind"
+	| "self-product"
+	| "self-name";
 
 /** Network text after capping and control-character stripping. Never an instruction. */
 export interface UntrustedText {
@@ -299,6 +306,11 @@ export interface RunDiscoveryOptions {
 	gateway?: string;
 	/** Configured DNS servers; only those inside the scope are queried, on port 53. */
 	resolvers?: readonly string[];
+	/**
+	 * Addresses the home's own servers know a device at. In the sweep they are asked what they are
+	 * even when no port answers; one outside the scope is never contacted.
+	 */
+	known?: readonly string[];
 	/** Hosts a stored run already finished; a resume never contacts them in the sweep again. */
 	finishedHosts?: readonly string[];
 	/** The owner chose the pace knowing what the gateway is; no gateway-ips pause. */

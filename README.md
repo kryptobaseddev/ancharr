@@ -13,7 +13,7 @@ Ancharr is an open-source, mobile-first PWA built from the ground up on **TanSta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.5.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.6.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -298,6 +298,25 @@ docker buildx build \
 - Unless `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are supplied, Ancharr generates `.web-push-vapid.json` beside the database with owner-only permissions. Back it up privately with the database; replacing the keys requires browsers to enroll again.
 - Keep `ANCHARR_MASTER_KEY` in a separate backup from the database (see **Configure Hub AI**).
 - Nobody supporting Ancharr needs your secrets, keys, recovery codes or database. Never paste them into issues, chats or AI conversations.
+
+### Authentication methods, OAuth & live provider rollback
+
+Ancharr uses Better Auth (`1.7.31`) with closed enrollment (`disableSignUp: true`), server-owned roles, fresh-session step-up (`ANCHARR_SESSION_FRESH_AGE`), passkeys (`ANCHARR_PASSKEY_USER_VERIFICATION=preferred` by default), local TOTP QR + encrypted recovery codes + 30-day trusted-device option, verified email & self-service recovery, safe account deletion with final-method & last-admin protection, admin user/session management, and optional shared SQLite rate-limit storage (`ANCHARR_RATE_LIMIT_STORAGE=database`). HIBP breached-password checking defaults to `disabled` in all environments so a self-hosted hub makes zero external calls unless opted in.
+
+Every optional sign-in method and external provider is **plug-and-play in Admin settings → Sign-in methods & identity providers** (and discoverable in first-run **Getting started**) with zero hardcoded keys, encrypted secret storage in SQLite, and live runtime reload without restarting — or declaratively via environment variables (all off by default, documented in `.env.example`):
+
+- **Identifiers & passwordless**: Username login, sample-only anonymous guests, hashed Magic Links, hashed Email OTP, hashed Phone/SMS OTP, multi-session switching, Email/SMS delivery webhooks, and bot protection (Turnstile, reCAPTCHA, hCaptcha, CaptchaFox, Vercel BotID).
+- **36 built-in social OAuth providers**: Configure any of the 36 built-in providers (GitHub, Google, Apple, Microsoft, Discord, GitLab, Cognito, TikTok, etc.) live in **Admin settings → Sign-in methods & identity providers**, or via `ANCHARR_OAUTH_<PROVIDER>_CLIENT_ID` and `_CLIENT_SECRET` on non-Docker installs (`compose.yaml` does not pass per-provider `ANCHARR_OAUTH_*` variables; Docker installs configure OAuth providers directly in **Admin settings**). Callback URL: `<BETTER_AUTH_URL>/api/auth/callback/<id>`. OAuth tokens are encrypted at rest, external role claims are ignored, and implicit account linking is disabled (explicit linking from a fresh signed-in session only).
+- **Generic OAuth & OIDC**: Configure any custom OIDC/OAuth2 provider or official helper (Auth0, Gumroad, HubSpot, Keycloak, LINE, Microsoft Entra ID, Okta, Patreon, Slack, Yandex) live in **Admin settings → Sign-in methods & identity providers** (requires discovery validation before enabling, secrets stored encrypted) or via `ANCHARR_GENERIC_OAUTH_PROVIDERS`.
+- **One Tap & OAuth Proxy**: Opt-in Google One Tap and dedicated-secret OAuth Proxy (`ANCHARR_OAUTH_PROXY_SECRET`, strictly distinct from `BETTER_AUTH_SECRET`). Standard redirect OAuth sign-in is used for all providers without loosening COOP/CSP headers.
+- **MFA note for external OAuth providers**: Like passkeys, external OAuth sign-in delegates primary authentication to the linked identity provider and does not prompt for Ancharr's local password TOTP step. Enable MFA directly on any external OAuth/OIDC provider you link to your Ancharr account.
+
+#### Activating and rolling back live external providers
+
+1. Configure provider credentials only in **Admin settings → Sign-in methods & identity providers**, `.env.local`, or your container secret manager (never in source control, logs, or chat).
+2. Run `node scripts/verify-live-auth-provider.mjs --dry-run` to inspect env-configured providers and exact callback URLs without printing any secret.
+3. For Generic OAuth/OIDC providers, click **Validate** before **Enable**; then link the provider to your existing account in **Account → Access links** (requires a fresh session) and verify closed enrollment refuses unknown users.
+4. **Rollback**: click **Disable** or **Remove** in **Admin settings → Sign-in methods & identity providers** (takes effect immediately without restart), or unset env variables and restart. Password and passkey sign-in always remain intact.
 
 ### Configure Hub AI (BYOK and no-key mode)
 

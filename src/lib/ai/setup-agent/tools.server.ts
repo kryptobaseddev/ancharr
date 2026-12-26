@@ -95,7 +95,12 @@ import {
 	updateWork,
 	upsertWork,
 } from "./store.server";
-import { connectedResolvers, routeLeadsTo, seenAs } from "./topology.server";
+import {
+	connectedResolvers,
+	devicesOf,
+	routeLeadsTo,
+	seenAs,
+} from "./topology.server";
 import type {
 	SetupPhase,
 	SetupQuestion,
@@ -395,6 +400,9 @@ export async function discover(
 		signal: ctx.signal,
 		...(ctx.deps.transport && { transport: ctx.deps.transport }),
 		...(resolvers.length > 0 && { resolvers }),
+		known: knownDevices()
+			.flatMap(({ addresses }) => addresses)
+			.filter((ip) => isIpv4(ip) && inScope(ranges, ip)),
 		...(options.ports && { ports: options.ports }),
 		...(options.finishedHosts && { finishedHosts: options.finishedHosts }),
 		...(options.gateway &&
@@ -545,7 +553,7 @@ export async function applyCandidate(
 		ctx,
 		work,
 		names.host ??
-			seenAs(knownDevices(), work.ip as string, ctx.run) ??
+			seenAs(devicesOf(ctx.run.id), work.ip as string, ctx.run)?.name ??
 			(names.asDevice ? `Unidentified device at ${work.ip}` : undefined),
 	);
 	// An unidentified device is recorded as a host only; its service stays unknown.

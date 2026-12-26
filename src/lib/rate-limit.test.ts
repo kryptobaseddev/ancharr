@@ -452,3 +452,285 @@ it("limits each admin's actions separately and setup attempts as a whole", async
 		error: expect.stringMatching(/too many attempts/i),
 	});
 });
+
+it("rate-limits every new sign-in path behind an admin-trusted proxy using the resolved client address, both in memory and in SQLite", async () => {
+	vi.spyOn(console, "warn").mockImplementation(() => undefined);
+	const Database = (await import("better-sqlite3")).default;
+	const { enableSqliteAuthRateLimits, guardAuthRequest } = await import(
+		"./rate-limit.server"
+	);
+	const trustedProxy = "172.18.0.9";
+	const untrustedProxy = "172.18.0.8";
+	const isTrusted = async (addr: string) => addr === trustedProxy;
+	const seenClients: (string | null)[] = [];
+	const echoOk = async (request: Request) => {
+		seenClients.push(request.headers.get("x-ancharr-client"));
+		return new Response("{}", { status: 200 });
+	};
+	const echoFail = async (request: Request) => {
+		seenClients.push(request.headers.get("x-ancharr-client"));
+		return new Response("{}", { status: 401 });
+	};
+
+	// 1. In-memory guessable new paths behind an admin-trusted proxy:
+	//    attacker 203.0.113.50 fills its 10/min bucket across username, phone-number, and verify-password
+	//    (including with a forged left-hand XFF hop), while 192.168.1.40 stays unblocked.
+	for (let i = 0; i < 4; i++) {
+		expect(
+			(
+				await guardAuthRequest(
+					post("/sign-in/username", {
+						"x-forwarded-for": "6.6.6.6, 203.0.113.50",
+						"x-ancharr-client": "1.1.1.1",
+					}),
+					trustedProxy,
+					echoFail,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(401);
+		expect(
+			(
+				await guardAuthRequest(
+					post("/sign-in/phone-number", {
+						"x-forwarded-for": "203.0.113.50",
+					}),
+					trustedProxy,
+					echoFail,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(401);
+	}
+	for (let i = 0; i < 2; i++) {
+		expect(
+			(
+				await guardAuthRequest(
+					post("/verify-password", { "x-forwarded-for": "203.0.113.50" }),
+					trustedProxy,
+					echoFail,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(401);
+	}
+	expect(
+		(
+			await guardAuthRequest(
+				post("/sign-in/username", {
+					"x-forwarded-for": "9.9.9.9, 203.0.113.50",
+				}),
+				trustedProxy,
+				echoOk,
+				undefined,
+				isTrusted,
+			)
+		).status,
+	).toBe(429);
+	expect(
+		(
+			await guardAuthRequest(
+				post("/sign-in/username", { "x-forwarded-for": "192.168.1.40" }),
+				trustedProxy,
+				echoOk,
+				undefined,
+				isTrusted,
+			)
+		).status,
+	).toBe(200);
+	expect(seenClients[seenClients.length - 1]).toBe("192.168.1.40");
+
+	// 2. Sensitive POST and GET paths behind an admin-trusted proxy limit per resolved client IP.
+	for (const path of [
+		"/sign-in/anonymous",
+		"/sign-in/magic-link",
+		"/email-otp/send-verification-otp",
+		"/phone-number/send-otp",
+		"/one-tap/callback",
+	]) {
+		for (let i = 0; i < 6; i++) {
+			expect(
+				(
+					await guardAuthRequest(
+						post(path, { "x-forwarded-for": "7.7.7.7, 203.0.113.51" }),
+						trustedProxy,
+						echoOk,
+						undefined,
+						isTrusted,
+					)
+				).status,
+			).toBe(200);
+		}
+		expect(
+			(
+				await guardAuthRequest(
+					post(path, { "x-forwarded-for": "203.0.113.51" }),
+					trustedProxy,
+					echoOk,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(429);
+		expect(
+			(
+				await guardAuthRequest(
+					post(path, { "x-forwarded-for": "192.168.1.41" }),
+					trustedProxy,
+					echoOk,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(200);
+	}
+
+	// Sensitive GET (/magic-link/verify) behind trusted proxy.
+	for (let i = 0; i < 6; i++) {
+		expect(
+			(
+				await guardAuthRequest(
+					new Request(`${auth}/magic-link/verify?token=t`, {
+						headers: { "x-forwarded-for": "203.0.113.51" },
+					}),
+					trustedProxy,
+					echoOk,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(200);
+	}
+	expect(
+		(
+			await guardAuthRequest(
+				new Request(`${auth}/magic-link/verify?token=t`, {
+					headers: { "x-forwarded-for": "203.0.113.51" },
+				}),
+				trustedProxy,
+				echoOk,
+				undefined,
+				isTrusted,
+			)
+		).status,
+	).toBe(429);
+	expect(
+		(
+			await guardAuthRequest(
+				new Request(`${auth}/magic-link/verify?token=t`, {
+					headers: { "x-forwarded-for": "192.168.1.41" },
+				}),
+				trustedProxy,
+				echoOk,
+				undefined,
+				isTrusted,
+			)
+		).status,
+	).toBe(200);
+
+	// 3. Untrusted proxy peer ignores XFF and counts under the proxy peer address itself.
+	for (let i = 0; i < 6; i++) {
+		expect(
+			(
+				await guardAuthRequest(
+					post("/sign-in/magic-link", {
+						"x-forwarded-for": `198.51.100.${i + 1}`,
+					}),
+					untrustedProxy,
+					echoOk,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(200);
+	}
+	expect(seenClients[seenClients.length - 1]).toBe(untrustedProxy);
+	expect(
+		(
+			await guardAuthRequest(
+				post("/sign-in/magic-link", { "x-forwarded-for": "198.51.100.99" }),
+				untrustedProxy,
+				echoOk,
+				undefined,
+				isTrusted,
+			)
+		).status,
+	).toBe(429);
+
+	// 4. SQLite-backed limiter also keys on the resolved client address (never raw XFF or proxy peer).
+	const db = new Database(":memory:");
+	db.exec(`
+		CREATE TABLE ancharr_rate_limit (
+			bucket TEXT NOT NULL,
+			key TEXT NOT NULL,
+			window_start INTEGER NOT NULL,
+			count INTEGER NOT NULL,
+			PRIMARY KEY (bucket, key)
+		);
+	`);
+	try {
+		enableSqliteAuthRateLimits(db);
+		for (let i = 0; i < 6; i++) {
+			expect(
+				(
+					await guardAuthRequest(
+						post("/phone-number/send-otp", {
+							"x-forwarded-for": "6.6.6.6, 203.0.113.52",
+						}),
+						trustedProxy,
+						echoOk,
+						undefined,
+						isTrusted,
+					)
+				).status,
+			).toBe(200);
+		}
+		expect(
+			(
+				await guardAuthRequest(
+					post("/phone-number/send-otp", {
+						"x-forwarded-for": "203.0.113.52",
+					}),
+					trustedProxy,
+					echoOk,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(429);
+		expect(
+			(
+				await guardAuthRequest(
+					post("/phone-number/send-otp", {
+						"x-forwarded-for": "192.168.1.42",
+					}),
+					trustedProxy,
+					echoOk,
+					undefined,
+					isTrusted,
+				)
+			).status,
+		).toBe(200);
+		const sqliteKeys = (
+			db
+				.prepare(
+					"SELECT key FROM ancharr_rate_limit WHERE bucket = 'sensitive-minute'",
+				)
+				.all() as { key: string }[]
+		).map((r) => r.key);
+		expect(sqliteKeys).toEqual(
+			expect.arrayContaining([
+				"203.0.113.52:/phone-number/send-otp",
+				"192.168.1.42:/phone-number/send-otp",
+			]),
+		);
+		expect(
+			sqliteKeys.some((k) => k.includes(trustedProxy) || k.includes("6.6.6.6")),
+		).toBe(false);
+	} finally {
+		db.close();
+	}
+});

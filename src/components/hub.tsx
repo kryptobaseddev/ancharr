@@ -724,6 +724,9 @@ const AgentKeys = lazyScreen(async () => ({
 const UserAdmin = lazyScreen(async () => ({
 	default: (await import("./user-admin")).UserAdmin,
 }));
+const OAuthAdmin = lazyScreen(async () => ({
+	default: (await import("./oauth-admin")).OAuthAdmin,
+}));
 const NetworkTopology = lazyScreen(async () => ({
 	default: (await import("./network-topology")).NetworkTopology,
 }));
@@ -807,7 +810,9 @@ export function pageScreens(hash: string, access: NavAccess) {
 		case "settings":
 			return !sample && signedIn ? [AccountSettings] : [];
 		case "admin":
-			return !sample && signedIn && isAdmin ? [UserAdmin, AgentKeys] : [];
+			return !sample && signedIn && isAdmin
+				? [UserAdmin, OAuthAdmin, AgentKeys]
+				: [];
 		case "routines":
 			return [Routines];
 		case "devices":
@@ -941,7 +946,8 @@ export function Hub() {
 	const [localSetup, setLocalSetup] = useState(false);
 	const [setupError, setSetupError] = useState("");
 	const [showSample, setShowSample] = useState(false);
-	const userId = session?.user.id;
+	const [addingAccount, setAddingAccount] = useState(false);
+	const userId = session?.user.isAnonymous ? undefined : session?.user.id;
 	const archiveQuery = useQuery({
 		...workspaceSnapshotQuery(userId ?? "signed-out"),
 		enabled: !!userId && !showSample,
@@ -998,6 +1004,14 @@ export function Hub() {
 		async (id: string) => removeWorkspaceQueries(queryClient, id),
 		[queryClient],
 	);
+	useEffect(() => {
+		if (session?.user.isAnonymous) setShowSample(true);
+	}, [session?.user.isAnonymous]);
+
+	useEffect(() => {
+		if (userId) setAddingAccount(false);
+	}, [userId]);
+
 	const expireSession = useCallback(() => {
 		const expiredUserId = userId;
 		if (activeUserId.current !== expiredUserId) return;
@@ -1049,11 +1063,12 @@ export function Hub() {
 	);
 
 	async function signOut() {
-		if (userId) await removeArchive(userId);
-		await clearBrowserPush().catch(() => undefined);
 		const result = await authClient.signOut();
 		if (result.error) throw new Error(result.error.message);
+		if (userId) await removeArchive(userId);
+		await clearBrowserPush().catch(() => undefined);
 		setShowSample(false);
+		setAddingAccount(false);
 		await refetch();
 	}
 
@@ -1061,7 +1076,20 @@ export function Hub() {
 		return <AuthLoading />;
 	if (setupError && needsSetup === undefined)
 		return <AuthLoading error={setupError} onRetry={() => void loadSetup()} />;
-	if (!session && !showSample)
+	if (addingAccount && session)
+		return (
+			<AuthScreen
+				needsSetup={false}
+				onSample={() => undefined}
+				onSetupComplete={() => undefined}
+				onComplete={() => {
+					setAddingAccount(false);
+					void refetch();
+				}}
+				onCancel={() => setAddingAccount(false)}
+			/>
+		);
+	if ((!session || session.user.isAnonymous) && !showSample)
 		return (
 			<AuthScreen
 				needsSetup={needsSetup ?? false}
@@ -1101,6 +1129,7 @@ export function Hub() {
 				refreshArchive={refreshArchive}
 				onUnauthorized={expireSession}
 				onSignOut={signOut}
+				onAddAccount={() => setAddingAccount(true)}
 			/>
 		</Suspense>
 	);
@@ -1214,6 +1243,7 @@ function Workspace({
 	refreshArchive,
 	onUnauthorized,
 	onSignOut,
+	onAddAccount,
 }: {
 	session?: AuthSession;
 	privateArchive: KnowledgeArchive;
@@ -1224,6 +1254,7 @@ function Workspace({
 	refreshArchive: () => Promise<void>;
 	onUnauthorized: () => void;
 	onSignOut: () => Promise<void>;
+	onAddAccount: () => void;
 }) {
 	// Keep navigation feedback urgent. React can discard a suspended route when
 	// a newer click or browser history change supersedes it.
@@ -1297,10 +1328,12 @@ function Workspace({
 	const containers = services.filter((service) => service.container);
 	const owner = session?.user.name || inventory.owner || "Owner";
 	const isAdmin =
+		session?.access?.canManageUsers ??
 		session?.user.role?.split(",").some((role) => role.trim() === "admin") ??
 		false;
+	const identified = !!session && !session.user.isAnonymous;
 	const connections = useConnections({
-		userId: session?.user.id,
+		userId: identified ? session.user.id : undefined,
 		sample,
 		isAdmin,
 		onUnauthorized,
@@ -1326,7 +1359,7 @@ function Workspace({
 	});
 	// Hub AI is admin-only; the sample shows the bar so visitors see the flow.
 	const canAsk = sample || isAdmin;
-	const navAccess: NavAccess = { sample, signedIn: !!session, isAdmin };
+	const navAccess: NavAccess = { sample, signedIn: identified, isAdmin };
 	const {
 		page,
 		welcome,
@@ -2242,10 +2275,11 @@ function Workspace({
 					/>
 				);
 			case "settings":
-				return !sample && session ? (
+				return !sample && identified ? (
 					<AccountSettings
 						session={session}
 						onSignOut={onSignOut}
+						onAddAccount={onAddAccount}
 						onViewSample={() => {
 							window.location.hash = "overview";
 							onSample(true);
@@ -2255,12 +2289,12 @@ function Workspace({
 					<section className="hub-card space-y-3">
 						<h1 className="hub-title">Account</h1>
 						<p className="hub-caption">
-							{session
+							{identified
 								? "Return to your private workspace to manage account security."
 								: "Sign in to manage your private account and security settings."}
 						</p>
 						<Button className="h-11" onClick={() => onSample(false)}>
-							{session ? "Return to my hub" : "Sign in"}
+							{identified ? "Return to my hub" : "Sign in"}
 						</Button>
 					</section>
 				);
@@ -2294,6 +2328,7 @@ function Workspace({
 						</div>
 						<ProxyQuestion settled />
 						<UserAdmin />
+						<OAuthAdmin />
 						<AgentKeys />
 					</div>
 				);
@@ -2936,7 +2971,7 @@ function Workspace({
 				compact={railCompact}
 				overlay={tabletOverlayOpen}
 				sample={sample}
-				signedIn={!!session}
+				signedIn={identified}
 				owner={owner}
 				railRef={railRef}
 				toggleRef={railToggleRef}
@@ -3020,19 +3055,21 @@ function Workspace({
 								type="button"
 								className="hub-workspace"
 								aria-label={
-									session
+									identified
 										? "Return to my private hub"
 										: "Sign in to your private hub"
 								}
 								title={
-									session
+									identified
 										? "Return to my private hub"
 										: "Sign in to your private hub"
 								}
 								onClick={workspaceAction}
 							>
 								<LogIn aria-hidden className="size-4 shrink-0" />
-								<span>{session ? "Sample · My hub" : "Sample · Sign in"}</span>
+								<span>
+									{identified ? "Sample · My hub" : "Sample · Sign in"}
+								</span>
 							</button>
 						)}
 						<button

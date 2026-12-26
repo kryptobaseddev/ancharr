@@ -2130,7 +2130,7 @@ export function consumeSteer(runId: string, ids: readonly number[]): void {
 export function viewRun(
 	runId: string,
 	after = 0,
-): Omit<RunView, "relations" | "records"> | null {
+): Omit<RunView, "devices" | "relations" | "records"> | null {
 	const run = readRun(runId);
 	if (!run) return null;
 	return {

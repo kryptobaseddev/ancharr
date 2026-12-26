@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { supportedReasoningLevels } from "@tanstack/ai";
 import { createOpenaiChat } from "@tanstack/ai-openai";
+import { ProviderFailure } from "./failures.server";
 import type {
 	ByokProvider,
 	CatalogModel,
@@ -8,14 +9,9 @@ import type {
 	ReasoningLevel,
 } from "./settings";
 
-type CloudProvider = Exclude<ByokProvider, "ollama">;
+export { ProviderFailure } from "./failures.server";
 
-/** A provider refusal, reduced to a fixed cause. The provider's own text never leaves here. */
-export class ProviderFailure extends Error {
-	constructor(readonly cause: CheckCause) {
-		super(cause);
-	}
-}
+type CloudProvider = Exclude<ByokProvider, "ollama">;
 
 const maxPages = 10;
 
@@ -132,7 +128,7 @@ const anthropicEfforts = ["low", "medium", "high", "xhigh", "max"] as const;
 const geminiThinking: ReasoningLevel[] = ["low", "medium", "high"];
 // OpenAI lists every model it serves; keep the ones that take chat.
 const openaiNonChat =
-	/(embedding|tts|whisper|transcribe|dall-e|image|sora|audio|realtime|moderation|search|babbage|davinci|computer-use)/;
+	/(embedding|tts|whisper|transcribe|dall-e|image|sora|audio|realtime|moderation|search|babbage|davinci|computer-use|fine-tun|instruct|robot|^ft:|:ft:)/;
 
 /** A family groups versions of one model line: gpt-5.4-mini and gpt-5.5-mini are "gpt-mini". */
 export function modelFamily(id: string): string {
@@ -147,7 +143,8 @@ export function modelFamily(id: string): string {
 }
 
 function openaiLevels(id: string): ReasoningLevel[] {
-	// The adapter's own table is the source chat() clamps against.
+	// OpenAI's model list has no reasoning field. The installed adapter's modelReasoning
+	// table supplies support and valid levels; unknown models get no inferred options.
 	const reasoning = (
 		createOpenaiChat(id as never, "catalog") as unknown as {
 			modelReasoning?: (
@@ -205,7 +202,11 @@ export function normalizeModel(
 		}
 		case "gemini": {
 			const methods = raw.supportedGenerationMethods;
-			if (!Array.isArray(methods) || !methods.includes("generateContent"))
+			if (
+				!Array.isArray(methods) ||
+				!methods.includes("generateContent") ||
+				/^(gemma|.*robotics)|image/i.test(id)
+			)
 				return null;
 			const name = typeof raw.displayName === "string" ? raw.displayName : id;
 			return {
@@ -237,14 +238,20 @@ function newestFirst(
 	});
 }
 
-/** The newest model in each family that is not deprecated and not a preview. */
+/** The newest general chat model in each family that is not deprecated or a preview. */
 export function latestPerFamily(models: CatalogModel[]): CatalogModel[] {
 	const latest = new Map<string, CatalogModel>();
+	const generalChat = (m: CatalogModel) =>
+		/^gpt-(?:\d+(?:\.\d+)?|4o)(?:-(?:mini|nano|pro))?(?:-\d{4}-?\d{2}-?\d{2})?$/i.test(
+			m.id,
+		) ||
+		/^claude-[a-z0-9-]+$/i.test(m.id) ||
+		/^gemini-.*-(?:pro|flash|flash-lite)(?:-\d{4}-?\d{2}-?\d{2})?$/i.test(m.id);
 	const usable = (m: CatalogModel) =>
-		!m.deprecated && !/(preview|exp)/.test(m.id);
+		generalChat(m) && !m.deprecated && !/(preview|exp)/.test(m.id);
 	for (const m of models.filter(usable))
 		if (!latest.has(m.family)) latest.set(m.family, m);
-	for (const m of models.filter((m) => !m.deprecated))
+	for (const m of models.filter((m) => generalChat(m) && !m.deprecated))
 		if (!latest.has(m.family)) latest.set(m.family, m);
 	return [...latest.values()];
 }

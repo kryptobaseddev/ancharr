@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { toolDefinition } from "@tanstack/ai";
 import { fakeText } from "@tanstack/ai/testing";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 import { openSecret, sealSecret } from "#/lib/secrets.server";
 import { seedAccounts, sessionHeaders, stubAuth } from "#/lib/test-auth";
 
@@ -26,6 +28,7 @@ const turn = {
 };
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
@@ -65,11 +68,17 @@ async function hub() {
 		.spyOn(provider, "resolveByokAdapter")
 		.mockReturnValue(fake);
 	const { handleAIChat } = await import("./chat.server");
-	function request(path: string, body?: unknown, token = "admin") {
+	function request(
+		path: string,
+		body?: unknown,
+		token = "admin",
+		signal?: AbortSignal,
+	) {
 		return new Request(`https://hub.example.org/api/ai/${path}`, {
 			method: body ? "POST" : "GET",
 			body: JSON.stringify(body),
 			headers: sessionHeaders(token),
+			signal,
 		});
 	}
 	return {
@@ -81,7 +90,11 @@ async function hub() {
 		settings: (body?: unknown, token?: string) =>
 			handleAISettings(request("settings", body, token)),
 		/** Sends a turn as the hub's own screen does: with the model saved right now. */
-		chat: (body: Record<string, unknown> = turn, token?: string) => {
+		chat: (
+			body: Record<string, unknown> = turn,
+			token?: string,
+			signal?: AbortSignal,
+		) => {
 			let started = {};
 			try {
 				const { provider, model, ollamaOrigin } = chatConfig();
@@ -90,7 +103,7 @@ async function hub() {
 				// Refused before the model is compared.
 			}
 			return handleAIChat(
-				request("chat", { forwardedProps: started, ...body }, token),
+				request("chat", { forwardedProps: started, ...body }, token, signal),
 			);
 		},
 		/** Passes the saved provider's check with a fake "OK" reply. */
@@ -235,6 +248,7 @@ it("does not send a message, KB, or tool context to a remote model before server
 	const { settings, chat, adapter, sqlite } = await hub();
 	vi.stubEnv("OPENAI_API_KEY", privateKey);
 	vi.stubEnv("ANCHARR_AI_PROVIDER", "openai");
+	vi.stubEnv("ANCHARR_AI_MODEL", cloud.model);
 	expect(
 		(await chat({ ...turn, forwardedProps: { cloudContextAllowed: true } }))
 			.status,
@@ -563,6 +577,288 @@ it("redacts provider failures that occur after SSE headers were sent", async () 
 	expect(stream).not.toContain(privateKey);
 });
 
+it("shows a sanitized cause and next step for provider chat failures", async () => {
+	const { fake, chat, adapter } = await hub();
+	const model = "gemini-2.5-flash";
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({
+			models: [
+				{
+					name: `models/${model}`,
+					supportedGenerationMethods: ["generateContent"],
+				},
+			],
+		}),
+	);
+	fake.setResponses([{ text: "OK" }]);
+	const { handleAISettings } = await import("./settings.server");
+	const saved = await handleAISettings(
+		new Request("https://hub.example.org/api/ai/settings?test", {
+			method: "POST",
+			headers: sessionHeaders("admin"),
+			body: JSON.stringify({
+				provider: "gemini",
+				model,
+				cloudContextAllowed: true,
+				apiKey: privateKey,
+			}),
+		}),
+	);
+	expect(await saved.json()).toMatchObject({ ok: true });
+	adapter.mockRestore();
+
+	const failures = [
+		[401, "The provider rejected this API key. Paste a current key"],
+		[402, "The provider account has no available credit"],
+		[403, "This key cannot use the selected model"],
+		[404, "The selected model is unavailable"],
+		[429, "The provider is rate limiting this key"],
+		[503, "The hub could not reach the provider"],
+	] as const;
+	for (const [status, message] of failures) {
+		vi.mocked(fetch).mockResolvedValue(
+			Response.json(
+				{
+					error: {
+						code: status,
+						message: `${privateKey} https://private.example`,
+					},
+				},
+				{ status },
+			),
+		);
+		const stream = await (await chat()).text();
+		expect(stream).toContain("RUN_ERROR");
+		expect(stream).toContain(message);
+		expect(stream).not.toContain(privateKey);
+		expect(stream).not.toContain("private.example");
+	}
+	vi.mocked(fetch).mockResolvedValue(
+		Response.json(
+			{
+				error: {
+					code: 429,
+					message:
+						"exceeded your current quota. Please check your plan and billing details.",
+				},
+			},
+			{ status: 429 },
+		),
+	);
+	const credit = await (await chat()).text();
+	expect(credit).toContain("The provider account has no available credit");
+	expect(credit).not.toContain("The provider is rate limiting this key");
+	vi.mocked(fetch).mockRejectedValue(new Error("fetch failed"));
+	const down = await (await chat()).text();
+	expect(down).toContain("The hub could not reach the provider");
+});
+
+it("maps OpenAI overload during chat", async () => {
+	const { chat, saveKey, adapter } = await hub();
+	expect((await saveKey({ ...cloud, apiKey: privateKey })).status).toBe(200);
+	adapter.mockRestore();
+	vi.mocked(fetch).mockResolvedValue(
+		Response.json(
+			{ error: { type: "overloaded_error", message: privateKey } },
+			{ status: 503 },
+		),
+	);
+	const stream = await (await chat()).text();
+	expect(stream).toContain("The hub could not reach the provider");
+	expect(stream).not.toContain(privateKey);
+});
+
+it("maps every Anthropic chat failure without exposing its response", async () => {
+	const { fake, chat, adapter } = await hub();
+	const model = "claude-haiku-4-5";
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({ data: [{ id: model }], has_more: false }),
+	);
+	fake.setResponses([{ text: "OK" }]);
+	const { handleAISettings } = await import("./settings.server");
+	const saved = await handleAISettings(
+		new Request("https://hub.example.org/api/ai/settings?test", {
+			method: "POST",
+			headers: sessionHeaders("admin"),
+			body: JSON.stringify({
+				provider: "anthropic",
+				model,
+				cloudContextAllowed: true,
+				apiKey: privateKey,
+			}),
+		}),
+	);
+	expect(await saved.json()).toMatchObject({ ok: true });
+	adapter.mockRestore();
+	vi.mocked(fetch).mockResolvedValue(
+		Response.json(
+			{
+				type: "error",
+				error: {
+					type: "invalid_request_error",
+					message: `Your credit balance is too low. ${privateKey}`,
+				},
+			},
+			{ status: 400 },
+		),
+	);
+	const stream = await (await chat()).text();
+	expect(stream).toContain("The provider account has no available credit");
+	expect(stream).not.toContain(privateKey);
+	expect(stream).not.toContain("Your credit balance is too low");
+
+	const failures = [
+		[401, "The provider rejected this API key"],
+		[402, "The provider account has no available credit"],
+		[403, "This key cannot use the selected model"],
+		[404, "The selected model is unavailable"],
+		[429, "The provider is rate limiting this key"],
+		[503, "The hub could not reach the provider"],
+	] as const;
+	for (const [status, message] of failures) {
+		vi.mocked(fetch).mockResolvedValue(
+			Response.json(
+				{
+					type: "error",
+					error: {
+						type: status === 503 ? "overloaded_error" : "invalid_request_error",
+						message: privateKey,
+					},
+				},
+				{ status },
+			),
+		);
+		const failed = await (await chat()).text();
+		expect(failed).toContain(message);
+		expect(failed).not.toContain(privateKey);
+	}
+	vi.mocked(fetch).mockResolvedValue(
+		new Response(
+			'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}\n\n',
+			{ status: 200, headers: { "content-type": "text/event-stream" } },
+		),
+	);
+	const limited = await (await chat()).text();
+	expect(limited).toContain("The provider is rate limiting this key");
+});
+
+it("distinguishes Ollama connection and missing-model chat failures", async () => {
+	const { settings, pass, chat, adapter } = await hub();
+	await settings(local);
+	expect(await pass()).toMatchObject({ ok: true });
+	adapter.mockRestore();
+	vi.mocked(fetch).mockRejectedValueOnce(new Error("fetch failed"));
+	const down = await (await chat()).text();
+	expect(down).toContain("Ollama is not running at http://127.0.0.1:11434");
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({ error: "model not found" }, { status: 404 }),
+	);
+	const missing = await (await chat()).text();
+	expect(missing).toContain(`${local.model} is not installed in Ollama`);
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json(
+			{ error: "llama runner process has terminated: out of memory" },
+			{ status: 500 },
+		),
+	);
+	const crashed = await (await chat()).text();
+	expect(crashed).toContain("Ollama stopped or ran out of memory");
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json(
+			{ error: `${local.model} does not support tools` },
+			{ status: 400 },
+		),
+	);
+	const tools = await (await chat()).text();
+	expect(tools).toContain(`${local.model} does not support tools in Ollama`);
+});
+
+it("fails a provider that never starts its first token", async () => {
+	const { fake, chat, pass } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	fake.setResponses([async () => new Promise<never>(() => {})]);
+	const response = await chat();
+	const output = response.text();
+	await vi.advanceTimersByTimeAsync(240_000);
+	expect(await output).toContain("No answer from llama3.2 for 4 minutes");
+});
+
+it("fails a stream that goes quiet between tokens", async () => {
+	const { fake, chat, pass, adapter } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	const slow = fakeText({ tokensPerSecond: 1 / 300 });
+	adapter.mockReturnValue(slow);
+	fake.setResponses([{ text: "unused" }]);
+	slow.setResponses([{ text: "abcdefgh" }]);
+	const response = await chat();
+	const output = response.text();
+	await vi.advanceTimersByTimeAsync(240_000);
+	expect(await output).toContain("No answer from llama3.2 for 4 minutes");
+});
+
+it("allows reasoning chunks to keep a slow stream alive", async () => {
+	const { fake, chat, pass, adapter } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	const slow = fakeText({ tokensPerSecond: 1 / 40 });
+	adapter.mockReturnValue(slow);
+	fake.setResponses([{ text: "unused" }]);
+	slow.setResponses([{ thinking: "abcd", text: "efgh" }]);
+	const response = await chat();
+	const output = response.text();
+	await vi.advanceTimersByTimeAsync(90_000);
+	const stream = await output;
+	expect(stream).toContain("RUN_FINISHED");
+	expect(stream).not.toContain("stream-timeout");
+});
+
+it("stops a waiting answer without waiting for the silence limit", async () => {
+	const { fake, chat, pass } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	fake.setResponses([async () => new Promise<never>(() => {})]);
+	const controller = new AbortController();
+	const response = await chat(turn, undefined, controller.signal);
+	const output = response.text();
+	controller.abort();
+	await expect(output).resolves.toBeDefined();
+});
+
+it("pauses the silence clock while a tool is running", async () => {
+	const { fake, chat, pass } = await hub();
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "ollama");
+	expect(await pass()).toMatchObject({ ok: true });
+	vi.useFakeTimers();
+	const slow = toolDefinition({
+		name: "slow_tool",
+		description: "Wait without producing a model chunk",
+		inputSchema: z.object({}).loose(),
+		outputSchema: z.unknown(),
+	}).server(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 250_000));
+		return "done";
+	});
+	const tools = await import("#/lib/mcp/tools");
+	vi.spyOn(tools, "createAncharrAiTools").mockReturnValue([slow]);
+	fake.setResponses([
+		{ toolCalls: [{ name: "slow_tool", input: {} }] },
+		{ text: "Done" },
+	]);
+	const response = await chat();
+	const output = response.text();
+	await vi.advanceTimersByTimeAsync(250_000);
+	const stream = await output;
+	expect(stream).toContain("Done");
+	expect(stream).toContain("RUN_FINISHED");
+	expect(stream).not.toContain("No answer from");
+});
+
 it("reports whether the owner chose a model and the latest read-only MCP call, without contacting any provider", async () => {
 	const { settings, sqlite, adapter } = await hub();
 	const read = async () =>
@@ -590,7 +886,7 @@ it("reports whether the owner chose a model and the latest read-only MCP call, w
 });
 
 it("treats an environment-selected provider as an owner choice, but not Compose's empty default", async () => {
-	const { settings } = await hub();
+	const { settings, chat, adapter } = await hub();
 	// compose.yaml passes these through empty when the owner set nothing.
 	vi.stubEnv("ANCHARR_AI_PROVIDER", "");
 	vi.stubEnv("ANCHARR_AI_MODEL", " ");
@@ -603,6 +899,16 @@ it("treats an environment-selected provider as an owner choice, but not Compose'
 	expect(await (await settings()).json()).toMatchObject({
 		source: "environment",
 	});
+
+	vi.stubEnv("ANCHARR_AI_PROVIDER", "openai");
+	vi.stubEnv("ANCHARR_AI_MODEL", " ");
+	expect(await (await settings()).json()).toMatchObject({
+		source: "environment",
+		provider: "openai",
+		model: "",
+	});
+	expect((await chat()).status).toBe(409);
+	expect(adapter).not.toHaveBeenCalled();
 });
 
 it("refuses to chat until a check passes for exactly the saved provider and model", async () => {

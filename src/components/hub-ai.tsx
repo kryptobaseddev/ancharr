@@ -55,7 +55,7 @@ import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
 import {
 	type AISettings,
-	modelSwitchedOff,
+	chatErrorMessage,
 	needsConsent,
 } from "#/lib/ai/settings";
 import { NOTES_FIELD, noteRefs } from "#/lib/kb/unconfirmed";
@@ -840,10 +840,13 @@ function Conversation({
 			)}
 			{error && !changed && (
 				<p role="alert" className="text-sm text-[var(--ancharr-warning)]">
-					{error.message === modelSwitchedOff
-						? modelSwitchedOff
-						: "Could not reach the model. Check provider settings and try again."}
+					{chatErrorMessage(error.message, started)}
 				</p>
+			)}
+			{isLoading && !changed && (
+				<output aria-live="polite" className="text-sm text-muted-foreground">
+					Waiting for {started.model}. You can stop this answer.
+				</output>
 			)}
 			<form
 				className="flex items-center gap-2"

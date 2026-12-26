@@ -25,17 +25,19 @@ import {
 	assistantGuidance,
 	createAncharrAiTools,
 } from "#/lib/mcp/tools";
+import { ProviderFailure, providerFailureMessage } from "./failures.server";
 import {
 	guardFetch,
 	ModelWithdrawn,
 	resolveByokAdapter,
 } from "./provider.server";
-import { modelSwitchedOff } from "./settings";
+import { chatUnavailable, modelSwitchedOff } from "./settings";
 import { chatConfig, stillChecked } from "./settings.server";
 
 const headers = { "Cache-Control": "no-store" };
-const unavailable =
-	"The model could not respond. Check the selected model and provider settings.";
+// Four minutes stays below undici's roughly five-minute header/body waits.
+const firstTokenMs = 240_000;
+const silenceMs = 240_000;
 
 /** How often the owner's settings are read again while an answer is under way. */
 const watchMs = 1000;
@@ -66,45 +68,91 @@ function watchModel(config: ReturnType<typeof chatConfig>) {
 	return { controller, allowed, stop: () => clearInterval(timer) };
 }
 
+async function nextChunk(
+	iterator: AsyncIterator<StreamChunk>,
+	ms?: number,
+): Promise<IteratorResult<StreamChunk>> {
+	if (ms === undefined) return iterator.next();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			iterator.next(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new ProviderFailure("stream-timeout")),
+					ms,
+				);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
  * SDKs can include request details in both thrown errors and terminal events, so the reason is
  * always one of our own. A withdrawn model's answer ends where it was.
  */
 async function* safeStream(
 	stream: AsyncIterable<StreamChunk>,
-	{ allowed, stop }: ReturnType<typeof watchModel>,
+	{ allowed, stop, controller }: ReturnType<typeof watchModel>,
 	done: () => void,
 	notes: () => string[],
+	config: ReturnType<typeof chatConfig>,
 ): AsyncGenerator<StreamChunk> {
 	let told = 0;
 	let started = false;
+	let connected = false;
+	const runningTools = new Set<string>();
+	const iterator = stream[Symbol.asyncIterator]();
 	function* newNotes(): Generator<StreamChunk> {
 		const read = notes();
 		if (read.length <= told) return;
 		told = read.length;
 		yield { type: EventType.CUSTOM, name: NOTES_FIELD, value: read };
 	}
-	const failure = (): StreamChunk => ({
+	const failure = (error?: unknown): StreamChunk => ({
 		type: EventType.RUN_ERROR,
-		message: allowed() ? unavailable : modelSwitchedOff,
+		message: allowed()
+			? providerFailureMessage(error, config)
+			: modelSwitchedOff,
 	});
 	try {
-		for await (const chunk of stream) {
+		for (;;) {
+			const step = await nextChunk(
+				iterator,
+				runningTools.size > 0
+					? undefined
+					: connected
+						? silenceMs
+						: firstTokenMs,
+			);
+			if (step.done) break;
+			const chunk = step.value;
+			if (chunk.type === EventType.TOOL_CALL_START)
+				runningTools.add(chunk.toolCallId);
+			if (chunk.type === EventType.TOOL_CALL_RESULT)
+				runningTools.delete(chunk.toolCallId);
+			if (chunk.type !== EventType.RUN_STARTED) connected = true;
 			// Before the chunk that follows the reading, so also before the end.
 			if (started) yield* newNotes();
 			started = true;
 			if (chunk.type === EventType.RUN_ERROR) {
-				yield failure();
+				yield failure(chunk);
 				return;
 			}
 			if (chunk.type === EventType.RUN_FINISHED && !allowed()) break;
 			yield chunk;
 		}
 		if (!allowed()) yield failure();
-	} catch {
-		yield failure();
+	} catch (error) {
+		if (error instanceof ProviderFailure && error.cause === "stream-timeout")
+			controller.abort();
+		yield failure(error);
 	} finally {
 		stop();
+		void iterator.return?.().catch(() => undefined);
 		done();
 	}
 }
@@ -151,7 +199,7 @@ async function respond(request: Request): Promise<Response> {
 		config = chatConfig();
 	} catch (error) {
 		if (error instanceof Response) return error;
-		return Response.json({ error: unavailable }, { status: 503, headers });
+		return Response.json({ error: chatUnavailable }, { status: 503, headers });
 	}
 
 	const params = await chatParamsFromRequestBody(body).catch(() => null);
@@ -248,6 +296,7 @@ async function respond(request: Request): Promise<Response> {
 				model,
 				done,
 				keepAuditContext(unconfirmedNotes),
+				config,
 			),
 			{
 				abortController,
@@ -261,7 +310,9 @@ async function respond(request: Request): Promise<Response> {
 		return Response.json(
 			{
 				error:
-					error instanceof KnowledgeUnavailable ? error.detail : unavailable,
+					error instanceof KnowledgeUnavailable
+						? error.detail
+						: chatUnavailable,
 			},
 			{ status: 503, headers },
 		);

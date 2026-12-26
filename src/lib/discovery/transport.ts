@@ -55,6 +55,17 @@ export function certificateNames(all: readonly string[]): string[] {
 		: all.slice(0, maxNames);
 }
 
+/** One question in one datagram, sent to the device itself and never to a group or a broadcast address. */
+export interface DirectQuestion {
+	/** The pinned, scope-checked address; the question goes nowhere else. */
+	ip: string;
+	/** mDNS or UPnP. */
+	port: 5353 | 1900;
+	payload: Uint8Array;
+	timeoutMs: number;
+	signal: AbortSignal;
+}
+
 export interface TlsInfo {
 	/** Certificate subject CN and DNS subject alternative names; untrusted. */
 	names: string[];
@@ -63,7 +74,7 @@ export interface TlsInfo {
 }
 
 /**
- * Everything the engine does on the network. Production uses unicast TCP, HTTP and DNS only;
+ * Everything the engine does on the network. Production uses unicast TCP, UDP, HTTP and DNS only;
  * tests inject a simulated homelab. Each call receives the already-resolved private address.
  */
 export interface DiscoveryTransport {
@@ -91,4 +102,9 @@ export interface DiscoveryTransport {
 		servers: readonly string[],
 		signal: AbortSignal,
 	): Promise<string[]>;
+	/**
+	 * What came back from that address, raw and capped; empty when nothing did. Without it a run
+	 * asks no device what it is, as the repeated checks for changes do.
+	 */
+	ask?(question: DirectQuestion): Promise<Uint8Array[]>;
 }

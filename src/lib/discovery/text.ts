@@ -28,19 +28,28 @@ const entities: Record<string, string> = {
 	nbsp: " ",
 };
 
-/** The page title, entity-decoded, or undefined. Only used for matching and as untrusted text. */
-export function htmlTitle(body: string): string | undefined {
-	const match = /<title[^>]*>([\s\S]{0,400}?)<\/title>/i.exec(body);
-	if (!match) return undefined;
-	return match[1]
-		.replace(/&(#\d{1,6}|#x[\da-f]{1,5}|[a-z]+);/gi, (whole, code: string) => {
-			if (code[0] !== "#") return entities[code.toLowerCase()] ?? whole;
+/** Named and numbered characters as themselves. Nothing a document defines itself is known here. */
+export const decodeEntities = (text: string): string =>
+	text.replace(
+		/&(#\d{1,6}|#x[\da-f]{1,5}|[a-z]+);/gi,
+		(whole, code: string) => {
+			if (code[0] !== "#")
+				return Object.hasOwn(entities, code.toLowerCase())
+					? entities[code.toLowerCase()]
+					: whole;
 			const n =
 				code[1] === "x" || code[1] === "X"
 					? Number.parseInt(code.slice(2), 16)
 					: Number(code.slice(1));
 			return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : "";
-		})
+		},
+	);
+
+/** The page title, entity-decoded, or undefined. Only used for matching and as untrusted text. */
+export function htmlTitle(body: string): string | undefined {
+	const match = /<title[^>]*>([\s\S]{0,400}?)<\/title>/i.exec(body);
+	if (!match) return undefined;
+	return decodeEntities(match[1])
 		.replace(unsafe, " ")
 		.replace(/\s+/g, " ")
 		.trim();

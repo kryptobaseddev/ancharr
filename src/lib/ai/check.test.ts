@@ -4,12 +4,18 @@ import { join } from "node:path";
 import { fakeText } from "@tanstack/ai/testing";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
-import { defaultModels, providers } from "./settings";
+import { providers } from "./settings";
 
 const privateText = "synthetic-private-content";
+const testModels = {
+	ollama: "llama3.2",
+	anthropic: "claude-haiku-5-5",
+	openai: "gpt-5.4-mini",
+	gemini: "gemini-4-flash",
+} as const;
 const local = {
 	provider: "ollama",
-	model: defaultModels.ollama,
+	model: testModels.ollama,
 	cloudContextAllowed: false,
 };
 
@@ -32,7 +38,10 @@ function models(provider: Cloud, ids: string[], init?: ResponseInit) {
 						supportedGenerationMethods: ["generateContent"],
 					})),
 				}
-			: { data: ids.map((id) => ({ id })), has_more: false };
+			: {
+					data: ids.map((id) => ({ id })),
+					has_more: false,
+				};
 	vi.mocked(fetch).mockResolvedValueOnce(Response.json(body, init));
 }
 
@@ -114,7 +123,7 @@ it("only accepts explicit same-origin admin checks with a fixed empty payload an
 		ok: false,
 		error: expect.stringMatching(/choose/i),
 	});
-	const cloud = { ...local, provider: "openai", model: defaultModels.openai };
+	const cloud = { ...local, provider: "openai", model: testModels.openai };
 	await settings(cloud);
 	expect(await check()).toMatchObject({
 		ok: false,
@@ -142,7 +151,7 @@ it("sends one fixed prompt per provider and runs only the local read after it an
 				? local
 				: {
 						provider,
-						model: defaultModels[provider],
+						model: testModels[provider],
 						cloudContextAllowed: true,
 						apiKey: privateText,
 					};
@@ -255,17 +264,17 @@ it("times out even if an adapter ignores cancellation", async () => {
 	vi.useFakeTimers();
 	fake.setResponses([async () => new Promise<never>(() => {})]);
 	const pending = check();
-	await vi.advanceTimersByTimeAsync(26000);
+	await vi.advanceTimersByTimeAsync(240_000);
 	expect(await pending).toMatchObject({
 		ok: false,
-		error: expect.stringMatching(/timed out/i),
+		error: expect.stringMatching(/No answer from llama3\.2 for 4 minutes/i),
 	});
 	expect(isModelChecked()).toBe(false);
 });
 
 const openai = {
 	provider: "openai",
-	model: defaultModels.openai,
+	model: testModels.openai,
 	cloudContextAllowed: true,
 	apiKey: privateText,
 };
@@ -333,7 +342,7 @@ it("tests a submitted key before saving it, and a failure saves nothing", async 
 it("reads Gemini's bad-key reason, Anthropic's later pages and dated snapshots", async () => {
 	const { test, fake } = await hub();
 	fake.setResponses([{ text: "OK" }]);
-	const gemini = { ...openai, provider: "gemini", model: defaultModels.gemini };
+	const gemini = { ...openai, provider: "gemini", model: testModels.gemini };
 	vi.mocked(fetch).mockResolvedValueOnce(
 		Response.json(
 			{
@@ -350,7 +359,7 @@ it("reads Gemini's bad-key reason, Anthropic's later pages and dated snapshots",
 	const anthropic = {
 		...openai,
 		provider: "anthropic",
-		model: defaultModels.anthropic,
+		model: testModels.anthropic,
 	};
 	vi.mocked(fetch)
 		.mockResolvedValueOnce(
@@ -449,8 +458,107 @@ it("offers only the reasoning levels the model supports, and sends the chosen on
 	).toMatchObject({ error: expect.any(String) });
 });
 
+it("maps real SDK setup failures and preserves provider, model and check time", async () => {
+	const { test, adapter } = await hub();
+	const anthropic = {
+		...openai,
+		provider: "anthropic" as const,
+		model: testModels.anthropic,
+	};
+	models("anthropic", [anthropic.model]);
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json(
+			{
+				type: "error",
+				error: {
+					type: "invalid_request_error",
+					message: "Your credit balance is too low to use this model.",
+				},
+			},
+			{ status: 400 },
+		),
+	);
+	const gemini = {
+		...openai,
+		provider: "gemini" as const,
+		model: testModels.gemini,
+	};
+	models("gemini", [gemini.model]);
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json(
+			{
+				error: {
+					status: "INVALID_ARGUMENT",
+					details: [{ reason: "API_KEY_INVALID" }],
+				},
+			},
+			{ status: 400 },
+		),
+	);
+	adapter.mockRestore();
+
+	const credit = await test(anthropic);
+	expect(credit).toMatchObject({
+		ok: false,
+		cause: "no-credit",
+		error: expect.stringContaining("no available credit"),
+		settings: {
+			lastCheck: {
+				provider: "anthropic",
+				model: anthropic.model,
+				cause: "no-credit",
+			},
+		},
+	});
+	expect(Date.parse(credit.settings.lastCheck.at)).not.toBeNaN();
+	expect(JSON.stringify(credit)).not.toContain(
+		"Your credit balance is too low",
+	);
+
+	const key = await test(gemini);
+	expect(key).toMatchObject({
+		ok: false,
+		cause: "invalid-key",
+		error: expect.stringContaining("rejected this API key"),
+		settings: {
+			lastCheck: {
+				provider: "gemini",
+				model: gemini.model,
+				cause: "invalid-key",
+			},
+		},
+	});
+	expect(Date.parse(key.settings.lastCheck.at)).not.toBeNaN();
+});
+
+it("distinguishes Ollama not running from a model that is not installed", async () => {
+	const { settings, check, adapter } = await hub();
+	await settings(local);
+	adapter.mockRestore();
+	vi.mocked(fetch).mockRejectedValueOnce(new Error("fetch failed"));
+	const down = await check();
+	expect(down).toMatchObject({ ok: false, cause: "ollama-down" });
+	expect(down.error).toContain("http://127.0.0.1:11434");
+	expect(down.settings.lastCheck).toMatchObject({
+		provider: "ollama",
+		model: local.model,
+		cause: "ollama-down",
+	});
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({ error: "model not found" }, { status: 404 }),
+	);
+	const missing = await check();
+	expect(missing).toMatchObject({ ok: false, cause: "ollama-model-missing" });
+	expect(missing.error).toContain(`${local.model} is not installed`);
+	expect(missing.settings.lastCheck).toMatchObject({
+		provider: "ollama",
+		model: local.model,
+		cause: "ollama-model-missing",
+	});
+});
+
 it("lists the live catalog, caches it, and flags a saved model the provider dropped", async () => {
-	const { request, test, settings, fake } = await hub();
+	const { request, test, check, settings, fake } = await hub();
 	const catalog = async (body: unknown) =>
 		(await request("?models", body)).json();
 	expect(await catalog({ provider: "gemini" })).toMatchObject({
@@ -481,6 +589,16 @@ it("lists the live catalog, caches it, and flags a saved model the provider drop
 	});
 	expect(Date.parse(dropped.fetchedAt)).not.toBeNaN();
 	expect(await settings()).toMatchObject({ model: openai.model });
+	models("openai", ["gpt-5.5-mini", "gpt-4o"]);
+	const vanished = await check();
+	expect(vanished).toMatchObject({
+		ok: false,
+		cause: "model-unavailable",
+		settings: {
+			lastCheck: { provider: "openai", model: openai.model, ok: false },
+		},
+	});
+	expect(Date.parse(vanished.settings.lastCheck.at)).not.toBeNaN();
 
 	vi.mocked(fetch).mockResolvedValueOnce(
 		new Response(privateText, { status: 401 }),

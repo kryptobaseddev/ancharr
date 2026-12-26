@@ -27,6 +27,7 @@ it("does not treat the built-in default as a choice, and separates key, consent 
 		"needs-consent",
 	);
 	const openai = { ...base, provider: "openai" as const, model: "gpt-4o-mini" };
+	expect(modelSetupState({ ...openai, model: "" })).toBe("unchosen");
 	expect(modelSetupState(openai)).toBe("needs-key");
 	expect(
 		modelSetupState({ ...openai, keys: { ...base.keys, openai: "saved" } }),

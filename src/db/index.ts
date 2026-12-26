@@ -257,6 +257,138 @@ sqlite.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS contact_exceptions_active ON contact_exceptions(cidr) WHERE lifted_at IS NULL;
 `);
 
+/**
+ * Ensure Ancharr's dynamic auth configuration, OAuth provider registry, and shared rate-limit
+ * tables exist in `db`. Centralized here so fresh and upgraded databases share an identical schema.
+ */
+export function ensureAuthAuxTables(dbConn: Database.Database): void {
+	dbConn.exec(`
+		CREATE TABLE IF NOT EXISTS ancharr_oauth_providers (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 0,
+			validated_at INTEGER,
+			config_json TEXT NOT NULL,
+			secret_sealed TEXT,
+			created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+			updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+		);
+
+		CREATE TABLE IF NOT EXISTS ancharr_auth_settings (
+			id TEXT PRIMARY KEY CHECK (id = 'default'),
+			config_json TEXT NOT NULL DEFAULT '{}',
+			secrets_sealed TEXT,
+			updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+		);
+
+		CREATE TABLE IF NOT EXISTS ancharr_rate_limit (
+			bucket TEXT NOT NULL,
+			key TEXT NOT NULL,
+			window_start INTEGER NOT NULL,
+			count INTEGER NOT NULL,
+			PRIMARY KEY (bucket, key)
+		);
+		CREATE INDEX IF NOT EXISTS idx_ancharr_rate_limit_start
+			ON ancharr_rate_limit (bucket, window_start);
+	`);
+}
+
+ensureAuthAuxTables(sqlite);
+
+/**
+ * SQLite's ALTER TABLE ADD COLUMN cannot add UNIQUE constraints and emits default values
+ * differently from CREATE TABLE. After Better Auth upgrades a 0.3.1 / 0.4.0 "user" table,
+ * rebuild it atomically when its unique autoindexes or isAnonymous default diverge from a fresh DB.
+ */
+export function reconcileUpgradedUserTable(dbConn: Database.Database): void {
+	const cols = dbConn
+		.prepare("SELECT name, dflt_value FROM pragma_table_info('user')")
+		.all() as Array<{ name: string; dflt_value: string | null }>;
+	if (cols.length === 0) return;
+
+	const indexes = dbConn
+		.prepare("SELECT name, \"unique\", origin FROM pragma_index_list('user')")
+		.all() as Array<{ name: string; unique: number; origin: string }>;
+	const uniqueAutoCols = new Set<string>();
+	for (const idx of indexes) {
+		if (idx.unique !== 1 || idx.origin !== "u") continue;
+		const idxCols = dbConn
+			.prepare("SELECT name FROM pragma_index_info(?)")
+			.all(idx.name) as Array<{ name: string | null }>;
+		if (idxCols.length === 1 && idxCols[0]?.name) {
+			uniqueAutoCols.add(idxCols[0].name);
+		}
+	}
+
+	const isAnonCol = cols.find((col) => col.name === "isAnonymous");
+	const exactMatch =
+		uniqueAutoCols.has("email") &&
+		uniqueAutoCols.has("phoneNumber") &&
+		uniqueAutoCols.has("username") &&
+		isAnonCol !== undefined &&
+		isAnonCol.dflt_value === null;
+	if (exactMatch) return;
+
+	const targetCols = [
+		"id",
+		"name",
+		"email",
+		"emailVerified",
+		"image",
+		"createdAt",
+		"updatedAt",
+		"phoneNumber",
+		"phoneNumberVerified",
+		"username",
+		"displayUsername",
+		"isAnonymous",
+		"role",
+		"banned",
+		"banReason",
+		"banExpires",
+		"twoFactorEnabled",
+	];
+	const existingNames = new Set(cols.map((col) => col.name));
+	const copyCols = targetCols.filter((name) => existingNames.has(name));
+	const quotedCols = copyCols.map((name) => `"${name}"`).join(", ");
+
+	dbConn.pragma("foreign_keys = OFF");
+	try {
+		dbConn
+			.transaction(() => {
+				dbConn.exec(`
+					CREATE TABLE "user_reconcile_tmp" (
+						"id" text not null primary key,
+						"name" text not null,
+						"email" text not null unique,
+						"emailVerified" integer not null,
+						"image" text,
+						"createdAt" date not null,
+						"updatedAt" date not null,
+						"phoneNumber" text unique,
+						"phoneNumberVerified" integer,
+						"username" text unique,
+						"displayUsername" text,
+						"isAnonymous" integer,
+						"role" text,
+						"banned" integer,
+						"banReason" text,
+						"banExpires" date,
+						"twoFactorEnabled" integer
+					);
+					INSERT INTO "user_reconcile_tmp" (${quotedCols})
+					SELECT ${quotedCols} FROM "user";
+					DROP TABLE "user";
+					ALTER TABLE "user_reconcile_tmp" RENAME TO "user";
+				`);
+			})
+			.immediate();
+	} finally {
+		dbConn.pragma("foreign_keys = ON");
+	}
+}
+
 // The list of approved ranges. A stored scan is not an approval, so the first start carries over
 // only the ranges of completed setup runs that a current owner started.
 sqlite

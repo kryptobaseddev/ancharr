@@ -3,6 +3,7 @@ import { type HostNetwork, planExclusions } from "#/lib/discovery/host.server";
 import { gatherSeeds } from "#/lib/discovery/seeds";
 import type {
 	ConnectResult,
+	DirectQuestion,
 	DiscoveryTransport,
 	HttpProbe,
 	HttpReply,
@@ -44,6 +45,15 @@ export class SimDiscoveryTransport implements DiscoveryTransport {
 	): Promise<ConnectResult> {
 		const result = await this.sim.connect(ip, port, { timeoutMs, signal });
 		return result === "closed" ? "refused" : result;
+	}
+
+	ask({
+		ip,
+		port,
+		payload,
+		...options
+	}: DirectQuestion): Promise<Uint8Array[]> {
+		return this.sim.ask(ip, port, payload, options);
 	}
 
 	async http(probe: HttpProbe): Promise<HttpReply> {

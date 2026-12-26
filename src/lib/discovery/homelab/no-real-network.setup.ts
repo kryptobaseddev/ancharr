@@ -1,3 +1,4 @@
+import dgram from "node:dgram";
 import net from "node:net";
 import { afterAll, beforeAll, expect, vi } from "vitest";
 
@@ -31,6 +32,7 @@ vi.mock("#/lib/discovery/transport.server", async (importOriginal) =>
 
 const loopback = new Set(["127.0.0.1", "localhost", "::1"]);
 const connect = net.Socket.prototype.connect;
+const sending = dgram.Socket.prototype.send;
 
 /** Where a Socket.connect call goes: a host for TCP, null for a local (Unix) socket path. */
 function hostOf(args: unknown[]): string | null {
@@ -52,6 +54,9 @@ beforeAll(() => {
 		"fetch",
 		vi.fn().mockRejectedValue(new Error("T177: a real fetch was attempted")),
 	);
+	dgram.Socket.prototype.send = () => {
+		throw new Error("T177: a datagram was attempted");
+	};
 	net.Socket.prototype.connect = function guarded(
 		this: net.Socket,
 		...args: unknown[]
@@ -66,5 +71,6 @@ beforeAll(() => {
 afterAll(() => {
 	if (!inLab()) return;
 	net.Socket.prototype.connect = connect;
+	dgram.Socket.prototype.send = sending;
 	vi.unstubAllGlobals();
 });

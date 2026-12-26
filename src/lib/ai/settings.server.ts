@@ -11,6 +11,7 @@ import { readJson } from "#/lib/json.server";
 import { invokeAction } from "#/lib/mcp/tools";
 import { limitActionRequest } from "#/lib/rate-limit.server";
 import { hasMasterKey, openSecret, sealSecret } from "#/lib/secrets.server";
+import { providerFailureCause } from "./failures.server";
 import {
 	latestPerFamily,
 	listsModel,
@@ -26,8 +27,9 @@ import {
 	type AISettings,
 	type ByokProvider,
 	type CheckCause,
+	checkCauseMessage,
 	checkCauses,
-	defaultModels,
+	localDefaultModel,
 	type ModelCatalog,
 	needsConsent,
 	providers,
@@ -82,10 +84,13 @@ function selection() {
 	const provider = providerSchema.parse(
 		active?.provider ?? (process.env.ANCHARR_AI_PROVIDER?.trim() || "ollama"),
 	);
-	const model = modelSchema.parse(
-		active?.model ??
-			(process.env.ANCHARR_AI_MODEL?.trim() || defaultModels[provider]),
-	);
+	const model = modelSchema
+		.or(z.literal(""))
+		.parse(
+			active?.model ??
+				(process.env.ANCHARR_AI_MODEL?.trim() ||
+					(provider === "ollama" ? localDefaultModel : "")),
+		);
 	const origin = ollamaOrigin();
 	const cloudContextAllowed = Boolean(
 		active?.cloudContextAllowed &&
@@ -98,7 +103,7 @@ function selection() {
 				row.id === (active?.provider === name ? "default" : name),
 		)?.apiKeyEnc;
 	}
-	// The built-in Ollama fallback is not a choice: Hub AI stays off until one is saved or set.
+	// A local fallback or a cloud provider alone is not a model choice.
 	const chosen = Boolean(active || process.env.ANCHARR_AI_PROVIDER?.trim());
 	const reasoning = z
 		.enum(reasoningLevels)
@@ -134,7 +139,7 @@ function savedConfig(): ByokConfig {
 		origin,
 		savedKey,
 	} = selection();
-	if (!chosen) throw new CheckFailure("unchosen");
+	if (!chosen || !model) throw new CheckFailure("unchosen");
 	if (needsConsent(provider, model, origin) && !cloudContextAllowed)
 		throw new CheckFailure("consent");
 	const credential = savedKey(provider);
@@ -235,7 +240,10 @@ async function setupModelReply(
 ): Promise<string> {
 	const abortController = new AbortController();
 	const abort = () => abortController.abort();
-	const timer = setTimeout(abort, 25_000);
+	const timer = setTimeout(
+		abort,
+		config.provider === "ollama" ? 240_000 : 60_000,
+	);
 	signal.addEventListener("abort", abort, { once: true });
 	const guard = allowed && guardFetch(allowed);
 	const watch = allowed
@@ -277,10 +285,12 @@ async function setupModelReply(
 		]);
 		if (!text.trim() || (allowed && !allowed())) throw new Error();
 		return text.trim();
-	} catch {
+	} catch (error) {
 		if (allowed && !allowed()) throw new CheckFailure("consent");
 		throw new CheckFailure(
-			abortController.signal.aborted || signal.aborted ? "timeout" : "no-reply",
+			abortController.signal.aborted || signal.aborted
+				? "timeout"
+				: (providerFailureCause(error, config.provider) ?? "no-reply"),
 		);
 	} finally {
 		clearTimeout(timer);
@@ -296,6 +306,7 @@ async function setupModelReply(
 async function verify(
 	config: ByokConfig,
 	signal: AbortSignal,
+	missingCause: "model-access" | "model-unavailable" = "model-access",
 ): Promise<CheckCause | undefined> {
 	const { provider, model, apiKey } = config;
 	if (
@@ -307,7 +318,7 @@ async function verify(
 		if (provider !== "ollama") {
 			if (!apiKey) return "no-key";
 			const catalog = await providerCatalog(provider, apiKey, signal, true);
-			if (!listsModel(catalog.ids, model)) return "model-access";
+			if (!listsModel(catalog.ids, model)) return missingCause;
 			const levels = catalog.models.find(
 				(m) => m.id === model,
 			)?.reasoningLevels;
@@ -349,11 +360,11 @@ function recordCheck(
 		.run();
 }
 
-function checkResponse(cause: CheckCause | undefined) {
+function checkResponse(cause: CheckCause | undefined, config?: ByokConfig) {
 	return Response.json(
 		{
 			ok: !cause,
-			...(cause && { cause, error: checkCauses[cause] }),
+			...(cause && { cause, error: checkCauseMessage(cause, config) }),
 			settings: publicSettings(),
 		},
 		{ headers },
@@ -383,7 +394,7 @@ async function checkModel(request: Request): Promise<Response> {
 	let cause: CheckCause | undefined;
 	try {
 		config = savedConfig();
-		cause = await verify(config, request.signal);
+		cause = await verify(config, request.signal, "model-unavailable");
 	} catch (error) {
 		cause = error instanceof CheckFailure ? error.cause : "settings";
 	}
@@ -397,7 +408,7 @@ async function checkModel(request: Request): Promise<Response> {
 				cause,
 				config && modelRevision(config),
 			);
-			return checkResponse(cause);
+			return checkResponse(cause, config);
 		},
 		{ behavior: "immediate" },
 	);
@@ -473,7 +484,7 @@ async function testAndSave(request: Request): Promise<Response> {
 				return checkResponse(undefined);
 			cause ??= "changed";
 			recordCheck("ai.test", candidate, cause);
-			return checkResponse(cause);
+			return checkResponse(cause, candidate);
 		},
 		{ behavior: "immediate" },
 	);

@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { Driver } from "#/lib/adapters/providers";
+import type { HomeKind } from "#/lib/discovery/self-description";
 import { sessionRequest } from "#/lib/owner-request";
 
 /**
@@ -231,8 +232,19 @@ export interface SetupRecord {
 	confirmed: boolean;
 }
 
+/** A device that answered the scans, with its name and what it says it is. All of it may be text from the network. */
+export interface SetupDevice {
+	ip: string;
+	asked?: true;
+	knownAs?: string;
+	ownName?: true;
+	says?: { kind?: HomeKind; product?: string };
+	device?: { name: string; confirmed: boolean };
+}
+
 export interface SetupRunView {
 	run: SetupRun;
+	devices?: SetupDevice[];
 	work: SetupWork[];
 	questions: SetupQuestion[];
 	changes: SetupChange[];

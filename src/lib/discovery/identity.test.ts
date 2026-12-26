@@ -5,7 +5,10 @@ import {
 	isRandomMac,
 	joinObservations,
 	macsByAddress,
+	ownWords,
+	withAsked,
 } from "./identity";
+import type { AskedHost } from "./self-description";
 
 const nas = "a4:ae:11:00:00:01";
 const tv = "a4:ae:11:00:00:02";
@@ -238,4 +241,54 @@ it.each([
 	"esp32-living-room-lamp-2",
 ])("takes a host name: %s", (name) => {
 	expect(named(`${name}.`)).toBe(name);
+});
+
+it("puts what the device itself says last, and forgets it when the address went to another device", () => {
+	const ip = "10.0.0.5";
+	const asked: AskedHost = {
+		ip,
+		at: time(60),
+		asked: true,
+		says: {
+			kind: "Printer",
+			product: "Example P1",
+			name: "brother",
+			source: "mdns",
+		},
+		dnsName: "office.home.lan",
+	};
+	const name = (
+		observations: DeviceObservation[],
+		more: Partial<AskedHost> = {},
+	) =>
+		deviceAt(
+			withAsked(joinObservations(observations), [{ ...asked, ...more }]),
+			ip,
+		)?.name;
+	const server = heard("Pi-hole", 0, ip, { mac: nas, name: "desk-printer" });
+	expect(name([server])).toBe("desk-printer");
+	expect(name([])).toBe("office.home.lan");
+	expect(name([], { dnsName: null })).toBe("brother");
+	expect(name([], { dnsName: "dhcp-10-0-0-5.isp.example" })).toBe("brother");
+	const devices = withAsked(joinObservations([server]), [asked]);
+	expect(devices).toHaveLength(1);
+	// The MAC address and its times stay those of the server.
+	expect(macsByAddress(devices).get(ip)).toMatchObject({
+		mac: nas,
+		at: time(0),
+	});
+	expect(ownWords(devices[0], ip)).toMatchObject({
+		kind: "Printer",
+		product: "Example P1",
+		at: time(60),
+	});
+	const lease = (minute: number) =>
+		withAsked(
+			joinObservations([
+				heard("Pi-hole", minute, ip, { mac: tv, leased: true }),
+			]),
+			[asked],
+		);
+	expect(ownWords(lease(50)[0], ip)).toBeDefined();
+	expect(ownWords(lease(70)[0], ip)).toBeUndefined();
 });

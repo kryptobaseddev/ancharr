@@ -1,19 +1,85 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+	createHash,
+	createHmac,
+	randomBytes,
+	timingSafeEqual,
+} from "node:crypto";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import { apiKey } from "@better-auth/api-key";
 import { passkey } from "@better-auth/passkey";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import {
+	APIError,
+	createAuthMiddleware,
+	getSessionFromCtx,
+} from "better-auth/api";
 import { getMigrations } from "better-auth/db/migration";
-import { admin, twoFactor } from "better-auth/plugins";
+import {
+	admin,
+	anonymous,
+	bearer,
+	customSession,
+	emailOTP,
+	genericOAuth,
+	jwt,
+	lastLoginMethod,
+	magicLink,
+	multiSession,
+	oAuthProxy,
+	oneTap,
+	phoneNumber,
+	twoFactor,
+	username,
+} from "better-auth/plugins";
+import { oneTimeToken } from "better-auth/plugins/one-time-token";
 import { z } from "zod";
-import { dbPath, sqlite } from "#/db";
+import { dbPath, reconcileUpgradedUserTable, sqlite } from "#/db";
+import { readCaptchaConfig } from "#/lib/auth-captcha.server";
+import {
+	authEmailConfigured,
+	deliverAuthEmail,
+	registerEmailConfigResolver,
+} from "#/lib/auth-email.server";
+import {
+	assertCanDeleteUser,
+	assertFreshSession,
+	assertNotRemovingFinalAuthMethod,
+	cleanupDeletedAccountState,
+	isUserBannedByEmail,
+	isUserBannedByPhone,
+	pruneExpiredSessions,
+	pruneExpiredSessionsThrottled,
+	readSessionPolicy,
+} from "#/lib/auth-lifecycle.server";
+import {
+	type BuiltInProviderStatus,
+	buildBuiltInSocialProviders,
+	ensureGenericOAuthTable,
+	listConfiguredEnabledOAuthProviderIds,
+	loadDynamicBuiltInSocialProviders,
+	loadEnabledGenericOAuthConfigs,
+	type PublicOAuthProvider,
+	readOAuthProxyConfig,
+	readOneTapConfig,
+} from "#/lib/auth-oauth.server";
+import {
+	getRuntimeAuthSettings,
+	type PublicAdminAuthSettings,
+	toPublicAdminAuthSettings,
+} from "#/lib/auth-settings.server";
+import {
+	authSmsConfigured,
+	deliverAuthSms,
+	registerSmsConfigResolver,
+} from "#/lib/auth-sms.server";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
+import { checkBreachedPassword } from "#/lib/password-breach.server";
 import {
 	clientAddressHeader,
+	enableSqliteAuthRateLimits,
 	guardedAuthPaths,
 	limitSetupRequest,
 } from "#/lib/rate-limit.server";
@@ -38,6 +104,26 @@ if (isIP(url.hostname.replace(/^\[|\]$/g, ""))) {
 export const authOrigin = url.origin;
 // A remote BETTER_AUTH_URL means requests arrive through a proxy, so the peer address proves nothing.
 const localOrigin = url.hostname === "localhost";
+const jwtEnabled = process.env.ANCHARR_JWT_AUTH === "true";
+const bearerEnabled = process.env.ANCHARR_BEARER_AUTH === "true";
+const oneTimeTokenEnabled = process.env.ANCHARR_ONE_TIME_TOKEN_AUTH === "true";
+const configuredCaptcha = readCaptchaConfig();
+const sessionPolicy = readSessionPolicy(process.env);
+if (sessionPolicy.rateLimitStorage === "database") {
+	enableSqliteAuthRateLimits(sqlite);
+}
+export function currentSessionPolicy() {
+	return sessionPolicy;
+}
+const passkeyUserVerification = z
+	.enum(["required", "preferred"])
+	.default("preferred")
+	.parse(process.env.ANCHARR_PASSKEY_USER_VERIFICATION || undefined);
+const jwtRotationSeconds = Number(
+	process.env.ANCHARR_JWT_ROTATION_SECONDS || 30 * 86_400,
+);
+if (!Number.isInteger(jwtRotationSeconds) || jwtRotationSeconds < 1)
+	throw new Error("ANCHARR_JWT_ROTATION_SECONDS must be a positive integer");
 
 /** Use BETTER_AUTH_SECRET when set, else a random secret created once beside the database. */
 function authSecret(): string {
@@ -58,19 +144,327 @@ function authSecret(): string {
 	return secret;
 }
 
-const options = {
+const resolvedSecret = authSecret();
+export function serverAuthSecretForSealing(): string {
+	return resolvedSecret;
+}
+
+ensureGenericOAuthTable(sqlite);
+const builtInOAuth = buildBuiltInSocialProviders(process.env, authOrigin);
+const oneTapConfig = readOneTapConfig(process.env);
+const oauthProxyConfig = readOAuthProxyConfig(
+	process.env,
+	resolvedSecret,
+	authOrigin,
+);
+
+function liveSettings() {
+	return getRuntimeAuthSettings(sqlite, resolvedSecret, process.env);
+}
+
+registerEmailConfigResolver(() => {
+	const current = liveSettings();
+	return {
+		webhookUrl: current.emailWebhookUrl,
+		webhookToken: current.emailWebhookToken,
+		from: current.emailFrom,
+	};
+});
+
+registerSmsConfigResolver(() => {
+	const current = liveSettings();
+	return {
+		webhookUrl: current.smsWebhookUrl,
+		webhookToken: current.smsWebhookToken,
+		from: current.smsFrom,
+	};
+});
+
+let dynamicPublicOAuthProviders: PublicOAuthProvider[] = [
+	...builtInOAuth.enabledProviders,
+];
+let dynamicBuiltInStatuses: BuiltInProviderStatus[] = [
+	...builtInOAuth.statuses,
+];
+let dynamicOAuthErrors: Record<string, string> = {};
+
+const oneTapPluginOptions = {
+	clientId: oneTapConfig?.clientId ?? "",
+	disableSignUp: true,
+};
+
+const bearerPlugin = bearer();
+const configuredBearer = bearerEnabled
+	? bearerPlugin
+	: {
+			...bearerPlugin,
+			hooks: { ...bearerPlugin.hooks, after: [] },
+		};
+const multiSessionPlugin = multiSession({ maximumSessions: 5 });
+const configuredMultiSession = {
+	...multiSessionPlugin,
+	hooks: {
+		...multiSessionPlugin.hooks,
+		after: (multiSessionPlugin.hooks?.after ?? []).map((hook) => ({
+			...hook,
+			matcher: (ctx: Parameters<typeof hook.matcher>[0]) =>
+				liveSettings().multiSessionEnabled && hook.matcher(ctx),
+		})),
+	},
+};
+
+type PasswordlessAccount = {
+	emailVerified: number;
+	twoFactorEnabled: number;
+	banned: number | null;
+};
+
+function passwordlessAccount(email: string): PasswordlessAccount | undefined {
+	return sqlite
+		.prepare(
+			'SELECT emailVerified, twoFactorEnabled, banned FROM "user" WHERE lower(email) = ?',
+		)
+		.get(email.toLowerCase()) as PasswordlessAccount | undefined;
+}
+
+function passwordlessAllowed(email: string): boolean {
+	const account = passwordlessAccount(email);
+	return (
+		!!account &&
+		!account.banned &&
+		Boolean(account.emailVerified) &&
+		!account.twoFactorEnabled
+	);
+}
+
+function magicLinkEmail(value: string): string | undefined {
+	try {
+		return z.object({ email: z.email() }).parse(JSON.parse(value)).email;
+	} catch {
+		return undefined;
+	}
+}
+
+export function activeOAuthProviderIds(): Set<string> {
+	return new Set(dynamicPublicOAuthProviders.map((provider) => provider.id));
+}
+
+/**
+ * Saved, enabled OAuth provider IDs (regardless of transient discovery outages), used by Admin
+ * lockout guards so an administrator's sole sign-in method cannot be deleted while an IdP is down.
+ */
+export function configuredEnabledOAuthProviderIds(): Set<string> {
+	return listConfiguredEnabledOAuthProviderIds(
+		sqlite,
+		resolvedSecret,
+		authOrigin,
+		builtInOAuth.enabledProviders.map((p) => p.id),
+		process.env,
+	);
+}
+
+function hashSmsOtp(identifier: string, code: string): string {
+	return createHmac("sha256", resolvedSecret)
+		.update(`sms-otp:${identifier}:${code}`)
+		.digest("base64url");
+}
+
+function sealStoredSmsOtp(identifier: string, code: string): void {
+	const digest = hashSmsOtp(identifier, code);
+	sqlite
+		.prepare("UPDATE verification SET value = ? WHERE identifier = ?")
+		.run(`hmac:${digest}:0`, identifier);
+}
+
+function verifyHashedSmsOtp(
+	phoneNumber: string,
+	code: string,
+	isReset: boolean,
+): boolean {
+	const identifier = isReset
+		? `phone-number-reset-${phoneNumber}`
+		: `phone-number-otp-${phoneNumber}`;
+	const row = sqlite
+		.prepare(
+			"SELECT id, value, expiresAt FROM verification WHERE identifier = ? ORDER BY createdAt DESC LIMIT 1",
+		)
+		.get(identifier) as
+		| { id: string; value: string; expiresAt: number | string }
+		| undefined;
+	if (!row) return false;
+	const expiresMs =
+		typeof row.expiresAt === "number"
+			? row.expiresAt
+			: Date.parse(row.expiresAt);
+	if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
+		sqlite.prepare("DELETE FROM verification WHERE id = ?").run(row.id);
+		return false;
+	}
+	const parts = row.value.split(":");
+	const isHashed = parts[0] === "hmac" && parts.length === 3;
+	const storedDigest = isHashed ? parts[1] : parts[0];
+	const attempts = Number(isHashed ? parts[2] : (parts[1] ?? 0));
+	if (!Number.isSafeInteger(attempts) || attempts >= 3) {
+		sqlite.prepare("DELETE FROM verification WHERE id = ?").run(row.id);
+		throw new APIError("FORBIDDEN", {
+			code: "TOO_MANY_ATTEMPTS",
+			message: "Too many attempts",
+		});
+	}
+	const candidate = isHashed ? hashSmsOtp(identifier, code) : code;
+	const expectedBuf = Buffer.from(storedDigest ?? "");
+	const actualBuf = Buffer.from(candidate);
+	const matched =
+		expectedBuf.length === actualBuf.length &&
+		timingSafeEqual(expectedBuf, actualBuf);
+	if (!matched) {
+		const nextAttempts = attempts + 1;
+		sqlite
+			.prepare("UPDATE verification SET value = ? WHERE id = ?")
+			.run(
+				isHashed
+					? `hmac:${storedDigest}:${nextAttempts}`
+					: `${storedDigest}:${nextAttempts}`,
+				row.id,
+			);
+		return false;
+	}
+	return true;
+}
+
+function revokeTrustedDevices(userId: string): void {
+	sqlite
+		.prepare(
+			"DELETE FROM verification WHERE identifier LIKE 'trust-device-%' AND value = ?",
+		)
+		.run(userId);
+}
+
+const baseOptions = {
 	appName: "Ancharr",
 	baseURL: authOrigin,
-	secret: authSecret(),
+	secret: resolvedSecret,
 	database: sqlite,
-	trustedOrigins: [authOrigin],
-	telemetry: { enabled: false },
-	// Better Auth limits by the address Ancharr found and leaves Ancharr's own paths to it.
-	advanced: { ipAddress: { ipAddressHeaders: [clientAddressHeader] } },
+	trustedOrigins: [
+		authOrigin,
+		...(oauthProxyConfig?.productionURL &&
+		oauthProxyConfig.productionURL !== authOrigin
+			? [oauthProxyConfig.productionURL]
+			: []),
+		...(oauthProxyConfig?.currentURL &&
+		oauthProxyConfig.currentURL !== authOrigin
+			? [oauthProxyConfig.currentURL]
+			: []),
+	],
+	session: {
+		expiresIn: sessionPolicy.expiresIn,
+		updateAge: sessionPolicy.updateAge,
+		freshAge: sessionPolicy.freshAge,
+		cookieCache: { enabled: sessionPolicy.cookieCacheEnabled },
+		storeSessionInDatabase: sessionPolicy.storeSessionInDatabase,
+	},
+	// Better Auth limits by the address Ancharr resolved (trusted-proxy aware) and leaves
+	// Ancharr's failure-counted paths to Ancharr's own guardAuthRequest limiter.
+	advanced: {
+		useSecureCookies: url.protocol === "https:",
+		ipAddress: { ipAddressHeaders: [clientAddressHeader] },
+	},
 	rateLimit: {
+		storage: sessionPolicy.rateLimitStorage,
 		customRules: Object.fromEntries(
-			guardedAuthPaths.map((path) => [path, false as const]),
+			guardedAuthPaths.map((guardedPath) => [guardedPath, false as const]),
 		),
+	},
+	account: {
+		encryptOAuthTokens: true,
+		// Explicit linking only from a signed-in, fresh session: never auto-link on OAuth email
+		// match, because trustedProviders bypasses provider email-verification checks.
+		accountLinking: {
+			enabled: true,
+			disableImplicitLinking: true,
+			trustedProviders: [],
+			allowDifferentEmails: false,
+		},
+	},
+	socialProviders: builtInOAuth.socialProviders,
+	telemetry: { enabled: false },
+	databaseHooks: {
+		verification: {
+			create: {
+				before: async (verification) => {
+					const prefix = "sign-in-otp-";
+					if (
+						verification.identifier.startsWith(prefix) &&
+						!passwordlessAllowed(verification.identifier.slice(prefix.length))
+					)
+						return false;
+					const resetPrefix = "forget-password-otp-";
+					if (
+						verification.identifier.startsWith(resetPrefix) &&
+						isUserBannedByEmail(
+							sqlite,
+							verification.identifier.slice(resetPrefix.length),
+						)
+					)
+						return false;
+				},
+			},
+		},
+		session: {
+			create: {
+				before: async (session) => {
+					const row = sqlite
+						.prepare('SELECT banned FROM "user" WHERE id = ?')
+						.get(session.userId) as { banned: number | null } | undefined;
+					if (row?.banned) return false;
+				},
+			},
+		},
+	},
+	disabledPaths: [
+		"/is-username-available",
+		...(!jwtEnabled ? ["/token", "/jwks"] : []),
+		...(!oneTimeTokenEnabled
+			? ["/one-time-token/generate", "/one-time-token/verify"]
+			: []),
+		...(!oauthProxyConfig
+			? ["/oauth-proxy-callback", "/callback/:id/oauth-proxy"]
+			: []),
+	],
+	user: {
+		deleteUser: {
+			enabled: true,
+			beforeDelete: async (user) => {
+				assertCanDeleteUser(sqlite, user.id, OWNER_ROLE);
+			},
+			afterDelete: async (user) => {
+				cleanupDeletedAccountState(sqlite, user.id);
+			},
+		},
+		changeEmail: {
+			enabled: true,
+			sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+				if (isUserBannedByEmail(sqlite, user.email)) return;
+				deliverAuthEmail({
+					kind: "change-email-confirmation",
+					to: user.email,
+					subject: "Approve your Ancharr email change",
+					text: `Approve changing your Ancharr email to ${newEmail}:\n\n${url}\n\nIf you did not request this, ignore this email.`,
+				});
+			},
+		},
+	},
+	emailVerification: {
+		sendOnSignUp: true,
+		sendVerificationEmail: async ({ user, url }) => {
+			if (isUserBannedByEmail(sqlite, user.email)) return;
+			deliverAuthEmail({
+				kind: "email-verification",
+				to: user.email,
+				subject: "Verify your Ancharr email",
+				text: `Verify your Ancharr email:\n\n${url}\n\nIf you did not request this, ignore this email.`,
+			});
+		},
 	},
 	emailAndPassword: {
 		enabled: true,
@@ -78,9 +472,280 @@ const options = {
 		disableSignUp: true,
 		minPasswordLength: 12,
 		maxPasswordLength: 128,
+		revokeSessionsOnPasswordReset: true,
+		onPasswordReset: async ({ user }) => {
+			revokeTrustedDevices(user.id);
+		},
+		requireEmailVerification:
+			process.env.ANCHARR_REQUIRE_EMAIL_VERIFICATION === "true",
+		sendResetPassword: async ({ user, url }) => {
+			if (isUserBannedByEmail(sqlite, user.email)) return;
+			deliverAuthEmail({
+				kind: "password-reset",
+				to: user.email,
+				subject: "Reset your Ancharr password",
+				text: `Reset your Ancharr password:\n\n${url}\n\nIf you did not request this, ignore this email.`,
+			});
+		},
 	},
 	hooks: {
 		before: createAuthMiddleware(async (ctx) => {
+			pruneExpiredSessionsThrottled(sqlite);
+			const live = liveSettings();
+			// Dynamically gated endpoints return 404 when disabled so Admin Panel toggles take effect live.
+			if (
+				ctx.path === "/admin/impersonate-user" &&
+				!live.impersonationEnabled
+			) {
+				throw new APIError("NOT_FOUND", { message: "Not found" });
+			}
+			if (ctx.path.startsWith("/multi-session/") && !live.multiSessionEnabled) {
+				throw new APIError("NOT_FOUND", { message: "Not found" });
+			}
+			// Enforce same-origin checks on all auth mutations (except OAuth form_post callbacks).
+			if (
+				ctx.request &&
+				ctx.request.method !== "GET" &&
+				ctx.request.method !== "HEAD" &&
+				!ctx.path.startsWith("/callback/") &&
+				!ctx.path.startsWith("/oauth2/callback/")
+			) {
+				const reqOrigin = ctx.request.headers.get("origin");
+				const fetchSite = ctx.request.headers.get("sec-fetch-site");
+				const allowedOrigins = new Set(baseOptions.trustedOrigins);
+				if (
+					(reqOrigin && !allowedOrigins.has(reqOrigin)) ||
+					(fetchSite && fetchSite !== "same-origin")
+				) {
+					throw new APIError("FORBIDDEN", {
+						message: "Cross-origin auth request rejected",
+					});
+				}
+			}
+			if (
+				!bearerEnabled &&
+				(ctx.request?.headers.has("authorization") ||
+					ctx.headers?.has("authorization"))
+			)
+				throw new APIError("FORBIDDEN", {
+					message: "Bearer sessions are not enabled",
+				});
+
+			// T088: Enforce One Tap same-origin request checks and closed sign-up.
+			if (ctx.path === "/one-tap/callback") {
+				if (!live.oneTapEnabled || !live.oneTapClientId) {
+					throw new APIError("NOT_FOUND", {
+						message: "Google One Tap is not enabled",
+					});
+				}
+				oneTapPluginOptions.clientId = live.oneTapClientId;
+				const reqOrigin = ctx.request?.headers.get("origin");
+				const fetchSite = ctx.request?.headers.get("sec-fetch-site");
+				if (
+					(reqOrigin && reqOrigin !== authOrigin) ||
+					(fetchSite && fetchSite !== "same-origin")
+				) {
+					throw new APIError("FORBIDDEN", {
+						message: "Cross-origin One Tap request rejected",
+					});
+				}
+			}
+
+			// T086/T087: Refuse public sign-up flag on social/generic OAuth initiation.
+			if (ctx.path === "/sign-in/social" && ctx.body) {
+				const body = ctx.body as { requestSignUp?: unknown };
+				if (body.requestSignUp === true) {
+					body.requestSignUp = false;
+				}
+			}
+
+			// T077: Protect against removing the user's final usable sign-in method.
+			// Only currently enabled OAuth providers count as usable methods.
+			if (ctx.path === "/passkey/delete-passkey") {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const passkeyId = (ctx.body as { id?: unknown } | undefined)?.id;
+				if (session?.user.id && typeof passkeyId === "string" && passkeyId) {
+					assertNotRemovingFinalAuthMethod(
+						sqlite,
+						session.user.id,
+						{ kind: "passkey", passkeyId },
+						activeOAuthProviderIds(),
+					);
+				}
+			}
+			if (ctx.path === "/unlink-account") {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const body = (ctx.body ?? {}) as {
+					providerId?: unknown;
+					accountId?: unknown;
+				};
+				if (session?.user.id) {
+					assertNotRemovingFinalAuthMethod(
+						sqlite,
+						session.user.id,
+						{
+							kind: "account",
+							providerId:
+								typeof body.providerId === "string"
+									? body.providerId
+									: undefined,
+							accountId:
+								typeof body.accountId === "string" ? body.accountId : undefined,
+						},
+						activeOAuthProviderIds(),
+					);
+				}
+			}
+			// T086/T087: Explicit social account linking requires a signed-in, fresh session.
+			if (ctx.path === "/link-social") {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				if (session?.session) {
+					assertFreshSession(session.session.createdAt, sessionPolicy.freshAge);
+				}
+			}
+			if (ctx.path === "/delete-user") {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				if (session?.user.id) {
+					assertCanDeleteUser(sqlite, session.user.id, OWNER_ROLE);
+					const body = (ctx.body ?? {}) as {
+						password?: unknown;
+						token?: unknown;
+					};
+					const hasPassword =
+						typeof body.password === "string" && body.password.length > 0;
+					const hasToken =
+						typeof body.token === "string" && body.token.length > 0;
+					if (!hasPassword && !hasToken) {
+						const createdAt =
+							session.session.createdAt instanceof Date
+								? session.session.createdAt.getTime()
+								: Number(new Date(session.session.createdAt));
+						const ageSeconds = (Date.now() - createdAt) / 1000;
+						if (
+							!Number.isFinite(ageSeconds) ||
+							ageSeconds > sessionPolicy.freshAge
+						) {
+							throw new APIError("BAD_REQUEST", {
+								code: "SESSION_EXPIRED",
+								message: "Session is not fresh",
+							});
+						}
+					}
+				}
+			}
+
+			if (
+				(ctx.path.startsWith("/phone-number/") ||
+					ctx.path === "/sign-in/phone-number") &&
+				(!live.phoneEnabled || !authSmsConfigured())
+			)
+				throw new APIError("FORBIDDEN", {
+					message: "Phone sign-in is not enabled",
+				});
+			// Require a fresh session when enrolling or changing a phone number on an existing account.
+			if (
+				ctx.path === "/phone-number/send-otp" ||
+				ctx.path === "/phone-number/verify"
+			) {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				if (session?.session) {
+					assertFreshSession(session.session.createdAt, sessionPolicy.freshAge);
+				}
+			}
+			if (ctx.path === "/phone-number/verify") ctx.body.disableSession = true;
+			// Banned users must never reset passwords by SMS.
+			if (ctx.path === "/phone-number/reset-password") {
+				const phone = (ctx.body as { phoneNumber?: unknown } | undefined)
+					?.phoneNumber;
+				if (typeof phone === "string" && isUserBannedByPhone(sqlite, phone)) {
+					throw new APIError("BAD_REQUEST", {
+						code: "INVALID_OTP",
+						message: "Invalid OTP",
+					});
+				}
+			}
+			// Banned users must never complete email OTP password resets; request endpoints
+			// silently suppress delivery and return the same 200 response as unknown addresses.
+			if (ctx.path === "/email-otp/reset-password") {
+				const email = (ctx.body as { email?: unknown } | undefined)?.email;
+				if (typeof email === "string" && isUserBannedByEmail(sqlite, email)) {
+					throw new APIError("BAD_REQUEST", {
+						code: "INVALID_OTP",
+						message: "Invalid OTP",
+					});
+				}
+			}
+			if (
+				(ctx.path.startsWith("/email-otp/") ||
+					ctx.path === "/sign-in/email-otp" ||
+					ctx.path === "/forget-password/email-otp") &&
+				(!live.emailOtpEnabled || !authEmailConfigured())
+			)
+				throw new APIError("FORBIDDEN", {
+					message: "Email one-time codes are not enabled",
+				});
+			if (ctx.path === "/sign-in/email-otp") {
+				const email = (ctx.body as { email?: unknown }).email;
+				if (typeof email !== "string" || !passwordlessAllowed(email)) {
+					if (typeof email === "string")
+						await ctx.context.internalAdapter.deleteVerificationByIdentifier(
+							`sign-in-otp-${email.toLowerCase()}`,
+						);
+					throw new APIError("BAD_REQUEST", {
+						code: "INVALID_OTP",
+						message: "Invalid OTP",
+					});
+				}
+			}
+			if (
+				(ctx.path === "/sign-in/magic-link" ||
+					ctx.path === "/magic-link/verify") &&
+				(!live.magicLinkEnabled || !authEmailConfigured())
+			)
+				throw new APIError("FORBIDDEN", {
+					message: "Email sign-in links are not enabled",
+				});
+			if (ctx.path === "/magic-link/verify") {
+				const token = (ctx.query as { token?: unknown }).token;
+				if (typeof token === "string" && token) {
+					const identifier = `magic-link:${createHash("sha256").update(token).digest("base64url")}`;
+					const pending = sqlite
+						.prepare("SELECT value FROM verification WHERE identifier = ?")
+						.get(identifier) as { value: string } | undefined;
+					const email = pending && magicLinkEmail(pending.value);
+					if (email && !passwordlessAllowed(email))
+						sqlite
+							.prepare("DELETE FROM verification WHERE identifier = ?")
+							.run(identifier);
+				}
+			}
+			if (ctx.path === "/sign-in/username" && !live.usernameEnabled)
+				throw new APIError("FORBIDDEN", {
+					message: "Username sign-in is not enabled",
+				});
+			if (
+				ctx.path === "/sign-in/anonymous" &&
+				(!live.anonymousEnabled || needsSetup())
+			)
+				throw new APIError("FORBIDDEN", {
+					message: needsSetup()
+						? "Create the owner account before starting a guest session"
+						: "Guest sessions are not enabled",
+				});
+			await checkBreachedPassword(ctx.path, ctx.body, live.hibpMode);
+			if (
+				ctx.request &&
+				[
+					"/request-password-reset",
+					"/send-verification-email",
+					"/change-email",
+				].includes(ctx.path) &&
+				!authEmailConfigured()
+			) {
+				throw new APIError("SERVICE_UNAVAILABLE", {
+					message: "Email delivery is not configured",
+				});
+			}
 			// Keys are issued only through Ancharr's owner-only routes calling auth.api.
 			if (ctx.request && ctx.path.startsWith("/api-key")) {
 				throw new APIError("FORBIDDEN", {
@@ -88,12 +753,145 @@ const options = {
 				});
 			}
 		}),
+		after: createAuthMiddleware(async (ctx) => {
+			if (ctx.path === "/admin/set-user-password") {
+				const returned = ctx.context.returned;
+				if (
+					returned instanceof APIError ||
+					(returned instanceof Response && !returned.ok)
+				)
+					return;
+				const userId = (ctx.body as { userId?: unknown } | undefined)?.userId;
+				if (typeof userId === "string" && userId) {
+					await ctx.context.internalAdapter.deleteUserSessions(userId);
+					revokeTrustedDevices(userId);
+				}
+			}
+			if (
+				bearerEnabled ||
+				[
+					"/token",
+					"/one-time-token/generate",
+					"/one-time-token/verify",
+				].includes(ctx.path)
+			)
+				ctx.setHeader("Cache-Control", "no-store");
+		}),
 	},
 	plugins: [
-		admin({ defaultRole: "user", adminRoles: [OWNER_ROLE] }),
-		twoFactor({ issuer: "Ancharr" }),
-		passkey({ rpID: url.hostname, rpName: "Ancharr", origin: authOrigin }),
+		// Start empty so a silent/unreachable external IdP never delays server startup or healthcheck;
+		// saved Generic OAuth providers are loaded asynchronously with strict timeouts after authReady.
+		genericOAuth({ config: [] }),
+		jwt({
+			disableSettingJwtHeader: true,
+			jwks: {
+				rotationInterval: jwtRotationSeconds,
+				gracePeriod: 30 * 86_400,
+			},
+			jwt: {
+				expirationTime: "15m",
+				definePayload: ({ user }) => ({ id: user.id, role: user.role }),
+			},
+		}),
+		configuredBearer,
+		configuredMultiSession,
+		oneTimeToken({ storeToken: "hashed", expiresIn: 3 }),
+		phoneNumber({
+			phoneNumberValidator: (phone) => /^\+[1-9]\d{7,14}$/.test(phone),
+			expiresIn: 300,
+			allowedAttempts: 3,
+			requireVerification: true,
+			verifyOTP: ({ phoneNumber, code }, ctx) => {
+				const isReset = ctx?.path === "/phone-number/reset-password";
+				if (isUserBannedByPhone(sqlite, phoneNumber)) return false;
+				return verifyHashedSmsOtp(phoneNumber, code, isReset);
+			},
+			sendOTP: ({ phoneNumber, code }) => {
+				if (isUserBannedByPhone(sqlite, phoneNumber)) return;
+				sealStoredSmsOtp(`phone-number-otp-${phoneNumber}`, code);
+				deliverAuthSms({ kind: "phone-verification", to: phoneNumber, code });
+			},
+			sendPasswordResetOTP: ({ phoneNumber, code }) => {
+				if (isUserBannedByPhone(sqlite, phoneNumber)) return;
+				sealStoredSmsOtp(`phone-number-reset-${phoneNumber}`, code);
+				deliverAuthSms({ kind: "password-reset", to: phoneNumber, code });
+			},
+		}),
+		emailOTP({
+			disableSignUp: true,
+			expiresIn: 300,
+			allowedAttempts: 3,
+			resendStrategy: "rotate",
+			storeOTP: "hashed",
+			changeEmail: { enabled: true, verifyCurrentEmail: true },
+			sendVerificationOTP: async ({ email, otp, type }) => {
+				if (isUserBannedByEmail(sqlite, email)) return;
+				if (type === "sign-in" && !passwordlessAllowed(email)) return;
+				deliverAuthEmail({
+					kind: "email-otp",
+					to: email,
+					subject: "Your Ancharr verification code",
+					text: `Your Ancharr ${type} code is ${otp}.\n\nIt expires in five minutes. Do not share it.`,
+				});
+			},
+		}),
+		magicLink({
+			disableSignUp: true,
+			storeToken: "hashed",
+			expiresIn: 300,
+			sendMagicLink: async ({ email, url }) => {
+				const account = passwordlessAccount(email);
+				if (!account || account.banned) return;
+				const allowed =
+					Boolean(account.emailVerified) && !account.twoFactorEnabled;
+				deliverAuthEmail({
+					kind: "magic-link",
+					to: email,
+					subject: allowed
+						? "Sign in to Ancharr"
+						: "Ancharr email sign-in is unavailable",
+					text: allowed
+						? `Sign in to Ancharr:\n\n${url}\n\nThis single-use link expires in five minutes.`
+						: "This account cannot use email sign-in links. Verify your email and use your configured sign-in methods.",
+				});
+			},
+		}),
+		username({ immutableUsername: true }),
+		anonymous({
+			// Guest changes are sample-only and never copy into a private account.
+			onLinkAccount: async () => undefined,
+		}),
+		admin({
+			defaultRole: "user",
+			adminRoles: [OWNER_ROLE],
+			impersonationSessionDuration: 3600,
+		}),
+		twoFactor({
+			issuer: "Ancharr",
+			trustDeviceMaxAge: 30 * 24 * 60 * 60,
+			twoFactorCookieMaxAge: 10 * 60,
+			backupCodeOptions: { storeBackupCodes: "encrypted" },
+		}),
+		passkey({
+			rpID: url.hostname,
+			rpName: "Ancharr",
+			origin: authOrigin,
+			authenticatorSelection: {
+				residentKey: "preferred",
+				userVerification: passkeyUserVerification,
+			},
+			registration: { supportedAlgorithmIDs: [-8, -7, -257] },
+		}),
 		apiKey({ enableSessionForAPIKeys: false }),
+		lastLoginMethod({
+			storeInDatabase: false,
+			customResolveMethod: (ctx) => {
+				if (ctx.path === "/sign-in/username") return "username";
+				if (ctx.path === "/sign-in/phone-number") return "phone";
+				if (ctx.path === "/sign-in/anonymous") return "anonymous";
+				return null;
+			},
+		}),
 		{
 			id: "ancharr-last-admin",
 			hooks: {
@@ -103,20 +901,343 @@ const options = {
 	],
 } satisfies BetterAuthOptions;
 
+const options = {
+	...baseOptions,
+	plugins: [
+		...baseOptions.plugins,
+		customSession(
+			async ({ user, session }) => ({
+				user,
+				session,
+				access: {
+					canManageUsers:
+						!user.isAnonymous &&
+						!user.banned &&
+						(user.role ?? "")
+							.split(",")
+							.some((role) => role.trim() === OWNER_ROLE),
+				},
+			}),
+			baseOptions,
+		),
+		oneTap(oneTapPluginOptions),
+		...(oauthProxyConfig
+			? [
+					oAuthProxy({
+						secret: oauthProxyConfig.secret,
+						productionURL: oauthProxyConfig.productionURL,
+						currentURL: oauthProxyConfig.currentURL,
+						maxAge: oauthProxyConfig.maxAge,
+					}),
+				]
+			: []),
+		...(configuredCaptcha ? [configuredCaptcha.plugin] : []),
+	],
+} satisfies BetterAuthOptions;
+
 /** The Better Auth server instance; await {@link authReady} before calling it. */
 export const auth = betterAuth(options);
 
 /** A signed-in user and session as returned by auth.api.getSession. */
 export type AuthSession = typeof auth.$Infer.Session;
 
+type BetterAuthSocialProviderInstance = Awaited<
+	typeof auth.$context
+>["socialProviders"][number];
+
+const lastGoodGenericInstances = new Map<
+	string,
+	{
+		fingerprint: string;
+		instance: BetterAuthSocialProviderInstance;
+		publicProvider: PublicOAuthProvider;
+	}
+>();
+
+let oauthReloadInFlight: Promise<void> | null = null;
+let oauthReloadQueued: { timeoutMs: number; retryBaseMs: number } | null = null;
+let oauthRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let oauthRetryAttempt = 0;
+
+function clearOAuthRetryTimer(): void {
+	if (oauthRetryTimer) {
+		clearTimeout(oauthRetryTimer);
+		oauthRetryTimer = null;
+	}
+}
+
+async function runSingleOAuthReload(
+	timeoutMs: number,
+	retryBaseMs: number,
+): Promise<void> {
+	clearOAuthRetryTimer();
+	const dynamicSocial = loadDynamicBuiltInSocialProviders(
+		sqlite,
+		resolvedSecret,
+		authOrigin,
+	);
+	const reloaded = loadEnabledGenericOAuthConfigs(
+		sqlite,
+		resolvedSecret,
+		authOrigin,
+		process.env,
+	);
+	const nextErrors: Record<string, string> = {
+		...dynamicSocial.decryptionErrors,
+		...reloaded.decryptionErrors,
+	};
+
+	const live = liveSettings();
+	oneTapPluginOptions.clientId = live.oneTapClientId;
+
+	// Merge env-configured built-in providers with admin-managed built-in providers (admin wins).
+	const mergedSocialConfig: Record<string, unknown> = {};
+	const enabledBuiltInPublic: PublicOAuthProvider[] = [];
+	const mergedStatuses: BuiltInProviderStatus[] = [];
+
+	for (const envStatus of builtInOAuth.statuses) {
+		const adminRec = dynamicSocial.adminRecords.get(envStatus.id);
+		if (adminRec) {
+			mergedStatuses.push({
+				...envStatus,
+				enabled: adminRec.enabled,
+				configured: true,
+				source: "admin",
+				hasSecret: adminRec.hasSecret,
+				fields: adminRec.fields,
+				error: adminRec.error,
+			});
+			if (adminRec.enabled && dynamicSocial.socialProviders[envStatus.id]) {
+				mergedSocialConfig[envStatus.id] =
+					dynamicSocial.socialProviders[envStatus.id];
+				enabledBuiltInPublic.push({
+					id: envStatus.id,
+					name: envStatus.name,
+					kind: "social",
+				});
+			}
+		} else {
+			mergedStatuses.push(envStatus);
+			const envProviderCfg = (
+				builtInOAuth.socialProviders as Record<string, unknown>
+			)[envStatus.id];
+			if (envStatus.enabled && envProviderCfg) {
+				mergedSocialConfig[envStatus.id] = envProviderCfg;
+				enabledBuiltInPublic.push({
+					id: envStatus.id,
+					name: envStatus.name,
+					kind: "social",
+				});
+			}
+		}
+	}
+
+	const context = await auth.$context;
+	let builtInInstances: typeof context.socialProviders = [];
+	if (Object.keys(mergedSocialConfig).length > 0) {
+		try {
+			const tempCtx = await betterAuth({
+				database: sqlite,
+				secret: resolvedSecret,
+				baseURL: authOrigin,
+				telemetry: { enabled: false },
+				socialProviders: mergedSocialConfig as NonNullable<
+					BetterAuthOptions["socialProviders"]
+				>,
+			}).$context;
+			builtInInstances = tempCtx.socialProviders;
+		} catch (error) {
+			nextErrors._social =
+				error instanceof Error
+					? `Built-in social providers failed to reload: ${error.message}`
+					: "Built-in social providers failed to reload";
+		}
+	}
+
+	const activeConfigIds = new Set(
+		reloaded.configs.map((cfg) => cfg.providerId),
+	);
+	for (const id of [...lastGoodGenericInstances.keys()]) {
+		if (!activeConfigIds.has(id)) {
+			lastGoodGenericInstances.delete(id);
+		}
+	}
+
+	const loadedDynamic: typeof context.socialProviders = [];
+	const loadedPublic: PublicOAuthProvider[] = [];
+	let hasTransientFailure = false;
+	for (let i = 0; i < reloaded.configs.length; i++) {
+		const cfg = reloaded.configs[i];
+		const pub = reloaded.publicProviders[i];
+		if (!cfg || !pub) continue;
+		const fingerprint = reloaded.fingerprints.get(cfg.providerId) ?? "";
+		const cached = lastGoodGenericInstances.get(cfg.providerId);
+		const canReuseCached =
+			cached !== undefined && cached.fingerprint === fingerprint;
+		try {
+			const plugin = genericOAuth({ config: [cfg] });
+			// Pass an isolated empty socialProviders list so plugin.init never duplicates
+			// or resurrects previously registered providers.
+			const isolatedCtx = { ...context, socialProviders: [] };
+			const initialized = await Promise.race([
+				plugin.init(
+					isolatedCtx as unknown as Parameters<typeof plugin.init>[0],
+				),
+				new Promise<never>((_, reject) => {
+					const timer = setTimeout(
+						() => reject(new Error("Discovery timed out")),
+						timeoutMs,
+					);
+					timer.unref?.();
+				}),
+			]);
+			const matched = initialized.context?.socialProviders?.find(
+				(provider) => provider.id === cfg.providerId,
+			);
+			if (matched) {
+				lastGoodGenericInstances.set(cfg.providerId, {
+					fingerprint,
+					instance: matched,
+					publicProvider: pub,
+				});
+				loadedDynamic.push(matched);
+				loadedPublic.push(pub);
+			} else {
+				hasTransientFailure = true;
+				if (canReuseCached) {
+					loadedDynamic.push(cached.instance);
+					loadedPublic.push(cached.publicProvider);
+				}
+				nextErrors[cfg.providerId] =
+					"Discovery document could not be loaded (provider unreachable or invalid). Retrying automatically.";
+			}
+		} catch (error) {
+			hasTransientFailure = true;
+			if (canReuseCached) {
+				loadedDynamic.push(cached.instance);
+				loadedPublic.push(cached.publicProvider);
+			}
+			nextErrors[cfg.providerId] =
+				error instanceof Error
+					? `Provider failed to initialize: ${error.message}`
+					: "Provider failed to initialize";
+		}
+	}
+
+	context.socialProviders = [...builtInInstances, ...loadedDynamic];
+	dynamicOAuthErrors = nextErrors;
+	dynamicBuiltInStatuses = mergedStatuses;
+	dynamicPublicOAuthProviders = [...enabledBuiltInPublic, ...loadedPublic];
+
+	if (hasTransientFailure && retryBaseMs > 0) {
+		oauthRetryAttempt = Math.min(oauthRetryAttempt + 1, 8);
+		const delayMs = Math.min(
+			retryBaseMs * 2 ** (oauthRetryAttempt - 1),
+			300_000,
+		);
+		oauthRetryTimer = setTimeout(() => {
+			oauthRetryTimer = null;
+			void refreshDynamicOAuthProviders(timeoutMs, retryBaseMs).catch(
+				() => undefined,
+			);
+		}, delayMs);
+		oauthRetryTimer.unref?.();
+	} else {
+		oauthRetryAttempt = 0;
+	}
+}
+
+/**
+ * Reload admin-managed built-in social providers AND Generic OAuth providers into the running
+ * Better Auth context without requiring code changes or a process restart. Reloads are
+ * serialized one at a time so concurrent updates cannot resurrect disabled or deleted providers,
+ * and failed startup/runtime discovery schedules bounded exponential backoff retries.
+ */
+export async function refreshDynamicOAuthProviders(
+	timeoutMs = 3000,
+	retryBaseMs = 5000,
+): Promise<void> {
+	if (oauthReloadInFlight) {
+		oauthReloadQueued = { timeoutMs, retryBaseMs };
+		await oauthReloadInFlight;
+		// Wait for any follow-up pass triggered for our queued request.
+		while (oauthReloadInFlight) {
+			await oauthReloadInFlight;
+		}
+		return;
+	}
+	const run = (async () => {
+		let next: { timeoutMs: number; retryBaseMs: number } | null = {
+			timeoutMs,
+			retryBaseMs,
+		};
+		let latestError: unknown = null;
+		while (next) {
+			const current = next;
+			oauthReloadQueued = null;
+			try {
+				await runSingleOAuthReload(current.timeoutMs, current.retryBaseMs);
+				latestError = null;
+			} catch (error) {
+				latestError = error;
+			}
+			next = oauthReloadQueued;
+		}
+		if (latestError !== null) throw latestError;
+	})();
+	oauthReloadInFlight = run;
+	try {
+		await run;
+	} finally {
+		if (oauthReloadInFlight === run) {
+			oauthReloadInFlight = null;
+		}
+	}
+}
+
+/** Read-only OAuth & auth settings status snapshot for the admin settings screen. */
+export function getOAuthStatusSnapshot(): {
+	builtInProviders: BuiltInProviderStatus[];
+	providerErrors: Record<string, string>;
+	authSettings: PublicAdminAuthSettings;
+	oneTap: { enabled: boolean; clientId?: string };
+	oauthProxy: { enabled: boolean; productionURL?: string; maxAge?: number };
+	sessionPolicy: typeof sessionPolicy;
+} {
+	const live = liveSettings();
+	return {
+		builtInProviders: dynamicBuiltInStatuses,
+		providerErrors: dynamicOAuthErrors,
+		authSettings: toPublicAdminAuthSettings(live),
+		oneTap:
+			live.oneTapEnabled && live.oneTapClientId
+				? { enabled: true, clientId: live.oneTapClientId }
+				: { enabled: false },
+		oauthProxy: oauthProxyConfig
+			? {
+					enabled: true,
+					productionURL: oauthProxyConfig.productionURL,
+					maxAge: oauthProxyConfig.maxAge,
+				}
+			: { enabled: false },
+		sessionPolicy,
+	};
+}
+
 /** Resolves once Better Auth's tables exist; additive and safe to repeat on every boot. */
 export const authReady: Promise<void> = getMigrations(options)
 	.then((m) => m.runMigrations())
 	.then(() => {
+		reconcileUpgradedUserTable(sqlite);
+		ensureGenericOAuthTable(sqlite);
+		pruneExpiredSessions(sqlite);
 		keepActiveAdminInvariant();
 		releaseStrandedClaim();
 		initializeWizard(needsSetup());
 		if (needsSetup()) setupCode();
+		// Load saved Generic OAuth providers asynchronously after boot so a silent IdP
+		// never delays server startup or /api/health.
+		void refreshDynamicOAuthProviders().catch(() => undefined);
 	});
 authReady.catch((error) =>
 	console.error("Better Auth migration failed", error),
@@ -267,8 +1388,40 @@ export async function handleSetup(request: Request): Promise<Response> {
 	await authReady;
 	if (request.method === "GET") {
 		const pending = needsSetup() && wizardEnabled();
+		const live = liveSettings();
+		const session = await auth.api.getSession({ headers: request.headers });
+		const member = session && !session.user.isAnonymous && !session.user.banned;
+		const isOwner =
+			member &&
+			(session.user.role ?? "")
+				.split(",")
+				.some((role) => role.trim() === OWNER_ROLE);
 		return json({
 			needsSetup: pending,
+			authMethods: {
+				username: live.usernameEnabled,
+				anonymous: live.anonymousEnabled,
+				emailRecovery: authEmailConfigured(),
+				magicLink: live.magicLinkEnabled && authEmailConfigured(),
+				emailOtp: live.emailOtpEnabled && authEmailConfigured(),
+				phone: live.phoneEnabled && authSmsConfigured(),
+				captcha: configuredCaptcha?.config ?? null,
+				oauthProviders: dynamicPublicOAuthProviders,
+				oneTapClientId:
+					live.oneTapEnabled && live.oneTapClientId
+						? live.oneTapClientId
+						: null,
+				...(member && {
+					oneTimeToken: oneTimeTokenEnabled,
+					multiSession: live.multiSessionEnabled,
+				}),
+				...(isOwner && {
+					jwt: jwtEnabled,
+					bearer: bearerEnabled,
+					impersonation: live.impersonationEnabled,
+					oauthProxy: Boolean(oauthProxyConfig),
+				}),
+			},
 			...(pending && localSetup(request) && { localSetup: true }),
 		});
 	}
@@ -327,8 +1480,25 @@ export async function handleSetup(request: Request): Promise<Response> {
 	} catch (error) {
 		// Release the claim so a failed attempt never locks the owner out.
 		releaseStrandedClaim();
-		if (error instanceof APIError)
+		if (error instanceof APIError) {
+			if (error.body?.code === "PASSWORD_COMPROMISED")
+				return json(
+					{
+						error:
+							"This password appears in a known breach. Choose a different password.",
+					},
+					400,
+				);
+			if (error.body?.code === "PASSWORD_CHECK_UNAVAILABLE")
+				return json(
+					{
+						error:
+							"Password breach checking is unavailable. Try again when online.",
+					},
+					503,
+				);
 			return json({ error: "Could not create owner" }, 400);
+		}
 		throw error;
 	}
 }

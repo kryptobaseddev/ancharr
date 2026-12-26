@@ -1,14 +1,17 @@
 import { createHash, X509Certificate } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { promises as dns } from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import type { TLSSocket } from "node:tls";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
+import { maxDnsBytes } from "./dns-message";
 import { ipToInt, isIpv4 } from "./scope";
 import {
 	type ConnectResult,
 	certificateNames,
+	type DirectQuestion,
 	type DiscoveryTransport,
 	type HttpProbe,
 	type HttpReply,
@@ -183,7 +186,62 @@ export function wallClockDeadline(
 	req.once("close", () => clearTimeout(deadline));
 }
 
+const maxReplies = 8;
+/** After the first answer the rest of it follows at once, if there is more. */
+const moreMs = 250;
+
+/**
+ * Send one datagram to one address from a port of its own, and collect what that address answers.
+ * No group is joined and broadcast stays off, so the system refuses a broadcast address.
+ */
+export function askDirectly({
+	ip,
+	port,
+	payload,
+	timeoutMs,
+	signal,
+}: DirectQuestion): Promise<Uint8Array[]> {
+	return new Promise((resolve) => {
+		const replies: Uint8Array[] = [];
+		if (signal.aborted) return resolve(replies);
+		const socket = createSocket("udp4");
+		let more: NodeJS.Timeout | undefined;
+		let over = false;
+		const done = () => {
+			if (over) return;
+			over = true;
+			clearTimeout(deadline);
+			clearTimeout(more);
+			signal.removeEventListener("abort", done);
+			socket.close();
+			resolve(replies);
+		};
+		const deadline = setTimeout(done, timeoutMs);
+		signal.addEventListener("abort", done, { once: true });
+		// Nobody listens there, or the network refuses: no answer.
+		socket.on("error", done);
+		socket.on("message", (data, from) => {
+			// Some devices answer a UPnP search from another port, but always from their address.
+			if (from.address !== ip || (port === 5353 && from.port !== port)) return;
+			if (data.length > maxDnsBytes) return;
+			replies.push(new Uint8Array(data));
+			if (replies.length >= maxReplies) done();
+			else more ??= setTimeout(done, moreMs);
+		});
+		// Connected, the system itself drops every other sender and reports a closed port at once.
+		if (port === 5353)
+			socket.connect(port, ip, () => {
+				if (!over) socket.send(payload);
+			});
+		else socket.send(payload, port, ip);
+	});
+}
+
 export const nodeTransport: DiscoveryTransport = {
+	ask: (question) => {
+		privateOnly(question.ip);
+		return askDirectly(question);
+	},
 	connect,
 	http: request,
 	reverseDns: (ip, signal, servers = []) => {

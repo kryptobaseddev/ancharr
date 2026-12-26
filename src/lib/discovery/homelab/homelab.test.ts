@@ -589,6 +589,9 @@ describe("the gate cannot be gamed", () => {
 			nodeTransport.reverseDns("10.20.0.5", new AbortController().signal),
 		).toThrow(/production network transport/);
 		expect(() => net.connect(81, "10.20.0.5")).toThrow(/socket to 10.20.0.5/);
+		const socket = (await import("node:dgram")).createSocket("udp4");
+		expect(() => socket.send("?", 5353, "10.20.0.5")).toThrow(/a datagram/);
+		socket.close();
 		expect(() => net.connect({ host: "192.168.1.1", port: 443 })).toThrow(
 			/socket to 192.168.1.1/,
 		);

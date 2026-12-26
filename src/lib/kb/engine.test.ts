@@ -255,6 +255,24 @@ it("hands MAC addresses that servers know to signed-in people beside the records
 	])
 		expect(await (await request(query)).text()).not.toContain(mac);
 	expect(JSON.stringify(await kb.searchKnowledgeBase(""))).not.toContain(mac);
+	// What the device said when it was asked last stands beside the rest, and nowhere else.
+	sqlite.exec(`
+		INSERT INTO discovery_runs (id, scope_json, budget_json, status, started_at) VALUES ('scan', '{}', '{}', 'completed', '${at}');
+		INSERT INTO discovery_hosts (run_id, ip, state) VALUES ('scan', '${nas.ip}', 'answered');
+		INSERT INTO discovery_observations (id, run_id, ip, port, source, kind, value, at) VALUES
+			('o1', 'scan', '${nas.ip}', 5353, 'mdns', 'self-kind', 'NAS', '${at}'),
+			('o2', 'scan', '${nas.ip}', 5353, 'mdns', 'self-product', 'Example DS1', '${at}');
+	`);
+	expect((await devices())[nas.id]).toMatchObject({
+		mac,
+		observations: [
+			{ source: "LAN DNS" },
+			{ by: "device", kind: "NAS", product: "Example DS1" },
+		],
+	});
+	for (const query of ["", "?format=workspace", "?format=markdown"])
+		expect(await (await request(query)).text()).not.toContain("Example DS1");
+	sqlite.exec("DELETE FROM discovery_runs");
 	// Seen two days ago, or read two days ago: nobody knows who is there now.
 	const old = new Date(Date.now() - 48 * 60 * 60_000).toISOString();
 	save({ devices: [{ mac, addresses: [{ ip: nas.ip, at: old }] }] });

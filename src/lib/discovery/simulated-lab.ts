@@ -13,6 +13,8 @@ export interface SimHost {
 	/** Drop instead of refusing closed ports, like a firewall. */
 	silent?: boolean;
 	rdns?: string[];
+	/** Answers a datagram; nothing without it. */
+	udp?: (port: number, payload: Uint8Array) => Uint8Array[];
 }
 
 export function page(
@@ -81,6 +83,8 @@ export function bazarrRoutes(table: Record<string, HttpReply>): Handler {
 }
 
 export interface SimLab extends DiscoveryTransport {
+	/** Every datagram sent, as address and port. */
+	asked: string[];
 	contacted: Set<string>;
 	resolved: string[];
 	/** The resolver lists the engine passed, one per lookup. */
@@ -99,15 +103,22 @@ export function simulatedLab(
 	const resolved: string[] = [];
 	const servers: string[][] = [];
 	const reverse: string[][] = [];
+	const asked: string[] = [];
 	const touch = (ip: string, signal: AbortSignal) => {
 		if (signal.aborted) throw new Error("aborted");
 		contacted.add(ip);
 	};
 	return {
+		asked,
 		contacted,
 		resolved,
 		servers,
 		reverse,
+		async ask({ ip, port, payload, signal }) {
+			touch(ip, signal);
+			asked.push(`${ip}:${port}`);
+			return hosts[ip]?.udp?.(port, payload) ?? [];
+		},
 		async connect(ip, port, _timeout, signal) {
 			touch(ip, signal);
 			const host = hosts[ip];

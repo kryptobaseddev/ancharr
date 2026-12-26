@@ -16,7 +16,9 @@ import {
 	type DeviceAt,
 	type DeviceObservation,
 	macAddress,
+	ownWords,
 } from "#/lib/discovery/identity";
+import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
@@ -159,6 +161,9 @@ function sightingText(
  */
 function NetworkDetails({ host, known }: { host: HubHost; known: DeviceAt }) {
 	const { mac, randomMac, maker, name, observations } = known;
+	const own = ownWords(known, host.ip);
+	const says =
+		own && inItsWords({ kind: own.kind ?? null, product: own.product ?? null });
 	const differs = Boolean(host.mac && mac && macAddress(host.mac) !== mac);
 	const made = Object.keys(host.hardware ?? {}).some((key) =>
 		/^(?:maker|manufacturer|vendor|brand)$/i.test(key),
@@ -191,11 +196,22 @@ function NetworkDetails({ host, known }: { host: HubHost; known: DeviceAt }) {
 							? `${maker} (a hint from the MAC address, not proof)`
 							: undefined,
 					],
-					["Known as", name ?? undefined],
+					[
+						"Known as",
+						name && known.ownName
+							? `${name} (name the device gives itself, not confirmed)`
+							: (name ?? undefined),
+					],
+					[
+						"In its own words",
+						says
+							? `${says}, asked ${own.at ? new Date(own.at).toLocaleString() : "before"} (not confirmed)`
+							: undefined,
+					],
 					[
 						"Last seen by",
 						observations
-							.filter(({ ip }) => ip === host.ip)
+							.filter(({ ip, by }) => ip === host.ip && by !== "device")
 							.map((one) => sightingText(one, name))
 							.join("\n"),
 					],
@@ -966,6 +982,7 @@ export function DeviceDetail({
 							hostId={host.id}
 							unknown={model.missing === "kind"}
 							kind={host.role}
+							proposed={known && ownWords(known, host.ip)}
 							change={{
 								asked: changing === host.id,
 								button: changeKind,

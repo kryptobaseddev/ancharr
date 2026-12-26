@@ -202,6 +202,9 @@ it("resumes saved goals with every selected destination and native progress", ()
 	])
 		expect(html).toContain(label);
 	expect(html).toContain("Network, Home and compute, and Media groups");
+	expect(html).toContain(
+		"Optional: let people sign in with Google, GitHub or an e-mail link. Your password keeps working.",
+	);
 });
 
 it("keeps a truly empty owner incomplete, including default Ollama", () => {

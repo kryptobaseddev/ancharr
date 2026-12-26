@@ -3,12 +3,14 @@ import {
 	ACCEPT_CONFIDENCE,
 	waitsForOwnerDecision,
 } from "#/lib/ai/setup-agent/types";
+import { inItsWords } from "#/lib/discovery/self-description";
 import {
 	type PlanChoice,
 	type PlanOption,
 	planChoices,
 	type SetupChange,
 	type SetupCommand,
+	type SetupDevice,
 	type SetupEvent,
 	type SetupPhase,
 	type SetupPlanItem,
@@ -38,9 +40,20 @@ export const plural = (count: number, one: string, many = `${one}s`) =>
 const text = (value: unknown): string | null =>
 	typeof value === "string" && value.trim() ? value : null;
 
-/** What the home's own servers call the device at this address. Network text. */
-export const knownAs = (work: SetupWork): string | null =>
+/** A device as this run knows it: with one of the services on it, or by itself. */
+type Known = Pick<SetupWork, "detail">;
+
+/** What the home's own servers, or else the device, call it. Network text. */
+export const knownAs = (work: Known): string | null =>
 	text(work.detail.knownAs);
+
+/** What the device says it is, in a sentence. The product in it is text from the device. */
+export const saysItIs = (work: Known): string | null => {
+	const { kind, product } = record(work.detail.says) as NonNullable<
+		SetupDevice["says"]
+	>;
+	return inItsWords({ kind: kind ?? null, product: product ?? null });
+};
 
 /** A name as recorded, without the address setup adds when it knows no better. */
 const bareName = (name: string) =>
@@ -51,12 +64,15 @@ const placeholders = ["Unidentified device", "Device", "NAS"];
 
 export interface DeviceName {
 	name: string;
-	/** Who says so: the owner, the home's own servers now, or an earlier record. */
-	from: "owner" | "network" | "record";
+	/**
+	 * Who says so: the owner, the home's own servers now, an earlier record, or only the device:
+	 * with the name it gives itself, or else with its product.
+	 */
+	from: "owner" | "network" | "record" | "itself" | "device";
 }
 
 /** What to call the device something was found on, or null while only its address is known. */
-export function deviceName(work: SetupWork): DeviceName | null {
+export function deviceName(work: Known): DeviceName | null {
 	const device = record(work.detail.device);
 	const name = text(device.name);
 	const placeholder = name && placeholders.includes(bareName(name));
@@ -69,13 +85,24 @@ export function deviceName(work: SetupWork): DeviceName | null {
 	)
 		return { name, from: "owner" };
 	const known = knownAs(work);
-	if (known) return { name: known, from: "network" };
-	return name && !placeholder ? { name, from: "record" } : null;
+	if (known)
+		return {
+			name: known,
+			from: work.detail.ownName === true ? "itself" : "network",
+		};
+	if (name && !placeholder) return { name, from: "record" };
+	const product = text(record(work.detail.says).product);
+	return product ? { name: product, from: "device" } : null;
 }
+
+/** The words for a name that only the device gives. */
+export const ITS_OWN_NAME = "Name the device gives itself, not confirmed";
 
 export interface MapHost {
 	ip: string;
 	called: DeviceName | null;
+	/** What it says it is. */
+	says: string | null;
 	services: SetupWork[];
 }
 
@@ -89,13 +116,21 @@ const order = (ip: string) =>
 	ip.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
 
 /** Group what was found by network and device, in address order so the map stays put as it grows. */
-export function networkMap(work: readonly SetupWork[]): MapNetwork[] {
+export function networkMap(
+	work: readonly SetupWork[],
+	/** Shown when they have a name or say what they are, also without a service on them. */
+	devices: readonly SetupDevice[] = [],
+): MapNetwork[] {
 	const hosts = new Map<string, SetupWork[]>();
+	const byIp = new Map(devices.map((device) => [device.ip, { ...device }]));
 	for (const item of work) {
 		if (item.kind !== "candidate" || !item.ip || item.status === "skipped")
 			continue;
 		hosts.set(item.ip, [...(hosts.get(item.ip) ?? []), item]);
 	}
+	for (const [ip, detail] of byIp)
+		if (!hosts.has(ip) && (deviceName({ detail }) || saysItIs({ detail })))
+			hosts.set(ip, []);
 	const networks = new Map<string, MapHost[]>();
 	for (const ip of [...hosts.keys()].sort((a, b) => order(a) - order(b))) {
 		const prefix = ip.split(".").slice(0, 3).join(".");
@@ -106,9 +141,10 @@ export function networkMap(work: readonly SetupWork[]): MapNetwork[] {
 				Number(Boolean(a.detail.hostHeader)) -
 					Number(Boolean(b.detail.hostHeader)),
 		);
+		const device = services[0] ?? { detail: byIp.get(ip) ?? {} };
 		networks.set(prefix, [
 			...(networks.get(prefix) ?? []),
-			{ ip, called: deviceName(services[0]), services },
+			{ ip, called: deviceName(device), says: saysItIs(device), services },
 		]);
 	}
 	return [...networks].map(([prefix, items]) => ({ prefix, hosts: items }));
@@ -318,6 +354,23 @@ export function givenName(
 	};
 }
 
+/**
+ * Words only the device wrote that do not look like a name. Hub AI reads a confirmed name as the
+ * owner's word, so a sentence is never confirmed along with others. A host name joins its words
+ * with dashes. An earlier record does not tell who gave the name, so it counts as the device.
+ */
+export function needsOwnSave(work: SetupWork, name: string): boolean {
+	const suggested = suggestedName(work);
+	return (
+		suggested !== null &&
+		suggested.from !== "network" &&
+		suggested.from !== "owner" &&
+		name.trim() === suggested.name.trim() &&
+		([...name.trim()].length > 40 ||
+			(name.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).length > 4)
+	);
+}
+
 /** What one press confirms: what the owner typed, else the name already known. */
 export const namesToConfirm = (
 	view: SetupRunView,
@@ -326,7 +379,9 @@ export const namesToConfirm = (
 	toName(view)
 		.flatMap(([work]) => {
 			const name = (typed[work.id] ?? suggestedName(work)?.name ?? "").trim();
-			return name && canName(work) ? [givenName(view, work, name)] : [];
+			return name && canName(work) && !needsOwnSave(work, name)
+				? [givenName(view, work, name)]
+				: [];
 		})
 		.slice(0, NAMES_AT_ONCE);
 
@@ -1379,6 +1434,28 @@ export function foundCounts(view: SetupRunView): {
 		).length,
 		unknown: new Set(unknown.map(({ ip, detail }) => detail.hostHeader ?? ip))
 			.size,
+	};
+}
+
+/** How many devices told what they are, and how many answered but stay unknown. */
+export function toldCounts(view: SetupRunView): {
+	told: number;
+	silent: number;
+} {
+	// A device nobody asked did not keep anything back.
+	const devices = (view.devices ?? []).filter(({ asked }) => asked);
+	const told = devices.filter((detail) => saysItIs({ detail: { ...detail } }));
+	const known = new Set([
+		...told.map(({ ip }) => ip),
+		...view.work
+			.filter((item) => item.kind === "candidate" && !isUnidentified(item))
+			.map(({ ip }) => ip),
+	]);
+	return {
+		told: told.length,
+		silent: devices.filter(
+			({ ip, device }) => !known.has(ip) && !device?.confirmed,
+		).length,
 	};
 }
 

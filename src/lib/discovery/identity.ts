@@ -1,4 +1,5 @@
 import { thresholds } from "#/lib/curator/types";
+import type { AskedHost, HomeKind } from "./self-description";
 import { untrusted } from "./text";
 
 /**
@@ -19,6 +20,11 @@ export interface DeviceObservation {
 	at: string | null;
 	/** It gave the device this address and still keeps it for it; it may not have seen it since. */
 	leased?: true;
+	/** Weaker than a server that keeps track of devices: a name server, and last the device itself. */
+	by?: "name-server" | "device";
+	/** What the device says it is. */
+	kind?: HomeKind;
+	product?: string;
 }
 
 export interface KnownDevice {
@@ -35,6 +41,8 @@ export interface KnownDevice {
 /** A device at one of its addresses, with the name that belongs to that address. */
 export interface DeviceAt extends KnownDevice {
 	name: string | null;
+	/** Only the device itself gives that name. */
+	ownName?: true;
 }
 
 /** A MAC address in lower case with colons, or undefined for anything else. */
@@ -201,6 +209,66 @@ function isRecent(
 	return at !== null && Date.parse(at) >= Date.parse(since) - early;
 }
 
+const trust = ({ by }: DeviceObservation) =>
+	by === "device" ? 2 : by === "name-server" ? 1 : 0;
+
+/** A name made of the address says nothing about the device. */
+const ofAddress = /\d+[-.]\d+[-.]\d+[-.]\d+/;
+
+/** The same devices with what the last scan heard from them and from the name server. */
+export function withAsked(
+	devices: readonly KnownDevice[],
+	asked: readonly AskedHost[],
+): KnownDevice[] {
+	const holders = holdersOf(devices);
+	return joinObservations([
+		...devices.flatMap(({ observations }) => observations),
+		...asked.flatMap(({ ip, at, says, dnsName }): DeviceObservation[] => {
+			// Another device got the address since, so this was not about it.
+			const lease = holders
+				.get(ip)
+				?.observations.find((o) => o.leased && o.ip === ip);
+			if (lease?.at && lease.at > at) return [];
+			const name = says?.name;
+			return [
+				...(dnsName && !ofAddress.test(dnsName)
+					? [
+							{
+								ip,
+								at,
+								name: dnsName,
+								source: "Name server",
+								by: "name-server" as const,
+							},
+						]
+					: []),
+				...(says
+					? [
+							{
+								ip,
+								at,
+								source: "The device itself",
+								by: "device" as const,
+								...(name && !ofAddress.test(name) && { name }),
+								...(says.kind && { kind: says.kind }),
+								...(says.product && { product: says.product }),
+							},
+						]
+					: []),
+			];
+		}),
+	]);
+}
+
+/** What the device at this address says it is. Its own claim, and never more than that. */
+export const ownWords = (
+	{ observations }: Pick<KnownDevice, "observations">,
+	ip: string,
+): DeviceObservation | undefined =>
+	observations.find(
+		(one) => one.ip === ip && one.by === "device" && (one.kind || one.product),
+	);
+
 /** The device that has this address now, with its name there. Null when that is not known. */
 export function deviceAt(
 	devices: readonly KnownDevice[],
@@ -208,16 +276,16 @@ export function deviceAt(
 	named?: NamedSince,
 ): DeviceAt | null {
 	const device = holdersOf(devices).get(ip);
-	return device
-		? {
-				...device,
-				name:
-					device.observations
-						.filter((one) => one.ip === ip && (!named || isRecent(one, named)))
-						.map(usableName)
-						.find((name) => name !== null) ?? null,
-			}
-		: null;
+	if (!device) return null;
+	const naming = device.observations
+		.filter((one) => one.ip === ip && (!named || isRecent(one, named)))
+		.sort((a, b) => trust(a) - trust(b))
+		.find((one) => usableName(one) !== null);
+	return {
+		...device,
+		name: naming ? usableName(naming) : null,
+		...(naming?.by === "device" && { ownName: true }),
+	};
 }
 
 export interface MacAt {

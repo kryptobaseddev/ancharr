@@ -96,9 +96,13 @@ it("offers every other kind, and keeping it, for one that is recorded", () => {
 });
 
 it("asks only while nobody has said what it is", () => {
-	const show = (unknown: boolean) =>
+	const show = (
+		unknown: boolean,
+		proposed?: Parameters<typeof KindChoice>[0]["proposed"],
+	) =>
 		renderToStaticMarkup(
 			<KindChoice
+				proposed={proposed}
 				hostId="box"
 				kind={unknown ? "Kind not known" : "Printer"}
 				unknown={unknown}
@@ -107,5 +111,18 @@ it("asks only while nobody has said what it is", () => {
 			/>,
 		);
 	expect(show(true)).toContain("Say what it is");
+	expect(show(true)).toContain("could not tell");
 	expect(show(false)).toBe("");
+	// The device's own word is offered, and one press makes it the owner's.
+	const offered = show(true, { kind: "Printer", product: "Example P1" });
+	expect(offered).toContain(
+		"Says it is a printer (Example P1). That is the device&#x27;s own word, and nobody has confirmed it.",
+	);
+	expect(offered).toMatch(/Yes, save as (<!-- -->)?Printer</);
+	expect(offered).toContain("It is something else");
+	const product = show(true, { product: "Example <b>P1</b>" });
+	expect(product).toContain("Says it is “Example &lt;b&gt;P1&lt;/b&gt;”");
+	expect(product).not.toContain("Yes, save as");
+	expect(product).toContain("Say what it is");
+	expect(show(false, { kind: "Printer" })).toBe("");
 });

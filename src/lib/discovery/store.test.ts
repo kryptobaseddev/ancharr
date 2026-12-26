@@ -2,16 +2,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { seedApprovedRanges, stubAuth } from "#/lib/test-auth";
+import { seedApprovedRanges, stubAuth, testProof } from "#/lib/test-auth";
 import type { HostNetwork } from "./host.server";
 import {
 	bazarrRoutes,
 	jsonReply,
 	page,
 	routes,
+	type SimHost,
 	servarrRoutes,
 	simulatedLab,
 } from "./simulated-lab";
+import { speak } from "./simulated-speaker";
 import type { DiscoveryTransport } from "./transport";
 
 afterEach(() => {
@@ -959,4 +961,117 @@ it("beats the heartbeat every 10 seconds while a run is driven", async () => {
 	} finally {
 		vi.useRealTimers();
 	}
+});
+
+it("keeps what a device said until a newer scan hears something else, and asks nobody on the owner's list", async () => {
+	const { startDiscovery, askedHosts, sqlite } = await store();
+	const { neverContact } = await import("./approved-scope.server");
+	const printer = (ty: string): SimHost => ({
+		ports: {},
+		rdns: ["office.home.lan"],
+		udp: (port, payload) =>
+			speak(
+				{
+					host: "brother",
+					services: [{ type: "_ipp._tcp", instance: "One", txt: { ty } }],
+				},
+				port,
+				payload,
+			),
+	});
+	const hosts: Record<string, SimHost> = {
+		"192.168.1.20": printer("Example P1"),
+		"192.168.1.21": printer("Example P2"),
+		"192.168.1.22": { ports: {} },
+	};
+	await neverContact("192.168.1.21", await testProof("ranges", "u-admin"));
+	const scan = async (runId: string, more: { ask?: undefined } = {}) => {
+		const lab = simulatedLab(hosts);
+		await startDiscovery({
+			runId,
+			scope: {
+				ranges: [
+					{
+						cidr: "192.168.1.16/28",
+						kind: "lan",
+						confirmedAt: "2026-12-24T08:00:00.000Z",
+					},
+				],
+				excluded: [],
+			},
+			seeds: [],
+			known: ["192.168.1.21"],
+			ports: [],
+			signal: new AbortController().signal,
+			transport: { ...lab, ...more },
+			budget: { perHostDelayMs: 0, timeoutMs: 20 },
+		});
+		return lab;
+	};
+	const first = await scan("first");
+	expect(first.asked).toContain("192.168.1.20:5353");
+	expect(first.asked.join()).not.toContain("192.168.1.21");
+	const said = {
+		ip: "192.168.1.20",
+		says: {
+			kind: "Printer",
+			product: "Example P1",
+			name: "brother",
+			source: "mdns",
+		},
+		dnsName: "office.home.lan",
+	};
+	expect(askedHosts()).toMatchObject([
+		said,
+		{ ip: "192.168.1.22", asked: true, says: null, dnsName: null },
+	]);
+	expect(askedHosts([])).toEqual([]);
+	// A kind that is none of the fixed ones was not written by the rules.
+	sqlite
+		.prepare(
+			"UPDATE discovery_observations SET value = 'Owner' WHERE kind = 'self-kind'",
+		)
+		.run();
+	expect(askedHosts()[0].says?.kind).toBeNull();
+	hosts["192.168.1.20"] = { ports: {} };
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	await scan("second");
+	expect(askedHosts()[0]).toMatchObject({ says: null, dnsName: null });
+	expect(askedHosts(["first"])[0].says?.product).toBe("Example P1");
+	// As an older version left it, and as a scan without a way to ask leaves it.
+	sqlite
+		.prepare(
+			"UPDATE discovery_runs SET options_json = '{}' WHERE id = 'second'",
+		)
+		.run();
+	expect(askedHosts().map(({ asked }) => asked)).toEqual([false, false]);
+	await scan("third", { ask: undefined });
+	expect(askedHosts().map(({ asked }) => asked)).toEqual([false, false]);
+});
+
+it("stops a question that comes after the owner said never", async () => {
+	const { guarded } = await store();
+	const { neverContact } = await import("./approved-scope.server");
+	const lab = simulatedLab({});
+	const refused: unknown[] = [];
+	const transport = await guarded(
+		lab,
+		{ interfaces: {}, inContainer: false },
+		(refusal) => refused.push(refusal),
+	);
+	const question = {
+		ip: "192.168.1.20",
+		port: 5353 as const,
+		payload: new Uint8Array(),
+		timeoutMs: 10,
+		signal: new AbortController().signal,
+	};
+	await transport.ask?.(question);
+	await neverContact("192.168.1.20", await testProof("ranges", "u-admin"));
+	await expect(transport.ask?.(question)).rejects.toThrow();
+	await expect(
+		transport.ask?.({ ...question, ip: "10.9.9.9" }),
+	).rejects.toThrow();
+	expect(lab.asked).toEqual(["192.168.1.20:5353"]);
+	expect(refused).toHaveLength(2);
 });
