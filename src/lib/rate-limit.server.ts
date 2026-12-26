@@ -4,7 +4,8 @@ import { BlockList, isIP } from "node:net";
  * In-process fixed-window limits, shared through globalThis by every loaded copy of this module.
  * Password and second-factor checks count failures per client address, so a flood from one
  * address never keeps the owner out from another. The address is the socket peer; a forwarded
- * address counts only from a proxy listed in ANCHARR_TRUSTED_PROXIES. Passkey sign-in is not
+ * address counts only from a proxy listed in ANCHARR_TRUSTED_PROXIES or, when that is empty, the one
+ * an administrator said yes to (trusted-proxy.server.ts). Passkey sign-in is not
  * limited, so the owner always has a way in.
  */
 export type Limit = { max: number; windowMs: number };
@@ -116,7 +117,8 @@ export const guardedAuthPaths = [
 /** The header that carries the client address to Better Auth; any value a client sends is replaced. */
 export const clientAddressHeader = "x-ancharr-client";
 
-function plainAddress(value: string | undefined): string | undefined {
+/** One IP address without the IPv4-mapped prefix, or undefined. */
+export function plainAddress(value: string | undefined): string | undefined {
 	const ip = value?.trim().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, "");
 	return ip && isIP(ip) ? ip : undefined;
 }
@@ -149,6 +151,8 @@ function readTrustedProxies(): BlockList {
 }
 
 const trustedProxies = readTrustedProxies();
+/** ANCHARR_TRUSTED_PROXIES names a proxy, so it alone decides and nobody is asked. */
+export const proxiesFromSettings = trustedProxies.rules.length > 0;
 
 function trusted(ip: string): boolean {
 	return trustedProxies.check(ip, isIP(ip) === 6 ? "ipv6" : "ipv4");
@@ -163,11 +167,13 @@ export function clientAddress(
 	request: Request,
 	peer: string | undefined,
 	onUntrustedProxy?: (peer: string) => void,
+	/** An administrator said yes to this peer, and it is still the same proxy. */
+	peerTrusted = false,
 ): string {
 	const from = plainAddress(peer);
 	if (!from) return "unknown";
 	const forwarded = request.headers.get("x-forwarded-for");
-	if (forwarded !== null && trusted(from)) {
+	if (forwarded !== null && (peerTrusted || trusted(from))) {
 		const hops = forwarded.split(",");
 		for (let i = hops.length - 1; i >= 0; i--) {
 			const hop = plainAddress(hops[i]);
@@ -182,7 +188,7 @@ export function clientAddress(
 		if (!flags[warnedKey]) {
 			flags[warnedKey] = true;
 			console.warn(
-				"Sign-in limits cannot tell clients behind the reverse proxy apart: set ANCHARR_TRUSTED_PROXIES to its address.",
+				"Sign-in limits cannot tell clients behind the reverse proxy apart: open Admin settings through the proxy and answer the question there, or set ANCHARR_TRUSTED_PROXIES to its address.",
 			);
 		}
 		// Each peer once: whether it is a proxy worth naming is the caller's to decide.
@@ -238,8 +244,15 @@ export async function guardAuthRequest(
 	handler: (request: Request) => Promise<Response>,
 	/** Called once per peer, with the socket address of a peer that forwards but is not trusted. */
 	onUntrustedProxy?: (peer: string) => void,
+	/** Whether an administrator trusts this socket address as the proxy, asked when it forwards. */
+	isTrustedProxy?: (address: string) => Promise<boolean>,
 ): Promise<Response> {
-	const address = clientAddress(request, peer, onUntrustedProxy);
+	const from = plainAddress(peer);
+	let peerTrusted = false;
+	if (from && !proxiesFromSettings && request.headers.has("x-forwarded-for"))
+		// No sign-in fails because this could not be read; the peer then counts as itself.
+		peerTrusted = (await isTrustedProxy?.(from).catch(() => false)) ?? false;
+	const address = clientAddress(request, peer, onUntrustedProxy, peerTrusted);
 	const headers = new Headers(request.headers);
 	headers.set(clientAddressHeader, address);
 	// Built from its parts: srvx hands routes a request class undici cannot copy.

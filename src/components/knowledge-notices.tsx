@@ -47,10 +47,6 @@ const texts: Record<
 		"The data folder is on a combined folder",
 		"This works on most systems, but a direct path is safer for databases. On Unraid, use a path on the cache or on one disk, such as /mnt/cache/appdata, instead of /mnt/user.",
 	],
-	"untrusted-proxy": (_, [peer]) => [
-		"Ancharr cannot tell who signs in",
-		`Set ANCHARR_TRUSTED_PROXIES to ${peer} and restart Ancharr. Requests arrive through a proxy at that address that Ancharr does not trust, so everyone behind it shares one count of failed sign-ins.`,
-	],
 	"set-aside": () => [
 		"An unused knowledge file was kept",
 		"It did not match this database, so Ancharr moved it into the data folder's backups and did not use it.",
@@ -91,7 +87,7 @@ export function KnowledgeNoticeCard({
 	const lines =
 		notice.kind === "older-release"
 			? notice.detail.slice(0, shown)
-			: notice.kind === "earlier-backup" || notice.kind === "untrusted-proxy"
+			: notice.kind === "earlier-backup"
 				? []
 				: notice.detail;
 	const more =
@@ -153,7 +149,6 @@ export function KnowledgeNoticeCard({
 
 const urgency: NoticeKind[] = [
 	"earlier-backup",
-	"untrusted-proxy",
 	"not-imported",
 	"imported-partly",
 	"older-release",

@@ -14,6 +14,7 @@ import {
 import {
 	type AccountPage,
 	activeMobileTab,
+	connectionHash,
 	DESKTOP_PAGES,
 	type DesktopPage,
 	localSubnavForPage,
@@ -419,6 +420,13 @@ describe("centralized navigation model and structured parity", () => {
 		).toBe("admin");
 		expect(
 			resolveHashRoute("#connections", { isAdmin: true, sample: true }).page,
+		).toBe("connections");
+
+		expect(
+			resolveHashRoute(`#${connectionHash("dns/1")}`, {
+				isAdmin: true,
+				sample: false,
+			}).page,
 		).toBe("connections");
 
 		expect(

@@ -24,7 +24,7 @@ import {
 	testOrigin,
 	testProof,
 } from "#/lib/test-auth";
-import { defaultSetupBudget } from "./types";
+import { defaultSetupBudget, givenNames } from "./types";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -1164,6 +1164,111 @@ it("loses no follow-up probe to a pause", async () => {
 	expect(probed).toEqual(["radarr", "radarr", "sonarr"]);
 });
 
+it("records an unknown device under the name a connected server knows, and goes nowhere else for it", async () => {
+	const h = await hub();
+	const mac = "a4:ae:11:00:00:01";
+	const at = new Date().toISOString();
+	h.sqlite
+		.prepare(
+			"INSERT INTO providers (id, kind, driver, name, base_url, config_json) VALUES ('dns', 'dns', 'pihole', 'LAN DNS', 'http://192.168.1.2', ?)",
+		)
+		.run(
+			JSON.stringify({
+				lastOkAt: at,
+				devices: [
+					{ mac, addresses: [{ ip: "192.168.1.4", at, name: "tv.home.lan" }] },
+					{ addresses: [{ ip: "192.168.1.6", at, name: "silent.home.lan" }] },
+					{ addresses: [{ ip: "10.9.0.9", at, name: "far.home.lan" }] },
+				],
+			}),
+		);
+	const scanned: string[] = [];
+	await new h.runner.SetupRunner({
+		deps: {
+			model: null,
+			providers,
+			runDiscovery: async (options) => {
+				scanned.push(
+					...options.scope.ranges.map(({ cidr }) => cidr),
+					...(options.seeds ?? []).map(({ host }) => host),
+				);
+				return unsure(options);
+			},
+			probe: async () => null,
+		},
+	}).kick(h.run.id);
+	const { readKnowledgeSnapshotFromDb } = await import(
+		"#/lib/kb/engine.server"
+	);
+	expect(readKnowledgeSnapshotFromDb().hosts).toMatchObject([
+		{ ip: "192.168.1.4", name: "tv.home.lan" },
+	]);
+	expect(scanned.join()).not.toMatch(/10\.9\.0|silent|far/);
+	const view = h.topology.runView(h.run.id);
+	expect(view?.work.find((w) => w.kind === "candidate")?.detail.knownAs).toBe(
+		"tv.home.lan",
+	);
+	const report = view?.events.find(
+		(e) => e.phase === "report" && "found" in e.data,
+	);
+	expect(report?.text).toContain(
+		"1 device is recorded without knowing what it is. You can name it, ",
+	);
+	expect(JSON.stringify([view, readKnowledgeSnapshotFromDb()])).not.toContain(
+		mac,
+	);
+});
+
+it.each([
+	[
+		"seen 20 hours before",
+		20 * 60,
+		false,
+		"Unidentified device at 192.168.1.4",
+	],
+	["seen 50 minutes before", 50, false, "tv.home.lan"],
+	["with a lease from 20 hours before", 20 * 60, true, "tv.home.lan"],
+	[
+		"with a lease from 30 days before",
+		30 * 24 * 60,
+		true,
+		"Unidentified device at 192.168.1.4",
+	],
+])("in setup, a device %s is recorded as it should be", async (_name, minutes, leased, name) => {
+	const h = await hub();
+	const at = new Date(
+		Date.parse(h.run.createdAt) - minutes * 60_000,
+	).toISOString();
+	const address = { ip: "192.168.1.4", at, name: "tv.home.lan" };
+	h.sqlite
+		.prepare(
+			"INSERT INTO providers (id, kind, driver, name, base_url, config_json) VALUES ('dns', 'dns', 'pihole', 'LAN DNS', 'http://192.168.1.2', ?)",
+		)
+		.run(
+			JSON.stringify({
+				lastOkAt: h.run.createdAt,
+				devices: [{ addresses: [leased ? { ...address, leased } : address] }],
+			}),
+		);
+	await new h.runner.SetupRunner({
+		deps: {
+			model: null,
+			providers,
+			runDiscovery: unsure,
+			probe: async () => null,
+		},
+	}).kick(h.run.id);
+	const { readKnowledgeSnapshotFromDb } = await import(
+		"#/lib/kb/engine.server"
+	);
+	expect(readKnowledgeSnapshotFromDb().hosts).toMatchObject([{ name }]);
+	// The map says the same.
+	const view = h.topology.runView(h.run.id);
+	expect(view?.work.find((w) => w.kind === "candidate")?.detail.knownAs).toBe(
+		name === "tv.home.lan" ? name : undefined,
+	);
+});
+
 it("names what a device may be, and connects it once the owner confirms", async () => {
 	const h = await hub();
 	const runner = h.runner.sharedRunner({
@@ -1178,9 +1283,7 @@ it("names what a device may be, and connects it once the owner confirms", async 
 	const report = h.store
 		.readEvents(h.run.id, 0, 5000)
 		.find((e) => e.phase === "report" && "found" in e.data);
-	expect(report?.text).toMatch(
-		/192\.168\.1\.4:7000 \(possibly Radarr or Sonarr\)/,
-	);
+	expect(report?.text).toContain("or confirm what Ancharr suspects.");
 	const [work] = h.store.listWork(h.run.id, "candidate");
 	const confirm = (service: string) =>
 		api({ op: "confirm-service", runId: h.run.id, workId: work?.id, service });
@@ -2015,4 +2118,393 @@ it("sends no key for a card that showed no certificate", async () => {
 		/showed no certificate/,
 	);
 	expect(h.registry.listPublicProviders()).toEqual([]);
+});
+
+it("records a service that is already connected as that, and asks nothing about it", async () => {
+	const h = await hub();
+	const checkedAt = new Date().toISOString();
+	const save = (
+		id: string,
+		driver: string,
+		baseUrl: string,
+		ok: boolean,
+		at = checkedAt,
+	) =>
+		h.sqlite
+			.prepare(
+				"INSERT INTO providers (id, kind, driver, name, base_url, config_json) VALUES (?, 'dns', ?, ?, ?, ?)",
+			)
+			.run(
+				id,
+				driver,
+				id,
+				baseUrl,
+				JSON.stringify({
+					reading: { ok, checkedAt: at, detail: "Read", items: [] },
+				}),
+			);
+	save("tech", "technitium", "http://192.168.1.4:5380", true);
+	// It no longer answers, so what is there now is not known.
+	save("old", "technitium", "http://192.168.1.5:5380", false);
+	// Last read a day ago: another device can have that address by now.
+	save(
+		"stale",
+		"technitium",
+		"http://192.168.1.6:5380",
+		true,
+		new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+	);
+	const plain = (ip: string) => ({
+		id: ip,
+		ip,
+		port: 5380,
+		driver: null,
+		service: null,
+		name: "Unknown service",
+		confidence: 0,
+		evidence: [],
+		needsCredential: false,
+	});
+	await new h.runner.SetupRunner({
+		deps: {
+			model: null,
+			providers,
+			runDiscovery: async (options) => ({
+				...(await unsure(options)),
+				candidates: ["192.168.1.4", "192.168.1.5", "192.168.1.6"].map(plain),
+			}),
+			probe: async () => null,
+		},
+	}).kick(h.run.id);
+	const [connected, silent, stale] = h.store.listWork(h.run.id, "candidate");
+	expect(connected).toMatchObject({
+		driver: "technitium",
+		detail: {
+			service: "technitium",
+			providerId: "tech",
+			connected: true,
+			serviceId: "technitium-192-168-1-4-5380",
+		},
+	});
+	expect(connected?.detail.asDevice).not.toBe(true);
+	for (const work of [silent, stale])
+		expect(work).toMatchObject({ driver: null, detail: { asDevice: true } });
+	expect(
+		h.store.listQuestions(h.run.id).filter((q) => q.kind === "credential"),
+	).toEqual([]);
+	const { records } = h.topology.runView(h.run.id) ?? {};
+	expect(records).toContainEqual({
+		ref: "service:technitium-192-168-1-4-5380",
+		name: "Technitium DNS",
+		address: "192.168.1.4:5380",
+		confirmed: false,
+	});
+});
+
+/** A run that recorded two devices as the network calls them, and the owner's requests about it. */
+async function twoDevices() {
+	const h = await hub();
+	const at = new Date().toISOString();
+	const mac = "a4:ae:11:00:00:01";
+	const seen = (ip: string, name: string, more = {}) => ({
+		...more,
+		addresses: [{ ip, at, name }],
+	});
+	h.sqlite
+		.prepare(
+			"INSERT INTO providers (id, kind, driver, name, base_url, config_json) VALUES ('dns', 'dns', 'pihole', 'LAN DNS', 'http://192.168.1.2', ?)",
+		)
+		.run(
+			JSON.stringify({
+				lastOkAt: at,
+				devices: [
+					seen("192.168.1.4", "tv.home.lan", { mac }),
+					seen("192.168.1.5", "laptop.home.lan"),
+				],
+			}),
+		);
+	const plain = (ip: string) => ({
+		id: ip,
+		ip,
+		port: 80,
+		driver: null,
+		service: null,
+		name: "Unknown service",
+		confidence: 0,
+		evidence: [],
+		needsCredential: false,
+	});
+	const runner = h.runner.sharedRunner({
+		deps: {
+			model: null,
+			providers,
+			runDiscovery: async (options) => ({
+				...(await unsure(options)),
+				candidates: [
+					plain("192.168.1.4"),
+					plain("192.168.1.5"),
+					// The first device again: two unknown services are not two devices.
+					{ ...plain("192.168.1.4"), id: "second", port: 8080 },
+				],
+			}),
+			probe: async () => null,
+		},
+	});
+	await runner.kick(h.run.id);
+	const { readKnowledgeSnapshotFromDb } = await import(
+		"#/lib/kb/engine.server"
+	);
+	const { isUnconfirmed } = await import("#/lib/kb/unconfirmed");
+	const hosts = () =>
+		readKnowledgeSnapshotFromDb().hosts.map((host) => [
+			host.name,
+			!isUnconfirmed(host),
+		]);
+	const [tv, laptop] = h.store.listWork(h.run.id, "candidate");
+	const { handleActionRequest } = await import("#/lib/actions/http.server");
+	const act = async (sent: object) => {
+		const response = await handleActionRequest(
+			new Request(`${testOrigin}/api/actions`, {
+				method: "POST",
+				headers: sessionHeaders("admin"),
+				body: JSON.stringify(sent),
+			}),
+		);
+		expect(response.status).toBe(200);
+		return response.json();
+	};
+	return {
+		h,
+		mac,
+		hosts,
+		tv: tv?.id ?? "",
+		laptop: laptop?.id ?? "",
+		post: (body: object, session?: string) =>
+			api({ runId: h.run.id, ...body }, session),
+		batches: () =>
+			givenNames(h.store.readWork(tv?.id ?? "") ?? { detail: {} }).map(
+				({ batch }) => batch,
+			),
+		/** The owner says on the device page what it is, as T223 does. Returns the undo. */
+		sayKind: async (ip: string) => {
+			const id = readKnowledgeSnapshotFromDb().hosts.find(
+				(host) => host.ip === ip,
+			)?.id;
+			const { job } = await act({
+				action: "kb_save",
+				input: { host: { id, role: "Printer" } },
+			});
+			await act({ approve: job.id, planHash: job.planHash });
+			return () => act({ undo: job.id });
+		},
+	};
+}
+const recordedNames = [
+	["tv.home.lan", false],
+	["laptop.home.lan", false],
+];
+
+it("makes the network's names the owner's in one press, and takes them back in one", async () => {
+	const { h, mac, hosts, tv, laptop, post } = await twoDevices();
+	expect(
+		h.store.readEvents(h.run.id, 0, 5000).find((e) => "found" in e.data)?.text,
+	).toContain("2 devices are recorded without knowing what they are.");
+	expect(hosts()).toEqual(recordedNames);
+	const names = [
+		{ workId: tv, name: "tv.home.lan" },
+		{ workId: laptop, name: "Anna's laptop" },
+	];
+	expect((await post({ op: "names", names }, "member")).status).toBe(403);
+	expect(
+		(
+			await post({
+				op: "names",
+				names: [names[0], { workId: laptop, name: "token=abcdef123" }],
+			})
+		).status,
+	).toBe(400);
+	expect(hosts()).toEqual(recordedNames);
+
+	const confirmed = await post({ op: "names", names });
+	expect(confirmed.status).toBe(200);
+	// A name that was right already becomes the owner's too.
+	const owned = [
+		["tv.home.lan", true],
+		["Anna's laptop", true],
+	];
+	expect(hosts()).toEqual(owned);
+	const shown = confirmed.body.view.work.find(
+		(w: { id: string }) => w.id === tv,
+	);
+	expect(shown.detail.device).toEqual({ name: "tv.home.lan", confirmed: true });
+	const batch = shown.detail.names[0].batch;
+	expect(JSON.stringify(confirmed.body)).not.toContain(mac);
+
+	expect((await post({ op: "undo-names", batch: "names:x" })).status).toBe(404);
+	const undone = await post({ op: "undo-names", batch });
+	expect(undone.status).toBe(200);
+	expect(hosts()).toEqual(recordedNames);
+	expect(h.store.readWork(tv)?.detail.names).toEqual([]);
+	// Nothing is left of it that could keep the run from being undone.
+	const all = await post({ op: "undo" });
+	expect(all.body.report).toMatchObject({ conflicts: 0 });
+	expect(hosts()).toEqual([]);
+});
+
+it("keeps a name somebody else gave since the screen was drawn, and says which", async () => {
+	const { hosts, tv, laptop, post, batches } = await twoDevices();
+	const seen = (workId: string, shown: string, name = shown) => ({
+		workId,
+		name,
+		shown,
+	});
+	const first = await post({
+		op: "names",
+		names: [seen(tv, "tv.home.lan", "Grandma TV")],
+	});
+	expect(first.status).toBe(200);
+	// Another administrator's older screen still says tv.home.lan.
+	const stale = await post({
+		op: "names",
+		names: [seen(tv, "tv.home.lan"), seen(laptop, "laptop.home.lan")],
+	});
+	expect(stale.status).toBe(200);
+	expect(stale.body.notice).toBe(
+		"1 name was not saved, because somebody gave another name meanwhile, which stays: “Grandma TV” (192.168.1.4).",
+	);
+	expect(hosts()).toEqual([
+		["Grandma TV", true],
+		["laptop.home.lan", true],
+	]);
+	// The first press can still be taken back, and alone.
+	const undone = await post({ op: "undo-names", batch: batches()[0] });
+	expect(undone.body.notice).toBeUndefined();
+	expect(hosts()).toEqual([
+		["tv.home.lan", false],
+		["laptop.home.lan", true],
+	]);
+});
+
+it("keeps both of two presses on one device undoable", async () => {
+	const { hosts, tv, laptop, post, batches } = await twoDevices();
+	const shown = "tv.home.lan";
+	await post({
+		op: "names",
+		names: [
+			{ workId: tv, name: shown, shown },
+			{ workId: laptop, name: "Laptop", shown: "laptop.home.lan" },
+		],
+	});
+	await post({ op: "names", names: [{ workId: tv, name: "TV", shown }] });
+	const [older, newer] = batches();
+	expect(hosts()[0]).toEqual(["TV", true]);
+	// The older one waits for the newer one where both named the same device.
+	expect(
+		(await post({ op: "undo-names", batch: older })).body.notice,
+	).toContain("1 name stays, because its device changed since.");
+	expect(hosts()).toEqual([["TV", true], recordedNames[1]]);
+	await post({ op: "undo-names", batch: newer });
+	expect(hosts()[0]).toEqual([shown, true]);
+	await post({ op: "undo-names", batch: older });
+	expect(hosts()).toEqual(recordedNames);
+	expect(batches()).toEqual([]);
+});
+
+it.each([
+	"name first",
+	"kind first",
+])("goes back to the start from a name and a kind, %s", async (order) => {
+	const { hosts, tv, post, batches, sayKind } = await twoDevices();
+	const { readKnowledgeSnapshotFromDb } = await import(
+		"#/lib/kb/engine.server"
+	);
+	const start = readKnowledgeSnapshotFromDb().hosts;
+	const name = () =>
+		post({
+			op: "names",
+			names: [{ workId: tv, name: "TV", shown: "tv.home.lan" }],
+		});
+	const undoName = () => post({ op: "undo-names", batch: batches()[0] });
+	if (order === "name first") {
+		await name();
+		const undoKind = await sayKind("192.168.1.4");
+		// Refused while the kind lies on top, and possible again after it.
+		expect((await undoName()).body.notice).toContain("1 name stays");
+		expect(hosts()[0]).toEqual(["TV", true]);
+		await undoKind();
+		expect((await undoName()).body.notice).toBeUndefined();
+	} else {
+		const undoKind = await sayKind("192.168.1.4");
+		expect((await name()).status).toBe(200);
+		expect((await undoName()).body.notice).toBeUndefined();
+		await undoKind();
+	}
+	expect(batches()).toEqual([]);
+	expect(readKnowledgeSnapshotFromDb().hosts).toEqual(start);
+});
+
+it("undoes everything with the names given in the run, and keeps what the owner changed after", async () => {
+	const { h, hosts, tv, laptop, post, sayKind } = await twoDevices();
+	await post({
+		op: "names",
+		names: [
+			{ workId: tv, name: "TV", shown: "tv.home.lan" },
+			// Two of one name are told apart by the address.
+			{ workId: laptop, name: "TV", shown: "laptop.home.lan" },
+		],
+	});
+	await sayKind("192.168.1.5");
+	const { report } = (await post({ op: "undo" })).body;
+	expect(report).toMatchObject({
+		conflicts: 1,
+		kept: ["TV (192.168.1.5)"],
+		needed: [],
+	});
+	expect(hosts()).toEqual([["TV", true]]);
+	expect(
+		h.store.readEvents(h.run.id, 0, 5000).find((e) => "kept" in e.data)?.text,
+	).toContain(" Kept: TV (192.168.1.5), because it changed since.");
+});
+
+it("refuses a typed name that is no plain name, and tells an old page to reload", async () => {
+	const { h, hosts, tv, post } = await twoDevices();
+	for (const name of [
+		"x".repeat(81),
+		"Two\nlines",
+		"T\u0007V",
+		"T\u202eV",
+		"T\u200bV",
+		"T\ud800V",
+		"sk-short",
+		"ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4",
+		"TV a4:ae:11:00:00:01",
+		"a4ae.1100.0001",
+	])
+		expect(
+			await post({ op: "names", names: [{ workId: tv, name }] }),
+		).toMatchObject({
+			status: 400,
+			body: {
+				error: expect.stringMatching(
+					/^The name for 192\.168\.1\.4 cannot be saved\. /,
+				),
+			},
+		});
+	expect(hosts()).toEqual(recordedNames);
+	for (const name of ["Büro 3D-Drucker (oben)", "x".repeat(80)])
+		expect(
+			await post({
+				op: "names",
+				names: [{ workId: tv, name, shown: hosts()[0][0] }],
+			}),
+		).toMatchObject({ status: 200 });
+	expect(await post({ op: "name", workId: tv, name: "TV" })).toMatchObject({
+		status: 409,
+		body: { error: "Ancharr was updated. Reload this page." },
+	});
+	// A long line of the activity list ends with a whole word.
+	h.store.appendEvent(h.run.id, "note", "report", "192.168.1.4 ".repeat(60));
+	expect(h.store.readEvents(h.run.id, 0, 5000).at(-1)?.text).toMatch(
+		/ 192\.168\.1\.4…$/,
+	);
 });

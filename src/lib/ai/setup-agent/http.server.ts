@@ -4,8 +4,10 @@ import { sqlite } from "#/db";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import { approveRanges } from "#/lib/discovery/approved-scope.server";
+import { isPlainText } from "#/lib/discovery/identity";
 import { ScopeError } from "#/lib/discovery/scope";
 import { readJson } from "#/lib/json.server";
+import { undoAgentKnowledge } from "#/lib/kb/akb/agent-undo.server";
 import {
 	recallMemory,
 	recordOwnerAnswer,
@@ -13,13 +15,12 @@ import {
 } from "#/lib/kb/akb/memory.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import {
+	confirmNames,
 	ensureKnowledgeBaseLoaded,
-	exportKnowledgeBase,
-	importKnowledgeBase,
 } from "#/lib/kb/engine.server";
 import { assertSafeKnowledge } from "#/lib/kb/knowledge-safety";
 import { rejectPrimaryProposal } from "#/lib/mcp/tools";
-import { type OwnerProof, proveOwner } from "#/lib/owner-proof.server";
+import { proveOwner } from "#/lib/owner-proof.server";
 import { CredentialFailure, fillCredential } from "./credentials.server";
 import { browserAddress, suggestedRanges } from "./discovery.server";
 import {
@@ -54,6 +55,7 @@ import {
 	leaseReleased,
 	listChanges,
 	listRuns,
+	listWork,
 	questionKey,
 	RUN_UNDONE,
 	readQuestion,
@@ -73,7 +75,13 @@ import {
 } from "./store.server";
 import { memoryKey } from "./tools.server";
 import { runView as viewRun } from "./topology.server";
-import { defaultSetupBudget, type SetupBudget, type SetupPhase } from "./types";
+import {
+	defaultSetupBudget,
+	givenNames,
+	type SetupBudget,
+	type SetupPhase,
+	type WorkItem,
+} from "./types";
 
 const headers = { "Cache-Control": "no-store" };
 const runId = z.string().uuid();
@@ -166,15 +174,37 @@ const commandSchema = z.discriminatedUnion("op", [
 		service: z.string().min(1).max(64),
 	}),
 	z.strictObject({
-		op: z.literal("name"),
+		op: z.literal("names"),
 		runId,
-		workId: z.string().uuid(),
-		name: z.string().trim().min(1).max(80),
+		names: z
+			.array(
+				z.strictObject({
+					workId: z.string().uuid(),
+					name: z.string().trim().min(1),
+					/** What the record was called on that screen. */
+					shown: z.string().optional(),
+				}),
+			)
+			.min(1)
+			.max(300),
+	}),
+	z.strictObject({
+		op: z.literal("undo-names"),
+		runId,
+		/** The one press to take back (detail.names). */
+		batch: z.string().max(90),
 	}),
 ]);
 
 /** What the setup screen may send; its own command type is held to this. */
 export type SetupAgentCommand = z.input<typeof commandSchema>;
+
+const NAME_MAX = 80;
+/** Enough for 300 names, each with the one it replaces. */
+const COMMAND_BYTES = 256 * 1024;
+
+/** A page of 0.4.0 still sends one name as its own command. */
+const oldCommand = z.object({ op: z.literal("name") });
 
 /** Owner text that looks like a key never reaches knowledge or the model. */
 function safeText(value: string): boolean {
@@ -301,7 +331,10 @@ export async function handleSetupAgent(
 	}
 	if (request.method !== "POST")
 		return new Response(null, { status: 405, headers });
-	const parsed = commandSchema.safeParse(await readJson(request, 16 * 1024));
+	const sent = await readJson(request, COMMAND_BYTES);
+	if (oldCommand.safeParse(sent).success)
+		return fail(409, "Ancharr was updated. Reload this page.");
+	const parsed = commandSchema.safeParse(sent);
 	if (!parsed.success) return fail(400, "Invalid setup command");
 	const command = parsed.data;
 
@@ -364,6 +397,7 @@ export async function handleSetupAgent(
 
 	const run = readRun(command.runId);
 	if (!run) return fail(404, "Unknown setup run");
+	let notice: string | undefined;
 	switch (command.op) {
 		case "pause":
 			if (!transition(run.id, ["running"], "paused", { pauseReason: "owner" }))
@@ -714,33 +748,143 @@ export async function handleSetupAgent(
 				return fail(400, "Choose one of the offered options");
 			break;
 		}
-		case "name": {
-			const work = readWork(command.workId);
-			if (!work || work.runId !== run.id || work.kind !== "candidate")
-				return fail(404, "Unknown device");
-			if (!safeText(command.name))
-				return fail(400, "Do not type passwords or keys here");
+		case "names": {
+			if (run.status === "undoing" || run.status === "undone")
+				return fail(409, "This setup run was undone");
+			const names = command.names.map(({ workId, ...given }) => ({
+				work: readWork(workId),
+				...given,
+			}));
+			const works = names.flatMap(({ work, ...given }) =>
+				work?.runId === run.id && work.kind === "candidate"
+					? [{ work, ...given }]
+					: [],
+			);
+			if (works.length < names.length) return fail(404, "Unknown device");
+			const odd = works.find(
+				({ name }) =>
+					name.length > NAME_MAX || !isPlainText(name) || !safeText(name),
+			);
+			if (odd)
+				return fail(
+					400,
+					`The name for ${whereNamed(odd.work)} cannot be saved. Use up to ${NAME_MAX} characters on one line, without hidden characters, keys or MAC addresses.`,
+				);
+			// Two people can press in the same moment, and each press can be undone alone.
+			const batch = `names:${run.id}:${Date.now()}:${randomUUID().slice(0, 8)}`;
+			let result: Awaited<ReturnType<typeof confirmNames>>;
 			try {
-				if (
-					!(await nameAsOwner(
-						work,
-						command.name,
-						proveOwner(session, "import"),
-					))
-				)
-					return fail(
-						409,
-						"This device is not recorded yet. Try again when setup has finished.",
-					);
+				result = await confirmNames(
+					new Map(
+						works.flatMap(({ work, name, shown }) => {
+							const ref = recordOf(work);
+							return ref ? [[ref, { name, shown }]] : [];
+						}),
+					),
+					batch,
+					proveOwner(session, "confirm"),
+				);
 			} catch (error) {
 				if (error instanceof KnowledgeUnavailable)
 					return fail(503, "Knowledge is not available right now");
 				throw error;
 			}
-			updateWork(work.id, { detail: { ownerName: command.name } });
-			appendEvent(run.id, "note", run.phase, "You named a device.", {
-				work: work.id,
-			});
+			const { saved, already, taken } = result;
+			const named: string[] = [];
+			const others: string[] = [];
+			let missing = 0;
+			for (const { work, name } of works) {
+				const ref = recordOf(work) ?? "";
+				const theirs = taken.get(ref);
+				if (theirs !== undefined)
+					others.push(`“${theirs.slice(0, 80)}” (${whereNamed(work)})`);
+				else if (saved.includes(ref) || already.includes(ref)) {
+					if (saved.includes(ref)) named.push(work.id);
+					updateWork(work.id, {
+						detail: {
+							...(saved.includes(ref) && {
+								names: [
+									...givenNames(readWork(work.id) ?? work),
+									{ batch, name },
+								],
+							}),
+							// A device carries its name itself: what answers there stays unknown.
+							...(ref.startsWith("service:") && { ownerName: name }),
+						},
+					});
+				} else missing++;
+			}
+			if (missing === works.length)
+				return fail(
+					409,
+					"This device is not recorded yet. Try again when setup has finished.",
+				);
+			if (named.length)
+				appendEvent(
+					run.id,
+					"note",
+					run.phase,
+					named.length === 1
+						? "You named a device."
+						: `You named ${named.length} devices.`,
+					{ work: named },
+				);
+			const more = others.length - 5;
+			notice = [
+				others.length &&
+					`${others.length === 1 ? "1 name was" : `${others.length} names were`} not saved, because somebody gave another name meanwhile, which stays: ${others.slice(0, 5).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
+				missing &&
+					`${missing === 1 ? "1 name was" : `${missing} names were`} not saved, because Ancharr has no record there.`,
+			]
+				.filter(Boolean)
+				.join(" ");
+			break;
+		}
+		case "undo-names": {
+			const works = listWork(run.id, "candidate").filter((work) =>
+				givenNames(work).some(({ batch }) => batch === command.batch),
+			);
+			if (!works.length) return fail(404, "Those names were already undone");
+			let entries: Awaited<ReturnType<typeof undoAgentKnowledge>>;
+			try {
+				entries = await undoAgentKnowledge(
+					{ runId: command.batch },
+					proveOwner(session, "undo"),
+				);
+			} catch (error) {
+				if (error instanceof KnowledgeUnavailable)
+					return fail(503, "Knowledge is not available right now");
+				throw error;
+			}
+			const kept = new Set(
+				entries.flatMap(({ ref, status }) =>
+					status === "undone" ? [] : [ref],
+				),
+			);
+			for (const { id } of works) {
+				const work = readWork(id);
+				if (!work) continue;
+				const ref = recordOf(work) ?? "";
+				// One that stays can still be undone, once what changed it since is undone.
+				const names = givenNames(work).flatMap((given) =>
+					given.batch !== command.batch
+						? [given]
+						: kept.has(ref)
+							? [{ ...given, kept: true as const }]
+							: [],
+				);
+				updateWork(id, {
+					detail: {
+						names,
+						...(ref.startsWith("service:") &&
+							!kept.has(ref) && { ownerName: names.at(-1)?.name ?? null }),
+					},
+				});
+			}
+			if (kept.size < entries.length)
+				appendEvent(run.id, "note", run.phase, "You took back names.");
+			if (kept.size)
+				notice = `${kept.size === 1 ? "1 name stays, because its device" : `${kept.size} names stay, because their devices`} changed since. Undo that change first, then undo the names again.`;
 			break;
 		}
 		case "confirm-service": {
@@ -784,7 +928,10 @@ export async function handleSetupAgent(
 			break;
 		}
 	}
-	return Response.json({ view: viewRun(run.id) }, { headers });
+	return Response.json(
+		{ view: viewRun(run.id), ...(notice && { notice }) },
+		{ headers },
+	);
 }
 
 /** The owner's saved scan pace; an assistant's note or an unreadable memory counts as none. */
@@ -829,44 +976,26 @@ function widenScope(id: string, range: string): void {
 	auditAction("ui", "setup.scope_confirm", "ok", `${id}:${range}`);
 }
 
-/**
- * The owner names a device or service from the setup screen. Recorded entries are renamed through
- * the owner's own knowledge write in this signed-in request, so the name is the owner's statement.
- * An entry the run has not recorded yet takes the name when the run records it.
- */
-async function nameAsOwner(
-	work: { detail: Record<string, unknown> },
-	name: string,
-	proof: OwnerProof,
-): Promise<boolean> {
-	const serviceId =
-		typeof work.detail.serviceId === "string" ? work.detail.serviceId : null;
-	const hostId =
-		typeof work.detail.hostId === "string" ? work.detail.hostId : null;
-	if (!serviceId && !hostId) return false;
-	await ensureKnowledgeBaseLoaded();
-	const archive = await exportKnowledgeBase();
-	const service = serviceId
-		? archive.inventory.services?.find((s) => s.id === serviceId)
-		: undefined;
-	const host =
-		!service && hostId
-			? archive.inventory.hosts?.find((s) => s.id === hostId)
-			: undefined;
-	if (!service && !host) return false;
-	// The owner's word, in the owner's lane: a service is named for a service, a device otherwise.
-	await importKnowledgeBase(
-		{
-			version: 1,
-			inventory: service
-				? { services: [{ ...service, name }] }
-				: { hosts: [{ ...host, name }] },
-			facts: [],
-		},
-		proof,
-	);
-	return true;
-}
+/** The record a found service has: its own, else that of the device it answers on. */
+const recordOf = ({
+	detail: { serviceId, hostId, hostHeader },
+}: {
+	detail: Record<string, unknown>;
+}): string | null =>
+	typeof serviceId === "string"
+		? `service:${serviceId}`
+		: // Behind a proxy that device is the proxy.
+			typeof hostId === "string" && !hostHeader
+			? `host:${hostId}`
+			: null;
+
+/** Where the thing answers that a name is for. */
+const whereNamed = ({ ip, port, detail }: WorkItem): string =>
+	typeof detail.hostHeader === "string"
+		? detail.hostHeader
+		: detail.serviceId
+			? `${ip}:${port}`
+			: String(ip);
 
 /** T172's own exclusion plan for these ranges: what it leaves out and what overlaps the LAN. */
 async function exclusionPlan(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import type { Driver, Provider, ReadingItem } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import {
 	builtinRoutines,
@@ -137,6 +137,28 @@ describe("built-in routines", () => {
 			["late", "overdue", "warning"],
 			["manual", "no-schedule", "info"],
 		]);
+	});
+
+	it("tells once of a failed connection, however long the next check waits", () => {
+		const failed = provider("dns", "pihole", [], {
+			ok: false,
+			age: 5 * 60,
+			schedule: { intervalMinutes: 60, nextAt: minutesAgo(-180), failures: 3 },
+		});
+		expect(run("stale-checks", state({ providers: [failed] }))).toEqual([]);
+		expect(
+			run("connection-health", state({ providers: [failed] })),
+		).toHaveLength(1);
+	});
+
+	it("says that device names go missing when their server is not checked", () => {
+		const detail = (driver: Driver) =>
+			run(
+				"stale-checks",
+				state({ providers: [provider("one", driver, [], { age: 3 * 1440 })] }),
+			)[0].detail;
+		expect(detail("pihole")).toContain("names of your devices");
+		expect(detail("plex")).not.toContain("names of your devices");
 	});
 
 	it("applies storage thresholds to pools and volumes but not drive rows", () => {

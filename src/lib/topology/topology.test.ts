@@ -1060,3 +1060,13 @@ it("draws one line per name between the most specific records, and marks what th
 		inferred: false,
 	});
 });
+
+it("says in plain words that it does not know the router's address range", () => {
+	const input = homelab();
+	input.snapshot.network = null;
+	const found = assessTopology(input).find(
+		({ code }) => code === "dhcp-unknown",
+	);
+	expect(found?.summary).toMatch(/^Ancharr does not know which addresses/);
+	expect(JSON.stringify(found)).not.toMatch(/container|Network record/);
+});

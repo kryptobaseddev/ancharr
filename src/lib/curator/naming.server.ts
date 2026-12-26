@@ -2,7 +2,7 @@ import { fingerprintById } from "#/lib/discovery/fingerprints";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { readKnowledgeSnapshotFromDb } from "#/lib/kb/engine.server";
 import { isBehindProxy } from "#/lib/kb/named-service";
-import { isUnconfirmed } from "#/lib/kb/unconfirmed";
+import { isToldServer, isUnconfirmed } from "#/lib/kb/unconfirmed";
 import type { Drift } from "./drift";
 import { isSilent, type PortSighting, type Sighting } from "./sightings";
 import { clock, readSightings } from "./store.server";
@@ -17,7 +17,10 @@ export function ownedRecords(): Set<string> {
 			"provenance" in row && row.provenance ? [ref(row)] : [],
 		);
 	return new Set([
-		...of(snap.hosts, ({ id }) => `host:${id}`),
+		...of(
+			snap.hosts.filter((host) => !isToldServer(host)),
+			({ id }) => `host:${id}`,
+		),
 		...of(snap.services, ({ id }) => `service:${id}`),
 		...of(snap.facts, ({ slug }) => `fact:${slug}`),
 		...of(

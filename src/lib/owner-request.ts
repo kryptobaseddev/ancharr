@@ -1,5 +1,6 @@
 type ApiPath =
 	| "/api/setup?wizard"
+	| "/api/setup?proxy"
 	| "/api/agent-keys"
 	| "/api/ai/settings"
 	| "/api/ai/settings?check"
@@ -10,6 +11,12 @@ type ApiPath =
 	| "/api/providers"
 	| "/api/routines";
 
+/**
+ * Sent as X-Forwarded-For with the question about the proxy; an address reserved for documentation.
+ * A proxy that hands it on as the last hop would believe any visitor, so it is never offered.
+ */
+export const forwardProbe = "192.0.2.1";
+
 /** Send same-origin session cookies without exposing credentials to application state. */
 export async function sessionRequest<T>(
 	path: ApiPath,
@@ -19,8 +26,10 @@ export async function sessionRequest<T>(
 	const response = await fetch(path, {
 		credentials: "same-origin",
 		signal,
-		headers:
-			data === undefined ? undefined : { "Content-Type": "application/json" },
+		headers: {
+			...(data !== undefined && { "Content-Type": "application/json" }),
+			...(path === "/api/setup?proxy" && { "X-Forwarded-For": forwardProbe }),
+		},
 		method: data === undefined ? "GET" : "POST",
 		body: data === undefined ? undefined : JSON.stringify(data),
 		cache: "no-store",

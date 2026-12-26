@@ -223,7 +223,11 @@ export function useConnections({
 							}
 						: current,
 				);
-				setNotice("Connection saved. Select Check to read the service.");
+				setNotice(
+					provider.schedule
+						? `Connection saved. Automatic checks: ${scheduleLabels[provider.schedule.intervalMinutes].toLowerCase()}. Select Check to read it now.`
+						: "Connection saved. Select Check to read the service.",
+				);
 			}
 			return true;
 		} catch (error) {

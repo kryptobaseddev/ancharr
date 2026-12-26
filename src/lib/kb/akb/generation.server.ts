@@ -4,6 +4,7 @@ import path from "node:path";
 import {
 	type Actor,
 	Akb,
+	type BundleEntry,
 	betterSqlite3,
 	type Driver,
 	exportBundle,
@@ -12,8 +13,10 @@ import {
 } from "@cleocode/akb-core";
 import Database from "better-sqlite3";
 import { type KnowledgeArchive, parseKnowledgeArchive } from "../archive";
+import { isOldDefaultKind, OLD_DEFAULT_KIND } from "../unconfirmed";
 import {
 	decodePrimary,
+	PROVENANCE,
 	primaryBundle,
 	primarySchema,
 } from "./primary-mapping.server";
@@ -73,7 +76,66 @@ async function exported(kb: Akb, actor: Actor) {
 		version: primarySchema.version,
 		spaces: ["main"],
 	});
-	return { archive: decodePrimary(entries), entries };
+	return {
+		archive: decodePrimary(entries, await toldServers(kb, entries)),
+		entries,
+	};
+}
+
+/**
+ * Hosts whose last writer was an agent, but whose word "Server" goes back to a person or a chat.
+ * Only an earlier release left such records, so the history is read for those alone.
+ */
+async function toldServers(
+	kb: Akb,
+	entries: BundleEntry[],
+): Promise<Set<string>> {
+	const keys = entries
+		.filter(
+			({ kind, data }) =>
+				kind === "host" &&
+				isOldDefaultKind({
+					role: data?.role,
+					provenance: data?.[PROVENANCE],
+				}),
+		)
+		.map(({ key }) => key);
+	const told = new Set<string>();
+	if (!keys.length) return told;
+	const rows = await readStore(
+		kb,
+		`SELECT e.key, r.data, c.run FROM akb_entry e
+			JOIN akb_revision r ON r.entry_id=e.id JOIN akb_changeset c ON c.id=r.changeset_id
+		WHERE e.space='main' AND c.status='published' AND e.key IN (SELECT value FROM json_each(?))
+		ORDER BY e.key, r.rev`,
+		[JSON.stringify(keys)],
+	);
+	const revisions = new Map<string, typeof rows>();
+	for (const row of rows) {
+		const list = revisions.get(row.key);
+		if (list) list.push(row);
+		else revisions.set(row.key, [row]);
+	}
+	for (const [key, list] of revisions)
+		for (let at = list.length - 1; at >= 0; ) {
+			const data = JSON.parse(list[at].data);
+			if (data.role !== OLD_DEFAULT_KIND) break;
+			if (
+				!isOldDefaultKind({ role: data.role, provenance: data[PROVENANCE] })
+			) {
+				told.add(key);
+				break;
+			}
+			// An undo goes on from the revision it brought back, not from what it undid.
+			const back = String(list[at].run).startsWith("undo:")
+				? list
+						.slice(0, at)
+						.map((row) => row.data)
+						.lastIndexOf(list[at].data)
+				: -1;
+			at = back < 0 ? at - 1 : back;
+		}
+	return told;
 }
 
 /** The checked archive and the same reader's visible entries, including server metadata. */
@@ -308,6 +370,8 @@ export async function migrateGeneration(
 				}),
 		};
 		const kb = await Akb.open(driver);
+		// The one earlier schema has no provenance. Records of a later one need the history read here.
+		drivers.set(kb, driver);
 		if ((await kb.verifyIntegrity()).length) throw new Error();
 		const before = archiveDigest((await exported(kb, migration)).archive);
 		const { status } = await kb.setSchema(migration, primarySchema, {

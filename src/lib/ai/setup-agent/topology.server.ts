@@ -1,9 +1,16 @@
-import { listPublicProviders } from "#/lib/adapters/registry.server";
+import {
+	knownDevices,
+	listPublicProviders,
+} from "#/lib/adapters/registry.server";
+import { deviceAt, type KnownDevice } from "#/lib/discovery/identity";
 import { connectionAddress, nameCovers } from "#/lib/discovery/seeds";
 import { getDiscoveryRun } from "#/lib/discovery/store.server";
 import type { Candidate, DiscoveryResult } from "#/lib/discovery/types";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import { readKnowledgeSnapshotFromDb } from "#/lib/kb/engine.server";
+import { serviceAddress } from "#/lib/kb/named-service";
+import { isUnconfirmed } from "#/lib/kb/unconfirmed";
+import { listChecks, listRoutines } from "#/lib/routines/engine.server";
 import { routeNote } from "#/lib/topology/propose";
 import { relationsOf } from "#/lib/topology/relations";
 import type { FixProposal, TopologyInput } from "#/lib/topology/types";
@@ -11,7 +18,7 @@ import { buildView } from "#/lib/topology/view";
 import type { PlanRequest } from "./plan.server";
 import { isProxyPort } from "./published-ports.server";
 import { discoveryRuns, viewRun } from "./store.server";
-import type { RunView } from "./types";
+import type { RecordName, RunView, SetupRun } from "./types";
 
 function scans(runId: string): DiscoveryResult[] {
 	return discoveryRuns(runId).flatMap((id) => getDiscoveryRun(id) ?? []);
@@ -131,15 +138,58 @@ export function planRequest(fix: FixProposal): PlanRequest {
 	return { system: proxy ? "proxy" : "dns", targetType, targetId, label };
 }
 
-function relations() {
+function recorded() {
 	try {
-		return relationsOf(readKnowledgeSnapshotFromDb(), listPublicProviders());
+		return readKnowledgeSnapshotFromDb();
 	} catch (error) {
 		// The run says itself that knowledge cannot open; its screen must still load.
-		if (error instanceof KnowledgeUnavailable) return [];
+		if (error instanceof KnowledgeUnavailable) return null;
 		throw error;
 	}
 }
+
+/** What the screen calls every device and service, and whatever else this run changed. */
+function recordNames(
+	snapshot: ReturnType<typeof recorded>,
+	{ changes }: Pick<RunView, "changes">,
+): RecordName[] {
+	const changed = new Set(changes.map(({ target }) => target));
+	const name = (
+		ref: string,
+		name: string,
+		record: object,
+		address: string | null = null,
+	) => ({ ref, name, address, confirmed: !isUnconfirmed(record) });
+	return [
+		...(snapshot?.hosts ?? []).map((h) =>
+			name(`host:${h.id}`, h.name, h, h.ip),
+		),
+		...(snapshot?.services ?? []).map((s) =>
+			name(`service:${s.id}`, s.name, s, serviceAddress(s)),
+		),
+		...(snapshot?.facts ?? [])
+			.filter((f) => changed.has(`fact:${f.slug}`))
+			.map((f) => name(`fact:${f.slug}`, f.title, f)),
+		...listRoutines()
+			.filter(({ id }) => changed.has(id))
+			.map((r) => name(`routine:${r.id}`, r.title, {})),
+		...listChecks()
+			.filter(({ id }) => changed.has(id))
+			.map((c) => name(`check:${c.id}`, c.title, {})),
+	];
+}
+
+/**
+ * What the home's servers call the device a run found at an address. A device they last saw longer
+ * than an hour before the run can be another one than what answered it.
+ */
+export const seenAs = (
+	devices: readonly KnownDevice[],
+	ip: string,
+	{ createdAt }: Pick<SetupRun, "createdAt">,
+): string | undefined =>
+	deviceAt(devices, ip, { since: createdAt, graceMs: 60 * 60_000 })?.name ??
+	undefined;
 
 /** The run as its screen shows it, with the lines of the network map. */
 export function runView(runId: string, after = 0): RunView | null {
@@ -162,5 +212,32 @@ export function runView(runId: string, after = 0): RunView | null {
 		const { print: _print, ...shown } = after;
 		return { ...change, after: shown };
 	});
-	return { ...view, plans, changes, relations: relations() };
+	// Beside the run and not in it: what the home's servers call a device can come later.
+	const devices = knownDevices();
+	const snapshot = recorded();
+	const work = view.work.map((w) => {
+		const { ip } = w;
+		if (w.kind !== "candidate" || !ip) return w;
+		const knownAs = seenAs(devices, ip, view.run);
+		const host = snapshot?.hosts.find(
+			(h) => h.ip === ip || h.aliasIps.includes(ip),
+		);
+		const device = host && { name: host.name, confirmed: !isUnconfirmed(host) };
+		return {
+			...w,
+			detail: {
+				...w.detail,
+				...(knownAs && { knownAs }),
+				...(device && { device }),
+			},
+		};
+	});
+	return {
+		...view,
+		work,
+		plans,
+		changes,
+		relations: snapshot ? relationsOf(snapshot, listPublicProviders()) : [],
+		records: recordNames(snapshot, view),
+	};
 }

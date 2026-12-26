@@ -1,5 +1,5 @@
 import { BlockList, isIP } from "node:net";
-import type { Actor, Akb } from "@cleocode/akb-core";
+import type { Actor } from "@cleocode/akb-core";
 import { z } from "zod";
 import { db } from "#/db";
 import { auditLog } from "#/db/schema";
@@ -13,6 +13,7 @@ import {
 } from "../archive";
 import { publishedByAkb } from "../engine.server";
 import { isBehindProxy } from "../named-service";
+import { isOldDefaultKind, isToldServer, UNKNOWN_KIND } from "../unconfirmed";
 import { type AgentName, agentNames, publishingAgent } from "./actors.server";
 import {
 	changedEntries,
@@ -251,7 +252,16 @@ function checkedWrite(write: AgentWrite) {
 		archiveOf(
 			{
 				...network,
-				...(hosts && { hosts }),
+				...(hosts && {
+					hosts: hosts.map((host) =>
+						isOldDefaultKind({
+							role: host.role,
+							provenance: { run: write.runId },
+						})
+							? { ...host, role: UNKNOWN_KIND }
+							: host,
+					),
+				}),
 				...(services && { services }),
 				...(links && { links }),
 			},
@@ -484,9 +494,10 @@ function isFollowed(
 }
 
 async function heldReason(
-	kb: Akb,
+	{ kb, archive }: PrimaryRuntime,
 	actor: Actor,
 	row: Row,
+	agent: AgentWrite["agent"],
 ): Promise<HeldReason | undefined> {
 	const live = await kb.get(actor, row.key, { spaces: ["main"], raw: true });
 	if (!live && (await kb.history(actor, row.key)).length) return "removed";
@@ -494,6 +505,12 @@ async function heldReason(
 	// Every write a person makes or approves clears the provenance. An owner's undo that brings an
 	// agent's earlier version back keeps it: undoing a run confirms nothing about what was there.
 	if (live && !data?.[PROVENANCE]) return "owner-confirmed";
+	// As knowledge reads the record: its raw word may be Ancharr's old default.
+	const role = archive.inventory.hosts?.find(
+		({ id }) => row.ref === `host:${id}`,
+	)?.role;
+	if (agent !== "chat" && isToldServer({ ...data, role }))
+		return "owner-confirmed";
 	if (row.decision || data?.category === "decision") return "decision";
 	if (row.restricted) return "restricted-field";
 	return undefined;
@@ -515,7 +532,7 @@ async function classify(
 	const moving = rows.filter(({ key }) => changed.has(key));
 	for (const row of moving) {
 		const reason =
-			(await heldReason(ctx.kb, actor, row)) ??
+			(await heldReason(ctx, actor, row, write.agent)) ??
 			(staysHome(target, row, write.scope) ? undefined : "outside-address") ??
 			(moves(ctx.archive, target, row, write) &&
 			!isFollowed(ctx.archive, target, row, write) &&

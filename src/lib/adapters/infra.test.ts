@@ -32,6 +32,7 @@ function fake(routes: Record<string, unknown>) {
 const read = (
 	config: Partial<ProviderConfig> & Pick<ProviderConfig, "driver">,
 	routes: Record<string, unknown>,
+	onDevices?: Parameters<typeof readInfra>[2],
 ) => {
 	const provider = fake(routes);
 	return {
@@ -39,6 +40,7 @@ const read = (
 		result: readInfra(
 			{ baseUrl: "http://192.0.2.1", ...config },
 			provider.request,
+			onDevices,
 		),
 	};
 };
@@ -662,4 +664,161 @@ it("keeps two long DNS records with the same start apart", async () => {
 	expect(ids).toHaveLength(2);
 	expect(new Set(ids).size).toBe(2);
 	for (const id of ids) expect(id.length).toBeLessThanOrEqual(160);
+});
+
+const leases = {
+	status: "ok",
+	response: {
+		leases: [
+			{
+				hardwareAddress: "A4-AE-11-00-00-01",
+				address: "192.0.2.21",
+				hostName: "tv.home.example",
+				leaseObtained: "2026-06-01T08:00:00.1234567Z",
+				leaseExpires: "2999-01-01T00:00:00Z",
+			},
+			// The older lease of the same device: it is not there any more.
+			{
+				hardwareAddress: "A4-AE-11-00-00-01",
+				address: "192.0.2.20",
+				leaseObtained: "2026-05-01T08:00:00Z",
+			},
+			// It ended, so the address can be another's.
+			{
+				hardwareAddress: "A4-AE-11-00-00-05",
+				address: "192.0.2.24",
+				leaseObtained: "2026-05-01T08:00:00Z",
+				leaseExpires: "2026-05-02T08:00:00Z",
+			},
+			// Two leases from one moment: nobody knows which one counts.
+			...["192.0.2.30", "192.0.2.31"].map((address) => ({
+				hardwareAddress: "A4-AE-11-00-00-03",
+				address,
+				leaseObtained: "2026-06-01T08:00:00Z",
+			})),
+			// Local time in the server's own format, as older versions write it.
+			{
+				hardwareAddress: "A4-AE-11-00-00-04",
+				address: "192.0.2.23",
+				leaseObtained: "08/09/2026 17:52:51",
+				leaseExpires: "08/10/2026 17:52:51",
+			},
+			{ hardwareAddress: "00-00-00-00-00-00", address: "192.0.2.22" },
+			{ hardwareAddress: "A4-AE-11-00-00-02", address: "not an address" },
+		],
+	},
+};
+const noZones = { status: "ok", response: { zones: [] } };
+
+it("reads the devices with a DHCP lease, and a Technitium without DHCP stays readable", async () => {
+	const devices = vi.fn();
+	const technitium = (answer: unknown) =>
+		read(
+			{ driver: "technitium", token: secret },
+			{ "GET /api/zones/list": noZones, "GET /api/dhcp/leases/list": answer },
+			devices,
+		).result;
+	expect(await technitium(leases)).toEqual([]);
+	expect(devices.mock.calls).toEqual([
+		[
+			[
+				{
+					mac: "a4:ae:11:00:00:01",
+					addresses: [
+						{
+							ip: "192.0.2.21",
+							name: "tv.home.example",
+							at: "2026-06-01T08:00:00.123Z",
+							leased: true,
+						},
+					],
+				},
+				{
+					mac: "a4:ae:11:00:00:04",
+					addresses: [{ ip: "192.0.2.23", leased: true }],
+				},
+				{ addresses: [{ ip: "192.0.2.22", leased: true }] },
+			],
+		],
+	]);
+	devices.mockClear();
+	expect(await technitium({ status: "error" })).toEqual([]);
+	expect(await technitium(new Error("403"))).toEqual([]);
+	expect(devices).not.toHaveBeenCalled();
+});
+
+it("reads the devices Pi-hole knows, last seen first, and keeps DNS records when it refuses", async () => {
+	const devices = vi.fn();
+	const pihole = (answer: unknown) =>
+		read(
+			{ driver: "pihole", token: secret },
+			{
+				"POST /api/auth": { session: { valid: true, sid: "sid-3" } },
+				"GET /api/config/dns/hosts": {
+					config: { dns: { hosts: ["192.0.2.10 nas"] } },
+				},
+				"GET /api/config/dns/cnameRecords": {
+					config: { dns: { cnameRecords: [] } },
+				},
+				"GET /api/network/devices?max_devices=256&max_addresses=8": answer,
+				"DELETE /api/auth": null,
+			},
+			devices,
+		);
+	const known = pihole({
+		devices: [
+			{
+				hwaddr: "ip-192.0.2.31",
+				macVendor: null,
+				lastQuery: 0,
+				ips: [{ ip: "192.0.2.31", name: null, lastSeen: 1_700_000_000 }],
+			},
+			{
+				hwaddr: "00:11:22:33:44:55",
+				macVendor: "Example Audio",
+				lastQuery: 1_800_000_000,
+				ips: [
+					// An address it had before: never taken for the one it has.
+					{ ip: "192.0.2.29", name: null, lastSeen: 1_600_000_000 },
+					{ ip: "192.0.2.30", name: null, lastSeen: 1_700_000_000 },
+					{ ip: "2001:db8::30", name: "speaker", lastSeen: 1_800_000_000 },
+					{ ip: "192.0.2.28", name: "unknown-age", lastSeen: 0 },
+				],
+			},
+			{
+				hwaddr: "00:00:00:00:00:00",
+				ips: [{ ip: "127.0.0.1", name: "pi.hole" }],
+			},
+		],
+	});
+	expect(await known.result).toMatchObject([{ id: "host:nas" }]);
+	expect(devices.mock.calls).toEqual([
+		[
+			[
+				{
+					mac: "00:11:22:33:44:55",
+					// Each address with its own time and name.
+					addresses: [
+						{
+							ip: "2001:db8::30",
+							name: "speaker",
+							at: "2027-01-15T08:00:00.000Z",
+						},
+						{ ip: "192.0.2.30", at: "2023-11-14T22:13:20.000Z" },
+						{ ip: "192.0.2.29", at: "2020-09-13T12:26:40.000Z" },
+					],
+					maker: "Example Audio",
+				},
+				{
+					addresses: [{ ip: "192.0.2.31", at: "2023-11-14T22:13:20.000Z" }],
+				},
+			],
+		],
+	]);
+	expect(known.calls.at(-1)?.method).toBe("DELETE");
+	devices.mockClear();
+	const refused = pihole(new Error("403"));
+	expect(await refused.result).toMatchObject([{ id: "host:nas" }]);
+	expect(devices).not.toHaveBeenCalled();
+	expect(refused.calls.at(-1)?.method).toBe("DELETE");
 });

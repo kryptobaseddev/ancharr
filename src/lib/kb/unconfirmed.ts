@@ -16,6 +16,24 @@ const marks: Readonly<Record<string, string>> = {
 };
 export const isMark = (tag: string) => Object.hasOwn(marks, tag);
 
+/** The kind of a device nobody could tell. Knowledge needs a word there, so it says that. */
+export const UNKNOWN_KIND = "Kind not known";
+/** Ancharr once wrote this for every device it could not tell. */
+export const OLD_DEFAULT_KIND = "Server";
+
+/** The word is Ancharr's old default. A person's own word, written or told in a chat, never is. */
+export const isOldDefaultKind = (host: Marked & { role?: unknown }): boolean =>
+	host.role === OLD_DEFAULT_KIND &&
+	!!host.provenance &&
+	unconfirmedLabel(host) !== FROM_CHAT;
+
+/**
+ * Somebody said that it is a server, though an agent wrote the record last. A check of the network
+ * may not take that back. Only for a host as knowledge reads it, where no old default is left.
+ */
+export const isToldServer = (host: Marked & { role?: unknown }): boolean =>
+	host.role === OLD_DEFAULT_KIND && !!host.provenance;
+
 export interface Marked {
 	/** Set by the server on records an agent published. Any write by a person clears it. */
 	provenance?: unknown;

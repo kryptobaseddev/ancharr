@@ -1,5 +1,9 @@
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
-import { type OwnerProof, takeProof } from "#/lib/owner-proof.server";
+import {
+	type ActingOwner,
+	type OwnerProof,
+	takeProof,
+} from "#/lib/owner-proof.server";
 import {
 	type ArchiveOp,
 	replaceData,
@@ -21,6 +25,8 @@ export interface UndoTarget {
 	step?: string;
 	/** Revert everything or nothing, for a change that is only right as a whole, such as a merge. */
 	whole?: boolean;
+	/** Later runs on the same records to take back before it, newest first. */
+	first?: readonly string[];
 }
 
 export interface UndoEntry {
@@ -43,6 +49,18 @@ interface Planned extends UndoEntry {
 	/** The record's data once undone; null when it is gone. */
 	after: Data | null;
 }
+
+/** What a revision says, whatever order its fields were stored in. */
+const content = ({
+	title,
+	data,
+}: Awaited<ReturnType<typeof readStore>>[number]) =>
+	JSON.stringify([
+		title,
+		Object.entries(JSON.parse(data) as Data).sort(([a], [b]) =>
+			a < b ? -1 : 1,
+		),
+	]);
 
 /** The reference of a stored record, from its own fields. */
 export function refOf(kind: string, data: Data) {
@@ -122,7 +140,11 @@ async function plan(
 			ref: refOf(newest.kind, data),
 			action: before ? ("restore" as const) : ("remove" as const),
 		};
-		const untouched = revisions.every((row) => row.seq < start || row.mine);
+		const left = revisions.filter((row) => row.mine).at(-1);
+		// Changed and changed back, origin included, is as the run left it.
+		const untouched =
+			revisions.every((row) => row.seq < start || row.mine) ||
+			(live.has(key) && !!left && content(newest) === content(left));
 		// Gone as the run left it, or because somebody removed it since.
 		const asLeft = untouched && (removed !== undefined) === !live.has(key);
 		// A later removal leaves no revision, so a restored record must still be there to count.
@@ -207,12 +229,27 @@ export async function undoAgentKnowledge(
 	stillAllowed?: () => void,
 ): Promise<UndoEntry[]> {
 	const acting = takeProof(proof, "undo");
+	const { first = [] } = target;
 	if (
-		![target.runId, target.step ?? "all"].every((v) =>
+		![target.runId, target.step ?? "all", ...first].every((v) =>
 			/^[\w.:-]{1,90}$/.test(v),
 		)
 	)
 		throw new ActionFailure(400, "Invalid run");
+	const kept = new Map<string, UndoEntry>();
+	for (const runId of first)
+		for (const entry of await revert({ runId }, acting, stillAllowed))
+			if (entry.status !== "undone") kept.set(entry.ref, entry);
+	const entries = await revert(target, acting, stillAllowed);
+	for (const { ref } of entries) kept.delete(ref);
+	return [...entries, ...kept.values()];
+}
+
+function revert(
+	target: UndoTarget,
+	acting: ActingOwner,
+	stillAllowed?: () => void,
+): Promise<UndoEntry[]> {
 	return withPrimary(async (ctx) => {
 		const principal = owner(acting);
 		const planned = await plan(ctx, target);

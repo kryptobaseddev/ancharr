@@ -2,9 +2,11 @@ import { z } from "zod";
 import { sqlite } from "#/db";
 
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
+import { knownDevices } from "#/lib/adapters/registry.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize, isAdmin } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
+import { deviceAt } from "#/lib/discovery/identity";
 import { readJson } from "#/lib/json.server";
 import {
 	undoAgentKnowledge,
@@ -58,12 +60,12 @@ const postSchema = z.union([
 		action: z.literal("undo-remove"),
 		run: z.string().regex(/^remove\.[0-9a-f-]{36}$/),
 	}),
-	// What the assistants remember. Each names the version the owner was looking at.
+	// What the assistants remember. Each names the version the owner was looking at (or null for a new preference).
 	z.strictObject({
 		action: z.literal("set-preference"),
 		topic: z.string().max(80),
 		value: z.string().max(2000),
-		expected: z.string().max(256),
+		expected: z.string().max(256).nullable(),
 	}),
 	z.strictObject({
 		action: z.literal("change-answer"),
@@ -108,11 +110,19 @@ async function readKnowledge(url: URL): Promise<Response> {
 			{ notices: listNotices(sqlite) },
 			{ headers: noStore },
 		);
-	if (format === "memory")
+	if (format === "memory") {
+		const q = url.searchParams.get("q")?.trim() || undefined;
+		const after = url.searchParams.get("after") ?? undefined;
+		const rawLimit = Number(url.searchParams.get("limit"));
+		const limit =
+			Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 1000
+				? rawLimit
+				: 1000;
 		return Response.json(
-			{ items: await recallMemory({ limit: 1000 }) },
+			{ items: await recallMemory({ query: q, after, limit }) },
 			{ headers: noStore },
 		);
+	}
 	if (format === "notice") {
 		const text = noticeFile(sqlite, Number(url.searchParams.get("id")));
 		if (!text) return failure(404, "Unknown notice");
@@ -151,6 +161,19 @@ async function readKnowledge(url: URL): Promise<Response> {
 					'attachment; filename="ancharr-kb.json"',
 				);
 			return Response.json(archive, { headers });
+		}
+		// What connected servers know about the recorded devices. Beside the records, so that no
+		// export and no prompt carries it.
+		case "devices": {
+			const { hosts } = await getFullKnowledgeSnapshot();
+			const known = knownDevices();
+			const devices = Object.fromEntries(
+				hosts.flatMap(({ id, ip }) => {
+					const device = deviceAt(known, ip);
+					return device ? [[id, device]] : [];
+				}),
+			);
+			return Response.json({ devices }, { headers: noStore });
 		}
 		case "json": {
 			const { query, scope } = params.data;
@@ -259,7 +282,8 @@ export async function handleKbRequest(request: Request): Promise<Response> {
 	const format = new URL(request.url).searchParams.get("format") ?? "json";
 	const viewer = await authorize(
 		request,
-		request.method === "GET" && (format === "json" || format === "workspace")
+		request.method === "GET" &&
+			["json", "workspace", "devices"].includes(format)
 			? "member"
 			: "admin",
 	);

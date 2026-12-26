@@ -257,6 +257,7 @@ export async function recallMemory({
 	query,
 	questionId,
 	topic,
+	after,
 	limit = 50,
 }: {
 	query?: string;
@@ -264,6 +265,8 @@ export async function recallMemory({
 	questionId?: string;
 	/** Look up one preference exactly. */
 	topic?: string;
+	/** Cursor key for reading page by page in AKB key order. */
+	after?: string;
 	limit?: number;
 } = {}): Promise<MemoryItem[]> {
 	const reader = own({
@@ -281,7 +284,11 @@ export async function recallMemory({
 							spaces: [space],
 							limit,
 						})
-					: await kb.list(reader, { spaces: [space], limit })
+					: await kb.list(reader, {
+							spaces: [space],
+							limit,
+							...(after !== undefined && { after }),
+						})
 				).map(({ key }) => key);
 		const items: MemoryItem[] = [];
 		for (const key of keys) {

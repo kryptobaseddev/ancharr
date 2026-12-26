@@ -9,6 +9,7 @@ import {
 	Play,
 	Server,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import {
 	type HubHost,
 	type HubService,
@@ -20,7 +21,7 @@ import {
 export type Fields = [string, string | undefined][];
 export type Inspect = (name: string, fields: Fields) => void;
 
-export function Details({ fields }: { fields: Fields }) {
+export function Details({ fields }: { fields: [string, ReactNode][] }) {
 	return (
 		<dl className="hub-fields">
 			{fields.map(

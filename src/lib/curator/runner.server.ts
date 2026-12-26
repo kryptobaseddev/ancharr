@@ -58,6 +58,8 @@ import {
 import { ownedRecords, plainNames, spoken, whereMoved } from "./naming.server";
 import {
 	askOwner,
+	currentMacs,
+	macsOf,
 	type Pass,
 	publish,
 	reconcile,
@@ -1552,9 +1554,17 @@ async function planNextLook(pass: Pass, left: readonly Drift[]): Promise<void> {
 	forgetSightings(stale.map(({ ip }) => ip));
 	const rows = [...sightings.values()];
 	const strangers = rows.filter(({ ip }) => !recorded.has(ip));
+	const macs = currentMacs(archive, macsOf(pass));
 	const arriving = rows.some(
 		(row) =>
-			recorded.has(row.ip) && movedTo(row, strangers, sightings) !== null,
+			recorded.has(row.ip) &&
+			movedTo(
+				row,
+				strangers,
+				sightings,
+				hosts.find(({ ip }) => ip === row.ip)?.id,
+				macs,
+			) !== null,
 	);
 	const usual = usualAddresses(archive, sightings);
 	const unsettled = rows.some(

@@ -1,7 +1,8 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
 	type Driver,
+	defaultIntervals,
 	driverLabels,
 	drivers,
 	type Provider,
@@ -23,6 +24,7 @@ import {
 	networkDrivers,
 	type useConnections,
 } from "./connections";
+import { connectionHash } from "./hub-navigation";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -227,7 +229,7 @@ function PairForm({
 	);
 }
 
-function ScheduleControl({
+export function ScheduleControl({
 	provider,
 	model,
 }: {
@@ -236,12 +238,21 @@ function ScheduleControl({
 }) {
 	const id = `schedule-${provider.id}`;
 	const schedule = provider.schedule;
+	const select = useRef<HTMLSelectElement>(null);
+	const [pressed, setPressed] = useState(false);
+	// The pressed button is gone or was off meanwhile, and took the keyboard focus with it.
+	useEffect(() => {
+		if (!pressed || model.busy) return;
+		setPressed(false);
+		if (document.activeElement === document.body) select.current?.focus();
+	}, [pressed, model.busy]);
 	return (
 		<div className="flex flex-wrap items-center gap-2">
 			<Label htmlFor={id} className="hub-caption">
 				Automatic check
 			</Label>
 			<select
+				ref={select}
 				id={id}
 				className="h-11 rounded-md border bg-background px-3 text-sm"
 				disabled={model.busy}
@@ -273,6 +284,57 @@ function ScheduleControl({
 					{schedule.failures > 0 && " · retrying less often after failures"}
 				</span>
 			)}
+			<ScheduleOffer
+				provider={provider}
+				model={model}
+				done={() => setPressed(true)}
+			/>
+		</div>
+	);
+}
+
+/** One press to the usual interval, where Ancharr would forget the device names. */
+export function ScheduleOffer({
+	provider,
+	model,
+	done,
+}: {
+	provider: Provider;
+	model: Model;
+	done: () => void;
+}) {
+	const suggested = defaultIntervals[provider.driver];
+	// Once a day is too rare as well: one late or failed check and the names are gone.
+	if (!suggested || (provider.schedule?.intervalMinutes ?? 1440) < 1440)
+		return null;
+	return (
+		<div className="w-full space-y-2">
+			<p className="hub-caption">
+				Ancharr forgets device names a day after the last check.
+			</p>
+			<Button
+				type="button"
+				variant="outline"
+				className="h-11"
+				disabled={model.busy}
+				aria-describedby={model.busy ? "connections-status" : undefined}
+				aria-label={`Check ${scheduleLabels[suggested].toLowerCase()}: ${provider.name}`}
+				onClick={async () => {
+					const { id } = provider;
+					// Checked at once too, so the names are back now and not in an hour.
+					if (
+						await model.change({
+							action: "schedule",
+							id,
+							intervalMinutes: suggested,
+						})
+					)
+						await model.change({ action: "poll", id });
+					done();
+				}}
+			>
+				Check {scheduleLabels[suggested].toLowerCase()}
+			</Button>
 		</div>
 	);
 }
@@ -323,9 +385,22 @@ export function SignInAddress({
 	);
 }
 
+/** Brings the card a link asked for into view: once per link, though a form hides and shows the cards. */
+export function revealOnce(): (card: HTMLElement | null) => void {
+	let shown: string | undefined;
+	return (card) => {
+		const { hash } = window.location;
+		if (!card || hash === shown) return;
+		shown = hash;
+		card.scrollIntoView({ block: "center" });
+		card.focus({ preventScroll: true });
+	};
+}
+
 /** Admin-only connection pairing, manual check and removal panel. */
 export function Connections({ model }: { model: Model }) {
 	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
+	const [reveal] = useState(revealOnce);
 
 	if (model.sample || !model.isAdmin) {
 		return (
@@ -350,8 +425,9 @@ export function Connections({ model }: { model: Model }) {
 			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
-					Read-only checks · Automatic checks stay off unless you pick an
-					interval · Credentials stay encrypted on your server
+					Read-only checks · New Pi-hole and Technitium connections are checked
+					every hour, others only if you pick an interval · Credentials stay
+					encrypted on your server
 				</p>
 				<Button
 					type="button"
@@ -396,8 +472,7 @@ export function Connections({ model }: { model: Model }) {
 					<section className="hub-card space-y-1">
 						<h2 className="hub-heading">No connections yet</h2>
 						<p className="hub-caption">
-							Choose a service below to pair a read-only connection. Nothing is
-							contacted until you select Check.
+							Choose a service below to pair a read-only connection.
 						</p>
 					</section>
 				)}
@@ -410,6 +485,13 @@ export function Connections({ model }: { model: Model }) {
 							className="hub-card space-y-3"
 							key={item.id}
 							aria-label={item.name}
+							tabIndex={-1}
+							ref={
+								typeof window !== "undefined" &&
+								window.location.hash === `#${connectionHash(item.id)}`
+									? reveal
+									: undefined
+							}
 						>
 							<div className="flex flex-wrap items-center justify-between gap-3">
 								<div className="hub-row">

@@ -4,6 +4,7 @@ import {
 	alsoFits,
 	certainty,
 	keyRequest,
+	lastNames,
 	mapRelations,
 	moreBudget,
 	networkMap,
@@ -40,6 +41,12 @@ it("draws found services by network and device in address order", () => {
 		["192.168.50", ["192.168.50.9", "192.168.50.20"]],
 	]);
 	expect(map[1].hosts[1].services.map((item) => item.port)).toEqual([80, 7878]);
+	const detail = { ...unknown.detail, knownAs: "tv.home.lan" };
+	expect(networkMap([{ ...unknown, detail }])[0].hosts[0].called).toEqual({
+		name: "tv.home.lan",
+		from: "network",
+	});
+	expect(map[1].hosts[1].called).toBeNull();
 });
 
 it("names only recognized services and keeps device text as a quote", () => {
@@ -60,7 +67,7 @@ it("names only recognized services and keeps device text as a quote", () => {
 		name: "Unidentified service",
 		reported: "Click here",
 	});
-	expect(certainty(unknown).label).toBe("Unclear");
+	expect(certainty(unknown).label).toBe("Not known yet");
 	expect(
 		certainty({ ...radarr, detail: { ...radarr.detail, connected: true } })
 			.label,
@@ -192,7 +199,7 @@ it("never calls a DNS server in charge when it is not", () => {
 	expect(label(false)[0].label).toBe("DNS server, not in charge of this zone");
 });
 
-it("places each relation at both ends, and keeps unknown records as text", () => {
+it("places each relation at both ends, and never shows the id of a record that is gone", () => {
 	const nas = {
 		...radarr,
 		detail: { serviceId: "s-radarr", hostId: "h-nas" },
@@ -214,6 +221,9 @@ it("places each relation at both ends, and keeps unknown records as text", () =>
 				{ ...relation, kind: "vpn", from: "a", to: "b" },
 				{ from: "s-radarr", to: "h-nas", kind: "runs-on", inferred: true },
 			],
+			records: [
+				{ ref: "host:a", name: "Old NAS", address: null, confirmed: true },
+			],
 		}),
 	);
 	expect(map.lines).toHaveLength(1);
@@ -227,10 +237,10 @@ it("places each relation at both ends, and keeps unknown records as text", () =>
 	expect(map.at.get("host:192.168.50.3")).toMatchObject([
 		{ before: "Keeps its data on Radarr (192.168.50.20)" },
 		{ before: "Connects to Radarr (192.168.50.20)" },
-		{ before: "Points names to gone" },
+		{ before: "Points names to a record that is gone" },
 	]);
 	expect(map.elsewhere).toMatchObject([
-		{ before: "a: Carries Tailscale traffic to b" },
+		{ before: "Old NAS: Carries Tailscale traffic to a record that is gone" },
 	]);
 });
 
@@ -440,7 +450,7 @@ it("names every change an undo of one takes along", () => {
 it("never calls a guess, or what the owner said it is not, by that name", () => {
 	const guess = { ...radarr, confidence: 0.4 };
 	expect(serviceName(guess).name).toBe("Possibly Radarr");
-	expect(certainty(guess).label).toBe("Unclear");
+	expect(certainty(guess).label).toBe("Not known yet");
 	const denied = { ...guess, detail: { ...guess.detail, asDevice: true } };
 	expect(serviceName(denied).name).toBe("Unidentified service");
 	const settled = {
@@ -449,4 +459,28 @@ it("never calls a guess, or what the owner said it is not, by that name", () => 
 	};
 	expect(serviceName(settled).name).toBe("Radarr");
 	expect(certainty(settled).label).toBe("Confirmed");
+});
+
+it("offers the newest names to undo, and those that were refused last", () => {
+	const named = (id: string, names: object[]) => ({
+		...unknown,
+		id,
+		detail: { names },
+	});
+	const older = { batch: "names:r:1:b", name: "TV" };
+	const newer = { batch: "names:r:2:a", name: "Laptop" };
+	expect(lastNames(view({ work: [named("a", [older, newer])] }))).toEqual({
+		batch: newer.batch,
+		count: 1,
+	});
+	expect(
+		lastNames(
+			view({
+				work: [
+					named("a", [older, { ...newer, kept: true }]),
+					named("b", [older]),
+				],
+			}),
+		),
+	).toEqual({ batch: older.batch, count: 2 });
 });

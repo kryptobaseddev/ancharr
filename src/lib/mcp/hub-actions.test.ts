@@ -426,6 +426,97 @@ it("records unconfirmed knowledge at once with undo, and proposes what the owner
 	expect((await t.knowledge()).inventory.hosts).toHaveLength(2);
 });
 
+it("saves what an administrator says a device is, as their own word, with undo", async () => {
+	const t = await setup();
+	const { writeAgentKnowledge } = await import(
+		"#/lib/kb/akb/agent-lane.server"
+	);
+	const { readKnowledgeSnapshotFromDb } = await import(
+		"#/lib/kb/engine.server"
+	);
+	// A tool that adds a device guesses no kind either.
+	expect(t.tools.onboardDevicePlanInputSchema.shape.role.parse(undefined)).toBe(
+		"Kind not known",
+	);
+	const box = { id: "box", name: "Box", ip: "192.168.1.30" };
+	await writeAgentKnowledge({
+		agent: "setup",
+		runId: "run-1",
+		step: "box",
+		scope: { ranges: ["192.168.1.0/24"] },
+		changes: { hosts: [{ ...box, role: "Kind not known" }] },
+	});
+	const host = () =>
+		readKnowledgeSnapshotFromDb().hosts.find(({ id }) => id === "box");
+	const say = async (role: string) => {
+		const { status, body } = await t.call({
+			action: "kb_save",
+			input: { host: { id: "box", role } },
+		});
+		expect(status).toBe(200);
+		expect(body.job.status).toBe("pending");
+		return body.job as { id: string };
+	};
+	// The word stands beside the device everywhere, so it is short, plain and no key.
+	for (const role of [
+		"x".repeat(41),
+		"Prin\u0007ter",
+		"Prin\u202eter",
+		"Two\nlines",
+		"ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4",
+		"sk-short",
+		"TV a4:ae:11:00:00:01",
+	])
+		expect(
+			await t.call({ action: "kb_save", input: { host: { id: "box", role } } }),
+		).toMatchObject({ status: 400 });
+	for (const role of ["3D printer (Büro)", "Raspberry Pi 4", "x".repeat(40)])
+		await say(role);
+	const printer = await say("Printer");
+	expect(host()?.role).toBe("Kind not known");
+	// Nothing is saved yet, so there is nothing to undo.
+	expect((await t.undo(printer.id)).status).toBe(404);
+	expect((await t.approve(printer.id)).body.job.status).toBe("succeeded");
+	expect(host()).toMatchObject({ ...box, role: "Printer" });
+	expect(host()).not.toHaveProperty("provenance");
+	expect((await t.undo(printer.id)).status).toBe(200);
+	expect(host()).toMatchObject({
+		role: "Kind not known",
+		provenance: { run: "run-1" },
+	});
+	expect((await t.undo(printer.id)).status).toBe(409);
+	// Not once something else has changed it.
+	const server = await say("Server");
+	await t.approve(server.id);
+	await t.approve((await say("NAS")).id);
+	expect((await t.undo(server.id)).status).toBe(409);
+	expect(host()?.role).toBe("NAS");
+	// A word that was imported or confirmed before is changed and brought back the same way.
+	const { body } = await t.call({
+		action: "kb_save",
+		input: { host: { id: "old", role: "Printer" } },
+	});
+	const old = () =>
+		readKnowledgeSnapshotFromDb().hosts.find(({ id }) => id === "old")?.role;
+	expect((await t.approve(body.job.id)).body.job.status).toBe("succeeded");
+	expect(old()).toBe("Printer");
+	expect((await t.undo(body.job.id)).status).toBe(200);
+	expect(old()).toBe("Server");
+	const audited = t.db
+		.select()
+		.from(t.schema.auditLog)
+		.all()
+		.filter(({ target }) => target === printer.id)
+		.map(({ action, userId }) => [action, userId]);
+	expect(audited).toEqual(
+		expect.arrayContaining([
+			["kb_save", "u-admin"],
+			["actions.approve", "u-admin"],
+			["actions.undo", "u-admin"],
+		]),
+	);
+});
+
 it("edits an entry, and removes one only when nothing refers to it and the owner approves", async () => {
 	const t = await setup();
 	const edit = await t.ask("kb_save", {

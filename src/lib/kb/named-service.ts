@@ -31,3 +31,9 @@ export const isBehindProxy = (service: Recorded): boolean =>
 	!service.host &&
 	!service.hostId &&
 	hostOf(service.url) === service.domain?.toLowerCase();
+
+/** Where a recorded service answers, as a person would write it. */
+export const serviceAddress = (service: Recorded & { port: number }): string =>
+	isBehindProxy(service) && service.domain
+		? service.domain
+		: `${service.ip}:${service.port}`;

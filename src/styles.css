@@ -555,6 +555,7 @@
   .device-back { gap: 8px; padding-right: 8px; font-weight: 500; }
   .device-detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
   .device-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .device-detail-grid > :empty { display: none; }
   .device-vitals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .device-vitals > div { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--ancharr-canvas); }
   .device-vitals dt { font-size: 13px; font-weight: 500; color: var(--ancharr-muted); }
@@ -565,6 +566,7 @@
   }
   @media (min-width: 1024px) {
     .device-detail-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 20px; align-items: start; }
+    .device-detail-grid:has(> :last-child:empty) { grid-template-columns: minmax(0, 1fr); }
   }
 
   .hub-dialog {

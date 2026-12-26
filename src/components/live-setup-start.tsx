@@ -457,7 +457,7 @@ export function StartForm({
 				open={open}
 				onToggle={(event) => setOpen(event.currentTarget.open)}
 			>
-				<summary className="-my-2.5 cursor-pointer py-2.5 font-semibold">
+				<summary className="-my-2.5 min-h-11 cursor-pointer py-2.5 font-semibold">
 					Options and limits
 				</summary>
 				<div className="mt-6 space-y-5">
@@ -575,8 +575,10 @@ export function StartForm({
 							)}
 							<li>
 								Because Ancharr runs in a container, it cannot see MAC
-								addresses, ARP, DHCP leases, mDNS or IPv6. Names may resolve
-								differently here than on your devices.
+								addresses, ARP, DHCP leases, mDNS or IPv6 itself. Once Pi-hole
+								or Technitium is connected, it uses the device names and MAC
+								addresses they know. Names may resolve differently here than on
+								your devices.
 							</li>
 							<li>
 								If Ancharr has its own address on your network (macvlan, common

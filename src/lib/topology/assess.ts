@@ -156,9 +156,11 @@ function dhcp(view: View): Conclusion[] {
 				basis: "recorded",
 				confidence: 1,
 				summary:
-					"No DHCP range is recorded. Ancharr cannot see DHCP from its container; the router's settings show it.",
+					"Ancharr does not know which addresses your router gives out by itself (its DHCP range). The router's settings show them.",
 				subject: {},
-				evidence: [recordEvidence("network", "Network record")],
+				evidence: [
+					recordEvidence("network", "Nothing is recorded about it yet"),
+				],
 			}),
 		];
 	const relied = new Set([

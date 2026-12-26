@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
+import type { DeviceAt } from "#/lib/discovery/identity";
 import type { KnowledgeArchive } from "./archive";
 
 export class WorkspaceUnauthorizedError extends Error {
@@ -117,6 +118,28 @@ export function workspaceSnapshotQuery(userId: string) {
 				userId,
 				archive: readWorkspaceArchive(await response.json()),
 			};
+		},
+		staleTime: 30_000,
+		refetchOnWindowFocus: false,
+		retry: false,
+	});
+}
+
+/** What connected servers know about each recorded device, by its ID. Under the archive's key, so it goes with it. */
+export function knownDevicesQuery(userId: string) {
+	return queryOptions({
+		queryKey: ["workspace-archive", userId, "devices"] as const,
+		queryFn: async ({ signal }) => {
+			const response = await fetch("/api/kb?format=devices", {
+				credentials: "same-origin",
+				cache: "no-store",
+				redirect: "error",
+				signal,
+			});
+			const body: unknown = response.ok ? await response.json() : null;
+			if (!record(body) || !record(body.devices))
+				throw new Error("Devices unavailable");
+			return body.devices as Record<string, DeviceAt>;
 		},
 		staleTime: 30_000,
 		refetchOnWindowFocus: false,

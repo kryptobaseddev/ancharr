@@ -988,7 +988,11 @@ export function reviewKnowledgeImport(
 }
 
 export async function requestKnowledge(
-	format: "" | "?format=export" | "?format=markdown" | "?format=memory",
+	format:
+		| ""
+		| "?format=export"
+		| "?format=markdown"
+		| `?format=memory${string}`,
 	body?: string,
 ) {
 	const response = await fetch(`/api/kb${format}`, {

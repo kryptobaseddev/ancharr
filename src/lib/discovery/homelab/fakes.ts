@@ -102,6 +102,8 @@ export function technitium(
 		token: string;
 		zones: { name: string; internal?: boolean }[];
 		records: Record<string, { name: string; type: string; value: string }[]>;
+		/** Its DHCP leases, as GET /api/dhcp/leases/list gives them. */
+		leases?: { hardwareAddress: string; address: string; hostName: string }[];
 	},
 ): SimService {
 	const tokenOf = (request: SimRequest) =>
@@ -140,6 +142,10 @@ export function technitium(
 							},
 							status: "ok",
 						}),
+			"/api/dhcp/leases/list": (request) =>
+				tokenOf(request) !== base.token
+					? invalid
+					: json({ response: { leases: base.leases ?? [] }, status: "ok" }),
 			"/api/zones/records/get": (request) => {
 				if (tokenOf(request) !== base.token) return invalid;
 				const zone = request.query.get("zone") ?? "";
@@ -177,7 +183,13 @@ export function technitium(
 
 /** Pi-hole v6 web interface and REST API (FTL). */
 export function pihole(
-	base: Base & { password: string; hosts: string[]; cnames: string[] },
+	base: Base & {
+		password: string;
+		hosts: string[];
+		cnames: string[];
+		/** The network table, as GET /api/network/devices lists it. */
+		devices?: { hwaddr: string; ip: string; name: string; maker: string }[];
+	},
 ): SimService {
 	const sid = `pihole-sim-sid-${base.id}`;
 	const took = { took: 0.0003 };
@@ -247,6 +259,25 @@ export function pihole(
 				"/api/config/dns/cnameRecords": (request) =>
 					authed(request)
 						? json({ config: { dns: { cnameRecords: base.cnames } }, ...took })
+						: unauthorized,
+				"/api/network/devices": (request) =>
+					authed(request)
+						? json({
+								devices: (base.devices ?? []).map((device, id) => ({
+									id,
+									hwaddr: device.hwaddr,
+									macVendor: device.maker,
+									lastQuery: Math.floor(Date.now() / 1000),
+									ips: [
+										{
+											ip: device.ip,
+											name: device.name,
+											lastSeen: Math.floor(Date.now() / 1000),
+										},
+									],
+								})),
+								...took,
+							})
 						: unauthorized,
 			},
 			(request) =>

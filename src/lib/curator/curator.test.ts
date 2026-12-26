@@ -485,6 +485,7 @@ it("follows its own record to a new address, with its services and its own notes
 	expect(t.host("media")).toMatchObject({
 		ip: "192.168.1.21",
 		adminUrl: "http://192.168.1.21:3000",
+		role: "Kind not known",
 	});
 	expect(t.snapshot().services.find((s) => s.id === "charts")).toMatchObject({
 		ip: "192.168.1.21",
@@ -506,6 +507,71 @@ it("follows its own record to a new address, with its services and its own notes
 	).toMatch(
 		/The device with Grafana at 192\.168\.1\.20 moved to 192\.168\.1\.21, which shows the same certificate key/,
 	);
+});
+
+/** The media box answers somewhere else. */
+async function moveMedia(t: Awaited<ReturnType<typeof home>>) {
+	await t.run("device-check");
+	t.hosts["192.168.1.21"] = t.hosts[media];
+	t.keys["192.168.1.21"] = t.keys[media];
+	delete t.hosts[media];
+	await t.silence();
+	await t.settle();
+}
+
+it.each([
+	"Printer",
+	"Server",
+])("keeps the kind the owner chose, %s, through a move", async (role) => {
+	const t = await home();
+	await t.recordMedia();
+	expect(t.host("media")?.role).toBe("Kind not known");
+	const { testProof } = await import("#/lib/test-auth");
+	// The first makes the record the owner's: a guess takes no "Server" from an import.
+	for (const kind of ["Printer", role])
+		await t.kb.importKnowledgeBase(
+			{
+				version: 1,
+				inventory: {
+					hosts: [{ id: "media", name: "Media box", role: kind, ip: media }],
+				},
+				facts: [],
+			},
+			await testProof("import", "u-admin"),
+		);
+	await moveMedia(t);
+	const [question] = t.summary().needsYou;
+	expect(question.title).toContain("move to 192.168.1.21?");
+	expect(t.host("media")).toMatchObject({ ip: media, role });
+	expect(
+		await t.call({
+			action: "curator-answer",
+			key: question.key,
+			choice: "apply",
+			hash: question.hash,
+		}),
+	).toMatchObject({ status: 200 });
+	expect(t.host("media")).toMatchObject({ ip: "192.168.1.21", role });
+	await t.run("device-check", 60);
+	expect(t.host("media")?.role).toBe(role);
+});
+
+it("asks before it moves what somebody told the assistant is a server", async () => {
+	const t = await home();
+	await t.recordMedia();
+	await t.lane.writeAgentKnowledge({
+		agent: "chat",
+		runId: "chat.1",
+		step: "save",
+		scope: { ranges: [range] },
+		changes: {
+			hosts: [{ id: "media", name: "Media box", role: "Server", ip: media }],
+		},
+	});
+	await moveMedia(t);
+	expect(t.summary().needsYou).toHaveLength(1);
+	expect(t.host("media")).toMatchObject({ ip: media, role: "Server" });
+	expect(t.snapshot().services.find((s) => s.id === "charts")?.ip).toBe(media);
 });
 
 it("tells of a move once, leaves saved connections where they are, and can take it back", async () => {
@@ -1158,6 +1224,179 @@ it("follows a device whose old address the router gave to a phone", async () => 
 	await t.run("device-check", 31);
 	expect(t.host("host-192-168-1-20")).toMatchObject({ ip: media });
 	expect(t.alarms()).toBe(0);
+});
+
+describe("with a DNS server that knows the devices", () => {
+	const next = "192.168.1.21";
+	const mac = "a4:ae:11:00:00:01";
+	type Home = Awaited<ReturnType<typeof home>>;
+	/** What the server says it hears now. */
+	const hears = (
+		t: Home,
+		seen: { mac?: string; addresses: string[]; name?: string }[],
+	) => {
+		const at = t.now().toISOString();
+		const devices = seen.map(({ mac, addresses, name }) => ({
+			mac,
+			addresses: addresses.map((ip) => ({ ip, name, at })),
+		}));
+		t.sqlite
+			.prepare(
+				"INSERT OR REPLACE INTO providers (id, kind, driver, name, base_url, config_json) VALUES ('dns', 'dns', 'pihole', 'LAN DNS', 'http://192.168.1.2', ?)",
+			)
+			.run(
+				JSON.stringify({
+					reading: { ok: true, checkedAt: at, detail: "", items: [] },
+					lastOkAt: at,
+					devices,
+				}),
+			);
+	};
+	/** The box shows no certificate, so only its MAC address can say where it went. */
+	const plain = { ports: { 3000: grafana } };
+	async function move(first: string, last: string, there = plain) {
+		const t = await home();
+		await t.recordMedia();
+		t.hosts[media] = plain;
+		await t.pass(0);
+		hears(t, [{ mac: first, addresses: [media] }]);
+		await t.run("device-check");
+		delete t.hosts[media];
+		t.hosts[next] = there;
+		await t.silence();
+		await t.pass(1);
+		hears(t, [{ mac: last, addresses: [next] }]);
+		await t.run("device-check", 1);
+		const check = t.engine
+			.listRoutines()
+			.find(({ id }) => id === "device-check");
+		const nextLook =
+			(new Date(check?.nextAt ?? 0).getTime() - t.now().getTime()) / minute;
+		await t.settle();
+		return { ...t, nextLook };
+	}
+
+	it("follows a device by its MAC address, and says so without the address itself", async () => {
+		const t = await move(mac, mac);
+		expect(t.host("media")?.ip).toBe(next);
+		// It looks again soon, to believe the move as early as it may.
+		expect(t.nextLook).toBe(15);
+		const told = JSON.stringify([
+			t.store.eventsSince(new Date(0)),
+			t.summary(),
+		]);
+		expect(told).toContain("which shows the same MAC address");
+		expect(told).not.toContain(mac);
+		// The record carries none either, so nothing that reads records can pass one on.
+		expect(JSON.stringify(t.snapshot())).not.toContain(mac);
+	});
+
+	it("asks first when no service proves it", async () => {
+		const t = await move(mac, mac, { ports: { 3000: null as never } });
+		expect(t.host("media")?.ip).toBe(media);
+		expect(t.summary().needsYou.map(({ title }) => title)).toEqual([
+			expect.stringMatching(/ move to 192\.168\.1\.21\?$/),
+		]);
+	});
+
+	it.each([
+		["another MAC address", mac, "a4:ae:11:00:00:02"],
+		["a made-up MAC address", "da:a1:19:00:00:01", "da:a1:19:00:00:01"],
+	])("does not follow %s", async (_name, first, last) => {
+		const t = await move(first, last);
+		expect(t.nextLook).toBeGreaterThan(15);
+		expect(t.host("media")?.ip).toBe(media);
+		expect(t.summary().needsYou).toEqual([]);
+	});
+
+	it("takes the MAC address the owner wrote before the one it heard", async () => {
+		const [host] = recorded.inventory.hosts;
+		const t = await home({
+			owner: {
+				...recorded,
+				inventory: { ...recorded.inventory, hosts: [{ ...host, mac }] },
+			},
+		});
+		hears(t, [{ mac: "a4:ae:11:00:00:02", addresses: [nas] }]);
+		await t.run("device-check");
+		delete t.hosts[nas];
+		t.hosts[next] = plain;
+		await t.silence();
+		await t.pass(1);
+		hears(t, [{ mac, addresses: [next] }]);
+		await t.settle();
+		expect(t.summary().needsYou.map(({ title }) => title)).toEqual([
+			expect.stringMatching(/ move to 192\.168\.1\.21\?$/),
+		]);
+	});
+
+	it("does not follow a stranger that took the address in between", async () => {
+		const t = await home();
+		await t.recordMedia();
+		t.hosts[media] = plain;
+		await t.pass(0);
+		hears(t, [{ mac, addresses: [media] }]);
+		await t.run("device-check");
+		const stranger = "a4:ae:11:00:00:02";
+		await t.pass(1);
+		hears(t, [{ mac: stranger, addresses: [media] }]);
+		await t.run("device-check", 31);
+		delete t.hosts[media];
+		t.hosts[next] = plain;
+		await t.silence();
+		await t.pass(1);
+		hears(t, [{ mac: stranger, addresses: [next] }]);
+		await t.settle();
+		expect(t.host("media")?.ip).toBe(media);
+	});
+
+	it("reads what the servers know once in a pass", async () => {
+		const t = await home();
+		await t.run("device-check");
+		t.hosts[next] = { ports: { 80: null } };
+		await t.run("network-scan", 60);
+		hears(t, [{ mac, addresses: [next], name: "tv.home.lan" }]);
+		const registry = await import("#/lib/adapters/registry.server");
+		const read = vi.spyOn(registry, "knownDevices");
+		await t.run("device-check", 31);
+		expect(t.host("host-192-168-1-21")?.name).toBe("tv.home.lan");
+		expect(read).toHaveBeenCalledTimes(1);
+	});
+
+	it("gives a new device no name from before it answered, however fresh the check was", async () => {
+		const t = await home();
+		await t.run("device-check");
+		// Whoever had the address then.
+		hears(t, [{ mac, addresses: [next], name: "printer.home.lan" }]);
+		t.hosts[next] = { ports: { 80: null } };
+		await t.run("network-scan", 60);
+		await t.run("device-check", 31);
+		expect(t.host("host-192-168-1-21")).toMatchObject({
+			name: `Unidentified device at ${next}`,
+			role: "Kind not known",
+		});
+	});
+
+	it("records a new device under the name the server knows, and only quotes that name", async () => {
+		const t = await home();
+		await t.run("device-check");
+		t.hosts[next] = { ports: { 80: null } };
+		await t.run("network-scan", 60);
+		hears(t, [
+			{ mac, addresses: [next], name: "tv.home.lan" },
+			// Outside the range the owner allowed: nobody contacts or records it.
+			{ addresses: ["192.168.9.9"], name: "far.home.lan" },
+		]);
+		await t.run("device-check", 31);
+		expect(t.snapshot().hosts.map(({ name }) => name)).toContain("tv.home.lan");
+		expect(JSON.stringify(t.snapshot())).not.toContain("far.home.lan");
+		expect(t.lab.contacted).not.toContain("192.168.9.9");
+		const [event] = t.store
+			.eventsSince(new Date(0))
+			.filter(({ driftKey }) => driftKey === `new:${next}`);
+		expect(event.text).not.toContain("tv.home.lan");
+		expect(event.reported).toEqual([{ untrusted: true, text: "tv.home.lan" }]);
+	});
 });
 
 it("asks devices that are always on for a sign of life, one connection each, and keeps nothing", async () => {

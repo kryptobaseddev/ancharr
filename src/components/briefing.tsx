@@ -20,7 +20,9 @@ import type {
 } from "#/lib/routines/catalog";
 import type { FindingEvidence } from "#/lib/routines/evidence";
 import { CuratorSummary } from "./curator-summary";
+import { connectionHash } from "./hub-navigation";
 import { KnowledgeNoticeLine } from "./knowledge-notices";
+import { ProxyQuestion } from "./proxy-question";
 import { Button } from "./ui/button";
 
 export type BriefingFinding = Finding & { acknowledged?: boolean };
@@ -369,6 +371,7 @@ export function Briefing({
 					</span>
 				</button>
 			)}
+			{canManage && <ProxyQuestion />}
 			{canManage && <KnowledgeNoticeLine />}
 			<AssistantLines report={briefing.assistant} />
 			{shown.length > 0 ? (
@@ -395,6 +398,15 @@ export function Briefing({
 										{item.title}
 									</p>
 									{item.detail && <p className="hub-caption">{item.detail}</p>}
+									{canManage && item.fingerprint.endsWith(":no-schedule") && (
+										<a
+											className="hub-link inline-flex min-h-11 items-center"
+											href={`#${connectionHash(item.subject.id)}`}
+											aria-label={`Open Connections: ${item.title}`}
+										>
+											Open Connections
+										</a>
+									)}
 									<p className="finding-source">
 										Source · {friendlySource(item.source)}
 									</p>

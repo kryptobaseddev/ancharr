@@ -366,13 +366,18 @@ it("finishes the deterministic phases without a model and leaves clear, batched 
 	// Recorded as an inferred, unknown device with no service, and listed in the report.
 	expect(
 		snap.hosts.find((host) => host.id === "host-192-168-1-30"),
-	).toMatchObject({ name: "Unidentified device at 192.168.1.30" });
+	).toMatchObject({
+		name: "Unidentified device at 192.168.1.30",
+		role: "Kind not known",
+	});
 	expect(snap.services.some((s) => s.ip === "192.168.1.30")).toBe(false);
 	const report = h.store
 		.readEvents(run.id, 0)
 		.find((e) => e.phase === "report" && e.data.devices);
 	expect(report?.data.devices).toEqual(["192.168.1.30:8080"]);
-	expect(report?.text).toMatch(/could not be identified/);
+	expect(report?.text).toMatch(
+		/1 device is recorded without knowing what it is/,
+	);
 	// Deterministic work is not charged as model steps.
 	expect(done?.usage.steps).toBe(0);
 	// Provenance is the server's: this run, observed through its own observations.
@@ -1634,10 +1639,9 @@ it("records each service behind one proxy by its own name, and gives it its devi
 		.listWork(first.id, "candidate")
 		.find((w) => w.detail.hostHeader === "music.home.example");
 	const named = await api({
-		op: "name",
+		op: "names",
 		runId: first.id,
-		workId: work?.id,
-		name: "Music upstairs",
+		names: [{ workId: work?.id, name: "Music upstairs" }],
 	});
 	expect(named.status).toBe(200);
 	three[2].name = "Music upstairs";
@@ -3534,10 +3538,9 @@ it("lets the owner name a device, refuses answers on ended runs and drops unused
 		.find((w) => w.driver === "docker");
 	if (!docker) throw new Error("missing candidate");
 	const named = await api({
-		op: "name",
+		op: "names",
 		runId: run.id,
-		workId: docker.id,
-		name: "  Closet server  ",
+		names: [{ workId: docker.id, name: "  Closet server  " }],
 	});
 	expect(named.status).toBe(200);
 	expect(
@@ -3549,17 +3552,21 @@ it("lets the owner name a device, refuses answers on ended runs and drops unused
 	expect(
 		(
 			await api({
-				op: "name",
+				op: "names",
 				runId: run.id,
-				workId: docker.id,
-				name: "token=abcdef123",
+				names: [{ workId: docker.id, name: "token=abcdef123" }],
 			})
 		).status,
 	).toBe(400);
 	const other = h.newRun();
 	expect(
-		(await api({ op: "name", runId: other.id, workId: docker.id, name: "x" }))
-			.status,
+		(
+			await api({
+				op: "names",
+				runId: other.id,
+				names: [{ workId: docker.id, name: "x" }],
+			})
+		).status,
 	).toBe(404);
 	h.store.transition(other.id, ["running"], "cancelled");
 
@@ -4072,6 +4079,28 @@ it("leaves a connection whose name belongs to another service to the owner, as c
 			token: "lidarr-fixture-key-0001",
 		}),
 	).toMatchObject({ status: "applied" });
+});
+
+it("saves a Pi-hole with hourly checks, and never turns them on where they are off", async () => {
+	const h = await hub();
+	const run = h.newRun();
+	const { listPublicProviders, setSchedule } = await import(
+		"#/lib/adapters/registry.server"
+	);
+	const connect = () =>
+		h.state.applyConnection(run.id, {
+			driver: "pihole",
+			name: "Pi-hole at 192.168.1.24",
+			baseUrl: "http://192.168.1.24",
+			token: "pihole-fixture-key-0001",
+		});
+	const saved = connect();
+	expect(listPublicProviders()[0].schedule?.intervalMinutes).toBe(60);
+	setSchedule(saved.target, null);
+	connect();
+	expect(listPublicProviders().map(({ schedule }) => schedule)).toEqual([
+		undefined,
+	]);
 });
 
 it.each([

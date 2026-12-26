@@ -1,7 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { MemoryItem } from "#/lib/kb/akb/memory.server";
-import { forgetBody, MemoryEntry, saveBody } from "./assistant-memory";
+import {
+	filterMemoryItems,
+	forgetBody,
+	MemoryEntry,
+	newPreferenceBody,
+	normalizePreferenceTopic,
+	saveBody,
+} from "./assistant-memory";
 
 const at = "2026-12-24T10:00:00.000Z";
 const noted: MemoryItem = {
@@ -53,4 +60,21 @@ it("names the version the owner was looking at in every request", () => {
 		item: { questionId: "q:1" },
 		expected: answered.citation,
 	});
+});
+
+it("normalizes topics, builds new-preference payloads, and filters memory items", () => {
+	expect(normalizePreferenceTopic(" Backup Window! ")).toBe("backup-window");
+	expect(newPreferenceBody("Quiet Hours", "  After 11pm  ")).toEqual({
+		action: "set-preference",
+		topic: "quiet-hours",
+		value: "After 11pm",
+		expected: null,
+	});
+	const list = [noted, answered];
+	expect(filterMemoryItems(list, "all", "")).toEqual(list);
+	expect(filterMemoryItems(list, "preference", "")).toEqual([noted]);
+	expect(filterMemoryItems(list, "answer", "")).toEqual([answered]);
+	expect(filterMemoryItems(list, "unconfirmed", "")).toEqual([noted]);
+	expect(filterMemoryItems(list, "all", "slowly")).toEqual([noted]);
+	expect(filterMemoryItems(list, "all", "sam")).toEqual([answered]);
 });

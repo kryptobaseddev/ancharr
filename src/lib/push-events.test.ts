@@ -251,6 +251,12 @@ it("sends service and media events only for changed subsequent statuses to activ
 		"A connection stopped working, so what is behind it may be down. Open Ancharr for details.",
 	);
 
+	// Tried again and still failing: the same outage, told once.
+	await poll([], async () => {
+		throw new Failure(502, "synthetic provider offline");
+	});
+	expect(transport).toHaveBeenCalledTimes(8);
+
 	// An answer that is an error says nothing about the device behind it.
 	const { readState } = await import("#/lib/curator/store.server");
 	expect(readState("told", {})).toEqual({});

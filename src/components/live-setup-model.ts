@@ -38,8 +38,38 @@ export const plural = (count: number, one: string, many = `${one}s`) =>
 const text = (value: unknown): string | null =>
 	typeof value === "string" && value.trim() ? value : null;
 
+/** What the home's own servers call the device at this address. Network text. */
+export const knownAs = (work: SetupWork): string | null =>
+	text(work.detail.knownAs);
+
+/** A name as recorded, without the address setup adds when it knows no better. */
+const bareName = (name: string) =>
+	name.replace(/ at \d{1,3}(?:\.\d{1,3}){3}$/, "");
+
+/** Setup's own words for a device it has no name for. */
+const placeholders = ["Unidentified device", "Device", "NAS"];
+
+export interface DeviceName {
+	name: string;
+	/** Who says so: the owner, the home's own servers now, or an earlier record. */
+	from: "owner" | "network" | "record";
+}
+
+/** What to call the device something was found on, or null while only its address is known. */
+export function deviceName(work: SetupWork): DeviceName | null {
+	const device = record(work.detail.device);
+	const name = text(device.name);
+	if (name && device.confirmed === true) return { name, from: "owner" };
+	const known = knownAs(work);
+	if (known) return { name: known, from: "network" };
+	return name && !placeholders.includes(bareName(name))
+		? { name, from: "record" }
+		: null;
+}
+
 export interface MapHost {
 	ip: string;
+	called: DeviceName | null;
 	services: SetupWork[];
 }
 
@@ -70,7 +100,10 @@ export function networkMap(work: readonly SetupWork[]): MapNetwork[] {
 				Number(Boolean(a.detail.hostHeader)) -
 					Number(Boolean(b.detail.hostHeader)),
 		);
-		networks.set(prefix, [...(networks.get(prefix) ?? []), { ip, services }]);
+		networks.set(prefix, [
+			...(networks.get(prefix) ?? []),
+			{ ip, called: deviceName(services[0]), services },
+		]);
 	}
 	return [...networks].map(([prefix, items]) => ({ prefix, hosts: items }));
 }
@@ -156,11 +189,13 @@ export function serviceName(work: SetupWork): {
 	const suggested = possibleServices(work).map(({ name }) => name);
 	const guess = work.detail.asDevice === true ? null : guessedName(work);
 	const possible = suggested.length ? suggested : guess ? [guess] : [];
+	const label = text(work.label);
 	return {
 		name: possible.length
 			? `Possibly ${possible.join(" or ")}`
 			: "Unidentified service",
-		reported: text(work.label),
+		// The scan's own words for no answer: nothing was reported.
+		reported: label === "Unknown service" ? null : label,
 	};
 }
 
@@ -213,13 +248,105 @@ export function lookNote(view: SetupRunView, work: SetupWork): string | null {
 	return note;
 }
 
+/** The owner named the device, and nothing hints at what answers there: nothing left to ask. */
+const isSettledDevice = (work: SetupWork) =>
+	!work.detail.hostHeader &&
+	deviceName(work)?.from === "owner" &&
+	!possibleServices(work).length;
+
+/** Known by the owner's name for its device alone. */
+const isNamedOnly = (work: SetupWork) =>
+	!fixedName(work) && isSettledDevice(work);
+
 /** Recorded without knowing what it is, and not named by the owner yet. */
 export const isUnidentified = (work: SetupWork) =>
 	work.kind === "candidate" &&
 	work.status !== "skipped" &&
 	!fixedName(work) &&
-	!text(work.detail.ownerName);
+	!text(work.detail.ownerName) &&
+	!isNamedOnly(work);
 
+/** Everything not identified, one entry per device. A name behind a proxy is its own entry. */
+export function toName(view: SetupRunView): SetupWork[][] {
+	const groups = new Map<string, SetupWork[]>();
+	for (const work of view.work.filter(isUnidentified)) {
+		// A name behind a proxy has no record of its own: only what it is can be said.
+		if (!canName(work) && !possibleServices(work).length) continue;
+		const own = work.detail.hostHeader || work.detail.serviceId;
+		const key = own ? work.id : `${work.ip}`;
+		groups.set(key, [...(groups.get(key) ?? []), work]);
+	}
+	// Those that only need a yes come first.
+	return [...groups.values()].sort(
+		([a], [b]) => Number(!suggestedName(a)) - Number(!suggestedName(b)),
+	);
+}
+
+/** The name to offer. Behind a proxy the address, and its name, are the proxy's. */
+export const suggestedName = (work: SetupWork): DeviceName | null =>
+	work.detail.hostHeader || work.detail.serviceId ? null : deviceName(work);
+
+/** Whether the owner can still name it: their own name for a device is never asked again. */
+export const canName = (work: SetupWork): boolean =>
+	(!work.detail.hostHeader || Boolean(work.detail.serviceId)) &&
+	suggestedName(work)?.from !== "owner";
+
+const NAMES_AT_ONCE = 300;
+
+type GivenName = Extract<SetupCommand, { op: "names" }>["names"][number];
+
+/** A name to save, with what the record is called on this screen. */
+export function givenName(
+	view: SetupRunView,
+	work: SetupWork,
+	name: string,
+): GivenName {
+	const service = text(work.detail.serviceId);
+	const shown = service
+		? view.records?.find(({ ref }) => ref === `service:${service}`)?.name
+		: record(work.detail.device).name;
+	return {
+		workId: work.id,
+		name,
+		...(typeof shown === "string" && { shown }),
+	};
+}
+
+/** What one press confirms: what the owner typed, else the name already known. */
+export const namesToConfirm = (
+	view: SetupRunView,
+	typed: Readonly<Record<string, string>>,
+): GivenName[] =>
+	toName(view)
+		.flatMap(([work]) => {
+			const name = (typed[work.id] ?? suggestedName(work)?.name ?? "").trim();
+			return name && canName(work) ? [givenName(view, work, name)] : [];
+		})
+		.slice(0, NAMES_AT_ONCE);
+
+/** The names the owner gave last in this run, which one press takes back. */
+export function lastNames(
+	view: SetupRunView,
+): { batch: string; count: number } | null {
+	const given = view.work.flatMap(({ detail }) =>
+		Array.isArray(detail.names) ? detail.names.map(record) : [],
+	);
+	// A batch says when it was made. One that could not be undone lets the others go first.
+	const last = given
+		.filter(({ batch }) => text(batch))
+		.sort(
+			(a, b) =>
+				Number(b.kept === true) - Number(a.kept === true) ||
+				String(a.batch).localeCompare(String(b.batch)),
+		)
+		.at(-1);
+	return last
+		? {
+				batch: String(last.batch),
+				count: given.filter(({ batch }) => batch === last.batch).length,
+			}
+		: null;
+}
 /** Addresses other systems pointed at that setup has not followed. The host is network text. */
 export function openLeads(
 	work: readonly SetupWork[],
@@ -268,6 +395,12 @@ export function certainty(
 		};
 	if (work.detail.ownerConfirmed === true || text(work.detail.ownerName))
 		return { label: "Confirmed", why: "You confirmed this.", sure: true };
+	if (isNamedOnly(work))
+		return {
+			label: "Named",
+			why: "You named this device. What answers here is still not known.",
+			sure: true,
+		};
 	if (asked)
 		return {
 			label: "Needs you",
@@ -281,7 +414,7 @@ export function certainty(
 			sure: true,
 		};
 	return {
-		label: "Unclear",
+		label: "Not known yet",
 		why: serviceName(work).name.startsWith("Possibly")
 			? "Its answers look like it, but do not prove it."
 			: "It answers, but nothing identifies it yet.",
@@ -429,7 +562,11 @@ export function interruptedUndo(view: SetupRunView): {
 	for (const { text, data } of [...undos].reverse()) {
 		const change = applied.find((item) => item.id === data.changeId);
 		if (data.undoInterrupted === true && change)
-			return { text, changeId: change.id, name: changeLabel(change).name };
+			return {
+				text,
+				changeId: change.id,
+				name: changeLabel(change, view).name,
+			};
 	}
 	return null;
 }
@@ -661,13 +798,99 @@ export const changeState = (change: SetupChange): string =>
 			? "Yours to add under Connections"
 			: (changeStates[change.status] ?? "Unknown state");
 
-/** A readable name for one recorded change. */
-export function changeLabel(change: SetupChange): {
-	kind: string;
+export interface Called {
 	name: string;
-	/** Words the model may have written: shown as a quote. */
+	address: string | null;
+	/** Not the owner's or setup's own words: shown as a quote. */
 	quoted: boolean;
-} {
+}
+
+/** What the owner knows a record by, or null when nothing says it. Its id is never a name. */
+export function called(view: SetupRunView, ref: string): Called | null {
+	const known = view.records?.find((item) => item.ref === ref);
+	if (known) {
+		const name = known.address ? bareName(known.name) : known.name;
+		if (known.address && ["Device", "Unidentified device"].includes(name))
+			return { name: known.address, address: null, quoted: false };
+		const own =
+			placeholders.includes(name) ||
+			Object.values<string>(driverLabels).includes(name) ||
+			Object.values(knownServices).includes(name);
+		return {
+			name,
+			address: known.address,
+			quoted: !known.confirmed && !own,
+		};
+	}
+	// Undone or removed since: where it was found still says which one it was.
+	const [, kind, id] = /^(host|service):(.+)$/.exec(ref) ?? [];
+	const work = view.work.find(
+		({ ip, detail }) =>
+			ip && id && detail[kind === "host" ? "hostId" : "serviceId"] === id,
+	);
+	if (!work) return null;
+	if (kind === "service")
+		return {
+			name: serviceName(work).name,
+			address: foundAt(work, view.work).place,
+			quoted: false,
+		};
+	const device = deviceName(work);
+	return device
+		? { name: device.name, address: work.ip, quoted: device.from !== "owner" }
+		: { name: work.ip ?? "Device", address: null, quoted: false };
+}
+
+const inWords = ({ name, address, quoted }: Called) =>
+	`${quoted ? `“${name}”` : name}${address ? ` (${address})` : ""}`;
+
+const reference =
+	/\b(?:host|service|fact|link|network|routine|check):[^\s,;()]*[^\s,;().]/g;
+
+/** Stands for a record that nothing describes any more. */
+const gone = "a record that is gone";
+
+/** An id setup made from an address. Any other bare word can be just that word. */
+const madeId =
+	/(?<![\w:.-])[a-z][a-z0-9-]*(?:-\d{1,3}){4}(?:-\d{1,5})?(?![\w-])/g;
+
+/** The hub's own sentence with every record in it by name. */
+const withNames = (view: SetupRunView, sentence: string) => {
+	const say = (...refs: string[]) => {
+		const found = refs.flatMap((ref) => called(view, ref) ?? [])[0];
+		return found ? inWords(found) : gone;
+	};
+	return sentence
+		.replace(reference, (ref) => say(ref))
+		.replace(madeId, (id) => say(`service:${id}`, `host:${id}`));
+};
+
+/** One line of the activity list, in words. */
+export function eventText(view: SetupRunView, event: SetupEvent): string {
+	const { refs, reason } = event.data;
+	if (event.type === "phase") return phaseLabels[event.phase];
+	if (event.type === "change") {
+		if (Array.isArray(refs))
+			return `Recorded ${refs.map((ref) => withNames(view, String(ref))).join(", ")}.`;
+		if (event.text === "Applied routine_configure_propose.")
+			return "Changed a routine.";
+		if (event.text === "Applied custom_check_propose.") return "Added a check.";
+	}
+	// The hub's code for why it left a record alone.
+	const sentence = text(reason)
+		? event.text.replace(
+				`(${reason})`,
+				() => `(${String(reason).replaceAll("-", " ")})`,
+			)
+		: event.text;
+	return withNames(view, sentence);
+}
+
+/** A readable name for one recorded change, and where it is. */
+export function changeLabel(
+	change: SetupChange,
+	view: SetupRunView,
+): Called & { kind: string } {
 	const after =
 		change.after && typeof change.after === "object"
 			? (change.after as Record<string, unknown>)
@@ -676,9 +899,25 @@ export function changeLabel(change: SetupChange): {
 	const name = driver
 		? `${driverLabels[driver]}${text(after.baseUrl) ? ` at ${after.baseUrl}` : ""}`
 		: (text(after.name) ?? text(after.label) ?? text(after.title));
+	const kind = changeKinds[change.kind];
+	const { target } = change;
+	const known = called(
+		view,
+		["routine", "check"].includes(change.kind)
+			? `${change.kind}:${target}`
+			: target,
+	);
+	if (known) return { kind, ...known };
+	const [, from, to] = /^link:(.+)->(.+):[^:]*$/.exec(target) ?? [];
+	const ends = [from, to].flatMap((id) => called(view, `host:${id}`) ?? []);
 	return {
-		kind: changeKinds[change.kind],
-		name: name ?? change.target,
+		kind,
+		name:
+			name ??
+			(ends.length === 2
+				? ends.map(inWords).join(" to ")
+				: `${kind}, no longer recorded`),
+		address: null,
 		quoted: ["link", "fact", "check"].includes(change.kind) && Boolean(name),
 	};
 }
@@ -1126,8 +1365,15 @@ export function foundCounts(view: SetupRunView): {
 	const found = view.work.filter(
 		(item) => item.kind === "candidate" && item.ip && item.status !== "skipped",
 	);
-	const unknown = found.filter(isUnidentified).length;
-	return { services: found.length - unknown, unknown };
+	const unknown = found.filter(isUnidentified);
+	return {
+		// Naming a device does not make what answers there a service.
+		services: found.filter(
+			(item) => !isUnidentified(item) && !isNamedOnly(item),
+		).length,
+		unknown: new Set(unknown.map(({ ip, detail }) => detail.hostHeader ?? ip))
+			.size,
+	};
 }
 
 /** What a conclusion rests on, in the hub's fixed words. */
@@ -1159,17 +1405,32 @@ export const limitNotes = (view: SetupRunView): string[] =>
 	view.events.flatMap((event) => (event.data.limit ? [event.text] : []));
 
 /** What was concluded, and about what. The target and the names may be network text. */
-export function assessment(item: SetupWork): {
-	target: string | null;
+export function assessment(
+	item: SetupWork,
+	view: SetupRunView,
+): {
+	target: Called | null;
 	conclusion: string;
 	names: string[];
 } {
 	const { names, reason, summary, target } = item.detail;
-	const why = text(reason);
+	// The list of these says it in its heading.
+	const why =
+		text(reason)?.replace(/^Kept private on purpose: (.)/, (_, first: string) =>
+			first.toUpperCase(),
+		) ?? null;
+	const about = text(target) ?? item.ip;
 	return {
-		target: why && (text(target) ?? item.ip),
+		target:
+			why && about
+				? (called(view, about) ?? {
+						name: withNames(view, about),
+						address: null,
+						quoted: true,
+					})
+				: null,
 		// The label is cut short; these are the full text.
-		conclusion: why ?? text(summary) ?? item.label,
+		conclusion: withNames(view, why ?? text(summary) ?? item.label),
 		names: Array.isArray(names)
 			? names.flatMap((name) => (isUntrusted(name) ? [words(name)] : []))
 			: [],
@@ -1269,9 +1530,14 @@ export function mapRelations(view: SetupRunView): MapRelations {
 				label: `${serviceName(service).name} (${text(service.detail.hostHeader) ?? service.ip})`,
 			};
 		const host = shown.find((item) => item.detail.hostId === id);
-		return host?.ip
-			? { at: hostPlace(host.ip), ip: host.ip, label: host.ip }
-			: { at: null, ip: null, label: id };
+		const known = called(view, `service:${id}`) ?? called(view, `host:${id}`);
+		if (!host?.ip)
+			return { at: null, ip: null, label: known ? inWords(known) : gone };
+		return {
+			at: hostPlace(host.ip),
+			ip: host.ip,
+			label: deviceName(host) && known ? inWords(known) : host.ip,
+		};
 	};
 	const result: MapRelations = { lines: [], at: new Map(), elsewhere: [] };
 	for (const relation of view.relations ?? []) {
@@ -1309,7 +1575,7 @@ export function mapRelations(view: SetupRunView): MapRelations {
 				...(result.at.get(to.at) ?? []),
 				say(phrase.in, from.label),
 			]);
-		if (!from.at && !to.at) {
+		if (!from.at && !to.at && (from.label !== gone || to.label !== gone)) {
 			const text = say(phrase.out, to.label);
 			result.elsewhere.push({
 				...text,

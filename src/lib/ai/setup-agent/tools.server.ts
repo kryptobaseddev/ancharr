@@ -5,6 +5,7 @@ import { needsOwner } from "#/lib/actions/watching";
 import { CERTIFICATE_CHANGED } from "#/lib/adapters/pinned-fetch.server";
 import { type Driver, driverLabels, drivers } from "#/lib/adapters/providers";
 import {
+	knownDevices,
 	listPublicProviders,
 	type ProviderRegistryDeps,
 } from "#/lib/adapters/registry.server";
@@ -27,6 +28,7 @@ import { KnowledgeValidationError } from "#/lib/kb/archive";
 import { readKnowledgeSnapshotFromDb } from "#/lib/kb/engine.server";
 import { assertSafeKnowledge } from "#/lib/kb/knowledge-safety";
 import { isBehindProxy, isNamed } from "#/lib/kb/named-service";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import {
 	isScheduleId,
 	listRoutines,
@@ -93,7 +95,7 @@ import {
 	updateWork,
 	upsertWork,
 } from "./store.server";
-import { connectedResolvers, routeLeadsTo } from "./topology.server";
+import { connectedResolvers, routeLeadsTo, seenAs } from "./topology.server";
 import type {
 	SetupPhase,
 	SetupQuestion,
@@ -517,7 +519,7 @@ async function hostFor(
 			hostId,
 			name:
 				name ?? (nasServices.has(service) ? `NAS at ${ip}` : `Device at ${ip}`),
-			role: nasServices.has(service) ? "NAS" : "Server",
+			role: nasServices.has(service) ? "NAS" : UNKNOWN_KIND,
 			ip,
 			url: `${scheme}://${ip}:${work.port ?? 80}`,
 		},
@@ -543,6 +545,7 @@ export async function applyCandidate(
 		ctx,
 		work,
 		names.host ??
+			seenAs(knownDevices(), work.ip as string, ctx.run) ??
 			(names.asDevice ? `Unidentified device at ${work.ip}` : undefined),
 	);
 	// An unidentified device is recorded as a host only; its service stays unknown.

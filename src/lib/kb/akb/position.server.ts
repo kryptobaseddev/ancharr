@@ -1,7 +1,6 @@
-import type { Akb } from "@cleocode/akb-core";
+import type { Akb, Checkpoint } from "@cleocode/akb-core";
 import type Database from "better-sqlite3";
 import { GenerationProblem } from "./activation.server";
-import { readStore } from "./generation.server";
 import { recordKnowledgeEvent } from "./notices.server";
 
 /**
@@ -9,11 +8,7 @@ import { recordKnowledgeEvent } from "./notices.server";
  * covers every event before it. It is written after AKB commits, so it may lag behind the file but
  * never lead it. A file without that event is therefore from an earlier backup.
  */
-interface Position {
-	seq: number;
-	hash: string;
-	at: string;
-}
+type Position = Checkpoint;
 
 const stored = (sqlite: Database.Database) => {
 	sqlite.exec(
@@ -25,12 +20,9 @@ const stored = (sqlite: Database.Database) => {
 };
 
 async function reached(kb: Akb): Promise<Position> {
-	const [last] = await readStore(
-		kb,
-		"SELECT seq,hash,at FROM akb_event ORDER BY seq DESC LIMIT 1",
-	);
+	const last = await kb.checkpoint();
 	if (!last) throw new GenerationProblem("mismatched");
-	return last as Position;
+	return last;
 }
 
 function put(sqlite: Database.Database, { seq, hash, at }: Position) {
@@ -86,11 +78,9 @@ async function compare(sqlite: Database.Database, kb: Akb): Promise<boolean> {
 	// Read before the file: another process may publish and note it in between.
 	const known = stored(sqlite);
 	if (!known) return true;
-	const [same] = await readStore(kb, "SELECT hash FROM akb_event WHERE seq=?", [
-		known.seq,
-	]);
-	if (same?.hash === known.hash) return true;
-	if (same) {
+	const state = await kb.compare(known);
+	if (state === "held") return true;
+	if (state === "forked") {
 		// A process that opened this older file first moves the note before it publishes, so a second
 		// look shows whether this is another history. It only reads: it must work on a full disk.
 		if (stored(sqlite)?.hash !== known.hash) return false;

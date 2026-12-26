@@ -123,6 +123,40 @@ it("never says checked or watching before anything was checked, and says so plai
 	).toContain("The last run found no problems");
 });
 
+it("links a note about a server that is not checked to its card, for those who may change it", () => {
+	const note = (code: string, canManage: boolean) =>
+		renderToStaticMarkup(
+			<Briefing
+				briefing={{
+					status: "clear",
+					headline: "All clear",
+					counts: { critical: 0, warning: 0, info: 1 },
+					lastRunAt: null,
+					approvals: 0,
+					routines: { enabled: 1, total: 1 },
+					findings: [
+						{
+							fingerprint: `stale-checks:provider:dns-1:${code}`,
+							routine: "stale-checks",
+							severity: "info",
+							title: "Old DNS was last checked 2 days ago",
+							detail: "",
+							subject: { type: "provider", id: "dns-1", name: "Old DNS" },
+							source: "Old DNS",
+							ask: "",
+						},
+					],
+				}}
+				sample={false}
+				canManage={canManage}
+				onRoutines={() => undefined}
+			/>,
+		);
+	expect(note("no-schedule", true)).toContain('href="#connections/dns-1"');
+	expect(note("no-schedule", false)).not.toContain("#connections");
+	expect(note("overdue", true)).not.toContain("#connections");
+});
+
 it("hides finding Ask for members while keeping Routines and evidence, and keeps Ask for admin and sample", () => {
 	const briefing: BriefingView = {
 		status: "attention",

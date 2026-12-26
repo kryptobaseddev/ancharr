@@ -844,7 +844,10 @@ function insertEvent(
 			runId,
 			type,
 			phase,
-			message.slice(0, EVENT_TEXT_MAX),
+			// Never ends in the middle of an address or a name.
+			message.length > EVENT_TEXT_MAX
+				? `${message.slice(0, EVENT_TEXT_MAX - 1).replace(/\s+\S*$/, "")}…`
+				: message,
 			JSON.stringify(data),
 			Date.now(),
 		);
@@ -2127,7 +2130,7 @@ export function consumeSteer(runId: string, ids: readonly number[]): void {
 export function viewRun(
 	runId: string,
 	after = 0,
-): Omit<RunView, "relations"> | null {
+): Omit<RunView, "relations" | "records"> | null {
 	const run = readRun(runId);
 	if (!run) return null;
 	return {

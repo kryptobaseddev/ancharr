@@ -106,6 +106,15 @@ export interface MobileTab {
 	label: string;
 }
 
+/** Hash route that opens Connections at one connection's card. */
+export function connectionHash(id: string): string {
+	return `connections/${encodeURIComponent(id)}`;
+}
+
+/** Whether a hash route names one connection's card, which then scrolls itself into view. */
+export const opensConnection = (hash: string): boolean =>
+	hash.startsWith("connections/");
+
 /** Parsed result for `window.location.hash` navigation. */
 export interface ResolvedHashRoute {
 	page: HubPage;
@@ -329,8 +338,9 @@ export function resolveHashRoute(
 			deviceSource: "devices",
 		};
 	}
-	const matched = Object.hasOwn(PAGE_LABELS, hash)
-		? (hash as HubPage)
+	const name = opensConnection(hash) ? "connections" : hash;
+	const matched = Object.hasOwn(PAGE_LABELS, name)
+		? (name as HubPage)
 		: ("overview" as HubPage);
 	return {
 		page: matched,

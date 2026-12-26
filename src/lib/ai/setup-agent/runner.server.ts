@@ -3,7 +3,10 @@ import { sqlite } from "#/db";
 import { ActionFailure } from "#/lib/actions/journal.server";
 import { tailscaleTaggingEnabled } from "#/lib/actions/tailscale-tag.server";
 import { type Driver, driverLabels } from "#/lib/adapters/providers";
-import { listPublicProviders } from "#/lib/adapters/registry.server";
+import {
+	isHeardLongAgo,
+	listPublicProviders,
+} from "#/lib/adapters/registry.server";
 import { checkedModel } from "#/lib/ai/settings.server";
 import { runWithoutSignedInUser } from "#/lib/audit-context.server";
 import { NotApproved, ScopeError } from "#/lib/discovery/scope";
@@ -39,9 +42,9 @@ import {
 import { configuredModel, ModelWithdrawn } from "./model.server";
 import { planExternal, ToolRefusal } from "./plan.server";
 import { phaseInstructions, playbookLines } from "./playbooks";
-import { possibleNames } from "./possible.server";
 import {
 	isProxyAddress,
+	isProxyPort,
 	reachedByPublishedPort,
 } from "./published-ports.server";
 import {
@@ -442,6 +445,50 @@ async function lookCloser(ctx: ToolContext, work: WorkItem): Promise<void> {
 	}
 }
 
+/**
+ * A service that a saved connection already reads is that service, whatever the scan could tell. It
+ * needs no question, no key and no name. A sure match of another product is left alone.
+ */
+function recognizeConnected(runId: string): void {
+	// A reading is dropped whenever the connection is saved, so it belongs to this address.
+	const connections = listPublicProviders().filter(
+		({ reading }) => reading?.ok && !isHeardLongAgo(reading.checkedAt),
+	);
+	for (const work of listWork(runId, "candidate")) {
+		const { ip, port, detail } = work;
+		if (!ip || !port || work.status === "skipped" || detail.providerId)
+			continue;
+		const saved = connections.find((connection) => {
+			const url = new URL(connection.baseUrl);
+			const at = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
+			return (
+				at === port &&
+				(url.hostname === (detail.hostHeader ?? ip) ||
+					// Saved by a name that leads here. Behind a proxy the address says nothing.
+					(!detail.hostHeader &&
+						connection.address === ip &&
+						!isProxyPort(runId, { ip, port })))
+			);
+		});
+		if (!saved || (accepted(work) && work.driver !== saved.driver)) continue;
+		updateWork(work.id, {
+			status: "open",
+			driver: saved.driver,
+			label: driverLabels[saved.driver],
+			confidence: 1,
+			detail: {
+				service: saved.driver,
+				possible: null,
+				needsCredential: false,
+				providerId: saved.id,
+				connected: true,
+				// Recorded as a bare device so far: the service is added to it.
+				...(detail.asDevice === true && { asDevice: false, hostId: null }),
+			},
+		});
+	}
+}
+
 /** What an owner's answer about a service is about: an address, or one name behind a proxy there. */
 const identifyKey = (work: WorkItem): string =>
 	[
@@ -457,6 +504,7 @@ const identifyKey = (work: WorkItem): string =>
  * the report; the owner can name it there.
  */
 async function identifyQuestions(ctx: ToolContext): Promise<void> {
+	recognizeConnected(ctx.run.id);
 	const unsure = () =>
 		listWork(ctx.run.id, "candidate").filter(
 			(w) => ambiguous(w) && w.status !== "skipped" && !w.detail.asDevice,
@@ -1070,10 +1118,11 @@ function report(ctx: ToolContext): void {
 	).length;
 	const candidates = listWork(ctx.run.id, "candidate");
 	const found = candidates.filter(accepted).length;
-	const devices = candidates.filter(unidentified).map((w) => {
-		const names = possibleNames(w);
-		return `${placeOf(w)}${names.length ? ` (possibly ${names.join(" or ")})` : ""}`;
-	});
+	const unknown = candidates.filter(unidentified);
+	// As on the screen: several unknown services of one device are one device.
+	const devices = new Set(
+		unknown.map(({ ip, detail }) => detail.hostHeader ?? ip),
+	).size;
 	// Keys the run could not use. One that came too late for its phase sends the run back first.
 	const capped = atChangeLimit(ctx.run.id);
 	const all = listChanges(ctx.run.id);
@@ -1114,8 +1163,8 @@ function report(ctx: ToolContext): void {
 		"report",
 		[
 			`Setup recorded ${found} services and made ${changes} changes you can undo as one.`,
-			devices.length
-				? `${devices.length} devices could not be identified and are recorded as inferred, unknown devices: ${devices.slice(0, 20).join(", ")}${devices.length > 20 ? ", and more" : ""}. You can name them, or confirm what Ancharr suspects.`
+			devices
+				? `${devices === 1 ? "1 device is" : `${devices} devices are`} recorded without knowing what ${devices === 1 ? "it is" : "they are"}. You can name ${devices === 1 ? "it" : "them"}, or confirm what Ancharr suspects.`
 				: "",
 			left.length
 				? `Not looked at: ${left.slice(0, 20).join(", ")}${left.length > 20 ? ", and more" : ""}. They lead outside the networks you approved or to an address Ancharr cannot find, or the scan ended before it came to them.`
@@ -1147,7 +1196,14 @@ function report(ctx: ToolContext): void {
 		]
 			.filter(Boolean)
 			.join(" "),
-		{ found, changes, open, devices, withoutModel, capped },
+		{
+			found,
+			changes,
+			open,
+			devices: unknown.map(placeOf),
+			withoutModel,
+			capped,
+		},
 	);
 	// Steps no existing action can take, each with the exact values to enter.
 	for (const item of listPlans(ctx.run.id).filter((p) => p.status === "manual"))

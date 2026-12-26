@@ -19,7 +19,9 @@ import {
 	rangeEffect,
 	withdrawRange,
 } from "#/lib/discovery/approved-scope.server";
+import { joinObservations, type KnownDevice } from "#/lib/discovery/identity";
 import { ScopeError } from "#/lib/discovery/scope";
+import { untrusted } from "#/lib/discovery/text";
 import { readJson } from "#/lib/json.server";
 import { proveOwner } from "#/lib/owner-proof.server";
 import {
@@ -56,12 +58,16 @@ import {
 import {
 	certificateProblems,
 	type Driver,
+	defaultIntervals,
 	drivers,
+	maxSeenDevices,
+	namesBackoffMinutes,
 	type Provider,
 	type ProviderSchedule,
 	type Reading,
 	type ReadingItem,
 	type ScheduleInterval,
+	type SeenDevice,
 	scheduleIntervals,
 } from "./providers";
 import type { ProviderKind } from "./types";
@@ -151,6 +157,17 @@ const pinSchema = z.object({
 const MINUTE_MS = 60_000;
 const MAX_BACKOFF_MINUTES = 1440;
 
+/** The longest a connection waits for its next check, however often it failed. */
+function longestWait(driver: string, intervalMinutes: number): number {
+	const known = driverSchema.safeParse(driver).data;
+	return Math.max(
+		intervalMinutes,
+		known && defaultIntervals[known]
+			? namesBackoffMinutes
+			: MAX_BACKOFF_MINUTES,
+	);
+}
+
 /** Scheduled-check outcomes that are not provider failures (no backoff). */
 export const CHECK_BUSY = "Check already in progress";
 export const CHECK_CHANGED = "Provider changed during check; run Check again";
@@ -230,9 +247,34 @@ const readingSchema = z.object({
 	trigger: z.enum(["manual", "scheduled"]).optional(),
 });
 
+const seenDeviceSchema = z.object({
+	mac: z
+		.string()
+		.regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)
+		.optional(),
+	addresses: z
+		.array(
+			z.object({
+				ip: z.union([z.ipv4(), z.ipv6()]),
+				name: z.string().trim().max(160).optional(),
+				at: z.iso.datetime().optional(),
+				leased: z.literal(true).optional(),
+			}),
+		)
+		.min(1)
+		.max(8),
+	maker: z.string().trim().max(120).optional(),
+});
+const seenDevicesSchema = z.array(seenDeviceSchema).max(maxSeenDevices);
+
 interface StoredProviderConfig {
 	credentialsEnc?: string;
 	reading?: Reading;
+	/**
+	 * The devices the server knew at its last good reading. Beside it and never in a public provider, so
+	 * a phone that comes home changes no status and no page carries the household's MAC addresses.
+	 */
+	devices?: SeenDevice[];
 	lastOkAt?: string;
 	schedule?: ProviderSchedule;
 	/** The one address, and for HTTPS the certificate key, this connection may use. */
@@ -309,6 +351,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 				? record.credentialsEnc
 				: undefined;
 		const readingParsed = readingSchema.safeParse(record.reading);
+		const devicesParsed = seenDevicesSchema.safeParse(record.devices);
 		const scheduleParsed = scheduleSchema.safeParse(record.schedule);
 		const lastOkParsed = z.iso.datetime().safeParse(record.lastOkAt);
 		// A damaged pin is dropped, and a name without a pin is refused.
@@ -316,6 +359,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 		return {
 			...(credentialsEnc && { credentialsEnc }),
 			...(readingParsed.success && { reading: readingParsed.data }),
+			...(devicesParsed.success && { devices: devicesParsed.data }),
 			...(lastOkParsed.success && { lastOkAt: lastOkParsed.data }),
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
 			...(pinParsed.success && { pin: pinParsed.data }),
@@ -345,6 +389,40 @@ function toPublicProvider(
 		...(lastOkAt(stored) && { lastOkAt: lastOkAt(stored) }),
 		...(stored.schedule && { schedule: stored.schedule }),
 	};
+}
+
+/** A server remembers a device for months. After this long without a sign, its address may be another's. */
+const deviceHeardMs = 24 * 60 * 60_000;
+export const isHeardLongAgo = (at: string, now = new Date()): boolean =>
+	now.getTime() - Date.parse(at) > deviceHeardMs;
+
+/**
+ * One record per device from every connected server that knows devices, as of now. It holds MAC
+ * addresses: for signed-in people who may see the inventory and for Ancharr's own rules, never for
+ * a prompt.
+ */
+export function knownDevices(now = new Date()): KnownDevice[] {
+	const old = (at: string) => isHeardLongAgo(at, now);
+	return joinObservations(
+		db
+			.select()
+			.from(providersTable)
+			.all()
+			.flatMap((row) => {
+				const stored = parseStoredConfig(row.configJson);
+				const readAt = lastOkAt(stored);
+				if (!row.enabled || !readAt || old(readAt)) return [];
+				return (stored.devices ?? []).flatMap(({ addresses, ...device }) =>
+					addresses.flatMap(({ at: said, ...address }) => {
+						const at = said && said > readAt ? readAt : (said ?? null);
+						// A lease can be months old and still hold: the server lists it.
+						return at && !address.leased && old(at)
+							? []
+							: [{ ...device, ...address, source: row.name, at }];
+					}),
+				);
+			}),
+	);
 }
 
 /** Readings saved before lastOkAt existed still count when they succeeded. */
@@ -394,6 +472,27 @@ function sanitizeItems(
 		});
 	}
 	return clean;
+}
+
+function sanitizeDevices(raw: SeenDevice[], secrets: string[]): SeenDevice[] {
+	return raw.slice(0, maxSeenDevices).flatMap((candidate) => {
+		const parsed = seenDeviceSchema.safeParse(candidate);
+		if (!parsed.success) return [];
+		const clean = (text = "", max: number) =>
+			redactSecrets(untrusted(text, max).text, secrets);
+		const { mac, ...device } = parsed.data;
+		const maker = clean(device.maker, 120);
+		return [
+			{
+				...(mac && { mac }),
+				addresses: device.addresses.map(({ name: raw, ...address }) => {
+					const name = clean(raw, 160);
+					return { ...address, ...(name && { name }) };
+				}),
+				...(maker && { maker }),
+			},
+		];
+	});
 }
 
 async function resolveReader(
@@ -618,14 +717,21 @@ export function saveProvider(
 			}
 
 			// Never claim health before a real check succeeds against the saved target.
-			// An admin's automatic-check choice survives edits only for the same target.
+			// An admin's automatic-check choice survives edits only for the same target, except where
+			// a new connection is checked by default: there it stays on, or off, at another target too.
+			const now = new Date();
+			const byDefault = defaultIntervals[input.driver];
+			const interval = existing
+				? priorConfig.schedule?.intervalMinutes
+				: byDefault;
+			const schedule = sameTarget
+				? priorConfig.schedule
+				: byDefault && interval && firstSchedule(interval, now);
 			const nextConfig: StoredProviderConfig = {
 				...(credentialsEnc && { credentialsEnc }),
 				...(target && { pin: target }),
-				...(sameTarget &&
-					priorConfig.schedule && { schedule: priorConfig.schedule }),
+				...(schedule && { schedule }),
 			};
-			const now = new Date();
 			const values = {
 				id,
 				kind: driverKinds[input.driver],
@@ -836,7 +942,7 @@ export function openSavedConnection(
 	};
 }
 
-/** Server-only: guarded read-only poll. Scheduled polls require a live opt-in at start and commit. */
+/** Server-only: guarded read-only poll. Scheduled polls require a live schedule at start and commit. */
 export async function pollProvider(
 	id: string,
 	deps?: ProviderRegistryDeps,
@@ -902,10 +1008,13 @@ export async function pollProvider(
 		});
 
 		let reading: Reading;
+		let devices: SeenDevice[] | undefined;
 		let noAnswer = false;
 		try {
 			if (refusal) throw new ProviderError(409, refusal);
-			const rawItems = await reader(config, request);
+			const rawItems = await reader(config, request, (seen) => {
+				devices = sanitizeDevices(seen, secrets);
+			});
 			const items = sanitizeItems(rawItems, secrets);
 			reading = {
 				ok: true,
@@ -966,11 +1075,14 @@ export async function pollProvider(
 				if (trigger === "scheduled" && !currentConfig.schedule) {
 					throw new ProviderError(409, SCHEDULE_OFF);
 				}
+				// A check that failed says nothing new about devices. They stay, as old as `lastOkAt`.
+				const known = reading.ok ? devices : currentConfig.devices;
 				const nextConfig: StoredProviderConfig = {
 					...(currentConfig.credentialsEnc && {
 						credentialsEnc: currentConfig.credentialsEnc,
 					}),
 					reading,
+					...(known && { devices: known }),
 					...((reading.ok || lastOkAt(currentConfig)) && {
 						lastOkAt: reading.ok ? reading.checkedAt : lastOkAt(currentConfig),
 					}),
@@ -996,7 +1108,9 @@ export async function pollProvider(
 		);
 
 		if (trigger === "scheduled") {
-			auditSchedule("provider.poll", reading.ok ? "ok" : "error", id);
+			// One line for one outage, however often it is tried again.
+			if (reading.ok || stored.reading?.ok !== false)
+				auditSchedule("provider.poll", reading.ok ? "ok" : "error", id);
 		} else {
 			auditAction(actor, "provider.poll", reading.ok ? "ok" : "error", id);
 		}
@@ -1061,6 +1175,18 @@ function writeConfig(
 		.get();
 }
 
+/** Automatic checks from now on, the first after one interval. */
+function firstSchedule(
+	intervalMinutes: ScheduleInterval,
+	now: Date,
+): ProviderSchedule {
+	return {
+		intervalMinutes,
+		nextAt: new Date(now.getTime() + intervalMinutes * MINUTE_MS).toISOString(),
+		failures: 0,
+	};
+}
+
 /** Server-only: set or turn off a connection's automatic check. */
 export function setSchedule(
 	id: string,
@@ -1086,13 +1212,7 @@ export function setSchedule(
 					? undefined
 					: prior?.intervalMinutes === intervalMinutes
 						? prior
-						: {
-								intervalMinutes,
-								nextAt: new Date(
-									now.getTime() + intervalMinutes * MINUTE_MS,
-								).toISOString(),
-								failures: 0,
-							};
+						: firstSchedule(intervalMinutes, now);
 			const config: StoredProviderConfig = {
 				...rest,
 				...(schedule && { schedule }),
@@ -1126,10 +1246,18 @@ export function claimDueProviders(now: Date, limit: number): string[] {
 						entry,
 					): entry is typeof entry & {
 						config: { schedule: ProviderSchedule };
-					} =>
-						entry.row.enabled &&
-						entry.config.schedule !== undefined &&
-						Date.parse(entry.config.schedule.nextAt) <= now.getTime(),
+					} => {
+						const { schedule } = entry.config;
+						if (!entry.row.enabled || !schedule) return false;
+						const wait = Date.parse(schedule.nextAt) - now.getTime();
+						// No check is planned that far ahead: the clock was wrong when it was set.
+						return (
+							wait <= 0 ||
+							wait >
+								longestWait(entry.row.driver, schedule.intervalMinutes) *
+									MINUTE_MS
+						);
+					},
 				)
 				.sort((a, b) =>
 					a.config.schedule.nextAt.localeCompare(b.config.schedule.nextAt),
@@ -1175,10 +1303,10 @@ export function recordScheduledResult(
 					: outcome === "failed"
 						? config.schedule.failures + 1
 						: config.schedule.failures;
-			// Exponential backoff on consecutive failures, capped at one day.
+			// Exponential backoff on consecutive failures, up to a cap.
 			const delay = Math.min(
 				intervalMinutes * 2 ** Math.min(failures, 10),
-				Math.max(intervalMinutes, MAX_BACKOFF_MINUTES),
+				longestWait(row.driver, intervalMinutes),
 			);
 			writeConfig(tx, id, {
 				...config,

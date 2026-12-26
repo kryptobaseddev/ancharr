@@ -12,6 +12,7 @@ import {
 	view,
 } from "./live-setup.fixture";
 import { CredentialCard, ExternalPlan, QuestionCard } from "./live-setup-cards";
+import { namesToConfirm } from "./live-setup-model";
 import { undoSummary } from "./live-setup-report";
 import { RunScreen } from "./live-setup-run";
 import { ModelChoice, ProviderGuidance, StartForm } from "./live-setup-start";
@@ -62,6 +63,36 @@ function live(snapshot?: SetupSnapshot): string {
 	);
 	return renderToStaticMarkup(page);
 }
+
+it("gives every fold a height a finger can hit", () => {
+	const summaries = (html: string) => html.match(/<summary[^>]*>/g) ?? [];
+	const all = [
+		...summaries(
+			live({
+				view: null,
+				suggestedRange: "192.168.50.0/24",
+				excludedRanges: [],
+			}),
+		),
+		...summaries(
+			screen({
+				run: { status: "completed" },
+				changes: [
+					{
+						id: "c1",
+						kind: "host",
+						target: "host:tv",
+						after: null,
+						jobId: null,
+						status: "applied",
+					},
+				],
+			}),
+		),
+	].filter((summary) => summary.includes("font-semibold"));
+	expect(all.length).toBeGreaterThan(2);
+	for (const summary of all) expect(summary).toContain("min-h-11");
+});
 
 it("loads, then offers one start action with the scan scope", () => {
 	expect(live()).toContain("Loading setup…");
@@ -571,12 +602,13 @@ it("reports what was kept private on purpose apart from the conclusions", () => 
 				detail: {
 					keptPrivate: true,
 					target: "<i>router</i>",
-					reason: "Its admin page controls the network.",
+					reason:
+						"Kept private on purpose: its admin page controls the network.",
 				},
 			},
 		],
 	});
-	expect(html).toContain("Kept private on purpose");
+	expect(html.match(/Kept private on purpose/g)).toHaveLength(1);
 	expect(html).toContain("host nas-01 is kept private on purpose");
 	expect(html).toContain("<q>&lt;i&gt;router&lt;/i&gt;</q>: Its admin page");
 	expect(html.match(/Its admin page controls/g)).toHaveLength(1);
@@ -725,13 +757,13 @@ it("lists everything unidentified together with a way to name each", () => {
 			{ ...unknown, id: "named", detail: { ownerName: "Garage printer" } },
 		],
 	});
-	expect(html).toContain("Not identified");
-	expect(html).toContain("1 service answered");
+	expect(html).toContain("Name your devices");
+	expect(html).toContain("Setup recorded 1 device without knowing what it is");
 	expect(html.match(/Name for /g)).toHaveLength(1);
 	expect(html).toContain("Garage printer");
 	expect(
 		screen({ run: { status: "completed" }, work: [radarr] }),
-	).not.toContain("Not identified");
+	).not.toContain("Name your devices");
 });
 
 it("lists applied changes to other systems as not undoable from here", () => {
@@ -889,7 +921,7 @@ it("says what a weak match might be, why, and lets the owner name it", () => {
 	expect(html).toContain("Possibly Sonarr at 192.168.50.9:9999.");
 	expect(html).toContain("Seen: Sonarr default port.");
 	expect(html).toContain("Yes, it is Sonarr");
-	expect(html).toContain("Unclear");
+	expect(html).toContain("Not known yet");
 	expect(html).not.toContain("Identified");
 });
 
@@ -926,7 +958,8 @@ it("shows a service behind a proxy by its name, and what became of the look at i
 	expect(html).toContain("Possibly Lidarr at lidarr.lan</span>");
 	expect(html).toContain("Possibly Lidarr at lidarr.lan. Its answers");
 	expect(html).toContain("through Caddy (192.168.50.6)");
-	expect(html).toContain("Name for lidarr.lan");
+	// The device at that address is the proxy, and lidarr.lan is not its name.
+	expect(html).not.toContain("Name for ");
 	expect(html).not.toContain("192.168.50.6:80");
 	expect(html).toContain(
 		"Ancharr then looks once at lidarr.lan, without a key, to make sure.",
@@ -1006,7 +1039,7 @@ it("shows the hub's full reasons, and only for findings that still hold", () => 
 	expect(html).toContain("Cut short no more");
 	expect(html).toContain("&lt;i&gt;nas&lt;/i&gt;");
 	expect(html).toContain("<q>films</q>: Not reachable as recorded");
-	expect(html).toContain("Rests on: Recorded address; It answered");
+	expect(html).toContain("Why: Recorded address; It answered");
 	// What no longer holds is folded away below what does.
 	expect(html).toMatch(
 		/Cut short no more[\s\S]*<details><summary[^>]*>No longer true \(1\)[\s\S]*An old finding/,
@@ -1210,6 +1243,17 @@ it("finishes an interrupted undo of one change as that change only", () => {
 	).toBe(
 		"1 change undone. 1 change kept because something edited it since: “NAS”.",
 	);
+	expect(
+		undoSummary({
+			undone: 1,
+			conflicts: 2,
+			manual: 0,
+			kept: ["Radarr (192.168.1.4:7878)"],
+			needed: ["NAS (192.168.1.4)"],
+		}),
+	).toBe(
+		"1 change undone. 1 change kept because something edited it since: “Radarr (192.168.1.4:7878)”. 1 change kept because something that stays belongs there: “NAS (192.168.1.4)”.",
+	);
 });
 
 const interruption = (seq: number, data: Record<string, unknown>) => ({
@@ -1305,4 +1349,216 @@ it("unfolds the options when something is never contacted", () => {
 		/>,
 	);
 	expect(html).toContain("Never contacted, as you decided: 192.168.50.77.");
+});
+
+it("speaks of every record by name and address, never by its id", () => {
+	const at = (id: string, ip: string, port: number, detail: object) => ({
+		...unknown,
+		id,
+		ip,
+		port,
+		label: "Unknown service",
+		detail: { asDevice: true, ...detail },
+	});
+	const change = (
+		id: string,
+		kind: "host" | "service" | "link",
+		target: string,
+	) => ({
+		id,
+		kind,
+		target,
+		jobId: null,
+		after: { step: target, basis: "observed" },
+		status: "applied" as const,
+	});
+	const html = screen({
+		run: { status: "completed" },
+		work: [
+			at("tv", "192.168.50.40", 80, {
+				hostId: "host-192-168-50-40",
+				knownAs: "tv.home.lan",
+			}),
+			at("gone", "192.168.50.41", 80, { hostId: "host-192-168-50-41" }),
+			{
+				...unknown,
+				id: "private",
+				kind: "assessment",
+				label: "Kept private",
+				detail: {
+					keptPrivate: true,
+					target: "service:pihole-192-168-50-10-80",
+					reason: "It controls the network.",
+				},
+			},
+			{
+				...unknown,
+				id: "unwatched",
+				kind: "assessment",
+				label: "Service pihole-192-168-50-10-80 is recorded, but not watched.",
+			},
+		],
+		records: [
+			{
+				ref: "host:host-192-168-50-40",
+				name: "tv.home.lan",
+				address: "192.168.50.40",
+				confirmed: false,
+			},
+			{
+				ref: "service:pihole-192-168-50-10-80",
+				name: "Pi-hole",
+				address: "192.168.50.10:80",
+				confirmed: false,
+			},
+		],
+		changes: [
+			change("c1", "host", "host:host-192-168-50-40"),
+			change("c2", "service", "service:pihole-192-168-50-10-80"),
+			// Undone or removed since: no record says its name any more.
+			change("c3", "host", "host:host-192-168-50-41"),
+			change(
+				"c4",
+				"link",
+				"link:host-192-168-50-40->host-192-168-50-41:network",
+			),
+			change("c5", "service", "service:left-192-168-50-99-1"),
+		],
+		relations: [
+			{
+				from: "host-192-168-50-40",
+				to: "pihole-192-168-50-10-80",
+				kind: "network",
+				inferred: true,
+			},
+		],
+		events: [
+			{
+				seq: 1,
+				type: "change",
+				phase: "correlate",
+				text: "Recorded host:host-192-168-50-40.",
+				data: { refs: ["host:host-192-168-50-40"] },
+				at: "2030-01-01T00:00:00.000Z",
+			},
+			{
+				seq: 2,
+				type: "note",
+				phase: "report",
+				text: "Kept private (service:pihole-192-168-50-10-80, service:left-192-168-50-99-1).",
+				data: {},
+				at: "2030-01-01T00:00:00.000Z",
+			},
+		],
+	});
+	// The map's own marks for its lines are not on screen.
+	expect(html.replaceAll(/ data-place="[^"]*"/g, "")).not.toMatch(
+		/(?:host|service|link|fact):|-192-168-/,
+	);
+	expect(html).toContain("<strong><q>tv.home.lan</q></strong>");
+	expect(html).toContain("Device · 192.168.50.40 · Recorded");
+	expect(html).toContain("<strong>Pi-hole</strong>");
+	expect(html).toContain("Service · 192.168.50.10:80 · Recorded");
+	expect(html).toContain("<strong>192.168.50.41</strong>");
+	expect(html).toContain("Service Pi-hole (192.168.50.10:80) is recorded");
+	expect(html).toContain("Connects to Pi-hole (192.168.50.10:80)");
+	expect(html).not.toContain("Reported by the device");
+	// On the map the name is the title, the address stands below, and nobody has confirmed it.
+	expect(html).toMatch(
+		/data-place="host:192.168.50.40"[\s\S]*?<q>tv\.home\.lan<\/q>[\s\S]*?192\.168\.50\.40 · Name from your network, not confirmed/,
+	);
+});
+
+it("fills in the names the network knows, and confirms all of them in one press", () => {
+	const device = (id: string, ip: string, detail: object, port = 80) => ({
+		...unknown,
+		id,
+		ip,
+		port,
+		detail: { asDevice: true, hostId: id, ...detail },
+	});
+	const work = [
+		device("tv", "192.168.50.40", { knownAs: "tv.home.lan" }),
+		device("tv-2", "192.168.50.40", { knownAs: "tv.home.lan" }, 8080),
+		device("laptop", "192.168.50.42", { knownAs: "annas-laptop.home.lan" }),
+		device("silent", "192.168.50.43", {}),
+		// The owner named this one long ago; the network's name must not replace theirs.
+		device("nas", "192.168.50.44", {
+			knownAs: "ds920.home.lan",
+			device: { name: "Family NAS", confirmed: true },
+		}),
+		device("nas-app", "192.168.50.44", {
+			knownAs: "ds920.home.lan",
+			device: { name: "Family NAS", confirmed: true },
+			possible: ["sonarr"],
+		}),
+	];
+	const html = screen({ run: { status: "completed" }, work });
+	expect(html).toContain("Confirm all 2 names");
+	expect(html.match(/Name for /g)).toHaveLength(3);
+	expect(html).toContain('value="tv.home.lan"');
+	expect(html).toContain('value="annas-laptop.home.lan"');
+	expect(html).not.toContain('value="ds920.home.lan"');
+	expect(html).toContain("Family NAS");
+	expect(html).toContain("Yes, it is Sonarr");
+	// Said once, above the list, and every field filled in from there refers to it.
+	expect(html.match(/From your network, not confirmed yet/g)).toHaveLength(1);
+	expect(html.match(/aria-describedby="setup-names-source"/g)).toHaveLength(2);
+	expect(html.indexOf('id="setup-names-source"')).toBeLessThan(
+		html.indexOf("Name for "),
+	);
+	// What asks the owner for something comes before what only tells.
+	expect(html.indexOf("Confirm all 2 names")).toBeLessThan(
+		html.indexOf('id="setup-report"'),
+	);
+	// What the owner typed goes along, an emptied field stays open.
+	const values = view({ run: { status: "completed" }, work });
+	expect(namesToConfirm(values, {})).toEqual([
+		{ workId: "tv", name: "tv.home.lan" },
+		{ workId: "laptop", name: "annas-laptop.home.lan" },
+	]);
+	expect(
+		namesToConfirm(values, {
+			tv: " ",
+			laptop: "Anna's laptop",
+			silent: "Lamp",
+		}),
+	).toEqual([
+		{ workId: "laptop", name: "Anna's laptop" },
+		{ workId: "silent", name: "Lamp" },
+	]);
+	// The name on the screen goes along, so a newer one is not replaced by it.
+	expect(
+		namesToConfirm(
+			view({
+				run: { status: "completed" },
+				work: [
+					device("tv", "192.168.50.40", {
+						knownAs: "tv.home.lan",
+						device: { name: "tv.lan", confirmed: false },
+					}),
+				],
+			}),
+			{},
+		),
+	).toEqual([{ workId: "tv", name: "tv.home.lan", shown: "tv.lan" }]);
+	const after = screen({
+		run: { status: "completed" },
+		work: work.slice(0, 1).map((item) => ({
+			...item,
+			detail: {
+				...item.detail,
+				names: [{ batch: "names:r:1", name: "tv.home.lan" }],
+				device: { name: "tv.home.lan", confirmed: true },
+			},
+		})),
+	});
+	expect(after).toContain("1 name confirmed");
+	expect(after).toContain("<dd>0 services</dd>");
+	expect(after).toContain("Undo names");
+	expect(after).not.toContain("Name for ");
+	expect(after).not.toContain("not confirmed");
+	expect(screen({ run: { status: "undone" }, work })).not.toContain(
+		"Name for ",
+	);
 });

@@ -380,6 +380,99 @@ it("follows a device whose old address was given to another one", () => {
 	]);
 });
 
+describe("a MAC address as proof of a move", () => {
+	const to = "192.168.1.44";
+	const mac = "a4:ae:11:00:00:01";
+	const plain: SeenPort = { ...web, tlsKey: null, scheme: "http" };
+	const minutes = [60, 65, 71, 95];
+	const moves = (
+		now: Record<
+			string,
+			{ mac?: string; at?: number; addresses?: string[]; leased?: true }
+		>,
+		{
+			old = null as Record<number, SeenPort> | null,
+			there = { 443: plain } as Record<number, SeenPort>,
+			others = {} as Record<string, Record<number, SeenPort>>,
+			first = plain,
+			own = mac,
+		} = {},
+	) =>
+		compare({
+			...base,
+			sightings: after(
+				look(0, { [ip]: { 443: first }, ...others }),
+				...minutes.map((m) =>
+					look(
+						m,
+						{ ...(old && { [ip]: old }), [to]: there, ...others },
+						old ? [] : [ip],
+					),
+				),
+			),
+			macs: {
+				recorded: new Map([["box", own]]),
+				now: new Map(
+					Object.entries(now).map(([place, seen]) => [
+						place,
+						{
+							mac,
+							addresses: [to, ip],
+							...seen,
+							at: at(seen.at ?? 70).toISOString(),
+						},
+					]),
+				),
+			},
+			now: at(95),
+		}).flatMap((d) =>
+			d.kind === "moved" ? [[d.to, d.by, d.sure, d.taken]] : [],
+		);
+
+	it("follows it, and is sure only when a service proves it as well", () => {
+		expect(moves({ [to]: {} })).toEqual([[to, "mac", true, false]]);
+		expect(moves({ [to]: {} }, { there: {} })).toEqual([
+			[to, "mac", false, false],
+		]);
+		// It had a certificate key that is missing now, so the owner decides.
+		expect(moves({ [to]: {} }, { first: web })).toEqual([
+			[to, "mac", false, false],
+		]);
+		expect(moves({})).toEqual([]);
+		expect(moves({ [to]: { mac: "a4:ae:11:00:00:02" } })).toEqual([]);
+	});
+
+	it("does not believe a sighting from before anything answered there", () => {
+		expect(moves({ [to]: { at: 30 } })).toEqual([]);
+		// A lease comes before the first answer, but not before it left its old address.
+		expect(moves({ [to]: { at: 30, leased: true } })).toEqual([
+			// It says who the address is kept for, not who answers: a stranger can run the same service.
+			[to, "mac", false, false],
+		]);
+		expect(moves({ [to]: { leased: true } })).toEqual([
+			[to, "mac", false, false],
+		]);
+		expect(moves({ [to]: { at: -1, leased: true } })).toEqual([]);
+	});
+
+	it("needs another device at the old address when that still answers", () => {
+		const old = { 80: { ...plain, service: null } };
+		const other = { mac: "da:a1:19:00:00:01" };
+		expect(moves({ [to]: {}, [ip]: other }, { old })).toEqual([
+			[to, "mac", true, true],
+		]);
+		// One device with two addresses did not move.
+		expect(moves({ [to]: {} }, { old })).toEqual([]);
+	});
+
+	it("takes no MAC address that answers at a third address, as behind a repeater", () => {
+		const third = "192.168.1.45";
+		const now = { [to]: { addresses: [to, ip, third] } };
+		expect(moves(now)).toHaveLength(1);
+		expect(moves(now, { others: { [third]: {} } })).toEqual([]);
+	});
+});
+
 it("says it could not tell when only a name speaks for the new address", () => {
 	const to = "192.168.1.44";
 	const plain = { ...web, tlsKey: null, scheme: "http" as const };

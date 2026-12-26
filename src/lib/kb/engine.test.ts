@@ -208,6 +208,65 @@ it("lets members browse, keeps export, agent pack and writes admin-only and refu
 	expect((await request("", write)).status).toBe(200);
 });
 
+it("hands MAC addresses that servers know to signed-in people beside the records, and to nothing else", async () => {
+	const { kb, request, sqlite } = await openKb();
+	await editKnowledge(backup);
+	const mac = "a4:ae:11:00:00:01";
+	const at = new Date().toISOString();
+	const save = (config: object) =>
+		sqlite
+			.prepare(
+				"INSERT OR REPLACE INTO providers (id, kind, driver, name, base_url, config_json) VALUES ('dns', 'dns', 'pihole', 'LAN DNS', 'http://10.7.64.12', ?)",
+			)
+			.run(JSON.stringify({ lastOkAt: at, ...config }));
+	const devices = async () =>
+		(await (await request("?format=devices", undefined, "member")).json())
+			.devices;
+	save({
+		devices: [
+			{ mac, addresses: [{ ip: nas.ip, at }], maker: "Example Storage" },
+			{ mac: "a4:ae:11:00:00:02", addresses: [{ ip: "10.99.99.99", at }] },
+		],
+	});
+	// Only devices that are recorded, each with who heard it and when.
+	expect(await devices()).toEqual({
+		[nas.id]: {
+			mac,
+			randomMac: false,
+			addresses: [nas.ip],
+			name: null,
+			maker: "Example Storage",
+			observations: [
+				{
+					mac,
+					ip: nas.ip,
+					maker: "Example Storage",
+					source: "LAN DNS",
+					at,
+				},
+			],
+		},
+	});
+	for (const query of [
+		"",
+		"?format=workspace",
+		"?format=export",
+		"?format=markdown",
+	])
+		expect(await (await request(query)).text()).not.toContain(mac);
+	expect(JSON.stringify(await kb.searchKnowledgeBase(""))).not.toContain(mac);
+	// Seen two days ago, or read two days ago: nobody knows who is there now.
+	const old = new Date(Date.now() - 48 * 60 * 60_000).toISOString();
+	save({ devices: [{ mac, addresses: [{ ip: nas.ip, at: old }] }] });
+	expect(await devices()).toEqual({});
+	const leased = [{ mac, addresses: [{ ip: nas.ip, at: old, leased: true }] }];
+	save({ lastOkAt: old, devices: leased });
+	expect(await devices()).toEqual({});
+	// A lease given long ago still holds while the server lists it.
+	save({ devices: leased });
+	expect((await devices())[nas.id].mac).toBe(mac);
+});
+
 it("maps every KB method, format and write to anonymous, member and admin", async () => {
 	const { handleKbRequest, kb, request } = await openKb();
 	const memberReads = [
@@ -216,6 +275,7 @@ it("maps every KB method, format and write to anonymous, member and admin", asyn
 		"?scope=storage",
 		"?format=json",
 		"?format=workspace",
+		"?format=devices",
 	];
 	for (const query of [
 		...memberReads,

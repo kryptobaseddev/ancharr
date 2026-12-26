@@ -1,6 +1,6 @@
 import net from "node:net";
 import { isPrivateIpv4 } from "#/lib/kb/network-profile";
-import type { Driver, ReadingItem } from "./providers";
+import type { Driver, ReadingItem, SeenDevice } from "./providers";
 
 /** Decrypted provider connection parameters passed only to server-side readers. */
 export interface ProviderConfig {
@@ -20,6 +20,8 @@ export type ProviderRequest = (
 export type ProviderReader = (
 	config: ProviderConfig,
 	request: ProviderRequest,
+	/** Receives the devices the service knows, when it can list them. */
+	onDevices?: (devices: SeenDevice[]) => void,
 ) => Promise<ReadingItem[]>;
 
 /** Optional transport controls for {@link createProviderRequest}. */

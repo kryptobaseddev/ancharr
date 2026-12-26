@@ -70,6 +70,29 @@ export interface ReadingItem {
 export const certificateProblems = ["expired", "name", "authority"] as const;
 export type CertificateProblem = (typeof certificateProblems)[number];
 
+/** Devices kept from one server, those seen last first. */
+export const maxSeenDevices = 256;
+
+/** A device that a DNS or DHCP server knows. Network text: capped and never an instruction. */
+export interface SeenDevice {
+	/** Lower case with colons. Missing when the server does not know it. */
+	mac?: string;
+	/** The one seen last comes first, where the server says so. */
+	addresses: SeenAddress[];
+	/** The maker the server found for the MAC address: a hint, not the product. */
+	maker?: string;
+}
+
+export interface SeenAddress {
+	ip: string;
+	/** What the server calls the device at this address. */
+	name?: string;
+	/** When the server last saw it here or, for a lease, gave it the address. Missing when not known. */
+	at?: string;
+	/** The server gave the device this address and still keeps it for it. */
+	leased?: true;
+}
+
 export interface Reading {
 	ok: boolean;
 	checkedAt: string;
@@ -87,7 +110,7 @@ export interface Reading {
 	trigger?: "manual" | "scheduled";
 }
 
-/** Admin-selectable automatic check intervals in minutes. Off unless an admin picks one. */
+/** Admin-selectable automatic check intervals in minutes. */
 export const scheduleIntervals = [15, 60, 360, 1440] as const;
 export type ScheduleInterval = (typeof scheduleIntervals)[number];
 export const scheduleLabels: Record<ScheduleInterval, string> = {
@@ -96,6 +119,18 @@ export const scheduleLabels: Record<ScheduleInterval, string> = {
 	360: "Every 6 hours",
 	1440: "Every day",
 };
+
+/**
+ * What a new connection starts with; the others are off until an admin picks an interval. Device
+ * names count for a day after a reading (deviceHeardMs), so a few checks may fail before they go.
+ */
+export const defaultIntervals: Partial<Record<Driver, ScheduleInterval>> = {
+	technitium: 60,
+	pihole: 60,
+};
+
+/** The longest wait after failed checks where names depend on it, so they are back soon and seldom go. */
+export const namesBackoffMinutes = 240;
 
 export interface ProviderSchedule {
 	intervalMinutes: ScheduleInterval;

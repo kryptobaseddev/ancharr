@@ -94,6 +94,15 @@ sqlite.exec(`
     granted_at INTEGER NOT NULL
   );
 
+  -- An administrator's yes or no to "is this your proxy?", for one address and the container at it.
+  CREATE TABLE IF NOT EXISTS proxy_answers (
+    address TEXT PRIMARY KEY,
+    container TEXT NOT NULL,
+    trusted INTEGER NOT NULL,
+    answered_by TEXT NOT NULL,
+    answered_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS job_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,

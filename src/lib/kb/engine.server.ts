@@ -6,8 +6,9 @@ import {
 	type OwnerProof,
 	takeProof,
 } from "#/lib/owner-proof.server";
-import { submitPrimary } from "./akb/changes.server";
+import { confirmPrimary, submitPrimary } from "./akb/changes.server";
 import { archiveDigest } from "./akb/generation.server";
+import { entryKey } from "./akb/primary-mapping.server";
 import { mergeArchive } from "./akb/projection.server";
 import {
 	ensurePrimary,
@@ -25,7 +26,13 @@ import {
 	parseKnowledgeArchive,
 } from "./archive";
 import { isBehindProxy } from "./named-service";
-import { isMark, isUnconfirmed, markOf } from "./unconfirmed";
+import {
+	isMark,
+	isUnconfirmed,
+	markOf,
+	OLD_DEFAULT_KIND,
+	UNKNOWN_KIND,
+} from "./unconfirmed";
 
 export {
 	ensureKnowledgeBaseForHealth,
@@ -88,15 +95,32 @@ export async function exportMarked(
 
 /**
  * A mark on a note this hub already holds as unconfirmed is only our own export coming back. On a
- * note from elsewhere it stays, so an import never turns it into something a person said.
+ * note from elsewhere it stays, so an import never turns it into something a person said. The same
+ * goes for the old word "Server" on a device whose kind is still not known: an export of an earlier
+ * release says it of every device Ancharr could not tell.
  */
 function withoutOwnMarks(
 	archive: KnowledgeArchive,
-	{ facts }: Snapshot,
+	{ facts, hosts }: Snapshot,
 ): KnowledgeArchive {
 	const held = new Map(facts.map((fact) => [fact.slug, fact]));
+	const guessed = new Set(
+		hosts
+			.filter((host) => host.role === UNKNOWN_KIND && isUnconfirmed(host))
+			.map(({ id }) => id),
+	);
 	return {
 		...archive,
+		inventory: {
+			...archive.inventory,
+			...(archive.inventory.hosts && {
+				hosts: archive.inventory.hosts.map((host) =>
+					host.role === OLD_DEFAULT_KIND && guessed.has(host.id)
+						? { ...host, role: UNKNOWN_KIND }
+						: host,
+				),
+			}),
+		},
 		facts: archive.facts.map((fact) => {
 			const mine = held.get(fact.slug);
 			if (!mine || !("provenance" in mine) || !isUnconfirmed(fact)) return fact;
@@ -134,6 +158,81 @@ export async function confirmNote(
 			"kb.confirm",
 			acting,
 		);
+	});
+}
+
+export interface ConfirmedNames {
+	/** The references this run changed. */
+	saved: string[];
+	/** Those a person had already confirmed under the same name. */
+	already: string[];
+	/** Those a person confirmed meanwhile under another name, with that name. */
+	taken: Map<string, string>;
+}
+
+/**
+ * The owner's names for devices and services, by reference such as host:nas, as one change under
+ * its own run. A name somebody else gave since the one shown stays. What is not recorded is left out.
+ */
+export async function confirmNames(
+	names: ReadonlyMap<string, { name: string; shown?: string }>,
+	run: string,
+	proof: OwnerProof | undefined,
+): Promise<ConfirmedNames> {
+	const acting = takeProof(proof, "confirm");
+	return withPrimary(async (runtime) => {
+		const result: ConfirmedNames = { saved: [], already: [], taken: new Map() };
+		const keys = new Set<string>();
+		const { snapshot } = runtime;
+		const confirmed = new Set(
+			[
+				...snapshot.hosts.map((h) => ({ ref: `host:${h.id}`, record: h })),
+				...snapshot.services.map((s) => ({
+					ref: `service:${s.id}`,
+					record: s,
+				})),
+			].flatMap(({ ref, record }) => (isUnconfirmed(record) ? [] : [ref])),
+		);
+		const named = <T extends { id: string; name: string }>(
+			kind: "host" | "service",
+			records: readonly T[] = [],
+		) =>
+			records.flatMap((record) => {
+				const ref = `${kind}:${record.id}`;
+				const given = names.get(ref);
+				if (!given) return [];
+				const { name, shown } = given;
+				if (confirmed.has(ref) && record.name === name) {
+					result.already.push(ref);
+					return [];
+				}
+				if (confirmed.has(ref) && record.name !== shown) {
+					result.taken.set(ref, record.name);
+					return [];
+				}
+				result.saved.push(ref);
+				keys.add(entryKey(kind, [record.id]));
+				return [{ ...record, name }];
+			});
+		const { inventory } = runtime.archive;
+		const hosts = named("host", inventory.hosts);
+		const services = named("service", inventory.services);
+		if (!keys.size) return result;
+		const { owner } = await import("./akb/review.server");
+		await confirmPrimary(runtime.kb, owner(acting), {
+			run,
+			archive: mergeArchive(runtime.archive, {
+				version: 1,
+				inventory: {
+					...(hosts.length && { hosts }),
+					...(services.length && { services }),
+				},
+				facts: [],
+			}),
+			keys,
+		});
+		auditAction("ui", "kb.confirm", "ok", "knowledge-base");
+		return result;
 	});
 }
 

@@ -35,6 +35,7 @@ import {
 	ensureKnowledgeBaseLoaded,
 	readKnowledgeSnapshotFromDb,
 } from "#/lib/kb/engine.server";
+import { serviceAddress } from "#/lib/kb/named-service";
 import { connectionChange } from "#/lib/mcp/hub-actions.server";
 import { approveAsHubAi, invokeAction } from "#/lib/mcp/tools";
 import type { OwnerProof } from "#/lib/owner-proof.server";
@@ -57,6 +58,7 @@ import {
 	isApplied,
 	knowledgeProposals,
 	listChanges,
+	listWork,
 	MAX_CHANGES,
 	observationMap,
 	readRun,
@@ -66,7 +68,7 @@ import {
 	settleInterruptedUndo,
 	UndoLost,
 } from "./store.server";
-import type { ChangeKind, SetupChange } from "./types";
+import { type ChangeKind, givenNames, type SetupChange } from "./types";
 
 /**
  * Ancharr's own state, the tier the agent changes without asking. Knowledge goes through AKB's
@@ -765,8 +767,10 @@ export interface UndoReport {
 	manual: number;
 	/** Proposals that still waited for the owner, withdrawn by a whole-run undo. */
 	declined: number;
-	/** Names of what stays because it changed since. */
+	/** Names, with the address, of what stays because it changed since. */
 	kept: string[];
+	/** The same for what stays because a record that stays belongs to it. */
+	needed: string[];
 }
 
 export interface UndoPreview {
@@ -827,12 +831,41 @@ async function changeName(runId: string, changeId: string) {
 	return recordName(target);
 }
 
-function keptLine(kept: readonly string[]): string {
-	if (kept.length === 0) return "";
-	const names = kept.slice(0, 5).map((name) => name.slice(0, 40));
-	const more = kept.length - names.length;
-	return ` Kept: ${names.join(", ")}${more ? ` and ${more} more` : ""}, because ${kept.length === 1 ? "it" : "they"} changed since.`;
+/** The same with its address, so two of one name can be told apart. */
+function keptName(ref: string): string {
+	const name = recordName(ref).slice(0, 60);
+	const id = ref.slice(ref.indexOf(":") + 1);
+	let address: string | undefined;
+	try {
+		const { hosts, services } = readKnowledgeSnapshotFromDb();
+		const service = services.find((s) => ref === `service:${s.id}`);
+		address = service
+			? serviceAddress(service)
+			: hosts.find((h) => ref.startsWith("host:") && h.id === id)?.ip;
+	} catch (error) {
+		if (!(error instanceof KnowledgeUnavailable)) throw error;
+	}
+	return address && !name.includes(address) ? `${name} (${address})` : name;
 }
+
+function keptLine(kept: readonly string[], why: string): string {
+	if (kept.length === 0) return "";
+	const names = kept.slice(0, 5).map((name) => name.slice(0, 90));
+	const more = kept.length - names.length;
+	return ` Kept: ${names.join(", ")}${more ? ` and ${more} more` : ""}, because ${why}.`;
+}
+
+/** The owner's names given in this run, newest first. Each is a change of its own. */
+const nameBatches = (runId: string): string[] =>
+	[
+		...new Set(
+			listWork(runId, "candidate").flatMap((work) =>
+				givenNames(work).map(({ batch }) => batch),
+			),
+		),
+	]
+		.sort()
+		.reverse();
 
 /**
  * At start and in the timer: settle undos whose process died. Knowledge is asked too, because it
@@ -901,15 +934,17 @@ export async function undoRun(
 		manual: 0,
 		declined: 0,
 		kept: [],
+		needed: [],
 	};
 	// Conditional: a change another undo already settled is neither touched nor counted again.
 	const settle = (
 		change: SetupChange,
 		status: SetupChange["status"],
 		name = change.target,
+		stays = report.kept,
 	) => {
 		if (!settleApplied(change.id, status)) return;
-		if (status === "conflict") report.kept.push(name);
+		if (status === "conflict") stays.push(name);
 		if (status === "undone") report.undone++;
 		else if (status === "conflict") report.conflicts++;
 		else if (status === "manual") report.manual++;
@@ -918,6 +953,8 @@ export async function undoRun(
 	const knowledge = changes.filter((c) => knowledgeKinds.has(c.kind));
 	const reverted = (entry: UndoEntry | undefined) =>
 		!entry || entry.status === "ready" || entry.status === "undone";
+	const staying = (entry: UndoEntry | undefined) =>
+		entry?.status === "needed" ? report.needed : report.kept;
 	// A whole-run undo always asks the knowledge base, which knows every write of this run even
 	// when the ledger lost one; the ledger is then rebuilt from its answer.
 	if (!only || knowledge.length) {
@@ -926,19 +963,24 @@ export async function undoRun(
 			: undefined;
 		held(() => undefined);
 		const answer = await undoAgentKnowledge(
-			{ runId, ...(step && { step }) },
+			{
+				runId,
+				...(step && { step }),
+				// The owner's names lie on top of what the run wrote, so they go first.
+				...(!only && { first: nameBatches(runId) }),
+			},
 			proof,
 			// Asked again right before the knowledge base writes, which can be long after planning.
 			() => held(() => undefined),
 		);
 		const entries = new Map(answer.map((entry) => [entry.ref, entry]));
 		held(() => {
-			for (const change of knowledge)
-				settle(
-					change,
-					reverted(entries.get(change.target)) ? "undone" : "conflict",
-					recordName(change.target),
-				);
+			for (const change of knowledge) {
+				const entry = entries.get(change.target);
+				if (reverted(entry)) settle(change, "undone");
+				else
+					settle(change, "conflict", keptName(change.target), staying(entry));
+			}
 		});
 		if (!only) {
 			const known = new Set(
@@ -952,7 +994,7 @@ export async function undoRun(
 				if (status === "undone") report.undone++;
 				else {
 					report.conflicts++;
-					report.kept.push(recordName(entry.ref));
+					staying(entry).push(keptName(entry.ref));
 				}
 				try {
 					recordChange(runId, {
@@ -1044,7 +1086,7 @@ export async function undoRun(
 		runId,
 		"undo",
 		readRun(runId)?.phase ?? "report",
-		`Undo: ${report.undone} reverted, ${report.conflicts} kept, ${report.manual} need review.${keptLine(report.kept)}${report.declined ? ` ${report.declined === 1 ? "1 change that waited for approval is" : `${report.declined} changes that waited for approval are`} withdrawn.` : ""}${approved ? " What was approved stays." : ""} Changes to other systems are not undone by a run.`,
+		`Undo: ${report.undone} reverted, ${report.conflicts} kept, ${report.manual} need review.${keptLine(report.kept, `${report.kept.length === 1 ? "it" : "they"} changed since`)}${keptLine(report.needed, "something that stays belongs there")}${report.declined ? ` ${report.declined === 1 ? "1 change that waited for approval is" : `${report.declined} changes that waited for approval are`} withdrawn.` : ""}${approved ? " What was approved stays." : ""} Changes to other systems are not undone by a run.`,
 		{ ...report },
 	);
 	return report;

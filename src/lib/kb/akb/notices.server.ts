@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import type Database from "better-sqlite3";
 
 /**
@@ -21,9 +20,7 @@ export type NoticeKind =
 	/** The data folder is on a network share, where file locks may not hold. */
 	| "network-share"
 	/** The data folder is on a combined folder, such as Unraid's /mnt/user. */
-	| "fuse-folder"
-	/** A proxy forwards requests but is not trusted. Its detail is the proxy's socket address. */
-	| "untrusted-proxy";
+	| "fuse-folder";
 
 export interface Notice {
 	id: number;
@@ -32,8 +29,7 @@ export interface Notice {
 	/** How many records it is about. */
 	count: number;
 	/**
-	 * Fixed text with the quoted names of records, the name of a kept file, or a proxy's socket
-	 * address. Never another value.
+	 * Fixed text with the quoted names of records, or the name of a kept file. Never another value.
 	 * For records left out, the last line counts those the others do not cover.
 	 */
 	detail: string[];
@@ -105,77 +101,7 @@ export function recordKnowledgeEvent(
 		);
 }
 
-/** Default gateways from Linux's /proc/net/route; none elsewhere. */
-function defaultGateways(routes: string): string[] {
-	return routes
-		.split("\n")
-		.slice(1)
-		.map((line) => line.trim().split(/\s+/))
-		.filter(
-			([, destination, gateway]) =>
-				destination === "00000000" && gateway && gateway !== "00000000",
-		)
-		.map(([, , gateway = ""]) =>
-			(gateway.match(/../g) ?? [])
-				.reverse()
-				.map((byte) => Number.parseInt(byte, 16))
-				.join("."),
-		);
-}
-
-function readRoutes(): string {
-	try {
-		return fs.readFileSync("/proc/net/route", "utf8");
-	} catch {
-		return "";
-	}
-}
-
-/** Addresses Ancharr knows for a proxy: loopback, its default gateway, a saved proxy connection. */
-function knownProxy(
-	sqlite: Database.Database,
-	peer: string,
-	routes: string,
-): boolean {
-	if (/^127\./.test(peer) || peer === "::1") return true;
-	if (defaultGateways(routes).includes(peer)) return true;
-	const saved = sqlite
-		.prepare<[], { url: string; pin: string | null }>(
-			"SELECT base_url AS url, json_extract(config_json, '$.pin.address') AS pin FROM providers WHERE kind = 'proxy'",
-		)
-		.all();
-	return saved.some(({ url, pin }) => {
-		if (pin === peer) return true;
-		try {
-			return new URL(url).hostname.replace(/^\[|\]$/g, "") === peer;
-		} catch {
-			return false;
-		}
-	});
-}
-
-/**
- * Tell administrators once which proxy to trust. The address is the socket's, never a header's,
- * and only one Ancharr knows for a proxy: anyone else who sends X-Forwarded-For is not named.
- */
-export function noteUntrustedProxy(
-	sqlite: Database.Database,
-	peer: string,
-	routes = readRoutes(),
-): void {
-	const action = "auth.untrusted_proxy";
-	if (
-		!knownProxy(sqlite, peer, routes) ||
-		sqlite.prepare("SELECT 1 FROM audit_log WHERE action=?").get(action)
-	)
-		return;
-	recordKnowledgeEvent(sqlite, {
-		action,
-		detail: `A proxy at ${peer} forwards requests but is not in ANCHARR_TRUSTED_PROXIES.`,
-		notice: { kind: "untrusted-proxy", count: 0, detail: [peer] },
-	});
-}
-
+/** The proxy notice of 0.4.0 stays hidden: trusted-proxy.server.ts asks a question instead. */
 export function listNotices(sqlite: Database.Database): Notice[] {
 	ensure(sqlite);
 	return sqlite
@@ -190,7 +116,7 @@ export function listNotices(sqlite: Database.Database): Notice[] {
 				file: number;
 			}
 		>(
-			"SELECT id,kind,created_at AS at,count,detail_json AS detail,file_json IS NOT NULL AS file FROM ancharr_notices WHERE dismissed_at IS NULL ORDER BY id",
+			"SELECT id,kind,created_at AS at,count,detail_json AS detail,file_json IS NOT NULL AS file FROM ancharr_notices WHERE dismissed_at IS NULL AND kind <> 'untrusted-proxy' ORDER BY id",
 		)
 		.all()
 		.map(({ at, kind, detail, file, ...row }): Notice => {

@@ -35,7 +35,9 @@ export function connectionHealth(
 			state: "unchecked",
 			label: "Not checked yet",
 			action: "Check",
-			hint: "Select Check to read this connection once. Nothing is contacted until you do.",
+			hint: provider.schedule
+				? "Ancharr checks this by itself."
+				: "Select Check to read this connection once. Nothing is contacted until you do.",
 		};
 	if (!reading.ok)
 		return {

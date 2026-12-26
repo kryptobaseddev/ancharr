@@ -6,6 +6,7 @@ import {
 	certainty,
 	changeLabel,
 	closedFindings,
+	eventText,
 	evidence,
 	findings,
 	foundAt,
@@ -16,7 +17,6 @@ import {
 	networkMap,
 	openLeads,
 	openQuestions,
-	phaseLabels,
 	plural,
 	type RelationText,
 	restsOn,
@@ -26,7 +26,32 @@ import {
 } from "./live-setup-model";
 import type { SetupRunView, SetupWork } from "./setup-agent-client";
 
-const RELATIONS_SHOWN = 3;
+/** A list whose tail is folded, so a long one does not bury what follows it. */
+export function Folded({
+	items,
+	shown,
+	className,
+	more = "more",
+}: {
+	items: ReactElement[];
+	shown: number;
+	className: string;
+	more?: string;
+}): ReactElement {
+	return (
+		<>
+			<ul className={className}>{items.slice(0, shown)}</ul>
+			{items.length > shown && (
+				<details>
+					<summary className="flex min-h-11 cursor-pointer items-center text-sm text-primary">
+						{items.length - shown} {more}
+					</summary>
+					<ul className={className}>{items.slice(shown)}</ul>
+				</details>
+			)}
+		</>
+	);
+}
 
 /** What one place on the map has to do with others, in words: the lines carry no text. */
 function Relations({
@@ -35,9 +60,11 @@ function Relations({
 	items?: RelationText[];
 }): ReactElement | null {
 	if (!items.length) return null;
-	const list = (part: RelationText[]) => (
-		<ul className="setup-map-relations">
-			{part.map(({ key, before, name, after, inferred }) => (
+	return (
+		<Folded
+			className="setup-map-relations"
+			shown={3}
+			items={items.map(({ key, before, name, after, inferred }) => (
 				<li key={key}>
 					{before}
 					{name && <q>{name}</q>}
@@ -45,20 +72,7 @@ function Relations({
 					{inferred && <span className="hub-caption"> · inferred</span>}
 				</li>
 			))}
-		</ul>
-	);
-	return (
-		<>
-			{list(items.slice(0, RELATIONS_SHOWN))}
-			{items.length > RELATIONS_SHOWN && (
-				<details>
-					<summary className="flex min-h-11 cursor-pointer items-center text-sm text-primary">
-						{items.length - RELATIONS_SHOWN} more
-					</summary>
-					{list(items.slice(RELATIONS_SHOWN))}
-				</details>
-			)}
-		</>
+		/>
 	);
 }
 
@@ -91,6 +105,8 @@ function MapLines({ lines }: { lines: MapRelations["lines"] }): ReactElement {
 			const places = new Map<string, Box>();
 			for (const element of map.querySelectorAll<HTMLElement>("[data-place]")) {
 				const rect = element.getBoundingClientRect();
+				// Folded away: there is nothing to draw a line to.
+				if (!rect.width) continue;
 				places.set(element.dataset.place ?? "", {
 					left: rect.left - origin.left,
 					right: rect.right - origin.left,
@@ -258,8 +274,11 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 										{plural(network.hosts.length, "device")}
 									</span>
 								</h3>
-								<ul className="setup-map-hosts">
-									{network.hosts.map((host) => (
+								<Folded
+									className="setup-map-hosts"
+									shown={active ? network.hosts.length : 12}
+									more="more devices"
+									items={network.hosts.map((host) => (
 										<li
 											key={host.ip}
 											className="setup-map-host animate-in fade-in zoom-in-95 duration-300"
@@ -268,9 +287,27 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 												className="setup-map-ip"
 												data-place={hostPlace(host.ip)}
 											>
-												<Server aria-hidden className="size-4 text-primary" />
-												{host.ip}
+												<Server
+													aria-hidden
+													className="size-4 shrink-0 text-primary"
+												/>
+												<span className="min-w-0 wrap-anywhere">
+													{!host.called ? (
+														host.ip
+													) : host.called.from === "owner" ? (
+														host.called.name
+													) : (
+														<q>{host.called.name}</q>
+													)}
+												</span>
 											</p>
+											{host.called && (
+												<p className="hub-caption px-3 pb-2">
+													{host.ip}
+													{host.called.from !== "owner" &&
+														" · Name from your network, not confirmed"}
+												</p>
+											)}
 											<div className="px-3">
 												<Relations
 													items={relations.at.get(hostPlace(host.ip))}
@@ -289,7 +326,7 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 											</ul>
 										</li>
 									))}
-								</ul>
+								/>
 							</li>
 						))}
 					</ul>
@@ -324,7 +361,7 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 					<ul className="list-disc space-y-1 pl-5 text-sm">
 						{links.map((change) => (
 							<li key={change.id} className="wrap-anywhere">
-								<q>{changeLabel(change).name}</q>
+								<q>{changeLabel(change, view).name}</q>
 							</li>
 						))}
 					</ul>
@@ -334,14 +371,21 @@ export function SetupMap({ view }: { view: SetupRunView }): ReactElement {
 	);
 }
 
-export function Assessment({ item }: { item: SetupWork }): ReactElement {
-	const { target, conclusion, names } = assessment(item);
+export function Assessment({
+	item,
+	view,
+}: {
+	item: SetupWork;
+	view: SetupRunView;
+}): ReactElement {
+	const { target, conclusion, names } = assessment(item, view);
 	const basis = restsOn(item);
 	return (
 		<li className="wrap-anywhere">
 			{target && (
 				<>
-					<q>{target}</q>:{" "}
+					{target.quoted ? <q>{target.name}</q> : target.name}
+					{target.address && ` (${target.address})`}:{" "}
 				</>
 			)}
 			{conclusion}
@@ -349,7 +393,7 @@ export function Assessment({ item }: { item: SetupWork }): ReactElement {
 				<Reported text={names.join(", ")} source="your network" />
 			)}
 			{basis.length > 0 && (
-				<span className="hub-caption block">Rests on: {basis.join("; ")}</span>
+				<span className="hub-caption block">Why: {basis.join("; ")}</span>
 			)}
 		</li>
 	);
@@ -373,11 +417,13 @@ export function Conclusions({
 				What setup concluded
 			</h2>
 			{assessments.length > 0 && (
-				<ul className="list-disc space-y-1 pl-5 text-sm">
-					{assessments.map((item) => (
-						<Assessment key={item.id} item={item} />
+				<Folded
+					className="list-disc space-y-1 pl-5 text-sm"
+					shown={5}
+					items={assessments.map((item) => (
+						<Assessment key={item.id} item={item} view={view} />
 					))}
-				</ul>
+				/>
 			)}
 			{closed.length > 0 && (
 				<details>
@@ -386,7 +432,7 @@ export function Conclusions({
 					</summary>
 					<ul className="list-disc space-y-1 pl-5 text-sm">
 						{closed.map((item) => (
-							<Assessment key={item.id} item={item} />
+							<Assessment key={item.id} item={item} view={view} />
 						))}
 					</ul>
 				</details>
@@ -420,7 +466,7 @@ export function Activity({ view }: { view: SetupRunView }): ReactElement {
 	const shown = events.slice(-LOG_SHOWN).reverse();
 	return (
 		<details className="hub-card">
-			<summary className="-my-2.5 cursor-pointer py-2.5 font-semibold">
+			<summary className="-my-2.5 min-h-11 cursor-pointer py-2.5 font-semibold">
 				Activity ({events.length})
 			</summary>
 			{shown.length ? (
@@ -430,7 +476,7 @@ export function Activity({ view }: { view: SetupRunView }): ReactElement {
 							<time className="hub-caption mr-2" dateTime={event.at}>
 								{new Date(event.at).toLocaleTimeString()}
 							</time>
-							{event.type === "phase" ? phaseLabels[event.phase] : event.text}
+							{eventText(view, event)}
 						</li>
 					))}
 				</ol>

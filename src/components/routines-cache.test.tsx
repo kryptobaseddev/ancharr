@@ -1,6 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
+import {
+	knownDevicesQuery,
+	workspaceSnapshotQuery,
+} from "#/lib/kb/workspace-query";
 import { sessionRequest } from "#/lib/owner-request";
 import { providersQueryKey } from "./connections";
 import { removeWorkspaceQueries } from "./hub";
@@ -22,6 +25,7 @@ it("removes only the outgoing account's settled private queries", async () => {
 	const client = new QueryClient();
 	const keys = (userId: string) => [
 		workspaceSnapshotQuery(userId).queryKey,
+		knownDevicesQuery(userId).queryKey,
 		providersQueryKey(userId),
 		routinesQueryKey(userId),
 	];

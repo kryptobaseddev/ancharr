@@ -3,13 +3,6 @@ import { fingerprintById } from "#/lib/discovery/fingerprints";
 import { requestPhase, updateWork } from "./store.server";
 import type { WorkItem } from "./types";
 
-/** What the scan suggested but could not prove, as product names; empty when nothing did. */
-export function possibleNames(work: WorkItem): string[] {
-	return ((work.detail.possible as string[] | null) ?? []).flatMap(
-		(id) => fingerprintById(id)?.label ?? [],
-	);
-}
-
 /** The owner's yes cannot be confirmed there now, and another one would change nothing. */
 export function onlyADevice(work: WorkItem): void {
 	updateWork(work.id, {

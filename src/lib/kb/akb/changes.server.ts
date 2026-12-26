@@ -326,6 +326,49 @@ export async function submitPrimary(
 	return result;
 }
 
+/**
+ * The owner's word on these records as the archive has them. Unlike a change it also covers what
+ * already reads that way: the record stops being an agent's. Its run can be undone like any other.
+ */
+export async function confirmPrimary(
+	kb: Akb,
+	owner: Actor,
+	{
+		run,
+		archive,
+		keys,
+	}: { run: string; archive: KnowledgeArchive; keys: ReadonlySet<string> },
+): Promise<void> {
+	requireChange(owner.kind === "human" && owner.roles?.includes("owner"));
+	const ops: ArchiveOp[] = [];
+	for (const entry of primaryBundle(wellFormedArchive(archive)).entries) {
+		const { key, title, tags = [], data } = entry;
+		if (!keys.has(key)) continue;
+		const live = await kb.get(owner, key, { spaces: ["main"], raw: true });
+		requireChange(live);
+		const held = live.data as BundleEntry["data"];
+		if (held[PROVENANCE] || held.name !== data.name)
+			ops.push({
+				op: "update",
+				key,
+				base: live.rev,
+				set: { title, tags, data: replaceData(held, data) },
+			});
+	}
+	if (!ops.length) return;
+	const { status } = await submitOnce(kb, owner, {
+		ops,
+		reason: `Ancharr names ${run}`,
+		evidence: evidenceOf(ops),
+		run,
+		idempotency_key: run,
+	});
+	requireChange(
+		status === "published" &&
+			archiveDigest(await readPrimary(kb, owner)) === archiveDigest(archive),
+	);
+}
+
 /** The owner reviews the exact job and its persisted operations under the same writer lock. */
 export async function reviewPrimary(
 	kb: Akb,

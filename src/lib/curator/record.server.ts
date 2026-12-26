@@ -1,12 +1,22 @@
 import { isIP } from "node:net";
 import { ActionFailure } from "#/lib/actions/journal.server";
-import { listPublicProviders } from "#/lib/adapters/registry.server";
+import {
+	knownDevices,
+	listPublicProviders,
+} from "#/lib/adapters/registry.server";
 import {
 	categories,
 	dash,
 	nasServices,
 	slug,
 } from "#/lib/ai/setup-agent/tools.server";
+import {
+	deviceAt,
+	isRandomMac,
+	type KnownDevice,
+	macAddress,
+	macsByAddress,
+} from "#/lib/discovery/identity";
 import type { DiscoveryResult } from "#/lib/discovery/types";
 import {
 	AGENT_CHANGE_ACTION,
@@ -26,6 +36,7 @@ import {
 	exportKnowledgeBase,
 	KnowledgeValidationError,
 } from "#/lib/kb/engine.server";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import {
 	buildChange,
 	type ChangeSpec,
@@ -36,6 +47,8 @@ import {
 	addressesOf,
 	compare,
 	type Drift,
+	isSharedMac,
+	type Macs,
 	serviceLabel,
 	traitsOf,
 } from "./drift";
@@ -101,9 +114,21 @@ export interface Pass {
 	watched?: true;
 	/** More new devices than Ancharr records in one go. */
 	crowded?: true;
+	/** What connected servers know about devices, read once. */
+	devices?: KnownDevice[];
+	macsNow?: Macs["now"];
 	/** Devices that should always be on and got a new address in their record. */
 	moved?: { key: string; hostId: string; to: string }[];
 }
+
+const devicesOf = (pass: Pass): KnownDevice[] => {
+	pass.devices ??= knownDevices(pass.now);
+	return pass.devices;
+};
+export const macsOf = (pass: Pass): Macs["now"] => {
+	pass.macsNow ??= macsByAddress(devicesOf(pass));
+	return pass.macsNow;
+};
 
 function reportedNames(row: Sighting | undefined): Reported[] {
 	return (row?.names ?? [])
@@ -430,11 +455,17 @@ async function recordDevice(
 	const nas = known.some(
 		([, { service }]) => service && nasServices.has(service),
 	);
-	const name = nas
+	// What the home's own servers call it. Network text, so the line about it only quotes it.
+	// A name from before this device answered can be that of whoever had the address then.
+	const called = deviceAt(devicesOf(pass), ip, {
+		since: row.upSince,
+	})?.name;
+	const plain = nas
 		? `NAS at ${ip}`
 		: known.length
 			? `Device at ${ip}`
 			: `Unidentified device at ${ip}`;
+	const name = called ?? plain;
 	const taken = new Set(archive.inventory.hosts?.map(({ id }) => id));
 	const made = (n: number) => {
 		const end = n > 1 ? `-${n}` : "";
@@ -448,7 +479,7 @@ async function recordDevice(
 				{
 					id: hostId,
 					name,
-					role: nas ? "NAS" : "Server",
+					role: nas ? "NAS" : UNKNOWN_KIND,
 					ip,
 					status: "unverified",
 					...(services[0] && { url: services[0].url }),
@@ -467,8 +498,11 @@ async function recordDevice(
 	} = changes;
 	await publish(pass, {
 		key,
-		text: `New device at ${ip}${services.length ? ` with ${[...new Set(services.map((s) => s.name))].join(", ")}` : ", not identified"}. Recorded as "${name}".`,
-		reported: reportedNames(row),
+		text: `New device at ${ip}${services.length ? ` with ${[...new Set(services.map((s) => s.name))].join(", ")}` : ", not identified"}. Recorded ${called ? "under the name your network knows it by" : `as "${plain}"`}.`,
+		reported: [
+			...(called ? [{ untrusted: true as const, text: called }] : []),
+			...reportedNames(row).filter(({ text }) => text !== called),
+		],
 		changes,
 		seenAt: {
 			[`host:${hostId}`]: ip,
@@ -513,7 +547,9 @@ async function recordMove(
 		? "A person confirmed this record"
 		: d.by === "key"
 			? "None of its services proved to be there, and a restored backup or a copy would show the same key"
-			: "Both can be copied";
+			: d.by === "mac"
+				? "A MAC address can be copied, and either none of its services proved to be there or no server saw the device itself there"
+				: "Both can be copied";
 	if (written === "held")
 		await askOwner(
 			pass,
@@ -751,10 +787,40 @@ async function handle(
 	}
 }
 
+/** How a recorded device looked, and the MAC address that was at its address then. */
+type KnownLooks = Record<
+	string,
+	Omit<RemovedDevice, "removedAt"> & { mac?: string }
+>;
+
+/** Which MAC address belongs to which record, the owner's word first, and where each one is now. */
+export function currentMacs(
+	{ inventory }: KnowledgeArchive,
+	now: Macs["now"],
+): Macs {
+	const known = readState<KnownLooks>("known", {});
+	const own = (inventory.hosts ?? []).flatMap(({ id, ip, mac: written }) => {
+		const mac = written
+			? macAddress(written)
+			: known[id]?.ip === ip
+				? known[id].mac
+				: undefined;
+		return mac && !isRandomMac(mac) ? [[id, mac] as const] : [];
+	});
+	return {
+		// One that two records share names neither of them.
+		recorded: new Map(
+			own.filter(([, mac]) => own.filter(([, m]) => m === mac).length === 1),
+		),
+		now,
+	};
+}
+
 /** Every difference between the records and what was seen, as of now. */
 export async function currentDrift(
 	now: Date,
 	allows: Approval["allows"],
+	macsNow: Macs["now"] = macsByAddress(knownDevices(now)),
 ): Promise<Drift[]> {
 	const archive = await exportKnowledgeBase();
 	return compare({
@@ -764,6 +830,7 @@ export async function currentDrift(
 		declined: isDeclined,
 		watch: readWatch(),
 		connected: connectedHosts(archive, listPublicProviders()),
+		macs: currentMacs(archive, macsNow),
 		removed: readRemoved(),
 		now,
 	});
@@ -776,13 +843,10 @@ export async function currentDrift(
 async function noteRemovals(pass: Pass): Promise<void> {
 	const { hosts = [] } = spoken(await exportKnowledgeBase()).inventory;
 	const sightings = readSightings();
-	const before = readState<Record<string, Omit<RemovedDevice, "removedAt">>>(
-		"known",
-		{},
-	);
+	const before = readState<KnownLooks>("known", {});
 	const recorded = new Set(hosts.map(({ id }) => id));
 	const addresses = new Set(hosts.flatMap(addressesOf));
-	for (const gone of Object.values(before)) {
+	for (const { mac: _mac, ...gone } of Object.values(before)) {
 		// Another record has its address: a duplicate went, not the device.
 		if (recorded.has(gone.hostId) || addresses.has(gone.ip)) continue;
 		saveRemoved({ ...gone, removedAt: pass.now.toISOString() });
@@ -808,6 +872,17 @@ async function noteRemovals(pass: Pass): Promise<void> {
 			forgetSightings([ip]);
 		}
 	}
+	const macsNow = macsOf(pass);
+	/** The MAC address of what answers here, when it names one device. */
+	const macOf = (row: Sighting | undefined): string | undefined => {
+		const here = row?.misses === 0 ? macsNow.get(row.ip) : undefined;
+		return row &&
+			here &&
+			!isRandomMac(here.mac) &&
+			!isSharedMac(here, [row.ip], sightings)
+			? here.mac
+			: undefined;
+	};
 	writeState(
 		"known",
 		Object.fromEntries(
@@ -815,6 +890,8 @@ async function noteRemovals(pass: Pass): Promise<void> {
 				const row = sightings.get(ip);
 				const seen = row && traitsOf(row, pass.now);
 				const old = before[id]?.ip === ip ? before[id] : undefined;
+				// The first one stays: whatever answers there later can be another device.
+				const mac = old?.mac ?? macOf(row);
 				return [
 					id,
 					{
@@ -827,7 +904,8 @@ async function noteRemovals(pass: Pass): Promise<void> {
 							? seen.services
 							: (old?.services ?? []),
 						ports: Object.keys(row?.ports ?? {}).map(Number),
-					} satisfies Omit<RemovedDevice, "removedAt">,
+						...(mac && { mac }),
+					} satisfies KnownLooks[string],
 				];
 			}),
 		),
@@ -835,7 +913,7 @@ async function noteRemovals(pass: Pass): Promise<void> {
 }
 
 const driftNow = (pass: Pass) =>
-	currentDrift(pass.now, pass.allowed?.allows ?? (() => false));
+	currentDrift(pass.now, pass.allowed?.allows ?? (() => false), macsOf(pass));
 
 /** Compare, write what is Ancharr's to write, ask about the rest, and return what is still different. */
 export async function reconcile(pass: Pass): Promise<Drift[]> {

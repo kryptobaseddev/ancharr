@@ -37,7 +37,7 @@ it("previews exact DNS, proxy, probe and inventory changes for a free hostname",
 		kb: {
 			id: "ugreen-dxp8800-plus",
 			name: "UGREEN DXP8800 Plus",
-			role: "NAS / Compute Node",
+			role: "Kind not known",
 			ip: "192.0.2.60",
 			url: "https://192.0.2.60:9443",
 		},
@@ -180,9 +180,7 @@ it("records the Synology role but keeps a planned host's own role", () => {
 	expect(
 		previewOnboarding(inventory, syn, { profile: "synology", planned }).kb.role,
 	).toBe("Backup target");
-	expect(previewOnboarding(inventory, device).kb.role).toBe(
-		"NAS / Compute Node",
-	);
+	expect(previewOnboarding(inventory, device).kb.role).toBe("Kind not known");
 });
 
 it("matches a saved Synology connection by exact IP only", () => {

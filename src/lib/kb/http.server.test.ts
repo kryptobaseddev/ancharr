@@ -10,7 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
+import { noteCategories, noteMinimum } from "#/components/knowledge-explorer";
+import {
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testOrigin,
+} from "#/lib/test-auth";
 import { readWorkspaceArchive } from "./workspace-query";
 
 const incoming = {
@@ -60,7 +66,7 @@ async function fixture() {
 		expect(readdirSync(kbDir)).toEqual(["inventory.json"]);
 		expect(readFileSync(seed, "utf8")).toBe("{broken");
 	}
-	return { call, unchanged, kbRevisionHeader, seed };
+	return { call, unchanged, kbRevisionHeader, seed, sqlite };
 }
 
 it("returns only the validated v1 upload without loading, merging or saving anything", async () => {
@@ -338,4 +344,91 @@ it("lists, serves and dismisses kept records for an administrator only", async (
 	expect((await call(dismiss)).status).toBe(404);
 	expect(await (await get("?format=notices")).json()).toEqual({ notices: [] });
 	expect((await get("?format=notice&id=1")).status).toBe(200);
+});
+
+it("creates, searches, and cursor-paginates assistant memory via AKB", async () => {
+	const { call, seed, sqlite } = await fixture();
+	seedAccounts(sqlite);
+	writeFileSync(seed, JSON.stringify(incoming.inventory));
+	expect((await call(JSON.stringify({ action: "retry" }))).status).toBe(200);
+
+	// Create two preferences with expected: null (atomic create-only)
+	expect(
+		(
+			await call(
+				JSON.stringify({
+					action: "set-preference",
+					topic: "backup-window",
+					value: "Run backups at 03:00",
+					expected: null,
+				}),
+			)
+		).status,
+	).toBe(200);
+	expect(
+		(
+			await call(
+				JSON.stringify({
+					action: "set-preference",
+					topic: "scan-pace",
+					value: "Use slow scanning on VLAN 10",
+					expected: null,
+				}),
+			)
+		).status,
+	).toBe(200);
+	// Repeating expected: null on an existing topic conflicts (409) instead of overwriting.
+	expect(
+		(
+			await call(
+				JSON.stringify({
+					action: "set-preference",
+					topic: "scan-pace",
+					value: "Overwrite attempt",
+					expected: null,
+				}),
+			)
+		).status,
+	).toBe(409);
+
+	// AKB cursor pagination (?format=memory&limit=1&after=...)
+	const page1 = (await (
+		await call(undefined, sessionHeaders("admin"), "?format=memory&limit=1")
+	).json()) as { items: { kind: string; topic?: string }[] };
+	expect(page1.items).toHaveLength(1);
+	expect(page1.items[0]?.topic).toBe("backup-window");
+
+	const page2 = (await (
+		await call(
+			undefined,
+			sessionHeaders("admin"),
+			"?format=memory&limit=1&after=preference.backup-window",
+		)
+	).json()) as { items: { kind: string; topic?: string }[] };
+	expect(page2.items).toHaveLength(1);
+	expect(page2.items[0]?.topic).toBe("scan-pace");
+
+	// AKB search over memory (?format=memory&q=...)
+	const searched = (await (
+		await call(undefined, sessionHeaders("admin"), "?format=memory&q=backups")
+	).json()) as { items: { kind: string; topic?: string }[] };
+	expect(searched.items.map((item) => item.topic)).toContain("backup-window");
+});
+
+it("saves a note of every category the form offers, down to the shortest text it allows", async () => {
+	const { call, seed, sqlite } = await fixture();
+	seedAccounts(sqlite);
+	writeFileSync(seed, JSON.stringify(incoming.inventory));
+	expect((await call(JSON.stringify({ action: "retry" }))).status).toBe(200);
+	for (const category of Object.keys(noteCategories)) {
+		const response = await call(
+			JSON.stringify({
+				title: `A ${category} note`,
+				category,
+				summary: "s".repeat(noteMinimum.summary),
+				content: "c".repeat(noteMinimum.content),
+			}),
+		);
+		expect([category, response.status]).toEqual([category, 201]);
+	}
 });

@@ -10,11 +10,19 @@ import {
 	Server,
 	X,
 } from "lucide-react";
+import { useRef, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
+import {
+	type DeviceAt,
+	type DeviceObservation,
+	macAddress,
+} from "#/lib/discovery/identity";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
 import type { DeviceDetailSource } from "./hub-navigation";
 import { Details, type Fields, type Inspect } from "./hub-panels";
+import { KindChoice } from "./kind-choice";
 import {
 	freshnessText,
 	groupNasItems,
@@ -27,13 +35,6 @@ import { Button } from "./ui/button";
 
 type Inventory = KnowledgeArchive["inventory"];
 type Fact = KnowledgeArchive["facts"][number];
-
-const UNAVAILABLE_VITALS = [
-	["CPU", "Unavailable"],
-	["Memory", "Unavailable"],
-	["Temperature", "Unavailable"],
-	["I/O", "Unavailable"],
-] as const;
 
 const WARNING_TEXT =
 	/degraded|removed|failed|offline|fault|critical|unhealthy|^\s*warning\s*$/i;
@@ -142,27 +143,93 @@ function formatHardware(hardware?: Record<string, unknown>): Fields {
 	});
 }
 
+/** What one server said about the device at its recorded address, and when. */
+function sightingText(
+	{ source, name, at, leased }: DeviceObservation,
+	called: string | null,
+): string {
+	const when = at ? new Date(at).toLocaleString() : "time not known";
+	const kept = at ? "has kept this address since " : "keeps this address, ";
+	return `${source}${name && name !== called ? ` as ${name}` : ""}, ${leased ? kept : ""}${when}`;
+}
+
+/**
+ * What connected servers know about the device, apart from what is recorded, which always stays as
+ * it is. The maker belongs to the MAC address, so it is left out when the record has another one.
+ */
+function NetworkDetails({ host, known }: { host: HubHost; known: DeviceAt }) {
+	const { mac, randomMac, maker, name, observations } = known;
+	const differs = Boolean(host.mac && mac && macAddress(host.mac) !== mac);
+	const made = Object.keys(host.hardware ?? {}).some((key) =>
+		/^(?:maker|manufacturer|vendor|brand)$/i.test(key),
+	);
+	return (
+		<section
+			className="hub-card space-y-3"
+			aria-labelledby="device-network-heading"
+		>
+			<h2 id="device-network-heading" className="hub-heading">
+				From your network
+			</h2>
+			{differs && (
+				<p className="hub-caption">
+					This MAC address is not the one in your records. Your record stays as
+					it is.
+				</p>
+			)}
+			<Details
+				fields={[
+					[
+						"MAC address",
+						mac
+							? `${mac}${randomMac ? " (made up by the device for privacy, so it can change)" : ""}`
+							: undefined,
+					],
+					[
+						"Maker",
+						maker && !made && !differs
+							? `${maker} (a hint from the MAC address, not proof)`
+							: undefined,
+					],
+					["Known as", name ?? undefined],
+					[
+						"Last seen by",
+						observations
+							.filter(({ ip }) => ip === host.ip)
+							.map((one) => sightingText(one, name))
+							.join("\n"),
+					],
+				]}
+			/>
+		</section>
+	);
+}
+
 export interface DeviceDetailModel {
 	variant: "ugreen" | "synology" | "direct";
 	planned: boolean;
 	hasWarning: boolean;
 	statusLabel: string;
-	access: {
+	/** Rows about a way in, a connection or health are there only when something is known. */
+	access?: {
 		kind: "route" | "direct";
 		title: string;
 		subtitle: string;
 	};
-	connector: {
+	connector?: {
 		kind: "synology" | "docker";
 		title: string;
 		subtitle: string;
 		warning: boolean;
 	};
-	health: {
+	health?: {
 		title: string;
 		subtitle: string;
 		warning: boolean;
 	};
+	/** The one thing worth doing about what is missing. */
+	missing?: "kind" | "connection";
+	hasStorage: boolean;
 	services: HubService[];
 	links: NonNullable<Inventory["links"]>;
 	matchedNasProviders: Provider[];
@@ -264,28 +331,22 @@ export function deriveDeviceDetailModel({
 			title: proto,
 			subtitle: `LAN only · Port ${port}`,
 		};
-	} else {
-		access = {
-			kind: "direct",
-			title: "Direct LAN",
-			subtitle: `LAN only · ${host.ip}`,
-		};
 	}
 
 	const variant: DeviceDetailModel["variant"] = isSynology
 		? "synology"
-		: access.kind === "direct"
-			? "direct"
-			: "ugreen";
+		: access?.kind === "route"
+			? "ugreen"
+			: "direct";
 
 	// Connector row (Screen 16 Synology connector vs Screens 15 & 17 Docker Engine).
 	let connector: DeviceDetailModel["connector"];
-	if (isSynology) {
+	if (
+		matchedNasProviders.some((p) => p.driver === "synology") ||
+		(sample && isSynology)
+	) {
 		const synoFailed = failedNasProviders.some((p) => p.driver === "synology");
 		const synoOk = okNasProviders.find((p) => p.driver === "synology");
-		const synoUnchecked = uncheckedNasProviders.some(
-			(p) => p.driver === "synology",
-		);
 		const synoFresh = synoOk
 			? nasFreshness(synoOk.reading?.items ?? [], now)
 			: undefined;
@@ -298,47 +359,51 @@ export function deriveDeviceDetailModel({
 					? "Last check failed · Storage export unavailable"
 					: synoOk && synoFresh
 						? `Read-only export · ${freshnessText(synoFresh)}`
-						: synoUnchecked
-							? "Saved connection · Not checked yet"
-							: "Not paired in Connections",
+						: "Saved connection · Not checked yet",
 			warning: synoFailed || Boolean(synoFresh && synoFresh.state !== "fresh"),
 		};
-	} else {
+	} else if (containers.length > 0) {
 		connector = {
 			kind: "docker",
 			title: "Docker Engine",
-			subtitle: planned
-				? "Planned · No containers recorded"
-				: containers.length > 0
-					? `${containers.length} recorded ${containers.length === 1 ? "container" : "containers"}`
-					: services.length > 0
-						? `${services.length} recorded ${services.length === 1 ? "service" : "services"}`
-						: "No recorded containers",
+			subtitle: `${containers.length} recorded ${containers.length === 1 ? "container" : "containers"}`,
 			warning: false,
 		};
 	}
 
-	const kbWarning = needsAttention(host);
-	const hasWarning = kbWarning || collectorWarnings.length > 0;
-	const statusLabel = hasWarning
-		? "Check storage"
-		: planned
-			? "Planned"
-			: (host.status ?? "Recorded");
+	const hasStorage =
+		!!host.drives?.length ||
+		!!host.volumes?.length ||
+		matchedNasProviders.length > 0;
+	const hasWarning = needsAttention(host) || collectorWarnings.length > 0;
+	const statusLabel =
+		hasWarning && hasStorage
+			? "Check storage"
+			: planned
+				? "Planned"
+				: (host.status ?? "Recorded");
+	const health: DeviceDetailModel["health"] =
+		hasStorage && (hasWarning || latestFreshSummary)
+			? {
+					title: "Health and storage",
+					subtitle: hasWarning
+						? (collectorWarnings[0] ??
+							host.statusNote ??
+							"Storage warning recorded in inventory")
+						: `Saved export · ${latestFreshSummary}`,
+					warning: hasWarning,
+				}
+			: undefined;
 
-	const health: DeviceDetailModel["health"] = {
-		title: "Health and storage",
-		subtitle: hasWarning
-			? (collectorWarnings[0] ??
-				host.statusNote ??
-				"Storage warning recorded in inventory")
-			: latestFreshSummary
-				? `Saved export · ${latestFreshSummary}`
-				: planned
-					? "Planned · Monitoring not active"
-					: "Inventory only · No live health check",
-		warning: hasWarning,
-	};
+	const missing =
+		sample || planned
+			? undefined
+			: host.role === UNKNOWN_KIND
+				? "kind"
+				: !matchedNasProviders.length &&
+						(isSynology || tagNasHostEligible(host))
+					? "connection"
+					: undefined;
 
 	return {
 		variant,
@@ -348,6 +413,8 @@ export function deriveDeviceDetailModel({
 		access,
 		connector,
 		health,
+		missing,
+		hasStorage,
 		services,
 		links,
 		matchedNasProviders,
@@ -361,6 +428,7 @@ export function deriveDeviceDetailModel({
 /** Dedicated read-only device detail surface covering Figma screens 15, 16 and 17. */
 export function DeviceDetail({
 	host,
+	known,
 	requestedId,
 	from = "devices",
 	inventory,
@@ -378,9 +446,13 @@ export function DeviceDetail({
 	onAddService,
 	onSetupRoute,
 	onTagNas,
+	onKindSaved,
+	onUnauthorized,
 	now,
 }: {
 	host?: HubHost;
+	/** What connected servers know about it. Holds a MAC address: shown here and nowhere else. */
+	known?: DeviceAt;
 	requestedId?: string;
 	from?: DeviceDetailSource;
 	inventory: Inventory;
@@ -398,9 +470,15 @@ export function DeviceDetail({
 	onAddService?: (host: HubHost) => void;
 	onSetupRoute?: (host: HubHost) => void;
 	onTagNas?: (host: HubHost) => void;
+	/** Reads the records again once an administrator said what the device is. */
+	onKindSaved?: () => Promise<void>;
+	onUnauthorized?: () => void;
 	/** Test hook: fixed clock for export freshness checks. */
 	now?: number;
 }) {
+	/** The device whose recorded kind is being changed. */
+	const [changing, setChanging] = useState<string>();
+	const changeKind = useRef<HTMLButtonElement>(null);
 	const model = host
 		? deriveDeviceDetailModel({
 				host,
@@ -466,13 +544,100 @@ export function DeviceDetail({
 	const bayColumns = Math.min(Math.max(drives.length, 1), 8);
 	const hardwareFields = formatHardware(host.hardware);
 	const canAddService = (sample || isAdmin) && !model.planned && !!onAddService;
-	const canRoute = !sample && isAdmin && !model.planned && !!onSetupRoute;
+	// A route leads to the device's own page, so there must be one.
+	const canRoute =
+		!sample && isAdmin && !model.planned && !!host.url && !!onSetupRoute;
 	const canTag =
 		!sample &&
 		isAdmin &&
 		!model.planned &&
 		tagNasHostEligible(host) &&
 		!!onTagNas;
+	const kindKnown = host.role !== UNKNOWN_KIND;
+	const canSayKind = !sample && isAdmin && !!onKindSaved && !!onUnauthorized;
+	const connect =
+		isAdmin && model.missing === "connection" ? onConnections : undefined;
+	const hasNextStep = !!connect || (canSayKind && model.missing === "kind");
+	const recorded = (
+		<section
+			className="hub-card space-y-3"
+			aria-labelledby="device-record-heading"
+		>
+			<h2 id="device-record-heading" className="hub-heading">
+				Recorded details
+			</h2>
+			<Details
+				fields={[
+					[
+						"Kind",
+						kindKnown && canSayKind ? (
+							<>
+								{host.role}
+								<button
+									ref={changeKind}
+									type="button"
+									className="-my-3 ml-2 min-h-11 min-w-11 text-primary underline underline-offset-4"
+									aria-label="Change kind"
+									onClick={() => setChanging(host.id)}
+								>
+									Change
+								</button>
+							</>
+						) : kindKnown ? (
+							host.role
+						) : undefined,
+					],
+					["IP address", host.ip],
+					["Aliases", host.aliasIps?.join(", ")],
+					["System", host.os],
+					["MAC address", host.mac],
+					["Management", host.url],
+					["Notes", host.statusNote],
+					[
+						"Topology links",
+						model.links.length
+							? model.links
+									.map((l) => `${l.from} → ${l.to} · ${l.label}`)
+									.join("\n")
+							: undefined,
+					],
+					...hardwareFields,
+				]}
+			/>
+			{model.services.length > 0 && (
+				<div className="space-y-2 border-t pt-3">
+					<h3 className="text-sm font-semibold text-(--ancharr-secondary)">
+						Recorded services ({model.services.length})
+					</h3>
+					<div className="divide-y">
+						{model.services.map((service) => (
+							<button
+								type="button"
+								key={service.id}
+								className="hub-row w-full py-2.5"
+								onClick={() => onSelectService(service)}
+							>
+								<span className="hub-icon text-primary">
+									<Server aria-hidden />
+								</span>
+								<span className="min-w-0 grow">
+									<strong className="block">{service.name}</strong>
+									<span className="hub-caption block">
+										{service.domain ?? `${service.ip}:${service.port}`} ·{" "}
+										{service.category}
+									</span>
+								</span>
+								<ChevronRight
+									aria-hidden
+									className="size-4 shrink-0 text-muted-foreground"
+								/>
+							</button>
+						))}
+					</div>
+				</div>
+			)}
+		</section>
+	);
 
 	return (
 		<section
@@ -498,8 +663,12 @@ export function DeviceDetail({
 						{host.aliasIps?.length
 							? ` · Aliases: ${host.aliasIps.join(", ")}`
 							: ""}
-						{" · "}
-						{host.status ?? "Recorded"}
+						{
+							// The pill beside it says the status, unless it warns about storage.
+							model.statusLabel === "Check storage" && host.status
+								? ` · ${host.status}`
+								: ""
+						}
 					</p>
 				</div>
 				<span
@@ -515,221 +684,174 @@ export function DeviceDetail({
 				<section className="hub-card space-y-2" role="note">
 					<h2 className="hub-heading">Planned device</h2>
 					<p className="hub-caption">
-						This host is recorded as planned in the knowledge base. Drives,
-						volumes and live collector checks are not active until the device is
-						onboarded.
+						This device is not set up yet. What Ancharr learns about it appears
+						here once it is.
 					</p>
 				</section>
 			)}
 
 			<div className="device-detail-grid">
 				<div className="space-y-4 min-w-0">
-					<section
-						className="hub-card space-y-4"
-						aria-labelledby="device-storage-heading"
-					>
-						<header className="flex items-center justify-between gap-2">
-							<h2 id="device-storage-heading" className="hub-heading">
-								Storage and drives
-							</h2>
-							<span
-								className={model.hasWarning ? "hub-status warn" : "hub-status"}
-							>
-								{drives.length
-									? `${drives.length} ${drives.length === 1 ? "bay" : "bays"}`
-									: volumes.length
-										? `${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`
-										: "No storage"}
-							</span>
-						</header>
-
-						{drives.length > 0 ? (
-							<section
-								className="hub-bays"
-								style={{
-									gridTemplateColumns: `repeat(${bayColumns}, minmax(0, 1fr))`,
-								}}
-								aria-label={`${host.name} drive bays`}
-							>
-								{drives.map((drive) => {
-									const warn = WARNING_TEXT.test(drive.status ?? "");
-									const bayNumber =
-										drive.bay.match(/\d+$/)?.[0].padStart(2, "0") ?? drive.bay;
-									return (
-										<button
-											type="button"
-											key={drive.bay}
-											aria-label={`Bay ${drive.bay}, ${drive.status ?? "status unknown"}`}
-											className={warn ? "warn" : ""}
-											onClick={() =>
-												inspect(`Bay ${drive.bay}`, [
-													["Device", host.name],
-													["Status", drive.status ?? "Not reported"],
-													["Device path", drive.dev],
-													["Model", drive.model],
-													["Capacity", drive.size],
-													["Serial", drive.serial],
-													["Pool", drive.pool],
-													["Temperature", "Unavailable in KB snapshot"],
-													["SMART", "Unavailable in KB snapshot"],
-												])
-											}
-										>
-											<span>{bayNumber}</span>
-											<i />
-										</button>
-									);
-								})}
-							</section>
-						) : (
-							<p className="hub-caption">
-								{model.planned
-									? "No drive bays recorded for this planned host."
-									: "No drive bays recorded in the knowledge base snapshot."}
-							</p>
-						)}
-
-						{volumes.length > 0 ? (
-							<ul
-								className="divide-y border-t"
-								aria-label={`${host.name} storage volumes`}
-							>
-								{volumes.map((volume) => {
-									const warn = WARNING_TEXT.test(volume.state ?? "");
-									return (
-										<li
-											key={volume.name}
-											className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
-										>
-											<div className="min-w-0">
-												<strong className="block font-medium">
-													{volume.name}
-												</strong>
-												<p className="hub-caption">
-													{[
-														volume.raid,
-														volume.filesystem,
-														volume.capacity,
-														volume.note,
-													]
-														.filter(Boolean)
-														.join(" · ") || "Recorded volume"}
-												</p>
-											</div>
-											<span className={warn ? "hub-status warn" : "hub-status"}>
-												{volume.state ?? "Recorded"}
-											</span>
-										</li>
-									);
-								})}
-							</ul>
-						) : (
-							<p className="hub-caption">
-								No storage volumes recorded in the knowledge base snapshot.
-							</p>
-						)}
-
-						{model.failedNasProviders.map((provider) => (
-							<div
-								key={provider.id}
-								role="alert"
-								className="rounded-xl border border-(--ancharr-warning) p-3 text-sm"
-							>
-								<p className="flex items-center gap-2 font-medium text-(--ancharr-warning)">
-									<AlertCircle aria-hidden className="size-4 shrink-0" />
-									{provider.name} · Last export check failed
-								</p>
-								{provider.reading?.detail && (
-									<p className="hub-caption mt-1">{provider.reading.detail}</p>
+					{model.hasStorage ? (
+						<section
+							className="hub-card space-y-4"
+							aria-labelledby="device-storage-heading"
+						>
+							<header className="flex items-center justify-between gap-2">
+								<h2 id="device-storage-heading" className="hub-heading">
+									Storage and drives
+								</h2>
+								{(drives.length > 0 || volumes.length > 0) && (
+									<span
+										className={
+											model.hasWarning ? "hub-status warn" : "hub-status"
+										}
+									>
+										{drives.length
+											? `${drives.length} ${drives.length === 1 ? "bay" : "bays"}`
+											: `${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`}
+									</span>
 								)}
-							</div>
-						))}
+							</header>
 
-						{model.uncheckedNasProviders.map((provider) => (
-							<p key={provider.id} className="hub-caption">
-								{provider.name} · Saved storage export has not been checked yet.
-							</p>
-						))}
+							{drives.length > 0 && (
+								<section
+									className="hub-bays"
+									style={{
+										gridTemplateColumns: `repeat(${bayColumns}, minmax(0, 1fr))`,
+									}}
+									aria-label={`${host.name} drive bays`}
+								>
+									{drives.map((drive) => {
+										const warn = WARNING_TEXT.test(drive.status ?? "");
+										const bayNumber =
+											drive.bay.match(/\d+$/)?.[0].padStart(2, "0") ??
+											drive.bay;
+										return (
+											<button
+												type="button"
+												key={drive.bay}
+												aria-label={`Bay ${drive.bay}, ${drive.status ?? "status unknown"}`}
+												className={warn ? "warn" : ""}
+												onClick={() =>
+													inspect(`Bay ${drive.bay}`, [
+														["Device", host.name],
+														["Status", drive.status ?? "Not reported"],
+														["Device path", drive.dev],
+														["Model", drive.model],
+														["Capacity", drive.size],
+														["Serial", drive.serial],
+														["Pool", drive.pool],
+													])
+												}
+											>
+												<span>{bayNumber}</span>
+												<i />
+											</button>
+										);
+									})}
+								</section>
+							)}
 
-						{model.okNasProviders.length > 0 && (
-							<NasReadings
-								sources={model.okNasProviders}
-								inspect={inspect}
-								now={now}
-							/>
-						)}
-					</section>
+							{volumes.length > 0 && (
+								<ul
+									className="divide-y border-t"
+									aria-label={`${host.name} storage volumes`}
+								>
+									{volumes.map((volume) => {
+										const warn = WARNING_TEXT.test(volume.state ?? "");
+										return (
+											<li
+												key={volume.name}
+												className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+											>
+												<div className="min-w-0">
+													<strong className="block font-medium">
+														{volume.name}
+													</strong>
+													<p className="hub-caption">
+														{[
+															volume.raid,
+															volume.filesystem,
+															volume.capacity,
+															volume.note,
+														]
+															.filter(Boolean)
+															.join(" · ") || "Recorded volume"}
+													</p>
+												</div>
+												<span
+													className={warn ? "hub-status warn" : "hub-status"}
+												>
+													{volume.state ?? "Recorded"}
+												</span>
+											</li>
+										);
+									})}
+								</ul>
+							)}
 
-					<section
-						className="hub-card space-y-3"
-						aria-labelledby="device-telemetry-heading"
-					>
-						<header className="flex items-center justify-between gap-2">
-							<h2 id="device-telemetry-heading" className="hub-heading">
-								Host telemetry
-							</h2>
-							<span className="hub-caption">Read-only snapshot</span>
-						</header>
-						<dl className="device-vitals">
-							{UNAVAILABLE_VITALS.map(([label, status]) => (
-								<div key={label}>
-									<dt>{label}</dt>
-									<dd>{status}</dd>
+							{model.failedNasProviders.map((provider) => (
+								<div
+									key={provider.id}
+									role="alert"
+									className="rounded-xl border border-(--ancharr-warning) p-3 text-sm"
+								>
+									<p className="flex items-center gap-2 font-medium text-(--ancharr-warning)">
+										<AlertCircle aria-hidden className="size-4 shrink-0" />
+										{provider.name} · Last export check failed
+									</p>
+									{provider.reading?.detail && (
+										<p className="hub-caption mt-1">
+											{provider.reading.detail}
+										</p>
+									)}
 								</div>
 							))}
-						</dl>
-						<p className="hub-caption">
-							Live CPU, memory, temperature and I/O telemetry are not included
-							in the knowledge base snapshot.
-						</p>
-					</section>
+
+							{model.uncheckedNasProviders.map((provider) => (
+								<p key={provider.id} className="hub-caption">
+									{provider.name} · Saved storage export has not been checked
+									yet.
+								</p>
+							))}
+
+							{model.okNasProviders.length > 0 && (
+								<NasReadings
+									sources={model.okNasProviders}
+									inspect={inspect}
+									now={now}
+								/>
+							)}
+						</section>
+					) : (
+						recorded
+					)}
 				</div>
 
 				<div className="space-y-4 min-w-0">
-					<section
-						className="space-y-2"
-						aria-labelledby="device-connections-heading"
-					>
-						<h2 id="device-connections-heading" className="hub-heading">
-							Connections
-						</h2>
-						<div className="hub-list divide-y device-connections">
-							<button
-								type="button"
-								className="hub-row w-full py-3"
-								onClick={onNetwork}
-							>
-								<span className="hub-icon text-primary">
-									<Lock aria-hidden />
-								</span>
-								<span className="min-w-0 grow">
-									<strong className="block">{model.access.title}</strong>
-									<span className="hub-caption block">
-										{model.access.subtitle}
-									</span>
-								</span>
-								<ChevronRight
-									aria-hidden
-									className="size-4 shrink-0 text-muted-foreground"
-								/>
-							</button>
-
-							{model.connector.kind === "synology" ? (
-								onConnections && !sample && isAdmin ? (
+					{(model.access || model.connector || model.health) && (
+						<section
+							className="space-y-2"
+							aria-labelledby="device-connections-heading"
+						>
+							<h2 id="device-connections-heading" className="hub-heading">
+								Connections
+							</h2>
+							<div className="hub-list divide-y device-connections">
+								{model.access && (
 									<button
 										type="button"
 										className="hub-row w-full py-3"
-										onClick={onConnections}
+										onClick={onNetwork}
 									>
-										<span
-											className={`hub-icon ${model.connector.warning ? "text-(--ancharr-warning)" : "text-primary"}`}
-										>
-											<HardDrive aria-hidden />
+										<span className="hub-icon text-primary">
+											<Lock aria-hidden />
 										</span>
 										<span className="min-w-0 grow">
-											<strong className="block">{model.connector.title}</strong>
+											<strong className="block">{model.access.title}</strong>
 											<span className="hub-caption block">
-												{model.connector.subtitle}
+												{model.access.subtitle}
 											</span>
 										</span>
 										<ChevronRight
@@ -737,115 +859,26 @@ export function DeviceDetail({
 											className="size-4 shrink-0 text-muted-foreground"
 										/>
 									</button>
-								) : (
-									<div className="hub-row w-full py-3">
-										<span
-											className={`hub-icon ${model.connector.warning ? "text-(--ancharr-warning)" : "text-primary"}`}
-										>
-											<HardDrive aria-hidden />
-										</span>
-										<span className="min-w-0 grow">
-											<strong className="block">{model.connector.title}</strong>
-											<span className="hub-caption block">
-												{model.connector.subtitle}
-											</span>
-										</span>
-									</div>
-								)
-							) : (
-								<button
-									type="button"
-									className="hub-row w-full py-3"
-									onClick={onContainers}
-								>
-									<span className="hub-icon text-primary">
-										<Box aria-hidden />
-									</span>
-									<span className="min-w-0 grow">
-										<strong className="block">{model.connector.title}</strong>
-										<span className="hub-caption block">
-											{model.connector.subtitle}
-										</span>
-									</span>
-									<ChevronRight
-										aria-hidden
-										className="size-4 shrink-0 text-muted-foreground"
-									/>
-								</button>
-							)}
+								)}
 
-							<button
-								type="button"
-								className="hub-row w-full py-3"
-								onClick={onNotifications}
-							>
-								<span
-									className={`hub-icon ${model.health.warning ? "text-(--ancharr-warning)" : "text-primary"}`}
-								>
-									<Activity aria-hidden />
-								</span>
-								<span className="min-w-0 grow">
-									<strong className="block">{model.health.title}</strong>
-									<span className="hub-caption block">
-										{model.health.subtitle}
-									</span>
-								</span>
-								<ChevronRight
-									aria-hidden
-									className="size-4 shrink-0 text-muted-foreground"
-								/>
-							</button>
-						</div>
-					</section>
-
-					<section
-						className="hub-card space-y-3"
-						aria-labelledby="device-record-heading"
-					>
-						<h2 id="device-record-heading" className="hub-heading">
-							Recorded details
-						</h2>
-						<Details
-							fields={[
-								["Role", host.role],
-								["IP address", host.ip],
-								["Aliases", host.aliasIps?.join(", ")],
-								["System", host.os],
-								["MAC address", host.mac],
-								["Management", host.url],
-								["Notes", host.statusNote],
-								[
-									"Topology links",
-									model.links.length
-										? model.links
-												.map((l) => `${l.from} → ${l.to} · ${l.label}`)
-												.join("\n")
-										: undefined,
-								],
-								...hardwareFields,
-							]}
-						/>
-						{model.services.length > 0 && (
-							<div className="space-y-2 border-t pt-3">
-								<h3 className="text-sm font-semibold text-(--ancharr-secondary)">
-									Recorded services ({model.services.length})
-								</h3>
-								<div className="divide-y">
-									{model.services.map((service) => (
+								{model.connector?.kind === "synology" ? (
+									onConnections && !sample && isAdmin ? (
 										<button
 											type="button"
-											key={service.id}
-											className="hub-row w-full py-2.5"
-											onClick={() => onSelectService(service)}
+											className="hub-row w-full py-3"
+											onClick={onConnections}
 										>
-											<span className="hub-icon text-primary">
-												<Server aria-hidden />
+											<span
+												className={`hub-icon ${model.connector.warning ? "text-(--ancharr-warning)" : "text-primary"}`}
+											>
+												<HardDrive aria-hidden />
 											</span>
 											<span className="min-w-0 grow">
-												<strong className="block">{service.name}</strong>
+												<strong className="block">
+													{model.connector.title}
+												</strong>
 												<span className="hub-caption block">
-													{service.domain ?? `${service.ip}:${service.port}`} ·{" "}
-													{service.category}
+													{model.connector.subtitle}
 												</span>
 											</span>
 											<ChevronRight
@@ -853,17 +886,120 @@ export function DeviceDetail({
 												className="size-4 shrink-0 text-muted-foreground"
 											/>
 										</button>
-									))}
-								</div>
+									) : (
+										<div className="hub-row w-full py-3">
+											<span
+												className={`hub-icon ${model.connector.warning ? "text-(--ancharr-warning)" : "text-primary"}`}
+											>
+												<HardDrive aria-hidden />
+											</span>
+											<span className="min-w-0 grow">
+												<strong className="block">
+													{model.connector.title}
+												</strong>
+												<span className="hub-caption block">
+													{model.connector.subtitle}
+												</span>
+											</span>
+										</div>
+									)
+								) : (
+									model.connector && (
+										<button
+											type="button"
+											className="hub-row w-full py-3"
+											onClick={onContainers}
+										>
+											<span className="hub-icon text-primary">
+												<Box aria-hidden />
+											</span>
+											<span className="min-w-0 grow">
+												<strong className="block">
+													{model.connector.title}
+												</strong>
+												<span className="hub-caption block">
+													{model.connector.subtitle}
+												</span>
+											</span>
+											<ChevronRight
+												aria-hidden
+												className="size-4 shrink-0 text-muted-foreground"
+											/>
+										</button>
+									)
+								)}
+
+								{model.health && (
+									<button
+										type="button"
+										className="hub-row w-full py-3"
+										onClick={onNotifications}
+									>
+										<span
+											className={`hub-icon ${model.health.warning ? "text-(--ancharr-warning)" : "text-primary"}`}
+										>
+											<Activity aria-hidden />
+										</span>
+										<span className="min-w-0 grow">
+											<strong className="block">{model.health.title}</strong>
+											<span className="hub-caption block">
+												{model.health.subtitle}
+											</span>
+										</span>
+										<ChevronRight
+											aria-hidden
+											className="size-4 shrink-0 text-muted-foreground"
+										/>
+									</button>
+								)}
 							</div>
-						)}
-					</section>
+						</section>
+					)}
+
+					{model.hasStorage && recorded}
+
+					{known && <NetworkDetails host={host} known={known} />}
+
+					{canSayKind && (
+						<KindChoice
+							key={host.id}
+							hostId={host.id}
+							unknown={model.missing === "kind"}
+							kind={host.role}
+							change={{
+								asked: changing === host.id,
+								button: changeKind,
+								onDone: () => setChanging(undefined),
+							}}
+							onSaved={onKindSaved}
+							onUnauthorized={onUnauthorized}
+						/>
+					)}
+
+					{connect && (
+						<section
+							className="hub-card space-y-3"
+							aria-labelledby="device-next-heading"
+						>
+							<h2 id="device-next-heading" className="hub-heading">
+								Next step
+							</h2>
+							<p className="hub-caption">
+								Once a Synology or UGREEN NAS is connected, Ancharr shows how
+								its drives and storage are doing.
+							</p>
+							<Button type="button" className="h-12 w-full" onClick={connect}>
+								Connect this NAS
+							</Button>
+						</section>
+					)}
 
 					{(canAddService || canRoute || canTag) && (
 						<div className="space-y-2">
 							{canAddService && (
 								<Button
 									type="button"
+									variant={hasNextStep ? "outline" : "default"}
 									className="h-12 w-full"
 									onClick={() => onAddService(host)}
 								>

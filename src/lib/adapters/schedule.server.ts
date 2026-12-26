@@ -30,8 +30,8 @@ export interface ProviderScheduler {
 }
 
 /**
- * Opt-in background freshness runner. It only polls providers an admin gave an
- * interval, never overlaps its own passes, and uses unref'd timers so it never
+ * Background freshness runner. It only polls providers that have an interval, by
+ * default or from an admin, never overlaps its own passes, and uses unref'd timers so it never
  * holds the process open.
  */
 export function createProviderScheduler(

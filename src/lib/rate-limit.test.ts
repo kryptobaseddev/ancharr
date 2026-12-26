@@ -366,6 +366,26 @@ it("never fails a sign-in because recording the notice failed", async () => {
 	expect(error).toHaveBeenCalledTimes(1);
 });
 
+it("never fails a sign-in because the saved answer could not be read, and trusts nobody then", async () => {
+	vi.spyOn(console, "warn").mockImplementation(() => undefined);
+	const { guardAuthRequest } = await import("./rate-limit.server");
+	const seen: (string | null)[] = [];
+	const response = await guardAuthRequest(
+		post("/sign-in/email", { "x-forwarded-for": "192.168.1.50" }),
+		"172.18.0.2",
+		async (request) => {
+			seen.push(request.headers.get("x-ancharr-client"));
+			return new Response("{}");
+		},
+		undefined,
+		async () => {
+			throw new Error("database is locked");
+		},
+	);
+	expect(response.status).toBe(200);
+	expect(seen).toEqual(["172.18.0.2"]);
+});
+
 it("hands Better Auth the address it found, never one the client sent", async () => {
 	vi.stubEnv("ANCHARR_TRUSTED_PROXIES", "172.18.0.5");
 	const { guardAuthRequest } = await import("./rate-limit.server");

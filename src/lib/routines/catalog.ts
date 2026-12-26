@@ -1,5 +1,6 @@
 import {
 	type Driver,
+	defaultIntervals,
 	driverLabels,
 	drivers,
 	type Provider,
@@ -284,7 +285,8 @@ const staleChecks: RoutineDef = {
 			}
 			const age = minutesSince(at, now);
 			const interval = provider.schedule?.intervalMinutes;
-			if (interval && age > interval * 2 + 5) {
+			// After a failed check the next one waits longer. Connection health tells of the failure.
+			if (interval && provider.reading?.ok && age > interval * 2 + 5) {
 				out.push(
 					finding("stale-checks", "overdue", subject, {
 						severity: "warning",
@@ -299,7 +301,9 @@ const staleChecks: RoutineDef = {
 					finding("stale-checks", "no-schedule", subject, {
 						severity: "info",
 						title: `${title} was last checked ${ago(age)} ago`,
-						detail: "Automatic checks are off for this connection.",
+						detail: defaultIntervals[provider.driver]
+							? "Automatic checks are off for this connection, so Ancharr no longer knows the names of your devices from it. Turn them on under Connections."
+							: "Automatic checks are off for this connection.",
 						source: readingSource(provider),
 						ask: `Should I turn on automatic checks for ${connectionAt(provider)}, and how often?`,
 					}),

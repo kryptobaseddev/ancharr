@@ -1,9 +1,10 @@
 import { definePlugin } from "nitro";
 
 /**
- * Starts the opt-in provider freshness runner once per production server.
- * Dev servers, builds, prerendering and tests never start timers. Nothing is
- * polled until an admin picks an interval for a connection.
+ * Starts the provider freshness runner once per production server.
+ * Dev servers, builds, prerendering and tests never start timers. Only
+ * connections with an interval are polled: new Pi-hole and Technitium ones
+ * start with one, the others get it from an admin.
  */
 export default definePlugin((nitroApp) => {
 	if (

@@ -56,7 +56,7 @@ import {
 	searchKnowledgeBase,
 } from "#/lib/kb/engine.server";
 import { networkProfileSchema } from "#/lib/kb/network-profile";
-import { isUnconfirmed, present } from "#/lib/kb/unconfirmed";
+import { isUnconfirmed, present, UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import {
 	type ActingOwner,
 	type OwnerProof,
@@ -168,7 +168,10 @@ export const onboardDevicePlanInputSchema = z.strictObject({
 		.default(9443)
 		.describe("Admin UI port"),
 	adminScheme: z.enum(["http", "https"]).default("https"),
-	role: z.string().default("NAS / Compute Node"),
+	role: z
+		.string()
+		.default(UNKNOWN_KIND)
+		.describe("What kind of device it is. Leave out when nobody said so"),
 	exposeViaTailscale: z.boolean().default(false),
 });
 

@@ -1,5 +1,6 @@
+import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
 import {
 	connectionHealth,
@@ -7,8 +8,15 @@ import {
 	signInAccess,
 	staleAfterMs,
 } from "./connection-health";
-import { SignInAddress } from "./connection-manager";
+import {
+	Connections,
+	revealOnce,
+	ScheduleOffer,
+	SignInAddress,
+} from "./connection-manager";
 import { ProviderReadings } from "./connections";
+
+afterEach(() => vi.unstubAllGlobals());
 
 const now = Date.parse("2030-01-02T00:00:00Z");
 const at = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -107,6 +115,142 @@ it("shows provider health on Overview when a successful check returned no items"
 	expect(html).toContain("Private DNS");
 	expect(html).toContain('data-state="ok"');
 	expect(html).toContain(checkedAt);
+});
+
+it("offers hourly checks in one press where Ancharr would forget the device names", () => {
+	const shown = (driver: Provider["driver"], every?: 60 | 360 | 1440) =>
+		renderToStaticMarkup(
+			<Connections
+				model={{
+					sample: false,
+					failed: false,
+					busy: false,
+					notice: "",
+					isAdmin: true,
+					canSave: true,
+					signInOrigin: undefined,
+					userId: undefined,
+					load: async () => undefined,
+					change: async () => false,
+					providers: [
+						{
+							id: "one",
+							name: "Mine",
+							driver,
+							baseUrl: "http://192.0.2.1",
+							updatedAt: at(0),
+							...(every && {
+								schedule: {
+									intervalMinutes: every,
+									nextAt: at(0),
+									failures: 0,
+								},
+							}),
+						},
+					],
+				}}
+			/>,
+		);
+	const offer = "Check every hour";
+	for (const html of [shown("pihole"), shown("technitium", 1440)]) {
+		expect(html).toContain("forgets device names a day after the last check");
+		expect(html).toContain(offer);
+	}
+	for (const html of [shown("pihole", 60), shown("pihole", 360), shown("npm")])
+		expect(html).not.toContain(offer);
+	expect(shown("pihole", 60)).toContain("Ancharr checks this by itself");
+	expect(shown("pihole")).toContain("Nothing is contacted until you do");
+});
+
+it.each([
+	true,
+	false,
+])("turns hourly checks on and reads at once in one press (saved: %s)", async (saved) => {
+	type Props = { children?: ReactNode; onClick?: () => Promise<void> };
+	const press = (node: ReactNode): Props["onClick"] =>
+		Children.toArray(node)
+			.filter((child) => isValidElement<Props>(child))
+			.map(({ props }) => props.onClick ?? press(props.children))
+			.find(Boolean);
+	const change = vi.fn(async () => saved);
+	const done = vi.fn(() => expect(change).toHaveBeenCalledTimes(saved ? 2 : 1));
+	await press(
+		ScheduleOffer({
+			done,
+			provider: {
+				id: "one",
+				name: "Mine",
+				driver: "pihole",
+				baseUrl: "http://192.0.2.1",
+				updatedAt: at(0),
+			},
+			model: {
+				sample: false,
+				failed: false,
+				busy: false,
+				notice: "",
+				isAdmin: true,
+				canSave: true,
+				signInOrigin: undefined,
+				userId: undefined,
+				providers: [],
+				load: async () => undefined,
+				change,
+			},
+		}),
+	)?.();
+	expect(change.mock.calls).toEqual([
+		[{ action: "schedule", id: "one", intervalMinutes: 60 }],
+		...(saved ? [[{ action: "poll", id: "one" }]] : []),
+	]);
+	expect(done).toHaveBeenCalledOnce();
+});
+
+it("brings the card a link asked for into view once per link", () => {
+	const location = { hash: "#connections/one" };
+	vi.stubGlobal("window", { location });
+	const card = { scrollIntoView: vi.fn(), focus: vi.fn() };
+	const reveal = revealOnce();
+	const appear = () => reveal(card as Partial<HTMLElement> as HTMLElement);
+	reveal(null);
+	appear();
+	expect(card.scrollIntoView).toHaveBeenCalledOnce();
+	expect(card.focus).toHaveBeenCalledWith({ preventScroll: true });
+	// A form for another connection was open and is closed again.
+	reveal(null);
+	appear();
+	expect(card.scrollIntoView).toHaveBeenCalledOnce();
+	expect(card.focus).toHaveBeenCalledOnce();
+	location.hash = "#connections/two";
+	appear();
+	expect(card.focus).toHaveBeenCalledTimes(2);
+});
+
+it("does not promise that only Check contacts a service", () => {
+	const html = renderToStaticMarkup(
+		<Connections
+			model={{
+				sample: false,
+				failed: false,
+				busy: false,
+				notice: "",
+				isAdmin: true,
+				canSave: true,
+				signInOrigin: undefined,
+				userId: undefined,
+				providers: [],
+				load: async () => undefined,
+				change: async () => false,
+			}}
+		/>,
+	);
+	expect(html).toContain("No connections yet");
+	expect(html).toContain("are checked every hour");
+	expect(html).not.toContain("Nothing is contacted");
+	const schedule = { intervalMinutes: 60, nextAt: at(0), failures: 0 } as const;
+	expect(connectionHealth({ schedule }, now).hint).toBe(
+		"Ancharr checks this by itself.",
+	);
 });
 
 it("gives pairing preflight only where Ancharr's readers define the requirement", () => {

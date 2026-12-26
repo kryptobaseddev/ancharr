@@ -2,15 +2,9 @@ import { useForm, useSelector } from "@tanstack/react-form";
 import { AlertCircle, CheckCircle2, Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
-import {
-	type Infer,
-	ipv4Pattern,
-	object,
-	oneOf,
-	string,
-	uuid,
-} from "#/lib/checks";
+import { type Infer, ipv4Pattern, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { sessionRequest } from "#/lib/owner-request";
 import {
 	type ConnectionEvidence,
@@ -24,6 +18,7 @@ import {
 } from "./add-device-plan";
 import type { HubHost } from "./hub-data";
 import { Details } from "./hub-panels";
+import { KindChoice, receipt } from "./kind-choice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
@@ -31,13 +26,6 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
-const receipt = object({
-	job: object({
-		id: uuid(),
-		planHash: string().length(64),
-		status: oneOf(["pending", "succeeded"]),
-	}),
-});
 type Job = Infer<typeof receipt>["job"];
 
 const deviceSchema = object({
@@ -175,7 +163,7 @@ export function OnboardingReview({
 					fields={[
 						["Device", kb.name],
 						["Inventory ID", kb.id],
-						["Role", kb.role],
+						["Kind", kb.role],
 						["Admin address", kb.url],
 						["Status", "Unverified"],
 					]}
@@ -280,6 +268,8 @@ export function AddDevice({
 		profile,
 	});
 	const { hostname } = preview;
+	const savedKind =
+		hosts.find(({ id }) => id === saved?.host.id)?.role ?? UNKNOWN_KIND;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
@@ -804,7 +794,10 @@ export function AddDevice({
 					<Details
 						fields={[
 							["Address", saved.host.url],
-							["Role", saved.host.role],
+							[
+								"Kind",
+								saved.host.role === UNKNOWN_KIND ? undefined : saved.host.role,
+							],
 							[
 								"Inventory",
 								sample ? "Sample · This tab only" : "Saved · Unverified",
@@ -821,6 +814,15 @@ export function AddDevice({
 							: "Only the inventory entry changed, and it stays Unverified. The journal entry records this change. "}
 						Nothing on the device or your network changed.
 					</p>
+					{!sample && saved.host.role === UNKNOWN_KIND && (
+						<KindChoice
+							hostId={saved.host.id}
+							kind={savedKind}
+							unknown={savedKind === UNKNOWN_KIND}
+							onSaved={() => onSaved(saved.host)}
+							onUnauthorized={onUnauthorized}
+						/>
+					)}
 					{profile === "synology" && (
 						<NasConnection
 							ip={saved.host.ip}

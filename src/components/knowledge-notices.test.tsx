@@ -162,15 +162,6 @@ it("opens an older version's changes for review, and only names a file that was 
 	expect(
 		render({ kind: "fuse-folder", count: 0, detail: [], file: false }),
 	).toContain("/mnt/cache/appdata");
-	const proxy = render({
-		kind: "untrusted-proxy",
-		count: 0,
-		detail: ["172.17.0.1"],
-		file: false,
-	});
-	expect(proxy).toContain("Ancharr cannot tell who signs in");
-	expect(proxy).toContain("Set ANCHARR_TRUSTED_PROXIES to 172.17.0.1");
-	expect(proxy).not.toMatch(/<ul|Review changes|Download/);
 	const kept = render({
 		kind: "set-aside",
 		detail: ["knowledge-backups/set-aside-knowledge-1.db"],

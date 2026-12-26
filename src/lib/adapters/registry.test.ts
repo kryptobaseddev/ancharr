@@ -467,3 +467,61 @@ it("keeps the last successful check through failures and shows the sign-in origi
 	expect(member).not.toHaveProperty("signInOrigin");
 	expect(JSON.stringify(member)).not.toContain("synthetic-dns-secret");
 });
+
+it("keeps a server's devices out of the public provider, and their coming and going raises no message", async () => {
+	const { call, rows } = await setup();
+	const { parseStoredConfig } = await import("./registry.server");
+	const push = await import("#/lib/push.server");
+	const sent = vi.spyOn(push, "broadcastPushEvent");
+	const saved = await call("POST", "admin", {
+		action: "save",
+		driver: "pihole",
+		name: "LAN DNS",
+		baseUrl: "http://10.7.64.12",
+		token: "synthetic-dns-secret-999",
+	});
+	const { id } = (await saved.json()).provider;
+	const phone = { mac: "00:11:22:33:44:55", addresses: [{ ip: "10.7.64.50" }] };
+	const tv = {
+		addresses: [{ ip: "10.7.64.51", name: "synthetic-dns-secret-999" }],
+	};
+	// Text that would hide or turn around what the page says.
+	const odd = {
+		addresses: [{ ip: "10.7.64.52", name: "a\u0000b\u202ec\u200bd" }],
+		maker: "\u2066Example\nAudio\u2069",
+	};
+	for (const devices of [[phone], [phone, tv, odd]]) {
+		const polled = await call(
+			"POST",
+			"admin",
+			{ action: "poll", id },
+			{
+				readInfra: async (_config, _request, onDevices) => {
+					onDevices?.(devices);
+					return [];
+				},
+			},
+		);
+		expect(polled.status).toBe(200);
+		expect(await polled.text()).not.toContain("10.7.64.50");
+	}
+	expect(await (await call("GET", "admin")).text()).not.toContain("10.7.64.50");
+	const stored = parseStoredConfig(rows()[0].configJson).devices;
+	expect(stored?.[0]).toEqual(phone);
+	expect(stored?.[1].addresses[0].name).toBe("[redacted]");
+	expect(stored?.[2]).toEqual({
+		addresses: [{ ip: "10.7.64.52", name: "a b c d" }],
+		maker: "Example Audio",
+	});
+	expect(sent).not.toHaveBeenCalled();
+	// A check that fails forgets no device, and says when each was heard last.
+	const { knownDevices } = await import("./registry.server");
+	const heard = knownDevices();
+	expect(heard.map(({ mac }) => mac)).toContain(phone.mac);
+	expect(heard[0].observations[0]).toMatchObject({ source: "LAN DNS" });
+	const failing = async () => {
+		throw new Error("down");
+	};
+	await call("POST", "admin", { action: "poll", id }, { readInfra: failing });
+	expect(knownDevices()).toEqual(heard);
+});

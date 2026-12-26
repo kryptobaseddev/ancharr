@@ -329,18 +329,17 @@ it("runs the client and the screen against the real setup handler", async () => 
 	expect(html).toContain("Connect Radarr");
 	expect(html).toContain("1 address gave no answer.");
 	expect(html).toContain("Not identified");
-	expect(html).toContain("Name for 192.168.1.30:8080");
+	expect(html).toContain("Name for 192.168.1.30");
 
 	const device = view.work.find((item) => item.ip === "192.168.1.30");
 	const named = await sendSetup({
-		op: "name",
+		op: "names",
 		runId,
-		workId: device?.id ?? "",
-		name: "Garage printer",
+		names: [{ workId: device?.id ?? "", name: "Garage printer" }],
 	});
 	if (!named.view) throw new Error("expected a view");
 	expect(draw(named.view)).toContain("Garage printer");
-	expect(draw(named.view)).not.toContain("Name for 192.168.1.30:8080");
+	expect(draw(named.view)).not.toContain("Name for 192.168.1.30");
 
 	await sendSetup({
 		op: "answer",
@@ -802,7 +801,7 @@ it("takes the owner's answers about a range, a weak match and Overseerr's keys",
 		),
 	).toEqual([range, "10.0.0.0/24"]);
 	const after = await finished();
-	expect(draw(after)).toContain("Name for 192.168.1.30:8080");
+	expect(draw(after)).toContain("Name for 192.168.1.30");
 
 	const store = await import("#/lib/ai/setup-agent/store.server");
 	const { question } = store.askQuestion(

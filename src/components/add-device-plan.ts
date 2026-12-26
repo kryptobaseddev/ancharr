@@ -1,5 +1,6 @@
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 
 type Inventory = KnowledgeArchive["inventory"];
 
@@ -9,7 +10,7 @@ export const profileDefaults: Record<
 	DeviceProfile,
 	{ port: string; scheme: "https" | "http"; role: string }
 > = {
-	generic: { port: "9443", scheme: "https", role: "NAS / Compute Node" },
+	generic: { port: "9443", scheme: "https", role: UNKNOWN_KIND },
 	synology: { port: "5001", scheme: "https", role: "Synology NAS" },
 };
 

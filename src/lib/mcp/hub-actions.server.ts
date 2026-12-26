@@ -59,6 +59,7 @@ import {
 	settledByUndo,
 } from "#/lib/ai/setup-agent/store.server";
 import { auditUserId, mayActNow } from "#/lib/audit-context.server";
+import { isPlainText } from "#/lib/discovery/identity";
 import { prepareRecords, recordRows } from "#/lib/kb/akb/agent-lane.server";
 import {
 	undoAgentKnowledge,
@@ -462,13 +463,20 @@ async function approveSave(
 }
 
 const text = z.string().trim().min(1).max(65536);
+/** The word for a kind stands beside the device everywhere, so it is short and plain. */
+const kindWord = z
+	.string()
+	.trim()
+	.min(1)
+	.max(40)
+	.refine(isPlainText, "Use a short, plain name");
 const recordId = z.string().regex(/^[\w.-]{1,256}$/);
 const edits = {
 	host: z
 		.strictObject({
 			id: recordId,
 			name: text.optional(),
-			role: text.optional(),
+			role: kindWord.optional(),
 			ip: z.string().max(64).optional(),
 			aliasIps: z.array(z.string().max(64)).max(64).optional(),
 			mac: text.optional(),
@@ -930,7 +938,7 @@ const actions: Action[] = [
 	{
 		...writeAction(
 			SAVE_CONNECTION_ACTION,
-			"Add a connection, or rename one by its ID. It is saved at once unless it needs a key, which the owner types on the approval card. Moving a connection to another address, or giving it a name that belongs to another service, always waits for the owner. Never include a key.",
+			"Add a connection, or rename one by its ID. Ancharr checks a new Pi-hole or Technitium every hour by itself, others only once connection_schedule sets it. It is saved at once unless it needs a key, which the owner types on the approval card. Moving a connection to another address, or giving it a name that belongs to another service, always waits for the owner. Never include a key.",
 			saveInput,
 			(input, actor) => planSave(input, actor),
 		),
@@ -1287,13 +1295,20 @@ export function canUndo(
 }
 
 /**
- * Put back what one change of the assistant's replaced, only while nothing has changed it since.
+ * Put back what one change of the assistant's, or one entry the owner saved on a page, replaced,
+ * only while nothing has changed it since.
  * Needs the owner's own request; the assistant can neither call nor propose it.
  */
 export async function undoChange(id: string, proof: OwnerProof) {
 	const job = readJob(id);
-	const undo = undoOf(job?.resultJson ?? null);
-	if (job?.actor !== "hub-ai" || job.status !== "succeeded" || !undo)
+	// An entry the owner saved on a page was written under the job's own id.
+	const undo: Undo | undefined =
+		job?.actor === "ui" && job.action === SAVE_ENTRY_ACTION
+			? { kind: "knowledge", runId: id }
+			: job?.actor === "hub-ai"
+				? undoOf(job.resultJson)
+				: undefined;
+	if (job?.status !== "succeeded" || !undo)
 		throw new ActionFailure(404, "Nothing to undo");
 	const changed = new ActionFailure(
 		409,

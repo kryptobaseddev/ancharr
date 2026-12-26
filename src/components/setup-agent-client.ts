@@ -222,6 +222,15 @@ export interface SetupRelation {
 	name?: Untrusted | null;
 }
 
+/** What a record is called now, by the reference changes and conclusions use for it. */
+export interface SetupRecord {
+	ref: string;
+	name: string;
+	address: string | null;
+	/** False while only setup wrote it: its name can then be text from the network. */
+	confirmed: boolean;
+}
+
 export interface SetupRunView {
 	run: SetupRun;
 	work: SetupWork[];
@@ -232,6 +241,7 @@ export interface SetupRunView {
 	/** Covers the exact changes shown; approval is refused when they differ. */
 	planHash: string | null;
 	relations?: SetupRelation[];
+	records?: SetupRecord[];
 	progress: { hostsDone: number; hostsTotal: number } | null;
 }
 
@@ -300,8 +310,14 @@ export type SetupCommand =
 			applyToAll?: boolean;
 	  } & PlanPick)
 	| { op: "undo"; runId: string; changeId?: string }
-	/** The owner's own name for something setup could not identify. */
-	| { op: "name"; runId: string; workId: string; name: string }
+	/** The owner's names for what setup could not identify, all as one step. */
+	| {
+			op: "names";
+			runId: string;
+			/** With what the record was called on the screen, so a newer name is not replaced. */
+			names: { workId: string; name: string; shown?: string }[];
+	  }
+	| { op: "undo-names"; runId: string; batch: string }
 	/** The owner says a weak match is right, so setup goes on with it as that service. */
 	| { op: "confirm-service"; runId: string; workId: string; service: string }
 	| {
@@ -318,8 +334,10 @@ export interface UndoReport {
 	undone: number;
 	conflicts: number;
 	manual: number;
-	/** Names of what stayed because it changed since. May be names from the network. */
+	/** Names, with the address, of what stayed because it changed since. May be from the network. */
 	kept?: string[];
+	/** The same for what stayed because a record that stays belongs to it. */
+	needed?: string[];
 }
 
 export type SetupReply = {

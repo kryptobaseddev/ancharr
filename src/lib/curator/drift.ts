@@ -1,4 +1,5 @@
 import { driverLabels, drivers } from "#/lib/adapters/providers";
+import type { MacAt } from "#/lib/discovery/identity";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isBehindProxy } from "#/lib/kb/named-service";
 import {
@@ -24,8 +25,8 @@ export type Drift = { key: string } & (
 			from: string;
 			to: string;
 			proof: string;
-			by: "key" | "name";
-			/** The certificate key and a service prove it. A name and a page can be copied. */
+			by: "key" | "mac" | "name";
+			/** The certificate key or MAC address and a service prove it. A name and a page can be copied. */
 			sure: boolean;
 			/** Another device answers at the old address now, as DHCP does it. */
 			taken: boolean;
@@ -89,7 +90,16 @@ export interface DriftInput {
 	connected: ReadonlySet<string>;
 	/** Devices the owner removed. They are not new again. */
 	removed: readonly RemovedDevice[];
+	/** Left out when no connected server knows devices. */
+	macs?: Macs;
 	now: Date;
+}
+
+export interface Macs {
+	/** The MAC address each recorded device had at its recorded address. Never a made-up one. */
+	recorded: ReadonlyMap<string, string>;
+	/** Which MAC address is where now, by address. */
+	now: ReadonlyMap<string, MacAt>;
 }
 
 export const addressesOf = (host: Host): string[] => [
@@ -211,9 +221,39 @@ function lastShown(row: Sighting, key: string): string | null {
 	return last;
 }
 
+/** Whether a MAC address also answers at other addresses, as behind a repeater. It names no device then. */
+export const isSharedMac = (
+	{ addresses }: MacAt,
+	own: readonly string[],
+	all: ReadonlyMap<string, Sighting>,
+): boolean =>
+	addresses.some((ip) => !own.includes(ip) && all.get(ip)?.misses === 0);
+
+/** Whether the MAC address the device had is at the new address now, and no longer at the old one. */
+function hasMovedMac(
+	before: Sighting,
+	after: Sighting,
+	all: ReadonlyMap<string, Sighting>,
+	recorded: string,
+	now: Macs["now"],
+): boolean {
+	const there = now.get(after.ip);
+	const here = now.get(before.ip);
+	return (
+		there?.mac === recorded &&
+		// Heard since something answers there, so it is not about whoever had the address before.
+		there.at !== null &&
+		(there.at >= after.upSince ||
+			// A lease dates from before the device answers. One given after it left is as good.
+			(there.leased === true && there.at >= before.lastSeen)) &&
+		(before.misses > 0 || (here !== undefined && here.mac !== recorded)) &&
+		!isSharedMac(there, [before.ip, after.ip], all)
+	);
+}
+
 interface Identity {
 	proof: string;
-	by: "key" | "name";
+	by: "key" | "mac" | "name";
 	sure: boolean;
 }
 
@@ -221,6 +261,8 @@ function identityOf(
 	before: Sighting,
 	after: Sighting,
 	all: ReadonlyMap<string, Sighting>,
+	mac: string | undefined,
+	macsNow: Macs["now"] | undefined,
 ): Identity | null {
 	for (const key of ownKeysOf(before)) {
 		// A key on several devices identifies none of them.
@@ -243,6 +285,17 @@ function identityOf(
 					}
 				: { proof: "the same certificate key", by: "key", sure: false };
 	}
+	if (mac && macsNow && hasMovedMac(before, after, all, mac, macsNow))
+		return {
+			proof: "the same MAC address",
+			by: "mac",
+			// A copy can have the MAC address as well, so it takes a service, and no key that is missing.
+			// A lease says who the address is kept for, not who answers there.
+			sure:
+				!macsNow.get(after.ip)?.leased &&
+				!ownKeysOf(before).length &&
+				provesSameService(before, after),
+		};
 	// It had a key and the other device does not show it. A copied name proves nothing then.
 	const keys = keysOf(before);
 	if (
@@ -284,9 +337,13 @@ export function movedTo(
 	before: Sighting,
 	unrecorded: readonly Sighting[],
 	all: ReadonlyMap<string, Sighting>,
+	hostId?: string,
+	macs?: Macs,
 ): ({ row: Sighting } & Identity) | null {
+	const mac = hostId ? macs?.recorded.get(hostId) : undefined;
 	const found = unrecorded.flatMap((row) => {
-		const identity = row.misses === 0 ? identityOf(before, row, all) : null;
+		const identity =
+			row.misses === 0 ? identityOf(before, row, all, mac, macs?.now) : null;
 		return identity ? [{ row, ...identity }] : [];
 	});
 	return found.length === 1 ? found[0] : null;
@@ -321,7 +378,9 @@ export function compare(input: DriftInput): Drift[] {
 				});
 			continue;
 		}
-		const target = primary ? movedTo(primary, unrecorded, sightings) : null;
+		const target = primary
+			? movedTo(primary, unrecorded, sightings, host.id, input.macs)
+			: null;
 		if (target) arriving.add(target.row.ip);
 		const taken = primary?.misses === 0;
 		if (

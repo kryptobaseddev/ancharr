@@ -95,13 +95,120 @@ async function setup(reader?: ProviderReader) {
 	};
 }
 
-it("never polls before an admin opts in, for new and pre-existing connections", async () => {
+it.each([
+	"pihole",
+	"technitium",
+] as const)("checks a new %s connection every hour from the start", async (driver) => {
 	const { save, readInfra, scheduler, config } = await setup();
-	const id = await save();
+	const id = await save({ driver });
+	expect(config(id).schedule).toMatchObject({
+		intervalMinutes: 60,
+		failures: 0,
+	});
+	scheduler.start();
+	await vi.advanceTimersByTimeAsync(58 * MINUTE);
+	expect(readInfra).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE);
+	expect(readInfra).toHaveBeenCalledTimes(24);
+});
+
+it("never polls other new connections before an admin opts in", async () => {
+	const { save, readInfra, scheduler, config } = await setup();
+	const id = await save({ driver: "caddy", token: undefined });
 	scheduler.start();
 	await vi.advanceTimersByTimeAsync(3 * 24 * 60 * MINUTE);
 	expect(readInfra).not.toHaveBeenCalled();
 	expect(config(id).schedule).toBeUndefined();
+});
+
+it("leaves an existing connection off through edits and a new address", async () => {
+	const { call, save, readInfra, scheduler, config } = await setup();
+	const id = await save();
+	await call("POST", { action: "schedule", id, intervalMinutes: null });
+	scheduler.start();
+	await save({ id, name: "Renamed" });
+	expect(config(id).schedule).toBeUndefined();
+	await save({ id, baseUrl: "http://10.7.64.12:5380" });
+	await vi.advanceTimersByTimeAsync(3 * 24 * 60 * MINUTE);
+	expect(config(id).schedule).toBeUndefined();
+	expect(readInfra).not.toHaveBeenCalled();
+});
+
+it("tries a silent name server every 4 hours, and records one outage once", async () => {
+	let down = true;
+	const { save, readInfra, scheduler, audits, config } = await setup(
+		async () => {
+			if (down) throw new Error("synthetic outage");
+			return [];
+		},
+	);
+	const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	const id = await save();
+	const outcomes = () =>
+		audits()
+			.filter((row) => row.actor === "provider-schedule")
+			.map((row) => row.outcome);
+	scheduler.start();
+	await vi.advanceTimersByTimeAsync(7 * 24 * 60 * MINUTE);
+	// After 1, 3 and 7 hours, then every 4.
+	expect(readInfra).toHaveBeenCalledTimes(43);
+	expect(outcomes()).toEqual(["error"]);
+	expect(errors).not.toHaveBeenCalled();
+	down = false;
+	await vi.advanceTimersByTimeAsync(3.5 * 60 * MINUTE);
+	expect(outcomes()).toEqual(["error", "ok"]);
+	expect(config(id).schedule.failures).toBe(0);
+	down = true;
+	await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE);
+	expect(outcomes().filter((outcome) => outcome === "error")).toHaveLength(2);
+});
+
+it.each([
+	["technitium", 4],
+	["caddy", 24],
+] as const)("checks %s again after the clock was a year ahead", async (driver, hours) => {
+	const { call, save, readInfra, scheduler, config, db, providers } =
+		await setup();
+	const token = driver === "caddy" ? undefined : SECRET;
+	const id = await save({ driver, token });
+	await call("POST", { action: "schedule", id, intervalMinutes: 60 });
+	const plan = (nextAt: number) =>
+		db
+			.update(providers)
+			.set({
+				configJson: JSON.stringify({
+					...config(id),
+					schedule: {
+						intervalMinutes: 60,
+						failures: 0,
+						nextAt: new Date(nextAt).toISOString(),
+					},
+				}),
+			})
+			.run();
+	scheduler.start();
+	// The longest wait after failures is a real plan and stays.
+	plan(Date.now() + hours * 60 * MINUTE);
+	await vi.advanceTimersByTimeAsync(5 * MINUTE);
+	expect(readInfra).not.toHaveBeenCalled();
+	plan(Date.now() + 365 * 24 * 60 * MINUTE);
+	await vi.advanceTimersByTimeAsync(2 * MINUTE);
+	expect(readInfra).toHaveBeenCalledTimes(1);
+	expect(Date.parse(config(id).schedule.nextAt) - Date.now()).toBeLessThan(
+		61 * MINUTE,
+	);
+});
+
+it("tries any other server that keeps failing once a day at last", async () => {
+	const { call, save, readInfra, scheduler } = await setup(async () => {
+		throw new Error("synthetic outage");
+	});
+	const id = await save({ driver: "caddy", token: undefined });
+	await call("POST", { action: "schedule", id, intervalMinutes: 60 });
+	scheduler.start();
+	await vi.advanceTimersByTimeAsync(7 * 24 * 60 * MINUTE);
+	// After 1, 3, 7, 15 and 31 hours, then daily.
+	expect(readInfra).toHaveBeenCalledTimes(10);
 });
 
 it("runs one scheduled read-only check per due slot and exposes no credentials", async () => {
@@ -188,7 +295,7 @@ it("keeps running and reports one generic diagnostic when a pass fails", async (
 it("never contacts a disabled row, even a legacy one with a due schedule", async () => {
 	const { call, save, readInfra, scheduler, config, db, providers } =
 		await setup();
-	const live = await save();
+	const live = await save({ driver: "caddy", token: undefined });
 	const legacyConfig = JSON.stringify({
 		schedule: {
 			intervalMinutes: 15,
@@ -313,7 +420,7 @@ it("drops a reading when credentials or endpoint change mid-check", async () => 
 	resolve();
 	await vi.advanceTimersByTimeAsync(0);
 	expect(config(id).reading).toBeUndefined();
-	// Same-target edit keeps the admin's choice; a changed target clears it.
+	// The admin's choice stays, for the same target and for another one.
 	expect(config(id).schedule).toMatchObject({
 		intervalMinutes: 15,
 		failures: 0,
@@ -323,7 +430,10 @@ it("drops a reading when credentials or endpoint change mid-check", async () => 
 		baseUrl: "http://10.7.64.12:5380",
 		token: "another-synthetic-1",
 	});
-	expect(config(id).schedule).toBeUndefined();
+	expect(config(id).schedule).toMatchObject({
+		intervalMinutes: 15,
+		failures: 0,
+	});
 });
 
 it("keeps one-click Check working and rejects invalid intervals", async () => {

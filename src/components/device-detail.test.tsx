@@ -9,6 +9,7 @@ import {
 } from "#/components/device-detail";
 import type { Provider } from "#/lib/adapters/providers";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 
 const now = Date.parse("2026-01-10T12:00:00.000Z");
 const at = (minutesAgo: number) =>
@@ -170,6 +171,10 @@ const hosts = syntheticArchive.inventory.hosts ?? [];
 const byId = (id: string) => hosts.find((h) => h.id === id);
 
 const noop = () => undefined;
+
+/** Boxes and words the page once showed for things nobody knows. */
+const emptyBoxes =
+	/Storage and drives|Host telemetry|CPU|Docker Engine<|No recorded|No drive|No storage|Unavailable|Direct LAN|LAN only ·|No live health/;
 
 const synologyFresh: Provider = {
 	id: "provider-syno-archive",
@@ -465,10 +470,10 @@ describe("DeviceDetail states (Screens 15, 16, 17)", () => {
 				onSelectService={noop}
 			/>,
 		);
-		expect(routerHtml).toContain("No drive bays recorded");
-		expect(routerHtml).toContain("No storage volumes recorded");
-		expect(routerHtml).toContain("Direct LAN");
-		expect(routerHtml).toContain("LAN only · 192.0.2.1");
+		// What is known, and no empty box for what a router does not have.
+		expect(routerHtml).toContain("Recorded details");
+		expect(routerHtml).toContain("192.0.2.1");
+		expect(routerHtml).not.toMatch(emptyBoxes);
 	});
 
 	it("renders planned state without write actions or invented telemetry", () => {
@@ -492,14 +497,14 @@ describe("DeviceDetail states (Screens 15, 16, 17)", () => {
 		);
 		expect(html).toContain('data-device-state="planned"');
 		expect(html).toContain("Planned device");
-		expect(html).toContain("Planned · Monitoring not active");
-		expect(html).toContain("Unavailable");
+		expect(html).not.toMatch(emptyBoxes);
+		expect(html).not.toContain("Next step");
 		expect(html).not.toContain("Add service");
 		expect(html).not.toContain("Set up private route");
 		expect(html).not.toContain("Tag NAS with Tailscale");
 	});
 
-	it("renders Screen 15 (UGREEN), Screen 16 (Synology) and Screen 17 (Direct access) with honest unavailable telemetry", () => {
+	it("renders Screen 15 (UGREEN), Screen 16 (Synology) and Screen 17 (Direct access) with everything they know", () => {
 		const fetchSpy = vi.spyOn(globalThis, "fetch");
 
 		// Screen 15: UGREEN / private route + Docker Engine + 8 bays
@@ -529,13 +534,8 @@ describe("DeviceDetail states (Screens 15, 16, 17)", () => {
 		expect(ugreenHtml).toContain("Private route · Technitium");
 		expect(ugreenHtml).toContain("Docker Engine");
 		expect(ugreenHtml).toContain("2 recorded containers");
-		expect(ugreenHtml).toContain("Health and storage");
-		expect(ugreenHtml).toContain("CPU");
-		expect(ugreenHtml).toContain("Memory");
-		expect(ugreenHtml).toContain("Temperature");
-		expect(ugreenHtml).toContain("I/O");
-		expect(ugreenHtml).toContain("Unavailable");
-		expect(ugreenHtml).not.toMatch(/21%|42%|41°C|18 MB\/s/);
+		expect(ugreenHtml).not.toMatch(/Host telemetry|Unavailable/);
+		expect(ugreenHtml).toContain("Recorded services (2)");
 		expect(ugreenHtml).toContain("Add service");
 		expect(ugreenHtml).toContain("Set up private route (optional)");
 		expect(ugreenHtml).toContain("Tag NAS with Tailscale (optional)");
@@ -661,6 +661,184 @@ describe("DeviceDetail states (Screens 15, 16, 17)", () => {
 		});
 		expect(sampleModel.matchedNasProviders).toEqual([]);
 		expect(sampleModel.collectorWarnings).toEqual([]);
-		expect(sampleModel.connector.subtitle).toBe("Sample · No live connection");
+		expect(sampleModel.connector?.subtitle).toBe("Sample · No live connection");
+	});
+});
+
+describe("what connected servers know about a device", () => {
+	const known = {
+		mac: "a4:ae:11:00:00:01",
+		randomMac: false,
+		addresses: ["192.0.2.1"],
+		name: "gateway.lan",
+		maker: "Example Networks",
+		observations: [
+			{ source: "Pi-hole", name: "gateway.lan", ip: "192.0.2.1", at: at(2) },
+			{
+				source: "Technitium",
+				name: "router",
+				ip: "192.0.2.1",
+				at: at(9),
+				leased: true as const,
+			},
+			{ source: "Router", ip: "192.0.2.1", at: null },
+			{ source: "Pi-hole", name: "other", ip: "192.0.2.9", at: at(2) },
+		],
+	};
+	const show = (more: object, seen: object = {}) =>
+		renderToStaticMarkup(
+			<DeviceDetail
+				host={{ ...byId("router-only"), ...more } as never}
+				known={{ ...known, ...seen }}
+				inventory={syntheticArchive.inventory}
+				sample={false}
+				isAdmin={false}
+				inspect={noop}
+				onBack={noop}
+				onNetwork={noop}
+				onContainers={noop}
+				onNotifications={noop}
+				onSelectService={noop}
+			/>,
+		);
+
+	it("fills the MAC address and the maker, and names every source", () => {
+		const html = show({});
+		expect(html).toContain("<dt>MAC address</dt><dd>a4:ae:11:00:00:01</dd>");
+		expect(html).toContain("Example Networks (a hint from the MAC address");
+		expect(html).toMatch(
+			/<dt>Last seen by<\/dt><dd>Pi-hole, .*\nTechnitium as router, has kept this address since .*\nRouter, time not known<\/dd>/,
+		);
+		// It stands apart from what is recorded.
+		expect(html.indexOf("From your network")).toBeGreaterThan(
+			html.indexOf("Recorded details"),
+		);
+		expect(html.indexOf("<dt>MAC address")).toBeGreaterThan(
+			html.indexOf("From your network"),
+		);
+		expect(show({}, { randomMac: true })).toContain("made up by the device");
+	});
+
+	it("never replaces what the owner wrote", () => {
+		const same = show({
+			mac: "A4-AE-11-00-00-01",
+			hardware: { Manufacturer: "My own box" },
+		});
+		expect(same).toContain("<dd>A4-AE-11-00-00-01</dd>");
+		expect(same).not.toContain("Example Networks");
+		expect(same).not.toContain("not the one in your records");
+		const other = show({ mac: "00:11:22:33:44:55" });
+		expect(other).toContain("<dt>MAC address</dt><dd>00:11:22:33:44:55</dd>");
+		expect(other).toContain("not the one in your records");
+		// A long label leaves a phone no room for the value.
+		expect(other).toContain("<dt>MAC address</dt><dd>a4:ae:11:00:00:01</dd>");
+		// The maker belongs to the other MAC address.
+		expect(other).not.toContain("Example Networks");
+	});
+});
+
+describe("a device shows only what fits it", () => {
+	const page = (more: object, props: object = {}) =>
+		renderToStaticMarkup(
+			<DeviceDetail
+				host={{ id: "x", name: "Box", ip: "192.0.2.24", ...more } as never}
+				inventory={syntheticArchive.inventory}
+				sample={false}
+				isAdmin={true}
+				inspect={noop}
+				onBack={noop}
+				onNetwork={noop}
+				onContainers={noop}
+				onNotifications={noop}
+				onConnections={noop}
+				onSelectService={noop}
+				onAddService={noop}
+				onSetupRoute={noop}
+				onTagNas={noop}
+				onKindSaved={async () => undefined}
+				onUnauthorized={noop}
+				now={now}
+				{...props}
+			/>,
+		);
+	const steps = (html: string) => html.split("Next step").length - 1;
+
+	it("shows a printer with its facts and no empty boxes", () => {
+		const html = page({ role: "Printer", mac: "00:11:22:33:44:55" });
+		expect(html).not.toMatch(emptyBoxes);
+		expect(html).toContain("00:11:22:33:44:55");
+		expect(html).toContain("<dt>Kind</dt><dd>Printer<");
+		expect(steps(html)).toBe(0);
+		// A private route needs a web page to lead to.
+		expect(html).not.toContain("Set up private route");
+	});
+
+	it("says that a kind is not known, and offers one step to an administrator", () => {
+		const html = page({ role: UNKNOWN_KIND, name: "printer-nas" });
+		expect(html).toContain("Kind not known");
+		expect(html).not.toContain("<dt>Kind</dt>");
+		expect(html).not.toContain("Server");
+		expect(html).not.toMatch(emptyBoxes);
+		expect(steps(html)).toBe(1);
+		expect(html).toContain("Say what it is");
+		const member = page({ role: UNKNOWN_KIND }, { isAdmin: false });
+		expect(member).toContain("Kind not known");
+		expect(steps(member)).toBe(0);
+		expect(member).not.toContain("Say what it is");
+		expect(page({ role: UNKNOWN_KIND }, { sample: true })).not.toContain(
+			"Say what it is",
+		);
+	});
+
+	it("lets only an administrator change a kind that is recorded", () => {
+		const change = 'aria-label="Change kind"';
+		for (const role of ["NAS / Compute Node", "Server", "Media thing"]) {
+			expect(page({ role })).toContain(change);
+			expect(page({ role })).not.toContain("What is this?");
+			const member = page({ role }, { isAdmin: false });
+			expect(member).toContain(`<dt>Kind</dt><dd>${role}</dd>`);
+			expect(member).not.toContain(change);
+			expect(page({ role }, { sample: true })).not.toContain(change);
+		}
+		expect(page({ role: UNKNOWN_KIND })).not.toContain(change);
+	});
+
+	it("says the status once", () => {
+		const said = (status?: string, more: object = {}) =>
+			page({ role: "NAS", status, ...more })
+				.toLowerCase()
+				.split(status ?? "recorded<").length - 1;
+		expect(said("unverified")).toBe(1);
+		expect(said()).toBe(1);
+		// The pill warns about the storage, so the status stands beside the address.
+		const volumes = [{ name: "Volume 1", state: "degraded" }];
+		expect(page({ role: "NAS", status: "online", volumes })).toMatch(
+			/ · online<.*>Check storage</s,
+		);
+	});
+
+	it("offers to connect a NAS nothing reads yet, and stops once it is connected", () => {
+		const html = page({ role: "NAS" });
+		expect(html).not.toMatch(emptyBoxes);
+		expect(steps(html)).toBe(1);
+		expect(html).toContain("Connect this NAS");
+		expect(html).toContain("Tag NAS with Tailscale (optional)");
+		expect(html).not.toContain("Storage and drives");
+		const connected = page(
+			{ role: "NAS", ip: "192.0.2.61" },
+			{ providers: [synologyFresh] },
+		);
+		expect(steps(connected)).toBe(0);
+		expect(connected).toContain("Tag NAS");
+		expect(connected).toContain("Storage and drives");
+		expect(connected).toContain("30% used");
+		expect(connected).toContain("Exported 4 min ago");
+	});
+
+	it("calls only a storage problem a storage problem", () => {
+		const html = page({ role: "Printer", status: "offline" });
+		expect(html).toContain('data-device-state="warning"');
+		expect(html).toContain('class="hub-status warn">offline<');
+		expect(html).not.toMatch(/storage/i);
 	});
 });

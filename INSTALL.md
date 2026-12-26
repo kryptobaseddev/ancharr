@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.4.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.5.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.4.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.5.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.4.0' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.5.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -91,8 +91,26 @@ On a headless NAS you can use your permanent HTTPS address from the first visit.
 
 1. Point a private DNS name at your reverse proxy. Set `BETTER_AUTH_URL=https://ancharr.home.example` in the Compose `.env` file, replacing the example with that exact hostname and any nonstandard HTTPS port.
 2. If already running, apply the change with `docker compose up -d --no-build --pull never`.
-3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces. Set `ANCHARR_TRUSTED_PROXIES` to the one address the proxy's requests arrive from, not a whole network range, and let the proxy append the client to `X-Forwarded-For`, as NPM does; failed sign-ins are then counted per browser. Through the loopback port that is the gateway of Ancharr's Compose network, often `172.18.0.1` rather than `172.17.0.1`: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}' "$(docker compose ps -q ancharr)"`. Over a shared Docker network it is the proxy container's own address: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <proxy container>`. Until it is set, Admin sees a notice naming the gateway or saved proxy it found.
-4. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
+3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces. Let the proxy append the client to `X-Forwarded-For`, as NPM does.
+4. Tell Ancharr which proxy is yours, so that wrong passwords count for each visitor alone. With the proxy and Ancharr on one Docker network of your own, for example the proxy at `172.22.0.2` and Ancharr at `172.22.0.3`, sign in through the proxy as an administrator. Ancharr names the proxy's container and asks whether it is yours. It works at once, without a file or a restart, and you can change it under **Admin settings**. Ancharr trusts only that container at that address, and asks again when either changes. It never offers a Docker gateway such as `172.22.0.1`, because everyone who uses a published port arrives from there; it then tells you to use one Docker network instead. Docker's default `bridge` network has no names, so create your own network. Ancharr can check a proxy only over IPv4.
+
+   If Ancharr is on several Docker networks, the one it shares with the proxy must be its main one, the network of its default gateway: only there can Ancharr tell the gateway from the proxy. The simplest way is to connect Ancharr to that network alone. With Docker 28 or newer and a current Docker Compose you can instead give that network the highest `gw_priority` in Ancharr's Compose file, then run `docker compose up -d`:
+
+   ```yaml
+   services:
+     ancharr:
+       networks:
+         npm_default:
+           gw_priority: 1
+         other_network:
+   ```
+
+   With `network_mode: host`, or with an address of its own on your home network (macvlan or ipvlan), Ancharr shares a network with your other devices, so do not count on the question there; use the setting for experts below. The same holds for a Docker network whose gateway you set by hand to something other than the bridge itself (`DefaultGatewayIPv4`).
+
+   Say yes only if that container is the program where you set up Ancharr's web address. After a yes to anything else, such as a container that only passes connections on, someone could guess passwords through it without being slowed down.
+
+   For experts, or a proxy that does not run in Docker on the same machine: set `ANCHARR_TRUSTED_PROXIES` in `.env` to the one address the proxy's requests arrive from, not a whole network range, and restart. While it is set, it alone decides and Ancharr asks nothing. Through the loopback port that address is the gateway of Ancharr's Compose network, often `172.18.0.1` rather than `172.17.0.1`: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}' "$(docker compose ps -q ancharr)"`. Over a shared Docker network it is the proxy container's own address: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <proxy container>`. Trust a gateway only when nothing but your proxy can reach the published port: anyone else there could pretend to be any address.
+5. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
 
 ## Connect other services
 
@@ -163,6 +181,8 @@ Preview the local staged upgrade, then run it:
 ### Recovery for both paths
 
 The script checks for a local Docker context, verifies the selected port and auth origin, smoke-tests the candidate, stops the single writer for cutover, and stores private backups under `./data/backups/ancharr/<timestamp>`. It retains the original volumes and attempts automatic restoration if cutover fails.
+
+If the script was interrupted before it reported a result, do not run `docker compose up`, which may start the old volumes. Run `docker compose start`, then run the upgrade script again; it takes the volumes from the running container.
 
 Rollback starts the previous version again on the volumes it used before that upgrade. It does not merge later writes from the newer volumes. Export or back up any changes you need before a manual rollback.
 

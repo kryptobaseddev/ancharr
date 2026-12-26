@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+import { macAddress } from "#/lib/discovery/identity";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { readNas } from "./nas.server";
 import type { ProviderReader, ProviderRequest } from "./provider-fetch.server";
-import type { ReadingItem } from "./providers";
+import {
+	maxSeenDevices,
+	type ReadingItem,
+	type SeenAddress,
+	type SeenDevice,
+} from "./providers";
 
 // Bound every reading so a large tailnet or zone list cannot flood the hub UI.
 const maxItems = 200;
@@ -45,6 +52,44 @@ function need(value: string | undefined, what: string): string {
 	if (!value) throw new Error(`${what} is not configured`);
 	return value;
 }
+
+/** One device as a server lists it, or none without a usable address. */
+function seenDevice(
+	mac: unknown,
+	addresses: SeenAddress[],
+	maker = "",
+): SeenDevice[] {
+	const usable = addresses
+		.filter(({ ip }) => isIP(ip) && !/^(127\.|::1$|0\.0\.0\.0$|::$)/.test(ip))
+		.slice(0, 8)
+		.map(({ name, ...address }) => ({
+			...address,
+			...(name && { name: name.slice(0, nameMax) }),
+		}));
+	if (!usable.length) return [];
+	const known = macAddress(mac);
+	return [
+		{
+			...(known && { mac: known }),
+			addresses: usable,
+			...(maker && { maker: maker.slice(0, labelMax) }),
+		},
+	];
+}
+
+/** A device list is extra: a server that refuses it or has none still gives its other readings. */
+async function handDevices(
+	onDevices: OnDevices,
+	read: () => Promise<SeenDevice[]>,
+): Promise<void> {
+	if (!onDevices) return;
+	try {
+		onDevices((await read()).slice(0, maxSeenDevices));
+	} catch {
+		// Refused or not offered: nothing is known about devices here.
+	}
+}
+type OnDevices = Parameters<ProviderReader>[2];
 
 /** Zones whose records are read in one check; the rest are listed as not read. */
 const maxRecordZones = 10;
@@ -105,9 +150,14 @@ async function technitiumRecords(
 /**
  * Technitium, Authorization: Bearer <API token>: GET /api/zones/list (Zones: View), then
  * GET /api/zones/records/get per zone (Zone: View). A zone whose records are missing or cut
- * says so in its labels, so nobody reads silence as "no such name".
+ * says so in its labels, so nobody reads silence as "no such name". The devices come from
+ * GET /api/dhcp/leases/list (DhcpServer: View); without DHCP or that right there are none.
  */
-async function technitium(token: string | undefined, request: ProviderRequest) {
+async function technitium(
+	token: string | undefined,
+	request: ProviderRequest,
+	onDevices: OnDevices,
+) {
 	const data = record(
 		await request("/api/zones/list", bearer(need(token, "API token"))),
 	);
@@ -152,7 +202,7 @@ async function technitium(token: string | undefined, request: ProviderRequest) {
 		...records.filter((item) => !lan(item)),
 	];
 	const cut = zones.length + ordered.length > maxItems;
-	return clip([
+	const items = clip([
 		...zones.map(({ name, status, detail }): ReadingItem => {
 			const coverage = !read.get(name)
 				? "unavailable"
@@ -170,10 +220,103 @@ async function technitium(token: string | undefined, request: ProviderRequest) {
 		}),
 		...ordered,
 	]);
+	await handDevices(onDevices, async () => {
+		const leases = record(
+			await request("/api/dhcp/leases/list", bearer(token)),
+		);
+		if (leases.status !== "ok") throw new Error("No DHCP leases");
+		const all = list(record(leases.response).leases)
+			.map(record)
+			.filter(({ leaseExpires }) => {
+				const ends = leaseTime(leaseExpires);
+				return !ends || Date.parse(ends) > Date.now();
+			})
+			.map((lease) => ({
+				mac: macAddress(lease.hardwareAddress),
+				ip: text(lease.address),
+				name: text(lease.hostName),
+				at: leaseTime(lease.leaseObtained),
+			}));
+		return all.flatMap(({ mac, ...lease }) =>
+			// Of two leases for one device only the later one says where it is.
+			all.every(
+				(other) =>
+					!mac ||
+					other.mac !== mac ||
+					other.ip === lease.ip ||
+					(lease.at && other.at && other.at < lease.at),
+			)
+				? seenDevice(mac, [{ ...lease, leased: true }])
+				: [],
+		);
+	});
+	return items;
 }
 
-/** Pi-hole v6: POST /api/auth, GET /api/config/dns/{hosts,cnameRecords}, DELETE /api/auth. */
-async function pihole(password: string | undefined, request: ProviderRequest) {
+/**
+ * When a lease was given, which renewing does not change, or when it ends. Technitium writes ISO time today. Older
+ * versions wrote local time in the server's own format, which cannot be told apart: not known.
+ */
+function leaseTime(value: unknown): string | undefined {
+	const at = /^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)$/.test(text(value))
+		? Date.parse(text(value))
+		: Number.NaN;
+	return Number.isNaN(at) ? undefined : new Date(at).toISOString();
+}
+
+/** The devices of Pi-hole's network table; it lists ten unless told how many. */
+async function piholeDevices(
+	request: ProviderRequest,
+	session: RequestInit,
+): Promise<SeenDevice[]> {
+	const body = record(
+		await request(
+			`/api/network/devices?max_devices=${maxSeenDevices}&max_addresses=8`,
+			session,
+		),
+	);
+	if (!Array.isArray(body.devices)) throw new Error("No device list");
+	return body.devices
+		.map(record)
+		.map((device) => {
+			// Each address with its own time and name: the others can be old ones or, behind a
+			// repeater, another device's. One without a time can be months old.
+			const addresses = list(device.ips)
+				.map(record)
+				.flatMap(({ ip, name, lastSeen }) =>
+					typeof lastSeen === "number" &&
+					lastSeen > 0 &&
+					lastSeen < 100_000_000_000
+						? [
+								{
+									ip: text(ip),
+									name: text(name),
+									at: new Date(lastSeen * 1000).toISOString(),
+								},
+							]
+						: [],
+				)
+				.sort((a, b) => b.at.localeCompare(a.at));
+			return { device, addresses };
+		})
+		.sort((a, b) =>
+			(b.addresses[0]?.at ?? "").localeCompare(a.addresses[0]?.at ?? ""),
+		)
+		.flatMap(({ device, addresses }) =>
+			// Without a MAC address, hwaddr reads "ip-" and the address.
+			seenDevice(device.hwaddr, addresses, text(device.macVendor)),
+		);
+}
+
+/**
+ * Pi-hole v6: POST /api/auth, GET /api/config/dns/{hosts,cnameRecords} and
+ * /api/network/devices, DELETE /api/auth.
+ */
+async function pihole(
+	password: string | undefined,
+	request: ProviderRequest,
+	onDevices: OnDevices,
+) {
 	const auth = record(
 		record(
 			await request(
@@ -219,6 +362,7 @@ async function pihole(password: string | undefined, request: ProviderRequest) {
 					detail: `CNAME ${target}`,
 				});
 		}
+		await handDevices(onDevices, () => piholeDevices(request, session));
 		return clip(items);
 	} finally {
 		// Pi-hole allows few concurrent sessions, so always release this one.
@@ -525,12 +669,12 @@ async function docker(token: string | undefined, request: ProviderRequest) {
 }
 
 /** Read-only status for the network and compute connections an admin configured. */
-export const readInfra: ProviderReader = async (config, request) => {
+export const readInfra: ProviderReader = async (config, request, onDevices) => {
 	switch (config.driver) {
 		case "technitium":
-			return technitium(config.token, request);
+			return technitium(config.token, request, onDevices);
 		case "pihole":
-			return pihole(config.token, request);
+			return pihole(config.token, request, onDevices);
 		case "npm":
 			return npm(config.identity, config.token, request);
 		case "caddy":

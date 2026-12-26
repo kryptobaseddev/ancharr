@@ -10,6 +10,7 @@ import {
 	KnowledgeValidationError,
 	parseKnowledgeArchive,
 } from "../archive";
+import { isOldDefaultKind, UNKNOWN_KIND } from "../unconfirmed";
 import schemaYaml from "./primary.schema.yaml?raw";
 
 /** Schema for a separate, verified primary generation. */
@@ -182,7 +183,11 @@ export function indexPatch(
  * Reconstruct the complete v1 export, refusing missing, duplicate or mismatched records. Records
  * published after the import are not in the index; they follow it in the order of their own IDs.
  */
-export function decodePrimary(entries: BundleEntry[]): KnowledgeArchive {
+export function decodePrimary(
+	entries: BundleEntry[],
+	/** Keys of hosts that somebody said are servers, though an agent wrote them last. */
+	told: ReadonlySet<string> = new Set(),
+): KnowledgeArchive {
 	const records = new Map<string, BundleEntry>();
 	for (const entry of entries) {
 		requireValid(schema.kinds.has(entry.kind));
@@ -203,7 +208,17 @@ export function decodePrimary(entries: BundleEntry[]): KnowledgeArchive {
 		const entry = records.get(key);
 		requireValid(entry?.kind === kind);
 		records.delete(key);
-		const { [PROVENANCE]: _server, ...data } = schema.check(kind, entry.data);
+		const { [PROVENANCE]: provenance, ...data } = schema.check(
+			kind,
+			entry.data,
+		);
+		// Read as what it means everywhere, so no later write can turn it into somebody's own word.
+		if (
+			kind === "host" &&
+			isOldDefaultKind({ role: data.role, provenance }) &&
+			!told.has(key)
+		)
+			data.role = UNKNOWN_KIND;
 		return data;
 	}
 	const index = take(INDEX, "archive");

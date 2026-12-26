@@ -47,6 +47,7 @@ import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
 import {
 	KnowledgeUnavailableError,
+	knownDevicesQuery,
 	WorkspaceUnauthorizedError,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
@@ -103,6 +104,7 @@ import {
 	type MobileTab,
 	mobileMoreGroups,
 	type NavAccess,
+	opensConnection,
 	PAGE_LABELS,
 	type PrimaryGroup,
 	type PrimaryGroupId,
@@ -130,6 +132,7 @@ import {
 } from "./lazy-screen";
 import { ownsInventory } from "./live-setup-model";
 import { NetworkProfileForm, NetworkProfileSetup } from "./network-profile";
+import { ProxyQuestion } from "./proxy-question";
 import type { RouteTarget } from "./route-setup-plan";
 import { routinesQueryKey, useRoutines } from "./routines";
 import {
@@ -1370,8 +1373,9 @@ function Workspace({
 	const lastFocus = useRef<Element | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when another page has replaced the last one
 	useEffect(() => {
-		// Whoever scrolled the last page while waiting starts the new one at its top.
-		if (keepsLast) window.scrollTo(0, 0);
+		// Whoever scrolled the last page while waiting starts the new one at its top, or at the
+		// card a link asked for, which came into view just before this runs.
+		if (keepsLast && !opensConnection(route)) window.scrollTo(0, 0);
 		if (
 			lastFocus.current?.isConnected === false &&
 			document.activeElement === document.body
@@ -1382,6 +1386,10 @@ function Workspace({
 		page === "devices" && selectedDeviceId !== undefined
 			? hosts.find((h) => h.id === selectedDeviceId)
 			: undefined;
+	const knownDevices = useQuery({
+		...knownDevicesQuery(session?.user.id ?? "signed-out"),
+		enabled: Boolean(session) && !sample && selectedHost !== undefined,
+	});
 	const assistantContext = buildAssistantContext({
 		page,
 		device: selectedHost
@@ -2284,6 +2292,7 @@ function Workspace({
 								Manage accounts and scoped agent access.
 							</p>
 						</div>
+						<ProxyQuestion settled />
 						<UserAdmin />
 						<AgentKeys />
 					</div>
@@ -2313,7 +2322,13 @@ function Workspace({
 							onUnauthorized={onUnauthorized}
 						/>
 					) : null;
-				if (welcome && setupGuide) return setupGuide;
+				if (welcome && setupGuide)
+					return (
+						<>
+							<ProxyQuestion />
+							{setupGuide}
+						</>
+					);
 				if (emptyOverview) {
 					return (
 						<>
@@ -2567,6 +2582,7 @@ function Workspace({
 					return (
 						<DeviceDetail
 							host={activeHost}
+							known={activeHost && knownDevices.data?.[activeHost.id]}
 							requestedId={selectedDeviceId}
 							from={deviceSource}
 							inventory={inventory}
@@ -2581,6 +2597,8 @@ function Workspace({
 							onNotifications={openNotifications}
 							onConnections={manageConnections}
 							onSelectService={service}
+							onKindSaved={refreshArchive}
+							onUnauthorized={onUnauthorized}
 							onAddService={
 								sample || isAdmin
 									? (host) =>

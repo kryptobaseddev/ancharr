@@ -5,6 +5,7 @@ import type { Actor } from "@cleocode/akb-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { stubAuth, testProof } from "#/lib/test-auth";
 import { parseKnowledgeArchive } from "../archive";
+import { UNKNOWN_KIND } from "../unconfirmed";
 import { createGeneration } from "./activation.server";
 import type { AgentWrite } from "./agent-lane.server";
 
@@ -148,6 +149,197 @@ async function fixture() {
 	sqlite.close();
 	return boot();
 }
+
+/** Hosts with a kind, as an earlier release wrote them: "Server" for whatever it could not tell. */
+async function oldServer(
+	t: Awaited<ReturnType<typeof boot>>,
+	ids: string[],
+	run = "run-0",
+	more = {},
+) {
+	const { operations, submitOnce } = await import("./changes.server");
+	const { publishingAgent } = await import("./actors.server");
+	const { mergeArchive } = await import("./projection.server");
+	const actor = publishingAgent("setup");
+	await t.runtime.withPrimary(async ({ kb, archive }) => {
+		const hosts = ids.map((id, at) => ({
+			...box(id, 60 + at),
+			role: "Server",
+			...more,
+		}));
+		await submitOnce(kb, actor, {
+			ops: await operations(
+				kb,
+				actor,
+				archive,
+				mergeArchive(archive, { version: 1, inventory: { hosts }, facts: [] }),
+				() => ({ basis: "inferred", run }),
+			),
+			reason: "An earlier release",
+			evidence: [{ type: "system", ref: "test" }],
+			run,
+			idempotency_key: `${run}:old`,
+		});
+	});
+}
+const box = (id: string, end: number) => ({
+	id,
+	name: id,
+	role: "Server",
+	ip: `192.0.2.${end}`,
+});
+
+it("never lets Ancharr's old word for an unknown device pass as a server", async () => {
+	const t = await fixture();
+	const kinds = async () =>
+		Object.fromEntries(
+			(await t.kb.exportKnowledgeBase()).inventory.hosts?.map(
+				({ id, role }) => [id, role],
+			) ?? [],
+		);
+	const own = async (...hosts: object[]) =>
+		t.kb.importKnowledgeBase(
+			{ version: 1, inventory: { hosts }, facts: [] },
+			await testProof("import", "owner"),
+		);
+	await oldServer(t, ["old", "renamed", "retold", "chosen", "moved"]);
+	expect(await kinds()).toMatchObject({
+		old: UNKNOWN_KIND,
+		chosen: UNKNOWN_KIND,
+	});
+	expect(
+		t.kb.readKnowledgeSnapshotFromDb().hosts.find(({ id }) => id === "old"),
+	).toMatchObject({ role: UNKNOWN_KIND, provenance: { run: "run-0" } });
+	// The export coming back changes nothing and confirms nothing.
+	const { head } = await t.inspect();
+	await t.kb.importKnowledgeBase(
+		await t.kb.exportMarked(),
+		await testProof("import", "owner"),
+	);
+	expect((await t.inspect()).head).toBe(head);
+	// Nor does the export an earlier release made, which calls them all servers.
+	const { inventory, ...rest } = await t.kb.exportMarked();
+	await t.kb.importKnowledgeBase(
+		{
+			...rest,
+			inventory: {
+				...inventory,
+				hosts: inventory.hosts?.map((host) =>
+					host.role === UNKNOWN_KIND ? { ...host, role: "Server" } : host,
+				),
+			},
+		},
+		await testProof("import", "owner"),
+	);
+	expect((await t.inspect()).head).toBe(head);
+
+	const now = async (id: string) =>
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.find(
+			(host) => host.id === id,
+		) as ReturnType<typeof box>;
+	// A new name says nothing about the kind, whoever gives it.
+	await own({ ...(await now("renamed")), name: "Hall" });
+	await t.write(
+		"name",
+		{ hosts: [{ ...(await now("retold")), name: "Attic" }] },
+		{ agent: "chat", runId: "chat.1" },
+	);
+	// Nor does an agent that still uses the old word.
+	await t.write("again", { hosts: [{ ...box("moved", 64), os: "Linux" }] });
+	// The owner makes the record their own, and then says it is one.
+	await own({ ...(await now("chosen")), name: "Mine" });
+	await own({ ...(await now("chosen")), name: "chosen", role: "Server" });
+	expect(await kinds()).toMatchObject({
+		renamed: UNKNOWN_KIND,
+		retold: UNKNOWN_KIND,
+		moved: UNKNOWN_KIND,
+		chosen: "Server",
+	});
+	// From then on that is the owner's word, and nothing but the owner changes it.
+	for (const change of [{ role: UNKNOWN_KIND }, { name: "Other" }])
+		expect(
+			await t.outcomes(
+				t.write(`check-${Object.keys(change)}`, {
+					hosts: [{ ...box("chosen", 63), ...change }],
+				}),
+			),
+		).toEqual(["host:chosen held owner-confirmed"]);
+	expect(await now("chosen")).toEqual(box("chosen", 63));
+	expect((await t.inspect()).problems).toEqual([]);
+});
+
+it("keeps the word of somebody who told the assistant that it is a server", async () => {
+	const t = await fixture();
+	const chat = { agent: "chat", runId: "chat.1" };
+	await t.write("told", { hosts: [box("told", 61)] }, chat);
+	expect(
+		await t.outcomes(
+			t.write("check", { hosts: [{ ...box("told", 61), name: "Other" }] }),
+		),
+	).toEqual(["host:told held owner-confirmed"]);
+	await t.write(
+		"rename",
+		{ hosts: [{ ...box("told", 61), name: "Mine" }] },
+		chat,
+	);
+	expect((await t.kb.exportKnowledgeBase()).inventory.hosts).toContainEqual({
+		...box("told", 61),
+		name: "Mine",
+	});
+});
+
+it("keeps the word of a person or a chat that an earlier release let a check write over", async () => {
+	const t = await fixture();
+	const kind = async (id: string) =>
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.find(
+			(host) => host.id === id,
+		)?.role;
+	const undo = async (runId: string) =>
+		t.owner(async () =>
+			t.undo.undoAgentKnowledge({ runId }, await testProof("undo")),
+		);
+	// Guessed, told in a chat, then checked twice.
+	await oldServer(t, ["told"]);
+	expect(await kind("told")).toBe(UNKNOWN_KIND);
+	await oldServer(t, ["told"], "chat.1");
+	await oldServer(t, ["told"], "run-2", { os: "Linux" });
+	await oldServer(t, ["told"], "run-3", { os: "Debian" });
+	expect(await kind("told")).toBe("Server");
+	expect(
+		t.kb.readKnowledgeSnapshotFromDb().hosts.find(({ id }) => id === "told"),
+	).toMatchObject({ role: "Server", provenance: { run: "run-3" } });
+	// It is held from now on, like every word of a person.
+	expect(
+		await t.outcomes(
+			t.write("check", { hosts: [{ ...box("told", 60), os: "Other" }] }),
+		),
+	).toEqual(["host:told held owner-confirmed"]);
+	// Written by a person, then checked.
+	await t.kb.importKnowledgeBase(
+		{
+			version: 1,
+			inventory: { hosts: [{ ...box("own", 60), role: "Server" }] },
+			facts: [],
+		},
+		await testProof("import", "owner"),
+	);
+	await oldServer(t, ["own"], "run-4", { os: "Linux" });
+	expect(await kind("own")).toBe("Server");
+	// Taking the check back keeps the word. Taking the word itself back does not.
+	await undo("run-4");
+	expect(await kind("own")).toBe("Server");
+	await oldServer(t, ["back"], "run-5");
+	await oldServer(t, ["back"], "chat.2");
+	expect(await kind("back")).toBe("Server");
+	await undo("chat.2");
+	expect(await kind("back")).toBe(UNKNOWN_KIND);
+	// Nor does an older word count once something else was recorded in between.
+	await oldServer(t, ["since"], "chat.3");
+	await oldServer(t, ["since"], "run-6", { role: "Printer" });
+	await oldServer(t, ["since"], "run-7");
+	expect(await kind("since")).toBe(UNKNOWN_KIND);
+	expect((await t.inspect()).problems).toEqual([]);
+});
 
 it("publishes observed and inferred records at once, with server-assigned provenance and history", async () => {
 	const t = await fixture();

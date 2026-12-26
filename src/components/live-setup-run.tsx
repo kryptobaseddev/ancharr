@@ -399,8 +399,10 @@ export function RunScreen({
 				<div className="setup-column">
 					{(waiting || !over) && <NeedsYou view={view} send={send} />}
 					<ExternalPlan key={run.id} view={view} send={send} />
+					{over && !["undoing", "undone"].includes(run.status) && (
+						<Unidentified view={view} send={send} />
+					)}
 					{over && <Report view={view} undo={undo} />}
-					{over && <Unidentified view={view} send={send} />}
 				</div>
 				<div className="setup-column">
 					<SetupMap view={view} />

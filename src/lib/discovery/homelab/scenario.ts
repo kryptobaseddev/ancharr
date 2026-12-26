@@ -260,6 +260,14 @@ export function buildHomelab(
 					password: secret(),
 					hosts: [`${A(40)} ha.home.lan`],
 					cnames: ["media.home.lan,plex.home.lan"],
+					devices: [
+						{
+							hwaddr: "a4:ae:11:00:00:01",
+							ip: A(62),
+							name: "tv.home.lan",
+							maker: "Example Television",
+						},
+					],
 					entity: "pihole",
 				}),
 			],

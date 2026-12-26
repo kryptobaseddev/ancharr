@@ -5,6 +5,7 @@ import {
 	Download,
 	FileText,
 	Network,
+	Plus,
 	Search,
 	Server,
 	Upload,
@@ -44,6 +45,7 @@ import {
 	stageKnowledgeImport,
 } from "./knowledge-import-review";
 import { KnowledgeNotices } from "./knowledge-notices";
+import { ProxyQuestion } from "./proxy-question";
 
 const kindLabels: Record<KnowledgeIssueKind, string> = {
 	host: "Host",
@@ -70,6 +72,19 @@ function formatList(parts: string[]): string {
 	return `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
 }
 
+/** What a note can be. Every value must be one that kbRecordFactInputSchema accepts. */
+export const noteCategories = {
+	runbook: "Runbook",
+	topology: "Topology",
+	network: "Network",
+	storage: "Storage",
+	hardware: "Hardware",
+	decision: "Decision",
+} as const;
+
+/** The fewest characters the server accepts in each field of a note. */
+export const noteMinimum = { title: 3, summary: 5, content: 10 } as const;
+
 const deletedNoteNotice =
 	"Deleted. You can undo this until you dismiss this message or leave the page.";
 
@@ -90,6 +105,13 @@ export function KnowledgeExplorer({
 	const [markdown, setMarkdown] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
+	const [addingNote, setAddingNote] = useState(false);
+	const [noteTitle, setNoteTitle] = useState("");
+	const [noteCategory, setNoteCategory] =
+		useState<keyof typeof noteCategories>("runbook");
+	const [noteSummary, setNoteSummary] = useState("");
+	const [noteContent, setNoteContent] = useState("");
+	const [noteTags, setNoteTags] = useState("");
 	/** The run that brings back the note just deleted. */
 	const [removed, setRemoved] = useState<{
 		run: string;
@@ -304,6 +326,59 @@ export function KnowledgeExplorer({
 		}
 	}
 
+	async function createNote() {
+		if (busy || sample || !canManage) return;
+		const title = noteTitle.trim();
+		const summary = noteSummary.trim();
+		const content = noteContent.trim();
+		if (
+			title.length < noteMinimum.title ||
+			summary.length < noteMinimum.summary ||
+			content.length < noteMinimum.content
+		) {
+			setNotice(
+				`A note needs a title of at least ${noteMinimum.title} characters, a summary of at least ${noteMinimum.summary} and details of at least ${noteMinimum.content}.`,
+			);
+			return;
+		}
+		setBusy(true);
+		setNotice("");
+		try {
+			const tags = noteTags
+				.split(",")
+				.map((t) => t.trim())
+				.filter(Boolean)
+				.slice(0, 12);
+			await requestKnowledge(
+				"",
+				JSON.stringify({
+					title,
+					category: noteCategory,
+					summary,
+					content,
+					...(tags.length && { tags }),
+				}),
+			);
+			onArchive(
+				await parseArchiveResponse(await requestKnowledge("?format=export")),
+			);
+			setNoteTitle("");
+			setNoteSummary("");
+			setNoteContent("");
+			setNoteTags("");
+			setAddingNote(false);
+			setNotice(`Saved note "${title}".`);
+		} catch (error) {
+			if (error instanceof Response && error.status === 401)
+				return onUnauthorized();
+			setNotice(
+				"Could not save this note. Check the fields (avoid secrets or keys) and try again.",
+			);
+		} finally {
+			setBusy(false);
+		}
+	}
+
 	async function run(action: "markdown" | "export") {
 		setBusy(true);
 		setNotice("");
@@ -375,6 +450,15 @@ export function KnowledgeExplorer({
 					<Button
 						className="h-11"
 						disabled={busy}
+						variant="default"
+						aria-expanded={addingNote}
+						onClick={() => setAddingNote((open) => !open)}
+					>
+						<Plus aria-hidden /> Add note
+					</Button>
+					<Button
+						className="h-11"
+						disabled={busy}
 						variant="secondary"
 						aria-pressed={!!markdown}
 						onClick={() => (markdown ? setMarkdown("") : void run("markdown"))}
@@ -417,6 +501,127 @@ export function KnowledgeExplorer({
 					/>
 				</div>
 			)}
+			{!sample && canManage && addingNote && (
+				<section
+					aria-labelledby="kb-add-note-heading"
+					className="hub-card space-y-3"
+				>
+					<h2 id="kb-add-note-heading" className="hub-heading">
+						Add knowledge note or runbook
+					</h2>
+					<div className="grid gap-3 md:grid-cols-2">
+						<div className="space-y-1">
+							<label
+								htmlFor="kb-note-title"
+								className="block text-sm font-medium"
+							>
+								Title
+							</label>
+							<Input
+								id="kb-note-title"
+								className="h-11"
+								placeholder="e.g. NAS UPS shutdown sequence"
+								value={noteTitle}
+								disabled={busy}
+								onChange={(event) => setNoteTitle(event.target.value)}
+							/>
+						</div>
+						<div className="space-y-1">
+							<label
+								htmlFor="kb-note-category"
+								className="block text-sm font-medium"
+							>
+								Category
+							</label>
+							<select
+								id="kb-note-category"
+								className="h-11 w-full rounded-lg border bg-background px-3 text-sm"
+								value={noteCategory}
+								disabled={busy}
+								onChange={(event) =>
+									setNoteCategory(event.target.value as typeof noteCategory)
+								}
+							>
+								{Object.entries(noteCategories).map(([value, label]) => (
+									<option key={value} value={value}>
+										{label}
+									</option>
+								))}
+							</select>
+						</div>
+					</div>
+					<div className="space-y-1">
+						<label
+							htmlFor="kb-note-summary"
+							className="block text-sm font-medium"
+						>
+							Summary
+						</label>
+						<Input
+							id="kb-note-summary"
+							className="h-11"
+							placeholder="One-line summary indexed by AKB search"
+							value={noteSummary}
+							disabled={busy}
+							onChange={(event) => setNoteSummary(event.target.value)}
+						/>
+					</div>
+					<div className="space-y-1">
+						<label
+							htmlFor="kb-note-content"
+							className="block text-sm font-medium"
+						>
+							Details
+						</label>
+						<textarea
+							id="kb-note-content"
+							className="min-h-28 w-full rounded-lg border bg-background p-3 text-sm"
+							placeholder="Steps, topology notes, or decisions (never store passwords or API keys)"
+							value={noteContent}
+							disabled={busy}
+							onChange={(event) => setNoteContent(event.target.value)}
+						/>
+					</div>
+					<div className="space-y-1">
+						<label htmlFor="kb-note-tags" className="block text-sm font-medium">
+							Tags (optional, comma-separated)
+						</label>
+						<Input
+							id="kb-note-tags"
+							className="h-11"
+							placeholder="e.g. nas, power, recovery"
+							value={noteTags}
+							disabled={busy}
+							onChange={(event) => setNoteTags(event.target.value)}
+						/>
+					</div>
+					<div className="flex flex-wrap gap-2">
+						<Button
+							type="button"
+							className="h-11"
+							disabled={
+								busy ||
+								!noteTitle.trim() ||
+								!noteSummary.trim() ||
+								!noteContent.trim()
+							}
+							onClick={() => void createNote()}
+						>
+							Save note
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							className="h-11"
+							disabled={busy}
+							onClick={() => setAddingNote(false)}
+						>
+							Cancel
+						</Button>
+					</div>
+				</section>
+			)}
+			{!sample && canManage && <ProxyQuestion />}
 			{!sample && canManage && (
 				<KnowledgeNotices
 					busy={busy}

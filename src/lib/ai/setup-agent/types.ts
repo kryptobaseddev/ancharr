@@ -128,6 +128,19 @@ export interface WorkItem {
 	updatedAt: string;
 }
 
+/** One name the owner gave a found device or service, and the press that gave it. */
+export interface GivenName {
+	/** The run of that one change, which can be undone alone. Newer ones sort later. */
+	batch: string;
+	name: string;
+	/** Undoing it was refused, because the record changed since. */
+	kept?: true;
+}
+
+/** Every name given in the run, oldest first. Several people can have named the same one. */
+export const givenNames = ({ detail }: Pick<WorkItem, "detail">) =>
+	(detail.names ?? []) as GivenName[];
+
 export interface QuestionChoice {
 	id: string;
 	label: string;
@@ -240,6 +253,16 @@ export const waitsForOwnerDecision = (
 	change: Pick<SetupChange, "status" | "jobId">,
 ): boolean => change.status === "held" && change.jobId !== null;
 
+/** What a record is called now, by the reference changes and conclusions use for it. */
+export interface RecordName {
+	ref: string;
+	name: string;
+	/** Where a device or service is; null for anything else. */
+	address: string | null;
+	/** False while only an agent wrote it: its name can then be network text. */
+	confirmed: boolean;
+}
+
 export interface RunView {
 	run: SetupRun;
 	work: WorkItem[];
@@ -253,6 +276,7 @@ export interface RunView {
 	progress: { hostsDone: number; hostsTotal: number } | null;
 	/** The lines of the network map between recorded hosts and services. */
 	relations: Relation[];
+	records: RecordName[];
 }
 
 export type ExternalSystem = "dns" | "proxy" | "tailscale";
