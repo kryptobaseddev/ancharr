@@ -37,6 +37,7 @@ import {
 	KnowledgeValidationError,
 } from "#/lib/kb/engine.server";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { readApps } from "./apps.server";
 import {
 	buildChange,
 	type ChangeSpec,
@@ -783,6 +784,7 @@ async function handle(
 		case "unclear":
 		case "silent":
 		case "service-down":
+		case "app-down":
 			return;
 	}
 }
@@ -826,6 +828,7 @@ export async function currentDrift(
 	return compare({
 		archive,
 		sightings: readSightings(),
+		apps: readApps(),
 		allows,
 		declined: isDeclined,
 		watch: readWatch(),

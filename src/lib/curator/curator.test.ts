@@ -257,13 +257,18 @@ async function home(
 			body: (await response.json()) as { error?: string },
 		};
 	}
-	function connect(id: string, baseUrl: string, reading?: Reading) {
+	function connect(
+		id: string,
+		baseUrl: string,
+		reading?: Reading,
+		driver = "plex",
+	) {
 		const configJson = JSON.stringify({ reading });
 		db.insert(schema.providers)
 			.values({
 				id,
 				kind: "media",
-				driver: "plex",
+				driver,
 				name: id,
 				baseUrl,
 				configJson,
@@ -3019,6 +3024,8 @@ describe("when a heartbeat is due in the middle of another pass", () => {
 		});
 		expect(t.store.readState("unfinished", null)).toBeNull();
 		stuck.hanging = false;
+		// A slow machine may need more than the 100 ms from above for an address that answers.
+		t.runner.configureCurator(t.deps);
 		await t.run("network-scan", 1);
 		expect(t.store.readState("scan-gaps", true)).toBe(false);
 	}, 20_000);
@@ -3884,3 +3891,192 @@ it("interrupts once when the NAS is down for two hours", async () => {
 	expect(told.filter((line) => line.includes("Storage"))).toHaveLength(2);
 	expect(t.summary().needsYou).toEqual([]);
 }, 120_000);
+
+describe("an app known only by its name behind a proxy", () => {
+	const proxy = "192.168.1.5";
+	const name = "photos.home.example";
+	const upstream = "192.168.1.21";
+
+	async function behind(routesTo: string[] = [`http://${upstream}:2342`]) {
+		const t = await home({
+			owner: {
+				...recorded,
+				inventory: {
+					...recorded.inventory,
+					hosts: [
+						...recorded.inventory.hosts,
+						{ id: "edge", name: "Edge", role: "Proxy", ip: proxy },
+					],
+					services: [
+						...recorded.inventory.services,
+						{
+							id: "caddy",
+							name: "Caddy",
+							category: "Proxy",
+							host: "edge",
+							ip: proxy,
+							port: 80,
+							url: `http://${proxy}`,
+						},
+						{
+							id: "photos",
+							name: "Photos",
+							category: "Media",
+							ip: proxy,
+							port: 80,
+							domain: name,
+							url: `http://${name}`,
+						},
+					],
+				},
+			},
+		});
+		const asked: string[] = [];
+		const app = { status: 200 };
+		t.hosts[proxy] = {
+			ports: {
+				80: (probe) => {
+					if (probe.hostHeader !== name)
+						return page("Welcome", "", 200, { server: "Caddy" });
+					asked.push(probe.path);
+					return page("Photos", "", app.status);
+				},
+			},
+		};
+		const caddy = (id: string, port: number, reading: Reading) =>
+			t.connect(id, `http://${proxy}:${port}`, reading, "caddy");
+		caddy("edge-caddy", 2019, {
+			ok: true,
+			checkedAt: new Date(start).toISOString(),
+			detail: "ok",
+			items: routesTo.map((to, n) => ({
+				id: `route:${n}`,
+				name,
+				kind: "route" as const,
+				status: "configured",
+				labels: { upstream: to },
+			})),
+		});
+		const { listFindings } = await import("#/lib/routines/engine.server");
+		const reports = () =>
+			listFindings()
+				.filter(({ routine }) => routine === "device-check")
+				.map(({ title }) => title);
+		const route = (names: string, to: string, extra = {}) => ({
+			id: `route:${names}:${to}`,
+			name: names,
+			kind: "route" as const,
+			status: "configured",
+			labels: { upstream: to, ...extra },
+		});
+		const second = (items: ReturnType<typeof route>[], ok = true) =>
+			caddy("edge-second", 2020, {
+				ok,
+				checkedAt: new Date(start).toISOString(),
+				detail: ok ? "ok" : "no answer",
+				items,
+			});
+		return { ...t, asked, app, reports, route, second };
+	}
+
+	it("is reported after three gateway errors over ten minutes, and when it is back", async () => {
+		const t = await behind();
+		await t.run("device-check");
+		expect(t.asked).toEqual(["/"]);
+		// An answer that refuses is an answer.
+		t.app.status = 401;
+		await t.run("device-check", 60);
+		t.app.status = 502;
+		await t.run("device-check", 60);
+		await t.run("device-check", 5);
+		expect(t.reports()).toEqual([]);
+		await t.run("device-check", 5);
+		expect(t.reports()).toEqual(["Photos is not answering"]);
+		// The proxy goes too: that is one report, and nobody claims that the app is back.
+		const edge = t.hosts[proxy];
+		delete t.hosts[proxy];
+		await t.silence();
+		expect(t.reports()).toEqual(["Edge is not answering"]);
+		const texts = () => t.summary().changed.map(({ text }) => text);
+		expect(texts()).not.toContain("Photos answers again.");
+		t.hosts[proxy] = edge;
+		t.app.status = 200;
+		await t.run("device-check", 15);
+		expect(t.reports()).toEqual([]);
+		expect(texts()).toEqual(
+			expect.arrayContaining(["Edge answers again.", "Photos answers again."]),
+		);
+	}, 20_000);
+
+	it.each([
+		["leads to a device nobody can place", ["http://photos:2342"]],
+		[
+			"has one route nobody can place",
+			[`http://${upstream}:2342`, "http://photos:2342"],
+		],
+		["leads outside the approved networks", ["http://192.168.9.9:2342"]],
+	])("is never asked when its name %s", async (_why, to) => {
+		const t = await behind(to);
+		t.app.status = 502;
+		for (const after of [0, 5, 6]) await t.run("device-check", after);
+		expect(t.asked).toEqual([]);
+		expect(t.lab.resolved).toEqual([]);
+		expect(t.reports()).toEqual([]);
+	});
+
+	it.each([
+		["another proxy there cannot be read", [], false],
+		["another proxy there has a wildcard for it", ["*.home.example"], true],
+		["another proxy there takes every name", ["srv0 route 1"], true],
+	])("is never asked when %s", async (_why, names, ok) => {
+		const t = await behind();
+		t.second(
+			names.map((n) => t.route(n, "http://192.168.9.9:80")),
+			ok,
+		);
+		await t.run("device-check");
+		expect(t.asked).toEqual([]);
+		// Once all of it leads to devices Ancharr may contact, it is.
+		t.second(
+			names.map((n) => t.route(n, `http://${media}:80`)),
+			true,
+		);
+		await t.run("device-check", 60);
+		expect(t.asked).toEqual(["/"]);
+		t.second([t.route(name, `http://${media}:80`, { unread: "upstreams" })]);
+		await t.run("device-check", 60);
+		expect(t.asked).toEqual(["/"]);
+	});
+
+	it("is no longer reported once its device may not be contacted", async () => {
+		const t = await behind();
+		await t.run("device-check");
+		t.app.status = 503;
+		for (const after of [60, 5, 6]) await t.run("device-check", after);
+		expect(t.reports()).toEqual(["Photos is not answering"]);
+		const { neverContact } = await import(
+			"#/lib/discovery/approved-scope.server"
+		);
+		const { testProof } = await import("#/lib/test-auth");
+		neverContact(upstream, await testProof("ranges", "u-admin"));
+		await t.run("device-check", 60);
+		expect(t.reports()).toEqual([]);
+		expect(t.summary().changed.map(({ text }) => text)).toContain(
+			"Ancharr no longer checks Photos, so it cannot tell whether it answers.",
+		);
+		expect(t.store.readState("incidents", {})).toEqual({});
+	});
+
+	it("is not asked from the moment its device is never to be contacted", async () => {
+		const t = await behind();
+		await t.run("device-check");
+		expect(t.asked).toHaveLength(1);
+		const { neverContact } = await import(
+			"#/lib/discovery/approved-scope.server"
+		);
+		const { testProof } = await import("#/lib/test-auth");
+		neverContact(upstream, await testProof("ranges", "u-admin"));
+		await t.run("device-check", 60);
+		expect(t.asked).toHaveLength(1);
+	});
+});

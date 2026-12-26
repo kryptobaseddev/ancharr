@@ -1654,6 +1654,7 @@ it("confirms no sentence of a device along with other names", () => {
 		device(45, { device: { name: dashed, confirmed: false } }),
 		// The home's own servers call it that.
 		device(46, { knownAs: "the-tv-in-the-living-room.home.lan" }),
+		device(47, { knownAs: `${"a".repeat(33)}.home.lan` }),
 	];
 	const value = { run: { status: "completed" as const }, work };
 	const press = (typed: Record<string, string> = {}) =>
@@ -1668,7 +1669,7 @@ it("confirms no sentence of a device along with other names", () => {
 	expect(html).toContain("Confirm all 3 names");
 	expect(
 		html.match(/Too long for a name, so “Confirm all” leaves/g),
-	).toHaveLength(4);
+	).toHaveLength(5);
 	expect(html).toMatch(/aria-describedby="[^"]*-alone"/);
 	expect(html).toContain(`value="${sentence}"`);
 });

@@ -1439,7 +1439,21 @@ export async function handleSetup(request: Request): Promise<Response> {
 		await ensureAuthConfigFresh();
 		const pending = needsSetup() && wizardEnabled();
 		const live = liveSettings();
-		const session = await auth.api.getSession({ headers: request.headers });
+		// A proxy may add a password of its own to every request, which no session accepts.
+		const session = await auth.api
+			.getSession({ headers: request.headers })
+			.catch((error: unknown) => {
+				if (error instanceof APIError && error.statusCode === 403) return error;
+				throw error;
+			});
+		if (session instanceof APIError)
+			return json(
+				{
+					error:
+						"Something in front of Ancharr, such as a proxy with its own password, adds an Authorization header. Turn that off for this address.",
+				},
+				403,
+			);
 		const member = session && !session.user.isAnonymous && !session.user.banned;
 		const isOwner =
 			member &&

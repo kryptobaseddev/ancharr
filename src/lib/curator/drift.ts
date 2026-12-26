@@ -73,6 +73,16 @@ export type Drift = { key: string } & (
 			/** Nothing it ran answers any more, so another device may have its address now. */
 			allGone: boolean;
 	  }
+	/** Its proxy answers, but only to say that the app behind the name does not. */
+	| {
+			kind: "app-down";
+			serviceId: string;
+			name: string;
+			ip: string;
+			port: number;
+			since: string;
+			usuallyOn: boolean;
+	  }
 	| { kind: "absent"; hostId: string; since: string }
 	| { kind: "returned"; hostId: string; ip: string }
 );
@@ -80,6 +90,10 @@ export type Drift = { key: string } & (
 export interface DriftInput {
 	archive: KnowledgeArchive;
 	sightings: ReadonlyMap<string, Sighting>;
+	/** What apps behind a proxy last answered at their names, by service. */
+	apps?: Readonly<
+		Record<string, { misses: number; missedSince: string | null }>
+	>;
 	/** Whether the owner lets Ancharr contact an address now. No other is compared. */
 	allows: (ip: string) => boolean;
 	/** Differences the owner chose to leave as they are. */
@@ -446,6 +460,32 @@ export function compare(input: DriftInput): Drift[] {
 		}
 		for (const row of own.filter(({ misses }) => misses === 0))
 			comparePorts(row, host, services, isWatched(host, row, input), now, out);
+	}
+
+	for (const service of services) {
+		const app = input.apps?.[service.id];
+		const row = sightings.get(service.ip);
+		// A proxy that is down itself is one report, not one for each name.
+		if (
+			!app?.missedSince ||
+			!isSilent(app, now) ||
+			!isBehindProxy(service) ||
+			!input.allows(service.ip) ||
+			row?.misses !== 0 ||
+			row.ports[service.port]?.misses !== 0
+		)
+			continue;
+		const proxy = hostAt.get(service.ip);
+		out.push({
+			key: `app:${service.id}`,
+			kind: "app-down",
+			serviceId: service.id,
+			name: service.domain ?? service.name,
+			ip: service.ip,
+			port: service.port,
+			since: app.missedSince,
+			usuallyOn: !proxy || isWatched(proxy, row, input),
+		});
 	}
 
 	for (const row of unrecorded)

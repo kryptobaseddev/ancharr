@@ -687,7 +687,7 @@ function runOne(
 /** Gathering what they compare is all that routines ever wait for. Then each only computes. */
 const gatherLimitMs = 2 * 60_000;
 
-/** A pass that waits longer ends here and settles nothing, so the next one can run. */
+/** A pass that waits longer ends here, so the next one can run. */
 async function inTime<T>(work: Promise<T>): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
@@ -705,6 +705,60 @@ async function inTime<T>(work: Promise<T>): Promise<T> {
 		clearTimeout(timer);
 	}
 }
+
+const NOT_GATHERED = "routines:not-gathered";
+
+/**
+ * What all routines compare could not be read, so none of them ran. That is one notice, held by
+ * whichever of them was due, and they wait for their next time instead of failing at every tick.
+ */
+function tellNotGathered(ids: readonly ScheduleId[], now: Date) {
+	for (const id of ids) scheduleRoutine(id, now);
+	// No error text: it can carry what a connection reported.
+	console.error("[ancharr] The records and readings could not be gathered");
+	const [routine] = ids;
+	const change = db.transaction(
+		() => {
+			db.update(findingsTable)
+				.set({ routine })
+				.where(eq(findingsTable.fingerprint, NOT_GATHERED))
+				.run();
+			return settle(
+				routine,
+				[
+					{
+						fingerprint: NOT_GATHERED,
+						routine: routine as Finding["routine"],
+						severity: "warning",
+						title: "The routines could not run",
+						detail:
+							"Ancharr could not read its records and saved readings, or it took too long. It tries again at the next time of each routine. What they found before may be out of date.",
+						subject: { type: "host", id: "ancharr-checks", name: "Ancharr" },
+						source: "Ancharr",
+						ask: "The routines could not run, because Ancharr could not read its records and saved readings. What can I check?",
+					},
+				],
+				now,
+				true,
+			);
+		},
+		{ behavior: "immediate" },
+	);
+	return { found: 1, ...change, briefing: readBriefing() };
+}
+
+/** A pass that could read everything ends that notice, whichever routine holds it. */
+const closeNotGathered = (now: Date): number =>
+	db
+		.update(findingsTable)
+		.set({ status: "resolved", resolvedAt: now })
+		.where(
+			and(
+				eq(findingsTable.fingerprint, NOT_GATHERED),
+				eq(findingsTable.status, "open"),
+			),
+		)
+		.run().changes;
 
 /**
  * Evaluate routines against local state and settle their findings. Passes never
@@ -741,7 +795,12 @@ export async function runRoutines(
 				resolved: 0,
 				briefing: readBriefing(),
 			};
-		const state = await inTime(gatherState(now));
+		let state: HubState;
+		try {
+			state = await inTime(gatherState(now));
+		} catch {
+			return { ran: handed, ...tellNotGathered(ids, now) };
+		}
 		const settled = ids
 			// Without knowledge there is nothing to compare, so earlier drift findings stay open.
 			.filter((id) => !(state.knowledgeProblem && id === "inventory-drift"))
@@ -755,7 +814,7 @@ export async function runRoutines(
 		const total = {
 			found: sum("found"),
 			opened: sum("opened"),
-			resolved: sum("resolved"),
+			resolved: sum("resolved") + closeNotGathered(now),
 		};
 		// A connection that fails may be a device that is down: look now, not within the hour.
 		// Only the schedule or an administrator starts a look, so a model's run does not cause one.

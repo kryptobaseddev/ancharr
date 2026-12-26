@@ -391,27 +391,108 @@ it("keeps every other check running and says why when knowledge cannot be opened
 	);
 });
 
-it("ends a pass that waits too long, so the next one runs", async () => {
+it.each([
+	"fails",
+	"takes too long",
+])("tells once that gathering %s, keeps what was found and waits for the next time", async (how) => {
 	const { engine, saveReading } = await setup();
+	const at = (minutes: number) =>
+		new Date(Date.UTC(2026, 11, 1) + minutes * 60_000);
 	saveReading("nas", "ugreen", volume(96));
+	await engine.runRoutines(["storage-capacity"], "manual", at(0));
+	const [full] = engine.listFindings();
 	const kb = await import("#/lib/kb/engine.server");
+	const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 	const read = vi
 		.spyOn(kb, "exportKnowledgeBase")
-		.mockReturnValue(new Promise(() => undefined));
+		.mockImplementation(() =>
+			how === "fails"
+				? Promise.reject(new Error("private text"))
+				: new Promise(() => undefined),
+		);
+	const local = engine.scheduleIds.filter(
+		(id) => !/^(?:device-check|network-scan|knowledge-upkeep)$/.test(id),
+	);
+	const notice = "The routines could not run";
+	const titles = () => engine.listFindings().map(({ title }) => title);
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	try {
-		const stuck = engine.runRoutines(["storage-capacity"], "manual");
-		const ended = expect(stuck).rejects.toThrow("waited too long");
-		await vi.advanceTimersByTimeAsync(121_000);
-		await ended;
+		for (const [minute, ids] of [
+			[1, local],
+			// Others are due next time, and it is still one notice.
+			[2, [...local].reverse()],
+		] as const) {
+			const pass = engine.runRoutines([...ids], "scheduled", at(minute));
+			await vi.advanceTimersByTimeAsync(121_000);
+			const { ran, briefing } = await pass;
+			expect(ran).toEqual([]);
+			expect(briefing.findings.map(({ title }) => title).sort()).toEqual(
+				[full.title, notice].sort(),
+			);
+			for (const id of local)
+				expect(engine.dueRoutines(at(minute + 1))).not.toContain(id);
+		}
 	} finally {
 		vi.useRealTimers();
 		read.mockRestore();
 	}
-	expect(engine.listFindings()).toEqual([]);
-	await engine.runRoutines(["storage-capacity"], "manual");
-	expect(engine.listFindings()).toHaveLength(1);
+	// Neither confirmed nor over.
+	expect(
+		engine.listFindings().find((f) => f.fingerprint === full.fingerprint),
+	).toEqual(full);
+	expect(JSON.stringify(log.mock.calls)).not.toContain("private text");
+	log.mockRestore();
+	// Any pass that works ends it, whichever routine runs.
+	await engine.runRoutines(["storage-capacity"], "scheduled", at(3));
+	expect(titles()).toEqual([full.title]);
 }, 10_000);
+
+it("keeps every finding of a routine that fails, beside more than 500 others", async () => {
+	const { engine, saveReading, db, schema } = await setup();
+	const at = (minutes: number) =>
+		new Date(Date.UTC(2026, 11, 1) + minutes * 60_000);
+	saveReading("nas", "ugreen", volume(96));
+	await engine.runRoutines(["storage-capacity"], "manual", at(0));
+	const [full] = engine.listFindings();
+	db.insert(schema.findings)
+		.values(
+			Array.from({ length: 520 }, (_, n) => ({
+				fingerprint: `inventory-drift:host:h${n}:x`,
+				routine: "inventory-drift",
+				severity: "info" as const,
+				title: "Synthetic",
+				detail: "Synthetic",
+				subjectJson: JSON.stringify({ type: "host", id: `h${n}`, name: "h" }),
+				source: "Test",
+				ask: "?",
+				status: "open" as const,
+				firstSeen: at(1),
+				lastSeen: at(1),
+			})),
+		)
+		.run();
+	const { builtinRoutines } = await import("./catalog");
+	const storage = builtinRoutines.find(({ id }) => id === "storage-capacity");
+	if (!storage) throw new Error("no such routine");
+	const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	const broken = vi.spyOn(storage, "evaluate").mockImplementation(() => {
+		throw new Error("private text");
+	});
+	const { resolved } = await engine.runRoutines(
+		["storage-capacity"],
+		"scheduled",
+		at(2),
+	);
+	broken.mockRestore();
+	log.mockRestore();
+	expect(resolved).toBe(0);
+	const row = db
+		.select()
+		.from(schema.findings)
+		.all()
+		.find(({ fingerprint }) => fingerprint === full.fingerprint);
+	expect(row).toMatchObject({ status: "open", resolvedAt: null });
+});
 
 it.each([
 	"evaluated",

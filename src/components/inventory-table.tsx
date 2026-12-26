@@ -15,6 +15,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUpDown, Search } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { type HomeKind, homeKinds } from "#/lib/discovery/self-description";
 import type { HubHost, HubService } from "./hub-data";
 import { Input } from "./ui/input";
 
@@ -53,11 +54,17 @@ export function InventoryTable({
 	services,
 	selectDevice,
 	selectService,
+	onRoleChange,
+	onUndoRole,
+	undoRoleIds,
 }: {
 	hosts: HubHost[];
 	services: HubService[];
 	selectDevice: (host: HubHost) => void;
 	selectService: (service: HubService) => void;
+	onRoleChange?: (host: HubHost, role: string) => void;
+	onUndoRole?: (host: HubHost) => void;
+	undoRoleIds?: ReadonlySet<string>;
 }) {
 	const [filterInput, setFilterInput] = useState("");
 	const [globalFilter] = useDebouncedValue(filterInput, { wait: 200 });
@@ -198,6 +205,45 @@ export function InventoryTable({
 													onClick={() => select(row.original)}
 												>
 													{row.original.name}
+												</button>
+											) : cell.column.id === "detail" &&
+												row.original.host &&
+												onRoleChange ? (
+												<select
+													aria-label={`Kind for ${row.original.name}`}
+													className="h-10 max-w-full bg-transparent text-xs"
+													value={row.original.detail}
+													onChange={(event) => {
+														const host = row.original.host;
+														if (host) onRoleChange(host, event.target.value);
+													}}
+												>
+													{!homeKinds.includes(
+														row.original.detail as HomeKind,
+													) && (
+														<option value={row.original.detail}>
+															{row.original.detail}
+														</option>
+													)}
+													{homeKinds.map((kind) => (
+														<option value={kind} key={kind}>
+															{kind}
+														</option>
+													))}
+												</select>
+											) : cell.column.id === "status" &&
+												row.original.host &&
+												onUndoRole &&
+												undoRoleIds?.has(row.original.host.id) ? (
+												<button
+													type="button"
+													className="min-h-10 text-xs text-primary"
+													onClick={() => {
+														const host = row.original.host;
+														if (host) onUndoRole(host);
+													}}
+												>
+													Undo kind
 												</button>
 											) : (
 												<span className="truncate">

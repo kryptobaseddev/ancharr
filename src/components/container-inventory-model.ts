@@ -103,6 +103,15 @@ export function containerInventory(
 	services: HubService[],
 	now: number,
 ): { sources: ContainerSource[]; rows: ContainerRow[] } {
+	const servicesByContainer = new Map<string, HubService[]>();
+	for (const service of services) {
+		const container = service.container;
+		if (typeof container !== "string") continue;
+		const matches = servicesByContainer.get(container);
+		if (matches) matches.push(service);
+		else servicesByContainer.set(container, [service]);
+	}
+	const providersByName = new Map<string, Set<string>>();
 	const docker = providers.filter((p) => p.driver === "docker");
 	const sources: ContainerSource[] = [];
 	const rows: ContainerRow[] = [];
@@ -143,11 +152,14 @@ export function containerInventory(
 			const portsKnown = "state" in labels || "ports" in labels;
 			const key = `${provider.id}:${item.id}`;
 			const hostPorts = [...new Set(ports.map((p) => p.host))];
-			const candidates = services.filter((s) => s.container === item.name);
+			const candidates = servicesByContainer.get(item.name) ?? [];
 			const name =
 				item.name.length >= 2 && /[a-z0-9]/i.test(item.name)
 					? item.name.slice(0, 80)
 					: "";
+			const providerIds = providersByName.get(item.name);
+			if (providerIds) providerIds.add(provider.id);
+			else providersByName.set(item.name, new Set([provider.id]));
 			rows.push({
 				key,
 				providerId: provider.id,
@@ -180,9 +192,7 @@ export function containerInventory(
 		}
 	}
 	for (const row of rows)
-		row.duplicate = rows.some(
-			(other) => other.name === row.name && other.providerId !== row.providerId,
-		);
+		row.duplicate = (providersByName.get(row.name)?.size ?? 0) > 1;
 	return { sources, rows };
 }
 

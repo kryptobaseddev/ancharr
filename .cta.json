@@ -22,8 +22,9 @@
   "chosenAddOns": [
     "tanstack-query",
     "form",
-    "store",
     "ai",
+    "db",
+    "better-auth",
     "mcp",
     "drizzle",
     "shadcn",

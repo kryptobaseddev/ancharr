@@ -29,6 +29,8 @@ export interface Problem {
 	proof?:
 		| { hostId: string }
 		| { serviceId: string }
+		/** An app behind a proxy, whose own answer counts and not that of the proxy. */
+		| { appId: string }
 		| { ips: string[] }
 		| { finished: true };
 	/** Its name, when this is something that stopped answering. */
@@ -324,6 +326,29 @@ export function findProblems(input: WorkflowInput): Problem[] {
 					covers: connectionsAt([d.ip], d.port).map(
 						({ id }) => `provider:${id}`,
 					),
+				},
+			);
+		}
+		if (d.kind === "app-down") {
+			const service = services.find(({ id }) => id === d.serviceId);
+			if (!service || !d.usuallyOn) continue;
+			add(
+				"device-check",
+				"app",
+				"critical",
+				{ type: "service", id: service.id, name: service.name },
+				{
+					title: `${service.name} is not answering`,
+					detail: `The proxy at ${d.ip} answers, but for ${duration(now.getTime() - Date.parse(d.since))} it has said that it cannot reach the app behind ${d.name}.`,
+					ask: `The proxy at ${d.ip} gives a gateway error for ${d.name}, so the app behind it seems to be down. What are the usual causes?`,
+				},
+				{
+					urgent: "service",
+					outage: service.name,
+					ip: d.ip,
+					since: d.since,
+					over: `${service.name} answers again.`,
+					proof: { appId: service.id },
 				},
 			);
 		}

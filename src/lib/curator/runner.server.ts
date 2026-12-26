@@ -32,6 +32,7 @@ import {
 	scheduleRoutine,
 	settleFindings,
 } from "#/lib/routines/engine.server";
+import { askableApps, proxyAnswers, readApps, saveApps } from "./apps.server";
 import {
 	addressesOf,
 	type Drift,
@@ -47,10 +48,12 @@ import {
 import {
 	type Approval,
 	approval,
+	askApps,
 	type Checked,
 	checkTargets,
 	knockAt,
 	knownTargets,
+	maxApps,
 	scanPiece,
 	scanPieces,
 	sweepPiece,
@@ -637,7 +640,10 @@ function usualAddresses(
 /** The light look: recorded devices on their own ports, and addresses that wait for a second look. */
 async function checkDevices(pass: Pass): Promise<void> {
 	const { allowed, now } = pass;
-	if (!allowed) return;
+	if (!allowed) {
+		saveApps([], new Map(), now);
+		return;
+	}
 	const known = readSightings();
 	const archive = await exportKnowledgeBase();
 	const usual = usualAddresses(archive, known);
@@ -676,6 +682,8 @@ async function checkDevices(pass: Pass): Promise<void> {
 	const complete = checked.complete && left === 0;
 	settle(pass, { known, usual, gateway, checked, complete });
 	const goesOn = checked.cut && (checked.finished.size > 0 || !whole);
+	if (!goesOn)
+		await checkApps(pass, archive, [...earlier, ...checked.finished], turn);
 	writeState(
 		"check",
 		goesOn
@@ -690,6 +698,39 @@ async function checkDevices(pass: Pass): Promise<void> {
 		scheduleRoutine("device-check", now, minute, true);
 	} else if (complete) pass.checked = true;
 	else countUnfinished(now);
+}
+
+/**
+ * Ask the apps behind the proxies this check finished, where Ancharr may and the proxy answers. The
+ * heartbeat never waits for them.
+ */
+async function checkApps(
+	pass: Pass,
+	archive: KnowledgeArchive,
+	finished: readonly string[],
+	turn: number,
+): Promise<void> {
+	const { allowed, now } = pass;
+	if (!allowed || readState("blind", null) || pass.isDue()) return;
+	const askable = askableApps(archive, allowed.allows);
+	const sightings = readSightings();
+	const ready = askable.filter(
+		(app) => finished.includes(app.ip) && proxyAnswers(app, sightings),
+	);
+	// More than one look asks: each starts where another part of them begins.
+	const first = (turn * maxApps) % Math.max(ready.length, maxApps);
+	const statuses = await askApps(
+		allowed,
+		[...ready.slice(first), ...ready.slice(0, first)],
+		{
+			runId: crypto.randomUUID(),
+			signal: pass.signal,
+			...deps,
+			until: pass.until,
+		},
+	);
+	pass.proceed();
+	saveApps(askable, statuses, now);
 }
 
 /** Store what a check saw, after deciding whether Ancharr itself is cut off. */
@@ -1370,6 +1411,7 @@ function isBack(
 	const sightings = readSightings();
 	const answers = (ip: string) => (sightings.get(ip)?.streak ?? 0) > 0;
 	if ("ips" in proof) return proof.ips.some(answers);
+	if ("appId" in proof) return readApps()[proof.appId]?.misses === 0;
 	const { hosts = [], services = [] } = archive.inventory;
 	if ("hostId" in proof)
 		return hosts.some(
@@ -1400,15 +1442,19 @@ function urgentOf(problems: readonly Problem[]): Map<string, PushNews> {
 /** Why an outage is no longer listed although nothing answered. Null while another problem hides it. */
 function whyClosed(
 	pass: Pass,
-	proof: { hostId: string } | { serviceId: string },
+	proof: { hostId: string } | { serviceId: string } | { appId: string },
 	name: string,
 	problems: readonly Problem[],
-	{ inventory: { hosts = [], services = [] } }: KnowledgeArchive,
+	archive: KnowledgeArchive,
 ): string | null {
 	const { allowed } = pass;
+	const { hosts = [], services = [] } = archive.inventory;
+	const appId = "appId" in proof ? proof.appId : undefined;
 	const service =
-		"serviceId" in proof
-			? services.find(({ id }) => id === proof.serviceId)
+		"serviceId" in proof || appId
+			? services.find(
+					({ id }) => id === ("serviceId" in proof ? proof.serviceId : appId),
+				)
 			: undefined;
 	const hostId =
 		"hostId" in proof
@@ -1424,7 +1470,8 @@ function whyClosed(
 			: [];
 	if (
 		!enabledIds().has("device-check") ||
-		!ips.some((ip) => allowed?.allows(ip))
+		!ips.some((ip) => allowed?.allows(ip)) ||
+		(appId && !readApps()[appId])
 	)
 		return `Ancharr no longer checks ${name}, so it cannot tell whether it answers.`;
 	const has = (code: string, id: string | undefined) =>
@@ -1434,6 +1481,15 @@ function whyClosed(
 		);
 	if (has("cut-off", "ancharr") || (service && has("silent", hostId)))
 		return null;
+	if (appId && service) {
+		// Its proxy went silent. Only when that is reported or about to be is the app hidden by it.
+		const sightings = readSightings();
+		if (
+			!proxyAnswers(service, sightings) &&
+			(!host || usualAddresses(archive, sightings).has(service.ip))
+		)
+			return null;
+	}
 	if (has("moved", hostId))
 		return `${name} may be at another address now.${setupWrites() ? "" : " See the question."}`;
 	if (has("moving", hostId) || has("unclear", hostId))
@@ -1567,13 +1623,17 @@ async function planNextLook(pass: Pass, left: readonly Drift[]): Promise<void> {
 			) !== null,
 	);
 	const usual = usualAddresses(archive, sightings);
-	const unsettled = rows.some(
-		(row) =>
-			recorded.has(row.ip) &&
-			// The heartbeat asks these again by itself.
-			!(row.misses > 0 && usual.has(row.ip)) &&
-			needsAnotherLook(row, now),
-	);
+	const unsettled =
+		rows.some(
+			(row) =>
+				recorded.has(row.ip) &&
+				// The heartbeat asks these again by itself.
+				!(row.misses > 0 && usual.has(row.ip)) &&
+				needsAnotherLook(row, now),
+		) ||
+		Object.values(readApps()).some(
+			(app) => app.misses > 0 && !isSilent(app, now),
+		);
 	const beatSoon =
 		readState("blind", null) !== null ||
 		rows.some(
@@ -1598,7 +1658,10 @@ async function planNextLook(pass: Pass, left: readonly Drift[]): Promise<void> {
 	else if (
 		// A move is believed after half an hour, so look often enough to notice.
 		(arriving && !left.some(({ kind }) => /^(?:moved|unclear)$/.test(kind))) ||
-		left.some((d) => d.kind === "service-down" && d.usuallyOn)
+		left.some(
+			(d) =>
+				(d.kind === "service-down" || d.kind === "app-down") && d.usuallyOn,
+		)
 	)
 		scheduleRoutine("device-check", now, outageMs, true);
 	// A device that misses a second look may have a new address: look for it before saying anything.

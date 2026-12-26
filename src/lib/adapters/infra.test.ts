@@ -300,6 +300,8 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 					certificate_id: 3,
 					access_list_id: 2,
 					meta: { nginx_online: true },
+					locations: [],
+					advanced_config: "client_max_body_size 0;",
 				},
 				{
 					id: 2,
@@ -310,6 +312,7 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 					enabled: false,
 					certificate_id: 0,
 					meta: {},
+					advanced_config: "location /x { proxy_pass http://192.0.2.13; }",
 				},
 				{
 					id: 3,
@@ -319,6 +322,7 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 					enabled: true,
 					certificate_id: 0,
 					meta: { nginx_online: false },
+					locations: [{ path: "/api", forward_host: "192.0.2.14" }],
 				},
 			],
 			"GET /api/nginx/access-lists": [{ id: 2, name: "LAN only", items: [] }],
@@ -330,6 +334,9 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 		accessListId: "2",
 		accessList: "LAN only",
 	});
+	// Both lead to a second device that the reading does not list.
+	for (const more of (await result).slice(1))
+		expect(more.labels).toMatchObject({ unread: "upstreams" });
 	expect(
 		(await result).map((i) => [i.name, i.status, i.detail, i.labels?.tls]),
 	).toEqual([
@@ -415,6 +422,8 @@ it("lists Caddy routes from the read-only config export", async () => {
 				server: "srv0",
 				tls: "on",
 				upstream: "https://192.168.1.12:8443",
+				// The first of its two upstreams is known only while it runs.
+				unread: "upstreams",
 			},
 		},
 	]);

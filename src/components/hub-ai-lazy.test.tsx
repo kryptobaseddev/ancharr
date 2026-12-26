@@ -158,6 +158,8 @@ it("defers off-Overview surfaces so they stay out of the first-load bundle", () 
 		"add-device",
 		"add-service",
 		"inline-ask",
+		"device-inventory-db",
+		"workspace-hotkeys",
 		"inventory-table",
 	]) {
 		expect(hubSource).not.toMatch(eagerSurfaceImport(module));

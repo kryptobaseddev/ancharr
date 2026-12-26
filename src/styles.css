@@ -1092,6 +1092,8 @@
   .ask-bar input { flex: 1; min-width: 0; min-height: 40px; background: transparent; outline: none; font-size: 15px; color: var(--foreground); }
   .ask-bar input::placeholder { color: var(--ancharr-muted); }
   .ask-bar-icon { width: 18px; height: 18px; flex-shrink: 0; color: var(--ancharr-accent); }
+  [data-shortcut-help] { display: none; }
+  @media (pointer: fine) { [data-shortcut-help] { display: block; } }
   .ask-bar button[type="submit"],
   .ask-bar .ask-bar-submit { display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: 999px; background: var(--ancharr-accent); color: var(--ancharr-on-accent); }
   .ask-bar button[type="submit"] svg,

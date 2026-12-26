@@ -1115,6 +1115,58 @@ export function AccountSettings({
 						Save profile
 					</Button>
 				</form>
+				{session.user.username ? (
+					<p className="text-sm wrap-anywhere">
+						User name: {session.user.displayUsername || session.user.username}
+					</p>
+				) : (
+					methods.username && (
+						<form
+							className="auth-form compact"
+							onSubmit={async (event) => {
+								event.preventDefault();
+								const form = new FormData(event.currentTarget);
+								setBusy(true);
+								setError("");
+								setNotice("");
+								const result = await authClient.updateUser({
+									username: String(form.get("username") ?? "").trim(),
+								});
+								if (result.error)
+									setError(
+										result.error.message || "Could not save the user name.",
+									);
+								else {
+									setNotice("You can now sign in with your user name.");
+									await refetch();
+								}
+								setBusy(false);
+							}}
+						>
+							<Label htmlFor="account-username">User name</Label>
+							<Input
+								id="account-username"
+								name="username"
+								className="h-11"
+								autoComplete="username"
+								autoCapitalize="none"
+								spellCheck={false}
+								minLength={3}
+								maxLength={30}
+								pattern="[a-zA-Z0-9_.]+"
+								aria-describedby="account-username-hint"
+								required
+							/>
+							<p id="account-username-hint" className="hub-caption">
+								3 to 30 letters, digits, dots or underscores. Use it with your
+								password to sign in. You cannot change it later.
+							</p>
+							<Button variant="outline" className="h-11" disabled={busy}>
+								Save user name
+							</Button>
+						</form>
+					)
+				)}
 				<form
 					className="auth-form compact"
 					onSubmit={async (event) => {

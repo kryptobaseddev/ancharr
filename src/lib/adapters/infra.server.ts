@@ -12,7 +12,7 @@ import {
 } from "./providers";
 
 // Bound every reading so a large tailnet or zone list cannot flood the hub UI.
-const maxItems = 200;
+export const maxItems = 200;
 const json = (body: unknown): RequestInit => ({
 	method: "POST",
 	headers: { "Content-Type": "application/json" },
@@ -414,10 +414,10 @@ async function npm(
 				.get(Number(host.access_list_id))
 				?.slice(0, labelMax);
 			const domains = list(host.domain_names).map(text).filter(Boolean);
+			const shown = joinWithin(domains, nameMax, ", ");
 			return {
 				id: `proxy:${String(host.id)}`,
-				name:
-					joinWithin(domains, nameMax, ", ") || `Proxy host ${String(host.id)}`,
+				name: shown || `Proxy host ${String(host.id)}`,
 				kind: "route",
 				status: !host.enabled
 					? "disabled"
@@ -434,32 +434,51 @@ async function npm(
 						accessListId: String(host.access_list_id),
 					}),
 					...(accessList && { accessList }),
+					// Locations and lines of the owner's own may lead to other devices.
+					...unreadOf(
+						domains,
+						shown,
+						list(host.locations).length > 0 ||
+							/_pass\b/.test(text(host.advanced_config)),
+					),
 				},
 			};
 		}),
 	);
 }
 
-/** The first static reverse_proxy upstream under a route, looking inside subroutes. */
-function caddyUpstream(route: unknown, depth = 0): string | undefined {
-	if (depth > 5) return;
+/** The static reverse_proxy upstreams under a route, subroutes too. Null for one that is not static. */
+function caddyUpstreams(route: unknown, depth = 0): (string | null)[] {
+	if (depth > 5) return [null];
+	const found: (string | null)[] = [];
 	for (const handler of list(record(route).handle).map(record)) {
 		if (handler.handler === "reverse_proxy") {
 			const scheme = record(handler.transport).tls ? "https" : "http";
+			if (handler.dynamic_upstreams) found.push(null);
 			for (const upstream of list(handler.upstreams).map(record)) {
 				const dial = /^(?:tcp\/)?([\w.-]+):(\d{1,5})$/.exec(
 					text(upstream.dial),
 				);
-				if (dial && dial[1].length < 90)
-					return `${scheme}://${dial[1]}:${dial[2]}`;
+				found.push(
+					dial && dial[1].length < 90
+						? `${scheme}://${dial[1]}:${dial[2]}`
+						: null,
+				);
 			}
 		}
-		for (const inner of list(handler.routes)) {
-			const found = caddyUpstream(inner, depth + 1);
-			if (found) return found;
-		}
+		for (const inner of list(handler.routes))
+			found.push(...caddyUpstreams(inner, depth + 1));
 	}
+	return found;
 }
+
+/** What a route's item leaves out: names that did not fit, or devices beside its upstream. */
+const unreadOf = (names: string[], shown: string, more: boolean) =>
+	names.length && shown.split(", ").length < names.length
+		? { unread: "names" }
+		: more
+			? { unread: "upstreams" }
+			: undefined;
 
 /** Caddy admin API: GET /config/apps/http/servers (read-only export, no credentials). */
 async function caddy(request: ProviderRequest) {
@@ -473,7 +492,9 @@ async function caddy(request: ProviderRequest) {
 			const hosts = list(record(route).match).flatMap((m) =>
 				list(record(m).host).map(text),
 			);
-			const upstream = caddyUpstream(route);
+			const upstreams = [...new Set(caddyUpstreams(route))];
+			const upstream = upstreams.find((found) => found !== null);
+			const shown = joinWithin(hosts, nameMax, ", ");
 			// Caddy serves host-matched routes on :443 over HTTPS unless that is turned off.
 			const tls =
 				hosts.length > 0 &&
@@ -481,8 +502,7 @@ async function caddy(request: ProviderRequest) {
 				record(config.automatic_https).disable !== true;
 			items.push({
 				id: `route:${server}:${index}`,
-				name:
-					joinWithin(hosts, nameMax, ", ") || `${server} route ${index + 1}`,
+				name: shown || `${server} route ${index + 1}`,
 				kind: "route",
 				status: "configured",
 				detail: listen,
@@ -490,6 +510,11 @@ async function caddy(request: ProviderRequest) {
 					server,
 					...(hosts.length > 0 && { tls: tls ? "on" : "off" }),
 					...(upstream && { upstream }),
+					...unreadOf(
+						hosts,
+						shown,
+						upstreams.length > 1 || upstreams.includes(null),
+					),
 				},
 			});
 		});

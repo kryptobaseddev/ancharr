@@ -365,6 +365,32 @@ it("stops a connection by name for the device behind its proxy, and says when it
 	});
 	await lead();
 
+	// One of two active routes leads to a container nobody can place: it may be any device.
+	const exact = route("radarr.home.example", "http://192.168.1.30:7878");
+	const read = (routes: ReturnType<typeof route>[]) =>
+		pollProvider(caddy.id, { readInfra: async () => routes });
+	await read([
+		exact,
+		{ ...route("radarr.home.example", "http://radarr:7878"), id: "second" },
+	]);
+	expect(await effect("192.168.1.31")).toMatchObject({
+		stops: [],
+		keeps: [],
+		unknown: [{ id, name, host: "radarr.home.example" }],
+	});
+	expect(await effect("192.168.1.30")).toMatchObject({
+		stops: [{ id, name }],
+		unknown: [],
+	});
+	// The only route leads there now, whatever was known before.
+	await read([route("radarr.home.example", "http://radarr:7878")]);
+	expect(await effect("192.168.1.31")).toMatchObject({
+		keeps: [],
+		unknown: [{ id, name, host: "radarr.home.example" }],
+	});
+	await read([route("*.home.example", "http://192.168.1.31:80"), exact]);
+	await lead();
+
 	// What was known stays known: the proxy cannot be read, Ancharr restarts, the proxy goes.
 	await t.except("192.168.1.30");
 	const refused = /never to contact 192\.168\.1\.30/;

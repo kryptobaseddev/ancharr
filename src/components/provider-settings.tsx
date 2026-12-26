@@ -131,8 +131,11 @@ export function UnavailableModelNotice({
 			className="space-y-3 text-sm text-[var(--ancharr-warning)]"
 		>
 			<p>
-				{model} is unavailable: {providerNames[provider]} no longer lists it. It
-				stays selected until you choose another model.
+				{model} is unavailable: {providerNames[provider]}{" "}
+				{provider === "ollama"
+					? "does not have it, or it cannot chat."
+					: "no longer lists it."}{" "}
+				It stays selected until you choose another model.
 			</p>
 			{replacement && (
 				<Button
