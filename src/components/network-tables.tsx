@@ -80,12 +80,24 @@ function leadsTo(
 	);
 }
 
+interface DnsAnswer {
+	text: string;
+	/** The addresses, when the records lead to any. */
+	to?: string;
+	elsewhere?: boolean;
+	at?: string;
+}
+
 /** What each DNS server's saved records say about one name, and whether that is this proxy. */
-function dnsAnswers(view: View, name: string, proxyIps: readonly string[]) {
+function dnsAnswers(
+	view: View,
+	name: string,
+	proxyIps: readonly string[],
+): DnsAnswer[] {
 	const servers = view.readable.filter(({ driver }) =>
 		["technitium", "pihole"].includes(driver),
 	);
-	const answers = servers.flatMap((server) => {
+	const answers = servers.flatMap((server): DnsAnswer[] => {
 		const at = server.reading?.checkedAt;
 		const found = view.fromRecords(name, server.id);
 		if (found) {
@@ -112,8 +124,6 @@ function dnsAnswers(view: View, name: string, proxyIps: readonly string[]) {
 		return other
 			? [
 					{
-						to: undefined,
-						elsewhere: false,
 						at,
 						text: `${name} is saved in ${server.name} as ${other.detail ?? "another record"}`,
 					},
@@ -124,9 +134,6 @@ function dnsAnswers(view: View, name: string, proxyIps: readonly string[]) {
 		? answers
 		: [
 				{
-					to: undefined,
-					elsewhere: false,
-					at: undefined,
 					text: `${name} has no record in the saved DNS readings`,
 				},
 			];
