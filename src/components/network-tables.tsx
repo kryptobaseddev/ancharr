@@ -194,6 +194,8 @@ export function privateRoutes(
 				dnsLine: answers.length ? `DNS: ${answers.join(", ")}` : undefined,
 				dns: dns.map((d) => d.text).join("\n") || undefined,
 				dnsAt: dns.flatMap((d) => d.at ?? []).sort()[0],
+				proxyIp: route?.proxyIps[0],
+				ends: endpointsOf(route),
 			};
 		}),
 	);
@@ -376,6 +378,32 @@ export const appPages: Record<
 	ugreen: { job: "Storage", page: "devices", open: "View devices" },
 };
 
+/** What waits in an app, only when its last check reported it. */
+function waiting({ driver, reading }: Provider): string | undefined {
+	const kind = driver === "overseerr" ? "request" : "transfer";
+	const count = reading?.ok
+		? reading.items.filter((item) => item.kind === kind).length
+		: 0;
+	if (!count) return undefined;
+	// These hand over one page of 50; every other reading keeps 200 items at most.
+	const page = [
+		"radarr",
+		"sonarr",
+		"lidarr",
+		"qbittorrent",
+		"overseerr",
+	].includes(driver)
+		? 50
+		: 200;
+	const label =
+		kind === "transfer"
+			? "in queue"
+			: count === 1
+				? "pending request"
+				: "pending requests";
+	return `${count}${count >= page ? "+" : ""} ${label}`;
+}
+
 /** Signed-in Services card (offline screens 27 & 41): one row per saved connection. */
 export function ConnectedServices({
 	model,
@@ -434,9 +462,14 @@ export function ConnectedServices({
 												: "hub-caption block"
 										}
 									>
-										{health.state === "ok" && provider.reading
-											? `Checked ${relativeTime(provider.reading.checkedAt)}`
-											: health.label}
+										{[
+											waiting(provider),
+											health.state === "ok" && provider.reading
+												? `Checked ${relativeTime(provider.reading.checkedAt)}`
+												: health.label,
+										]
+											.filter(Boolean)
+											.join(" · ")}
 									</span>
 								</span>
 							</div>

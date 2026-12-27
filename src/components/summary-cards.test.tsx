@@ -1,0 +1,285 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { act, create } from "react-test-renderer";
+import { expect, it, vi } from "vitest";
+import type { Provider, Reading, ReadingItem } from "#/lib/adapters/providers";
+import { ConnectedServices } from "./network-tables";
+import {
+	AvailableContainers,
+	NasRoute,
+	NasSummary,
+	NetworkAdapters,
+} from "./summary-cards";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const now = Date.now();
+const connection = (
+	driver: Provider["driver"],
+	name: string,
+	ip: string,
+	items?: ReadingItem[],
+	reading: Partial<Reading> = {},
+): Provider => ({
+	id: name,
+	driver,
+	name,
+	baseUrl: `http://${ip}:81`,
+	updatedAt: new Date(now).toISOString(),
+	...(items && {
+		reading: {
+			ok: true,
+			checkedAt: new Date(now - 2 * 3_600_000).toISOString(),
+			detail: "",
+			items,
+			...reading,
+		},
+	}),
+});
+const item = (
+	kind: ReadingItem["kind"],
+	name: string,
+	rest: Partial<ReadingItem> = {},
+): ReadingItem => ({
+	id: `${kind}:${name}`,
+	name,
+	kind,
+	status: "online",
+	...rest,
+});
+const hosts = [
+	{ id: "gate", name: "Gateway", role: "proxy", ip: "192.168.1.10" },
+	{ id: "nas", name: "Media NAS", role: "nas", ip: "192.168.1.42" },
+];
+const services = [
+	{
+		id: "tv",
+		name: "Series app",
+		category: "Media",
+		host: "nas",
+		ip: "192.168.1.42",
+		port: 8989,
+		url: "http://192.168.1.42:8989",
+		container: "sonarr",
+	},
+];
+const model = (providers: Provider[], rest = {}) => ({
+	sample: false,
+	isAdmin: true,
+	busy: false,
+	failed: false,
+	notice: "",
+	providers,
+	...rest,
+});
+const words = (node: React.ReactNode) =>
+	renderToStaticMarkup(node)
+		.replace(/<[^>]+>/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+
+const proxy = connection("npm", "Proxy", "192.168.1.10", [
+	item("route", "tv.home.example", { detail: "http://192.168.1.42:8989" }),
+	item("route", "old.home.example", {
+		detail: "https://192.168.1.42:9443",
+		status: "disabled",
+	}),
+	item("route", "nas.home.example", {
+		detail: "https://192.168.1.42:9443",
+		labels: { tls: "on" },
+	}),
+]);
+const dns = (address: string) =>
+	connection("pihole", "Resolver", "192.168.1.2", [
+		item("dns", "nas.home.example", { status: "local", detail: address }),
+	]);
+const route = (providers: Provider[], rest = {}, recorded = hosts) =>
+	words(
+		<NasRoute
+			model={model(providers, rest)}
+			hosts={recorded}
+			services={services}
+			select={vi.fn()}
+			now={now}
+		/>,
+	);
+
+it("shows the way to the NAS itself, never the one to an app on it", () => {
+	const text = route([proxy, dns("192.168.1.10")]);
+	expect(text).toContain("Route to Media NAS Checked 2 h ago nas.home.example");
+	expect(text).toContain("DNS: 192.168.1.10");
+	expect(text).toContain("192.168.1.10 · HTTPS on");
+	expect(text).toContain("192.168.1.42:9443");
+	expect(text).not.toMatch(/tv\.home|old\.home|verified|trusted/i);
+	expect(route([proxy, dns("192.168.1.99")])).toContain(
+		"nas.home.example points to 192.168.1.99. Ancharr reaches this proxy at 192.168.1.10.",
+	);
+	expect(route([proxy])).toContain("No DNS server is connected");
+});
+
+it("tells a missing, unchecked, failed and unreadable route apart", () => {
+	const at = (items?: ReadingItem[], reading?: Partial<Reading>) =>
+		route([connection("npm", "Proxy", "192.168.1.10", items, reading)]);
+	expect(at([])).toContain("No route to Media NAS in the last check.");
+	expect(at()).toMatch(/unknown until.*Proxy: Not checked yet/);
+	expect(at([], { ok: false })).toMatch(/unknown until.*Last check failed/);
+	expect(
+		at(proxy.reading?.items, { checkedAt: "2026-01-01T00:00:00Z" }),
+	).toMatch(/nas\.home\.example.*Reading is out of date/);
+	expect(route([])).toContain("Connect NGINX Proxy Manager or Caddy");
+	expect(route([], { isAdmin: false })).toContain("No reverse proxy");
+	expect(route([proxy], { failed: true, notice: "Unavailable." })).toBe(
+		"Route to Media NAS Unavailable.",
+	);
+	expect(route([proxy], {}, [hosts[0]])).toBe("");
+});
+
+it("counts what each network connection reported, and only that", () => {
+	const text = words(
+		<NetworkAdapters
+			title="Adapters"
+			now={now}
+			model={model([
+				proxy,
+				connection("technitium", "Names", "192.168.1.2", [
+					{ ...item("dns", "home.example"), id: "zone:home.example" },
+					item("dns", "nas.home.example"),
+				]),
+				connection("tailscale", "Mesh", "100.64.0.1", [], { ok: false }),
+				connection("caddy", "Edge", "192.168.1.11"),
+				connection("plex", "Plex", "192.168.1.42", []),
+			])}
+		/>,
+	);
+	expect(text).toContain("Proxy HTTPS routes · 3 routes Checked 2 h ago");
+	expect(text).toContain("Names Private DNS · 1 record Checked 2 h ago");
+	expect(text).toContain("Mesh Private mesh Last check failed");
+	expect(text).toContain("Edge HTTPS routes Not checked yet");
+	expect(text).not.toContain("Plex");
+});
+
+it("sums up the NAS from its record and its connections", () => {
+	const summary = (providers: Provider[], rest = {}) =>
+		words(
+			<NasSummary
+				model={model(providers, rest)}
+				inventory={{
+					hosts: [hosts[0], { ...hosts[1], url: "https://nas.home.example" }],
+					services,
+				}}
+				select={vi.fn()}
+				now={now}
+			/>,
+		);
+	const docker = connection("docker", "Engine", "192.168.1.42", [
+		item("container", "sonarr"),
+		item("container", "redis"),
+	]);
+	const text = summary([
+		docker,
+		connection("ugreen", "Storage", "192.168.1.42"),
+	]);
+	expect(text).toContain("Management address nas.home.example");
+	expect(text).toContain("Docker 2 containers");
+	expect(text).toContain("Engine check 2 h ago");
+	expect(text).toContain("Storage check Not checked yet");
+	expect(summary([])).toMatch(
+		/Docker 1 recorded container No connection reports this device yet\.$/,
+	);
+	expect(summary([docker], { failed: true, notice: "Unavailable." })).toMatch(
+		/Unavailable\.$/,
+	);
+});
+
+it("offers running containers that no service is linked to", () => {
+	const onLink = vi.fn();
+	const running = (name: string, labels = {}) =>
+		item("container", name, { labels: { state: "running", ...labels } });
+	const engine = (items?: ReadingItem[], reading?: Partial<Reading>) =>
+		connection("docker", "Engine", "192.168.1.42", items, reading);
+	const card = (
+		provider: Provider,
+		link: typeof onLink | undefined = onLink,
+	) => (
+		<AvailableContainers
+			model={model([provider])}
+			services={services}
+			onLink={link}
+			onContainers={vi.fn()}
+			now={now}
+		/>
+	);
+	const found = engine([
+		running("sonarr"),
+		running("bazarr", { ports: "6767:6767" }),
+		running("stopped", { state: "exited" }),
+	]);
+	const text = words(card(found));
+	expect(text).toContain("Available on Engine");
+	expect(text).toContain("bazarr Running · Not linked yet Add service");
+	expect(text).not.toMatch(/sonarr|stopped/);
+	const tree = create(<div />);
+	act(() => tree.update(card(found)));
+	act(() =>
+		tree.root
+			.findByProps({ "aria-label": "Add bazarr as a service" })
+			.props.onClick(),
+	);
+	expect(onLink.mock.calls[0][0]).toMatchObject({
+		container: "bazarr",
+		port: "6767",
+	});
+	act(() => tree.unmount());
+	// Members see what runs, without a way to add it.
+	const member = renderToStaticMarkup(
+		<AvailableContainers
+			model={model([found], { isAdmin: false })}
+			services={services}
+			onContainers={vi.fn()}
+			now={now}
+		/>,
+	);
+	expect(member).toContain("bazarr");
+	expect(member).not.toContain("Add service");
+	expect(words(card(engine([running("sonarr")])))).toContain(
+		"No running container is left to link",
+	);
+	expect(words(card(engine([], { ok: false })))).toMatch(
+		/unknown until.*Last check failed/,
+	);
+	expect(
+		words(
+			card(engine(Array.from({ length: 10 }, (_, i) => running(`app${i}`)))),
+		),
+	).toContain("And 2 more on the Containers page.");
+});
+
+it("counts the queue and requests of an app only when it reported them", () => {
+	const text = words(
+		<ConnectedServices
+			model={model([
+				connection("sabnzbd", "SABnzbd", "192.168.1.42", [
+					item("service", "Download queue"),
+					item("transfer", "One"),
+					item("transfer", "Two"),
+				]),
+				connection("overseerr", "Requests", "192.168.1.42", [
+					item("request", "One"),
+				]),
+				connection(
+					"radarr",
+					"Radarr",
+					"192.168.1.42",
+					Array.from({ length: 50 }, (_, i) => item("transfer", `${i}`)),
+				),
+				connection("prowlarr", "Prowlarr", "192.168.1.42", []),
+			])}
+			hosts={hosts}
+			services={services}
+			open={vi.fn()}
+			now={now}
+		/>,
+	);
+	expect(text).toContain("2 in queue · Checked 2 h ago");
+	expect(text).toContain("1 pending request · Checked 2 h ago");
+	expect(text).toContain("50+ in queue · Checked 2 h ago");
+	expect(text).toMatch(/Prowlarr Indexers · Media NAS Checked 2 h ago/);
+});

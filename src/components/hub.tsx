@@ -837,6 +837,18 @@ const PrivateRoutes = lazyScreen(async () => ({
 const ConnectedServices = lazyScreen(async () => ({
 	default: (await import("./network-tables")).ConnectedServices,
 }));
+const NetworkAdapters = lazyScreen(async () => ({
+	default: (await import("./summary-cards")).NetworkAdapters,
+}));
+const NasRoute = lazyScreen(async () => ({
+	default: (await import("./summary-cards")).NasRoute,
+}));
+const NasSummary = lazyScreen(async () => ({
+	default: (await import("./summary-cards")).NasSummary,
+}));
+const AvailableContainers = lazyScreen(async () => ({
+	default: (await import("./summary-cards")).AvailableContainers,
+}));
 const ContainerInventory = lazyScreen(async () => ({
 	default: (await import("./container-inventory")).ContainerInventory,
 }));
@@ -2840,6 +2852,20 @@ export function Workspace({
 									{networkCard}
 								</div>
 							)}
+							<SuspenseBoundary
+								fallback={
+									<p className="hub-caption" aria-busy="true">
+										Loading hub connections…
+									</p>
+								}
+							>
+								<NetworkAdapters
+									title="Hub connections"
+									model={connections}
+									manage={manageConnections}
+									link={{ label: "View network", open: () => go("network") }}
+								/>
+							</SuspenseBoundary>
 							{connections.providers.some(({ driver }) =>
 								ALL_MEDIA_DRIVERS.includes(driver),
 							) && (
@@ -3023,6 +3049,21 @@ export function Workspace({
 										select={device}
 									/>
 								))}
+							{!sample && (
+								<SuspenseBoundary
+									fallback={
+										<p className="hub-caption" aria-busy="true">
+											Loading device details…
+										</p>
+									}
+								>
+									<NasSummary
+										model={connections}
+										inventory={inventory}
+										select={device}
+									/>
+								</SuspenseBoundary>
+							)}
 						</div>
 						<ProviderReadings
 							view="devices"
@@ -3091,6 +3132,36 @@ export function Workspace({
 							</section>
 						)}
 						{sample && <Traffic />}
+						{!sample && (
+							<SuspenseBoundary
+								fallback={
+									<p className="hub-caption" aria-busy="true">
+										Loading network summary…
+									</p>
+								}
+							>
+								<div className="hub-top">
+									<NasRoute
+										model={connections}
+										hosts={hosts}
+										services={services}
+										select={device}
+										manage={manageConnections}
+									/>
+									<NetworkAdapters
+										title="Adapters"
+										model={connections}
+										manage={manageConnections}
+										link={
+											manageConnections && {
+												label: "Manage",
+												open: manageConnections,
+											}
+										}
+									/>
+								</div>
+							</SuspenseBoundary>
+						)}
 						{!sample && (
 							<SuspenseBoundary
 								fallback={
@@ -3202,6 +3273,20 @@ export function Workspace({
 									services={services}
 									open={go}
 									manage={manageConnections}
+								/>
+								<AvailableContainers
+									model={connections}
+									services={services}
+									onContainers={() => go("containers")}
+									onLink={
+										isAdmin
+											? (suggestion) =>
+													setPanel({
+														title: "Link service",
+														addService: suggestion,
+													})
+											: undefined
+									}
 								/>
 							</SuspenseBoundary>
 						)}
