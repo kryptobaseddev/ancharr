@@ -20,6 +20,7 @@ afterEach(() => {
 /** Synthetic Overseerr: only the documented request endpoints, all in memory. */
 function fakeOverseerr(initial = 1) {
 	const state = {
+		origin: ORIGIN,
 		status: initial,
 		mediaType: "movie",
 		tmdbId: 603,
@@ -31,7 +32,7 @@ function fakeOverseerr(initial = 1) {
 		init?: RequestInit,
 	) => {
 		const url = new URL(String(input));
-		expect(url.origin).toBe(ORIGIN);
+		expect(url.origin).toBe(state.origin);
 		expect(new Headers(init?.headers).get("x-api-key")).toBe(TOKEN);
 		const match = /^\/api\/v1\/request\/(\d+)(?:\/(approve|decline))?$/.exec(
 			url.pathname,
@@ -329,6 +330,41 @@ it("lets an admin revoke reviews when nothing is pending, the check failed or th
 		"overseerr.reviews.disable",
 	);
 	expect(t.state.posts).toEqual([]);
+});
+
+it("reviews requests of a connection saved by name, and asks again when its address changes", async () => {
+	const t = await setup();
+	const { sealSecret } = await import("#/lib/secrets.server");
+	const baseUrl = "http://seerr.home.example";
+	const address = "192.168.1.31";
+	t.state.origin = baseUrl;
+	t.sqlite
+		.prepare(
+			"UPDATE providers SET base_url = ?, config_json = json_set(config_json, '$.pin', json(?), '$.credentialsEnc', ?)",
+		)
+		.run(
+			baseUrl,
+			JSON.stringify({ address, pinnedAt: new Date().toISOString() }),
+			sealSecret(
+				JSON.stringify({ token: TOKEN }),
+				`provider:${PROVIDER}:${baseUrl}@${address}`,
+			),
+		);
+	expect((await t.enable()).status).toBe(200);
+	const { job } = await t.propose();
+	const body = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(body.job).toMatchObject({ status: "succeeded" });
+	expect(t.state.posts).toEqual(["/api/v1/request/7/approve"]);
+
+	t.sqlite.exec(
+		"UPDATE providers SET config_json = json_set(config_json, '$.pin.address', '192.168.1.32')",
+	);
+	expect(
+		(await t.call({ action: "overseerr_review_request", input: t.input }))
+			.status,
+	).toBe(409);
 });
 
 it("records an unanswered write as unverified, a refused one as failed, and never retries", async () => {

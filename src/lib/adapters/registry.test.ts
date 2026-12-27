@@ -525,3 +525,43 @@ it("keeps a server's devices out of the public provider, and their coming and go
 	await call("POST", "admin", { action: "poll", id }, { readInfra: failing });
 	expect(knownDevices()).toEqual(heard);
 });
+
+it("shortens a long warning or name instead of dropping it, and hides the key first", async () => {
+	await setup();
+	const { saveProvider, pollProvider } = await import("./registry.server");
+	const token = "synthetic-radarr-key";
+	const { provider } = saveProvider({
+		action: "save",
+		driver: "radarr",
+		name: "Movies",
+		baseUrl: "http://192.168.1.40:7878",
+		token,
+	});
+	const { reading } = await pollProvider(provider.id, {
+		fetchImpl: async (input) => {
+			const { pathname } = new URL(String(input));
+			if (pathname.endsWith("/health"))
+				return Response.json([
+					{
+						id: 1,
+						source: "IndexerStatusCheck",
+						type: "warning",
+						message: `${"x".repeat(230)}${token}${"y".repeat(200)}`,
+					},
+				]);
+			if (pathname.endsWith("/queue"))
+				return Response.json({ records: [{ id: 2, title: "n".repeat(300) }] });
+			return Response.json(
+				pathname.endsWith("/missing") ? { totalRecords: 0, records: [] } : [],
+			);
+		},
+	});
+	const [warning, queued] = reading.items;
+	expect(warning).toMatchObject({
+		id: "radarr:health:1",
+		name: "IndexerStatusCheck",
+	});
+	expect(warning?.detail).toHaveLength(240);
+	expect(warning?.detail).not.toContain("synthetic");
+	expect(queued?.name).toHaveLength(160);
+});

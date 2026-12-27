@@ -454,7 +454,13 @@ function sanitizeItems(
 ): ReadingItem[] {
 	const clean: ReadingItem[] = [];
 	for (const candidate of rawItems.slice(0, MAX_ITEMS)) {
-		const parsed = readingItemSchema.safeParse(candidate);
+		// A long explanation is shortened. Dropping it would hide the warning it explains.
+		const detail = redactSecrets(candidate.detail ?? "", secrets);
+		const parsed = readingItemSchema.safeParse({
+			...candidate,
+			name: redactSecrets(candidate.name, secrets).trim().slice(0, 160),
+			detail: detail || undefined,
+		});
 		if (!parsed.success) continue;
 		const item = parsed.data;
 		const labels = item.labels

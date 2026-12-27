@@ -69,6 +69,10 @@ it.each(
 								trackedDownloadState: "downloading",
 								size: 200,
 								sizeleft: 50,
+								statusMessages: [
+									{ title: "Synthetic download", messages: [] },
+									{ title: "File", messages: ["Not an upgrade"] },
+								],
 								outputPath: "/private/path",
 							},
 						],
@@ -116,10 +120,18 @@ it.each(
 		}
 		expect(items).toEqual([
 			{
+				id: `${driver}:health:2`,
+				name: "Synthetic check",
+				kind: "service",
+				status: "Warning",
+				detail: "Example alert",
+			},
+			{
 				id: `${driver}:queue:9`,
 				name: "Synthetic download",
 				kind: "transfer",
 				status: "Downloading",
+				detail: "Not an upgrade",
 				progress: 75,
 			},
 			{
@@ -142,13 +154,6 @@ it.each(
 				kind: "upcoming",
 				status: "Due 2026-01-12",
 				labels: { date: "2026-01-12" },
-			},
-			{
-				id: `${driver}:health:2`,
-				name: "Synthetic check",
-				kind: "service",
-				status: "Warning",
-				detail: "Example alert",
 			},
 		]);
 		expect(JSON.stringify(items)).not.toContain("/private/path");

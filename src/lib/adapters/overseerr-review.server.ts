@@ -12,12 +12,14 @@ import {
 	type WritePlan,
 } from "#/lib/actions/journal.server";
 import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
+import { connectionOrigin } from "./pinned-fetch.server";
+import { createProviderRequest, ProviderError } from "./provider-fetch.server";
 import {
-	createProviderRequest,
-	ProviderError,
-	validateProviderOrigin,
-} from "./provider-fetch.server";
-import { openSavedConnection, parseStoredConfig } from "./registry.server";
+	listPublicProviders,
+	openSavedConnection,
+	parseStoredConfig,
+} from "./registry.server";
+import { upstreamsOf } from "./upstreams.server";
 
 /** Registry name of the only Overseerr write; approvals are routed here by this name. */
 export const OVERSEERR_REVIEW_ACTION = "overseerr_review_request";
@@ -97,10 +99,22 @@ function readingIdentity(
 
 type ProviderRow = typeof providersTable.$inferSelect;
 
-function fingerprint(row: ProviderRow, credentialsEnc: string | undefined) {
+function fingerprint(
+	row: ProviderRow,
+	stored: ReturnType<typeof parseStoredConfig>,
+) {
 	return createHash("sha256")
 		.update(
-			JSON.stringify([row.id, row.driver, row.baseUrl, credentialsEnc ?? null]),
+			JSON.stringify([
+				row.id,
+				row.driver,
+				row.baseUrl,
+				stored.credentialsEnc ?? null,
+				// Only for a pinned connection, so a permission given to another one stays valid.
+				...(stored.pin
+					? [stored.pin.address, stored.pin.tlsKeySha256 ?? null]
+					: []),
+			]),
 		)
 		.digest("hex");
 }
@@ -114,14 +128,17 @@ function loadConnection(providerId: string) {
 		.get();
 	if (!row || row.driver !== "overseerr")
 		throw new ActionFailure(404, "Overseerr connection not found");
+	const stored = parseStoredConfig(row.configJson);
 	let origin: string;
 	try {
-		origin = validateProviderOrigin("overseerr", row.baseUrl);
+		origin = connectionOrigin("overseerr", row.baseUrl, stored.pin);
 	} catch {
 		throw new ActionFailure(409, "Overseerr connection address is not allowed");
 	}
-	const stored = parseStoredConfig(row.configJson);
-	const refusal = connectionRefusal(origin, stored.pin?.address);
+	const upstreams =
+		(stored.pin && upstreamsOf(origin, stored.pin, listPublicProviders())) ??
+		[];
+	const refusal = connectionRefusal(origin, stored.pin?.address, upstreams);
 	if (refusal) throw new ActionFailure(409, refusal);
 	if (!stored.credentialsEnc)
 		throw new ActionFailure(409, "Overseerr connection has no saved API key");
@@ -129,7 +146,7 @@ function loadConnection(providerId: string) {
 		row,
 		origin,
 		stored,
-		fingerprint: fingerprint(row, stored.credentialsEnc),
+		fingerprint: fingerprint(row, stored),
 	};
 }
 type Connection = ReturnType<typeof loadConnection>;

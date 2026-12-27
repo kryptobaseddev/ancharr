@@ -61,7 +61,7 @@ const queueSchema = z.object({
 				sizeleft: z.number().optional(),
 				errorMessage: z.string().optional(),
 				statusMessages: z
-					.array(z.object({ message: z.string().optional() }))
+					.array(z.object({ messages: z.array(z.string()).optional() }))
 					.optional(),
 			}),
 		)
@@ -169,7 +169,9 @@ async function readArr(
 			status: human(item.trackedDownloadState ?? item.status, "Queued"),
 			detail:
 				item.errorMessage ||
-				item.statusMessages?.find((entry) => entry.message)?.message,
+				item.statusMessages
+					?.flatMap(({ messages }) => messages ?? [])
+					.find(Boolean),
 			progress: percentage(item.size, item.sizeleft),
 		}),
 	);
@@ -200,6 +202,8 @@ async function readArr(
 		},
 	);
 	return [
+		// First, so a full list never cuts a warning off.
+		...healthItems(driver, health),
 		...transfers,
 		{
 			id: `${driver}:missing:total`,
@@ -213,7 +217,6 @@ async function readArr(
 		},
 		...wanted,
 		...upcoming,
-		...healthItems(driver, health),
 	].map(({ detail, ...item }) => (detail ? { ...item, detail } : item));
 }
 

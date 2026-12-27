@@ -136,6 +136,7 @@ function buildDesiredReadings(
 		status: string,
 		kept: readonly (string | undefined)[],
 		live: readonly (string | undefined)[] = [],
+		measuredAt = reading.checkedAt,
 	) => {
 		const itemId = safeField(rawId, 160, `${provider.driver}:item`);
 		const { key } = recordKey("provider_reading", [provider.id, itemId]);
@@ -144,7 +145,12 @@ function buildDesiredReadings(
 			data: {
 				provider_id: provider.id,
 				item_id: itemId,
-				checked_at: cleanText(reading.checkedAt, 64),
+				checked_at: cleanText(
+					Date.parse(measuredAt) < Date.parse(reading.checkedAt)
+						? measuredAt
+						: reading.checkedAt,
+					64,
+				),
 				status: safeField(status, 80, "Reported"),
 				summary: summarize(provider, kept),
 			},
@@ -186,6 +192,8 @@ function buildDesiredReadings(
 				item.labels?.exported ? `exported ${item.labels.exported}` : undefined,
 				item.labels?.freshness,
 			],
+			// A NAS export can be older than the check that read it.
+			item.labels?.exported,
 		);
 	}
 	return desired;

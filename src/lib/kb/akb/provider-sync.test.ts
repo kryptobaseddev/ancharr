@@ -230,14 +230,15 @@ it("synchronizes Plex/Tautulli streams, read-only NAS RAID health, and Home Assi
 			expect.objectContaining({
 				providerId: synology.id,
 				itemId: "synology:storage:Volume 1",
-				checkedAt: synologyPoll.reading.checkedAt,
+				// As old as the export, not as the check that read it.
+				checkedAt: staleExportAt,
 				status: "Degraded",
 				summary: expect.stringContaining("Stale export"),
 			}),
 			expect.objectContaining({
 				providerId: ugreen.id,
 				itemId: "ugreen:volume:volume1",
-				checkedAt: ugreenPoll.reading.checkedAt,
+				checkedAt: freshExportAt,
 				status: "Ready volume",
 				summary: expect.stringContaining("MediaPool"),
 			}),
@@ -261,7 +262,8 @@ it("synchronizes Plex/Tautulli streams, read-only NAS RAID health, and Home Assi
 	// 2. Context pack includes synchronized telemetry with checked_at timestamps.
 	const pack = await t.compileAgentContextPack(undefined, "Degraded Volume");
 	expect(pack).toContain("Degraded");
-	expect(pack).toContain(synologyPoll.reading.checkedAt);
+	expect(pack).toContain(staleExportAt);
+	expect(pack).not.toContain(synologyPoll.reading.checkedAt);
 
 	// 3. Portable KB export remains clean (no provider_reading leakage).
 	const exported = await t.exportKnowledgeBase();
