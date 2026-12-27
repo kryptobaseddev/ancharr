@@ -647,6 +647,90 @@ it("asks about a device the owner removed and added again where it was", async (
 	expect(await follows(t, "host:media")).toBe(false);
 });
 
+it("asks about a device whose address somebody told, also once setup added a link", async () => {
+	const t = await home();
+	const write = (agent: "chat" | "setup", more: object) =>
+		t.lane.writeAgentKnowledge({
+			agent,
+			// Setup saw the device there itself, so it may add what the record lacks.
+			evidence: { "host:media": ["seen-1"] },
+			observations: new Map([["seen-1", media]]),
+			runId: `${agent}.1`,
+			step: "save",
+			scope: { ranges: [range] },
+			changes: {
+				hosts: [
+					{
+						id: "media",
+						name: "Media box",
+						role: "Kind not known",
+						ip: media,
+						...more,
+					},
+				],
+			},
+		});
+	await write("chat", {});
+	await write("setup", { url: `http://${media}:3000` });
+	const [saved] =
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.filter(
+			({ id }) => id === "media",
+		) ?? [];
+	expect(saved.url).toBe(`http://${media}:3000`);
+	await ownerSaves(t, {
+		hosts: [
+			{
+				id: "media",
+				name: "Media box",
+				role: "Printer",
+				ip: media,
+				url: saved.url,
+			},
+		],
+	});
+	expect(await follows(t, "host:media")).toBe(false);
+});
+
+it("takes no key that two devices once showed at the same time", async () => {
+	const t = await home();
+	await t.recordMedia();
+	await t.run("device-check", 60);
+	const { readSightings } = await import("./store.server");
+	const { movedTo } = await import("./drift");
+	const seen = readSightings().get(media);
+	if (!seen) throw new Error("not seen");
+	/** The same key at another address, shown from one hour to another. */
+	const shown = (ip: string, from: number, to: number, misses = 5) => {
+		const hour = (h: number) =>
+			new Date(Date.parse(seen.lastSeen) + h * 3_600_000).toISOString();
+		return {
+			...seen,
+			ip,
+			misses,
+			missedSince: misses ? hour(to) : null,
+			firstSeen: hour(from),
+			lastSeen: hour(to),
+			ports: Object.fromEntries(
+				Object.entries(seen.ports).map(([port, value]) => [
+					port,
+					{ ...value, firstSeen: hour(from), keySeen: hour(to) },
+				]),
+			),
+		};
+	};
+	const twin = "192.168.1.23";
+	const third = shown("192.168.1.24", 5, 7);
+	const fourth = shown("192.168.1.25", 9, 9, 0);
+	const all = new Map(
+		[shown(media, 0, 3), shown(twin, 1, 4), third, fourth].map(
+			(row) => [row.ip, row] as const,
+		),
+	);
+	expect(movedTo(third, [fourth], all)).toBeNull();
+	all.delete(twin);
+	expect(movedTo(third, [fourth], all)).toMatchObject({ sure: true });
+});
+
 it("moves neither a device nor its service while the owner typed the service's address", async () => {
 	const t = await home();
 	await t.recordMedia();

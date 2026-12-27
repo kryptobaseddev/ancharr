@@ -525,18 +525,24 @@ async function placedByLook(
 			)
 		).map(({ rev }) => rev),
 	);
-	const here = part(live.data, true);
-	let first = live;
-	for (const revision of older) {
-		if (!followed.has(first.rev) || part(revision.data, true) !== here) break;
-		first = revision;
-	}
-	return (
-		!first.approved_by.length &&
-		(["curator", "setup"] as const).some(
-			(name) => publishingAgent(name).id === first.author,
-		)
-	);
+	// Each part of it by itself: a link that setup added does not make a typed address its own.
+	return places.every((field) => {
+		const value = (data: unknown) =>
+			JSON.stringify(Reflect.get(data as object, field));
+		const here = value(live.data);
+		if (here === undefined) return true;
+		let first = live;
+		for (const revision of older) {
+			if (!followed.has(first.rev) || value(revision.data) !== here) break;
+			first = revision;
+		}
+		return (
+			!first.approved_by.length &&
+			(["curator", "setup"] as const).some(
+				(name) => publishingAgent(name).id === first.author,
+			)
+		);
+	});
 }
 
 /** Whether the curator may follow this device without asking: no person gave it its address. */

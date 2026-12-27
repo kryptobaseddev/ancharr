@@ -265,6 +265,29 @@ function hasMovedMac(
 	);
 }
 
+/**
+ * Whether one device after the other showed a key, these two last. A key that two addresses ever
+ * showed at the same time is on several devices, and identifies none of them.
+ */
+function isHandedOn(
+	key: string,
+	before: Sighting,
+	after: Sighting,
+	all: ReadonlyMap<string, Sighting>,
+): boolean {
+	const holders = [...all.values()]
+		.filter((row) => keysOf(row).includes(key))
+		.sort((a, b) => (a.firstSeen < b.firstSeen ? -1 : 1));
+	return (
+		holders.at(-1) === after &&
+		holders.at(-2) === before &&
+		holders.slice(0, -1).every((row, i) => {
+			const left = lastShown(row, key);
+			return left !== null && left < holders[i + 1].firstSeen;
+		})
+	);
+}
+
 interface Identity {
 	proof: string;
 	by: "key" | "mac" | "name";
@@ -279,19 +302,7 @@ function identityOf(
 	macsNow: Macs["now"] | undefined,
 ): Identity | null {
 	for (const key of ownKeysOf(before)) {
-		// A key on several devices identifies none of them. Where this one was before is no other.
-		const holders = [...all.values()].filter((row) => {
-			if (!keysOf(row).includes(key)) return false;
-			const left = lastShown(row, key);
-			return left === null || left >= before.firstSeen;
-		});
-		const shown = lastShown(before, key);
-		if (
-			shown !== null &&
-			after.firstSeen > shown &&
-			keysOf(after).includes(key) &&
-			holders.every((row) => row === before || row === after)
-		)
+		if (isHandedOn(key, before, after, all))
 			// A restored backup has the key as well, so it takes a service to be sure.
 			return provesSameService(before, after)
 				? {
