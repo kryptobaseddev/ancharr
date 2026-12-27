@@ -276,12 +276,12 @@ export async function syncProviderReadingToKb(
 			current.driver !== provider.driver ||
 			current.name !== provider.name ||
 			current.baseUrl !== provider.baseUrl ||
-			JSON.stringify(current.reading) !== JSON.stringify(reading)
+			current.reading?.checkedAt !== reading.checkedAt
 		)
 			return { synced: 0, retired: 0, unchanged: true };
 		const reporting = new Set(
-			connections.flatMap(({ id, driver }) =>
-				isKbSyncedDriver(driver) ? [id] : [],
+			connections.flatMap(({ id, driver, reading }) =>
+				isKbSyncedDriver(driver) && reading ? [id] : [],
 			),
 		);
 		const listed = await kb.list(providerSyncActor, {
@@ -302,7 +302,7 @@ export async function syncProviderReadingToKb(
 			});
 			if (!entry || entry.kind !== "provider_reading") continue;
 			const data = entry.data as Record<string, unknown>;
-			// Left behind by a connection that is gone, because its own cleanup failed.
+			// Left behind by a connection that is gone or was changed, because its cleanup failed.
 			if (!reporting.has(String(data.provider_id))) {
 				ops.push({ op: "retire", key: item.key, base: entry.rev });
 				retired += 1;
@@ -316,7 +316,8 @@ export async function syncProviderReadingToKb(
 		}
 
 		for (const [key, live] of liveByKey) {
-			if (reading.ok && !desired.has(key)) {
+			// Without a check that worked since the connection was saved, the rest is of its old target.
+			if ((reading.ok || !current.lastOkAt) && !desired.has(key)) {
 				ops.push({ op: "retire", key, base: live.rev });
 				retired += 1;
 			}

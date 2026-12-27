@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "#/db";
 import { auditLog, providers as providersTable } from "#/db/schema";
@@ -178,7 +178,6 @@ export const CHECK_BUSY = "Check already in progress";
 export const CHECK_CHANGED = "Provider changed during check; run Check again";
 export const SCHEDULE_OFF = "Automatic checks are off for this provider";
 export const PROVIDER_DISABLED = "Provider is disabled";
-const PROVIDER_READING_CLEANUP = "provider.readings.cleanup";
 
 const commandSchema = z.discriminatedUnion("action", [
 	z.strictObject({
@@ -793,8 +792,6 @@ export function saveProvider(
 			const retireReadings =
 				existing !== undefined &&
 				(isKbSyncedDriver(existing.driver) || isKbSyncedDriver(input.driver));
-			if (retireReadings)
-				auditAction(actor, PROVIDER_READING_CLEANUP, "error", id);
 			return { id, provider, created: !existing, retireReadings };
 		},
 		{ behavior: "immediate" },
@@ -1364,26 +1361,10 @@ export function recordScheduledResult(
 	);
 }
 
-function providerReadingCleanupRequired(id: string): boolean {
-	const latest = db
-		.select({ outcome: auditLog.outcome })
-		.from(auditLog)
-		.where(
-			and(
-				eq(auditLog.action, PROVIDER_READING_CLEANUP),
-				eq(auditLog.target, id),
-			),
-		)
-		.orderBy(desc(auditLog.id))
-		.limit(1)
-		.get();
-	return latest?.outcome === "error";
-}
-
+/** What fails here is cleared at the next check of any connection that reports to the knowledge base. */
 function reconcileProviderReadings(id: string, actor: "ui" | "hub-ai"): void {
-	void retireProviderReadingsFromKb(id).then(
-		() => auditAction(actor, PROVIDER_READING_CLEANUP, "ok", id),
-		() => auditAction(actor, PROVIDER_READING_CLEANUP, "error", id),
+	void retireProviderReadingsFromKb(id).catch(() =>
+		auditAction(actor, "provider.readings.cleanup", "error", id),
 	);
 }
 
@@ -1395,22 +1376,18 @@ export function removeProvider(
 	const deleted = db.transaction(
 		(tx) => {
 			rememberUpstreams(tx);
-			const deleted = tx
+			return tx
 				.delete(providersTable)
 				.where(eq(providersTable.id, id))
 				.returning({ id: providersTable.id, driver: providersTable.driver })
 				.get();
-			// Commit the retry request with the delete, so interruption cannot orphan readings.
-			if (deleted && isKbSyncedDriver(deleted.driver))
-				auditAction(actor, PROVIDER_READING_CLEANUP, "error", id);
-			return deleted;
 		},
 		{ behavior: "immediate" },
 	);
-	const cleanupRequired = providerReadingCleanupRequired(id);
-	if (deleted) auditAction(actor, "provider.delete", "ok", id);
-	if ((deleted && isKbSyncedDriver(deleted.driver)) || cleanupRequired)
-		reconcileProviderReadings(id, actor);
+	if (deleted) {
+		auditAction(actor, "provider.delete", "ok", id);
+		if (isKbSyncedDriver(deleted.driver)) reconcileProviderReadings(id, actor);
+	}
 	return deleted !== undefined;
 }
 

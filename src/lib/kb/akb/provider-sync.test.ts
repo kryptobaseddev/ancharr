@@ -9,6 +9,7 @@ import {
 	stubAuth,
 	testMcpKeys,
 	testOrigin,
+	testProof,
 } from "#/lib/test-auth";
 
 const TEST_MASTER_KEY = "0123456789abcdef".repeat(4);
@@ -605,63 +606,99 @@ it("retires every reading on edit and refuses a late sync from the old target", 
 	]);
 });
 
-it("surfaces failed delete cleanup and retries it without recreating the provider", async () => {
+it("records a failed cleanup and clears its leftovers at the next check of another connection", async () => {
 	const t = await setup();
-	const nas = saveNas(t);
-	await t.pollProvider(nas.id, {
-		fetchImpl: nasExport(1, 100, ["Volume 1", "Volume 2"]),
-	});
+	const gone = saveNas(t);
+	const moved = saveNas(t);
+	for (const { id } of [gone, moved])
+		await t.pollProvider(id, { fetchImpl: nasExport(1, 100) });
 	const sync = await import("./provider-sync.server");
 	const cleanup = vi
 		.spyOn(sync, "retireProviderReadingsFromKb")
-		.mockRejectedValueOnce(new Error("synthetic cleanup failure"));
+		.mockRejectedValue(new Error("synthetic cleanup failure"));
 	const { db } = await import("#/db");
 	const { auditLog } = await import("#/db/schema");
-	const outcomes = () =>
+	const failures = () =>
 		db
-			.select({ outcome: auditLog.outcome })
+			.select({ outcome: auditLog.outcome, target: auditLog.target })
 			.from(auditLog)
 			.where(eq(auditLog.action, "provider.readings.cleanup"))
 			.orderBy(asc(auditLog.id))
-			.all()
-			.map(({ outcome }) => outcome);
+			.all();
+	const left = async () =>
+		(await t.listSyncedProviderReadings()).map(({ providerId }) => providerId);
 
-	expect(t.removeProvider(nas.id)).toBe(true);
-	await vi.waitFor(() => expect(outcomes()).toEqual(["error", "error"]));
-	expect(
-		await t.listSyncedProviderReadings({ providerId: nas.id }),
-	).toHaveLength(2);
-
-	expect(t.removeProvider(nas.id)).toBe(false);
-	await vi.waitFor(async () =>
-		expect(await t.listSyncedProviderReadings({ providerId: nas.id })).toEqual(
-			[],
-		),
-	);
-	expect(outcomes().at(-1)).toBe("ok");
-	expect(t.removeProvider(nas.id)).toBe(false);
-	expect(cleanup).toHaveBeenCalledTimes(2);
-});
-
-it("clears what a failed cleanup left behind at the next check of another connection", async () => {
-	const t = await setup();
-	const gone = saveNas(t);
-	await t.pollProvider(gone.id, { fetchImpl: nasExport(1, 100) });
-	const sync = await import("./provider-sync.server");
-	vi.spyOn(sync, "retireProviderReadingsFromKb").mockRejectedValue(
-		new Error("synthetic cleanup failure"),
-	);
 	expect(t.removeProvider(gone.id)).toBe(true);
-	expect(
-		await t.listSyncedProviderReadings({ providerId: gone.id }),
-	).toHaveLength(1);
+	t.saveProvider({
+		action: "save",
+		id: moved.id,
+		driver: "synology",
+		name: "Moved NAS",
+		baseUrl: "http://192.168.1.42:9100",
+	});
+	await vi.waitFor(() =>
+		expect(failures()).toEqual([
+			{ outcome: "error", target: gone.id },
+			{ outcome: "error", target: moved.id },
+		]),
+	);
+	expect((await left()).sort()).toEqual([gone.id, moved.id].sort());
 
 	const other = saveNas(t);
 	await t.pollProvider(other.id, { fetchImpl: nasExport(1, 100) });
-	expect(await t.listSyncedProviderReadings({ providerId: gone.id })).toEqual(
-		[],
+	expect(await left()).toEqual([other.id]);
+
+	// Its own first check clears them too, even when the new address does not answer.
+	t.saveProvider({
+		action: "save",
+		id: other.id,
+		driver: "synology",
+		name: "Moved again",
+		baseUrl: "http://192.168.1.43:9100",
+	});
+	await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(3));
+	await t.pollProvider(other.id, {
+		fetchImpl: async () => new Response("upstream error", { status: 503 }),
+	});
+	expect(await t.listSyncedProviderReadings()).toEqual([
+		expect.objectContaining({ providerId: other.id, status: "Check failed" }),
+	]);
+});
+
+it("keeps the readings of a connection by name whose certificate has an end date", async () => {
+	const t = await setup();
+	const nas = saveNas(t);
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const { approveRanges } = await import(
+		"#/lib/discovery/approved-scope.server"
 	);
+	approveRanges(
+		[{ cidr: "192.168.1.0/24", kind: "lan" }],
+		await testProof("ranges", "u-admin"),
+	);
+	const now = new Date();
+	db.update(providers)
+		.set({
+			baseUrl: "https://nas.home.example",
+			configJson: JSON.stringify({
+				pin: {
+					address: "192.168.1.40",
+					tlsKeySha256: "a".repeat(64),
+					trusted: true,
+					expiresAt: new Date(now.getTime() + 90 * 86_400_000).toISOString(),
+					pinnedAt: now.toISOString(),
+				},
+			}),
+		})
+		.where(eq(providers.id, nas.id))
+		.run();
+	const { reading } = await t.pollProvider(nas.id, {
+		fetchImpl: nasExport(1, 100),
+	});
+	expect(reading.ok).toBe(true);
+	expect(reading.certificate).toBeDefined();
 	expect(
-		await t.listSyncedProviderReadings({ providerId: other.id }),
+		await t.listSyncedProviderReadings({ providerId: nas.id }),
 	).toHaveLength(1);
 });
