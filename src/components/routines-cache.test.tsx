@@ -58,7 +58,7 @@ it.each([
 	const late = deferred<{ owner: string }>();
 	let signal: AbortSignal | undefined;
 	const pending = client
-		.fetchQuery({
+		.query({
 			queryKey: key("old-user"),
 			queryFn: (context) => {
 				signal = context.signal;

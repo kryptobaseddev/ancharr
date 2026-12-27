@@ -473,7 +473,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		) as typeof fetch;
 
 		const client = new QueryClient();
-		const result = await client.fetchQuery(workspaceSnapshotQuery("owner-a"));
+		const result = await client.query(workspaceSnapshotQuery("owner-a"));
 		expect(result.userId).toBe("owner-a");
 
 		const snapshot = readPrivateOfflineSnapshot();
@@ -702,7 +702,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		let tagCapabilityAborted = false;
 		let resolveTagCapability!: (value: unknown) => void;
 		const pendingTagCapability = client
-			.fetchQuery({
+			.query({
 				queryKey: tailscaleTaggingCapabilityQueryKey("owner-a"),
 				queryFn: ({ signal }) =>
 					new Promise((resolve) => {
@@ -716,7 +716,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		let deviceCollectionAborted = false;
 		let resolveDeviceCollection!: (value: unknown) => void;
 		const pendingDeviceCollection = client
-			.fetchQuery({
+			.query({
 				queryKey: deviceCollectionQueryKey("owner-a"),
 				queryFn: ({ signal }) =>
 					new Promise((resolve) => {
@@ -728,7 +728,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			})
 			.catch(() => undefined);
 
-		const pending = client.fetchQuery(queryOpt).catch(() => undefined);
+		const pending = client.query(queryOpt).catch(() => undefined);
 		await purgeExpiredOwnerWorkspace(client, "owner-a");
 		expect(abortedDuringExpiry).toBe(true);
 		expect(tagCapabilityAborted).toBe(true);
@@ -774,7 +774,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		) as typeof fetch;
 		const signOutClient = new QueryClient();
 		const signOutPending = signOutClient
-			.fetchQuery(workspaceSnapshotQuery("owner-a"))
+			.query(workspaceSnapshotQuery("owner-a"))
 			.catch(() => undefined);
 		await clearBrowserPush();
 		const lateAnswer = resolveSignOutFetch;
@@ -853,7 +853,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			async () => new Response(null, { status: 401 }),
 		) as typeof fetch;
 		await expect(
-			new QueryClient().fetchQuery(workspaceSnapshotQuery("owner-b")),
+			new QueryClient().query(workspaceSnapshotQuery("owner-b")),
 		).rejects.toBeInstanceOf(WorkspaceUnauthorizedError);
 		expect(readPrivateOfflineSnapshot()).toBeNull();
 	});
@@ -1287,7 +1287,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				}),
 		) as typeof fetch;
 		const query = workspaceSnapshotQuery("owner-a");
-		const pending = client.fetchQuery(query).catch(() => undefined);
+		const pending = client.query(query).catch(() => undefined);
 
 		try {
 			await act(async () => {
@@ -1338,7 +1338,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				}),
 		) as typeof fetch;
 		const archiveB = workspaceSnapshotQuery("owner-b");
-		const pending = client.fetchQuery(archiveB).catch(() => undefined);
+		const pending = client.query(archiveB).catch(() => undefined);
 
 		try {
 			await act(async () => {
