@@ -16,7 +16,9 @@ import {
 	providers,
 	type ReasoningLevel,
 } from "#/lib/ai/settings";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 
 export const providerNames = {
 	ollama: "Ollama",
@@ -249,6 +251,8 @@ export function ProviderSettings({
 	const [allow, setAllow] = useState(settings?.cloudContextAllowed ?? false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
+	const online = useOnlineStatus();
+	const writesDisabled = saving || !online;
 	const [clearKey, setClear] = useState(false);
 	const [check, setCheck] = useState(settings?.lastCheck);
 	const [reasoning, setReasoning] = useState<ReasoningLevel | null>(
@@ -558,13 +562,14 @@ export function ProviderSettings({
 				ollamaOrigin={settings?.ollamaOrigin}
 				showCause={!error}
 			/>
+			<OfflineReadOnlyNotice message="AI provider settings, tests, and model updates are disabled while offline." />
 			{settings && remote && !allow && (
 				<p className="text-sm text-muted-foreground">
 					Allow context sharing above to test and save this provider.
 				</p>
 			)}
 			<Button
-				disabled={!settings || saving || (remote && !allow)}
+				disabled={!settings || writesDisabled || (remote && !allow)}
 				type="submit"
 				className="h-12 w-full"
 			>
@@ -585,10 +590,12 @@ export function ProviderSettings({
 						<Button
 							type="button"
 							variant="outline"
-							disabled={saving}
+							disabled={writesDisabled}
 							className="h-auto min-h-11 w-full whitespace-normal"
 							aria-describedby="hub-ai-stop"
-							onClick={() => void stopSending(settings)}
+							onClick={() => {
+								if (!writesDisabled) void stopSending(settings);
+							}}
 						>
 							Stop sending data to {providerNames[settings.provider]}
 						</Button>
@@ -598,10 +605,10 @@ export function ProviderSettings({
 				<Button
 					type="button"
 					variant="outline"
-					disabled={saving}
+					disabled={writesDisabled}
 					className="h-11 w-full"
 					onClick={async () => {
-						if (saving) return;
+						if (writesDisabled) return;
 						setSaving(true);
 						setError("");
 						try {

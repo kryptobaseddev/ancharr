@@ -10,6 +10,7 @@ import {
 	evaluateCustomCheck,
 	findRoutine,
 	type HubState,
+	storageDegraded,
 } from "./catalog";
 
 const now = new Date("2026-06-01T12:00:00.000Z");
@@ -483,6 +484,41 @@ describe("briefing", () => {
 		expect(composeBriefing([f("info", "a")]).headline).toBe(
 			"All clear · 1 note",
 		);
+		// A degraded pool is said whether or not a routine ran or found it.
+		for (const found of [[], [f("info", "a")]])
+			expect(composeBriefing(found, true)).toMatchObject({
+				status: "attention",
+				headline: "Storage is degraded",
+			});
+		expect(composeBriefing([f("warning", "a")], true).headline).toBe(
+			"1 warning need attention · storage is degraded",
+		);
+		const pool = (status: string, type = "storage") =>
+			provider("nas", "ugreen", [
+				{ id: "p", name: "pool", kind: "drive", status, labels: { type } },
+			]);
+		const recorded = (health: string): KnowledgeArchive => ({
+			version: 1,
+			inventory: {
+				hosts: [
+					{
+						id: "nas",
+						name: "nas",
+						role: "NAS",
+						ip: "192.0.2.10",
+						volumes: [{ name: "Volume 1", state: health }],
+					},
+				],
+			},
+			facts: [],
+		});
+		expect(storageDegraded([pool("Degraded")], emptyArchive)).toBe(true);
+		expect(storageDegraded([pool("Degraded", "volume")], emptyArchive)).toBe(
+			true,
+		);
+		expect(storageDegraded([pool("Normal")], emptyArchive)).toBe(false);
+		expect(storageDegraded([], recorded("degraded"))).toBe(true);
+		expect(storageDegraded([], recorded("healthy"))).toBe(false);
 		const mixed = composeBriefing([
 			f("info", "a"),
 			f("warning", "b"),

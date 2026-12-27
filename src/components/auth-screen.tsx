@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { authClient } from "#/lib/auth-client";
 import { authErrorText } from "#/lib/auth-error-text";
 import { useAuthMethods } from "#/lib/auth-methods";
+import { assertOnlineForWrite } from "#/lib/offline-status";
 import { AuthCaptcha } from "./auth-captcha";
 import { EmailOtpAccess } from "./email-otp";
 import { PhonePasswordReset } from "./phone-auth";
@@ -374,6 +375,7 @@ export function AuthScreen({
 					setBusy(true);
 					setError("");
 					try {
+						assertOnlineForWrite();
 						const res = await fetch("/api/auth/one-tap/callback", {
 							method: "POST",
 							credentials: "same-origin",
@@ -474,6 +476,7 @@ export function AuthScreen({
 		setBusy(true);
 		setError("");
 		try {
+			assertOnlineForWrite();
 			const response = await fetch("/api/setup", {
 				method: "POST",
 				credentials: "same-origin",

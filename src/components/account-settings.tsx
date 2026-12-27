@@ -17,10 +17,13 @@ import { useCallback, useEffect, useState } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import { authErrorText } from "#/lib/auth-error-text";
 import { useAuthMethods } from "#/lib/auth-methods";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { revokeCurrentPushSubscription } from "#/lib/push-client";
 import { AccountSwitch } from "./account-switch";
 import { EmailOtpSettings } from "./email-otp";
 import { FreshSessionDialog, isFreshSessionError } from "./fresh-session";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { PhoneSettings } from "./phone-auth";
 import { PushSettings } from "./push-settings";
 import { SourceLink } from "./source-link";
@@ -1041,7 +1044,9 @@ export function AccountSettings({
 }: Props) {
 	const { refetch } = authClient.useSession();
 	const methods = useAuthMethods();
-	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const [busyState, setBusy] = useState(false);
+	const busy = busyState || !online;
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [freshRetry, setFreshRetry] = useState<(() => Promise<void>) | null>(
@@ -1071,6 +1076,7 @@ export function AccountSettings({
 					Profile, sign-in methods and active sessions.
 				</p>
 			</div>
+			<OfflineReadOnlyNotice message="Account, security, and session changes are disabled while offline." />
 			<section className="hub-card auth-settings-section">
 				<header>
 					<span className="auth-avatar" aria-hidden>
@@ -1327,7 +1333,10 @@ export function AccountSettings({
 					type="button"
 					variant="outline"
 					className="h-11"
-					onClick={onViewSample}
+					onClick={() => {
+						clearPrivateOfflineSnapshot({ keepOwner: true });
+						onViewSample();
+					}}
 				>
 					Explore sample dashboard
 				</Button>
@@ -1337,6 +1346,8 @@ export function AccountSettings({
 					className="h-11"
 					disabled={busy}
 					onClick={async () => {
+						if (!online) return;
+						clearPrivateOfflineSnapshot();
 						setBusy(true);
 						setError("");
 						try {

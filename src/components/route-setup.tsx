@@ -4,8 +4,10 @@ import { AlertCircle, CheckCircle2, Lock, Network } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { driverLabels, type Provider } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { Details, type Fields } from "./hub-panels";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import {
 	approvalCommand,
@@ -372,6 +374,7 @@ export function RouteSetup({
 	const [preview, setPreview] = useState<RoutePreview>();
 	const [job, setJob] = useState<RouteJob>();
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
 	const targets = routeTargets(inventory);
@@ -398,7 +401,6 @@ export function RouteSetup({
 				),
 			),
 		retry: false,
-		networkMode: "always",
 		onSuccess: (result) => {
 			setPreview(result);
 			setJob(undefined);
@@ -416,7 +418,6 @@ export function RouteSetup({
 				),
 			),
 		retry: false,
-		networkMode: "always",
 		onSuccess: (result, current) => {
 			setJob(result);
 			setNotice("");
@@ -440,7 +441,6 @@ export function RouteSetup({
 				current,
 			),
 		retry: false,
-		networkMode: "always",
 		onSuccess: async (result) => {
 			setJob(result);
 			setNotice("");
@@ -485,6 +485,7 @@ export function RouteSetup({
 		},
 		validators: { onSubmit: routeFormSchema },
 		onSubmit: ({ value }) => {
+			if (!online) return;
 			setNotice("");
 			try {
 				const parsed = routeFormSchema.parse(value);
@@ -504,6 +505,7 @@ export function RouteSetup({
 		provisionMutation.isPending ||
 		approveMutation.isPending ||
 		connectionsBusy;
+	const writesDisabled = busy || !online;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: stage is the trigger; move focus to the new step heading.
 	useEffect(() => {
@@ -542,7 +544,10 @@ export function RouteSetup({
 				<Button
 					type="button"
 					variant="outline"
-					onClick={() => void onReloadConnections()}
+					disabled={!online}
+					onClick={() => {
+						if (online) void onReloadConnections();
+					}}
 				>
 					Reload connections
 				</Button>
@@ -578,6 +583,7 @@ export function RouteSetup({
 	);
 	return (
 		<div className="mt-5 space-y-4">
+			<OfflineReadOnlyNotice message="Private route previews and changes are disabled while offline." />
 			<StepBar steps={steps} current={stage} />
 			<h3
 				ref={heading}
@@ -598,7 +604,7 @@ export function RouteSetup({
 					onSubmit={(event) => {
 						event.preventDefault();
 						event.stopPropagation();
-						if (!busy) void form.handleSubmit();
+						if (!writesDisabled) void form.handleSubmit();
 					}}
 				>
 					<p className="hub-caption">
@@ -606,7 +612,7 @@ export function RouteSetup({
 						derives the IP, URL, zone and plan from saved records. No device
 						scan, arbitrary command, API token, or custom proxy configuration.
 					</p>
-					<fieldset disabled={busy} className="space-y-3">
+					<fieldset disabled={writesDisabled} className="space-y-3">
 						<form.Field name="target">
 							{(field) => (
 								<>
@@ -832,12 +838,14 @@ export function RouteSetup({
 					targetIp={activeTarget.ip}
 					providers={providers}
 					recordedDomain={activeTarget.domain}
-					busy={busy}
+					busy={writesDisabled}
 					onBack={() => {
 						setStage("configure");
 						setPreview(undefined);
 					}}
-					onBuild={() => provisionMutation.mutate(preview)}
+					onBuild={() => {
+						if (online) provisionMutation.mutate(preview);
+					}}
 					onKeepPrivateIp={onKeepPrivateIp ?? onClose}
 				/>
 			)}
@@ -848,8 +856,10 @@ export function RouteSetup({
 					targetName={activeTarget.name}
 					providers={providers}
 					recordedDomain={activeTarget.domain}
-					busy={busy}
-					onApprove={() => approveMutation.mutate(job)}
+					busy={writesDisabled}
+					onApprove={() => {
+						if (online) approveMutation.mutate(job);
+					}}
 					onBack={() => {
 						setStage("configure");
 						setPreview(undefined);

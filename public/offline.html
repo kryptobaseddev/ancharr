@@ -12,16 +12,29 @@
 				src: url("/fonts/Inter-Latin.woff2") format("woff2");
 				font-display: swap;
 			}
+			:root {
+				--bg: #0c0f12;
+				--surface: #15191e;
+				--surface-2: #1c2229;
+				--border: #2b323a;
+				--text: #f5f7f9;
+				--muted: #adb9c6;
+				--subtle: #8f9dae;
+				--mint: #8bf5ca;
+				--mint-ink: #08231a;
+				--warn: #ffbe74;
+				--info: #88c9ff;
+			}
 			* { box-sizing: border-box; }
 			body {
 				margin: 0;
 				min-height: 100dvh;
-				background: radial-gradient(640px 300px at 50% 0%, #11b48224, transparent 72%), #0c0f12;
-				color: #f5f7f9;
+				background: radial-gradient(640px 300px at 50% 0%, #11b48224, transparent 72%), var(--bg);
+				color: var(--text);
 				font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 				-webkit-font-smoothing: antialiased;
 			}
-			main {
+			.fallback-shell {
 				width: min(440px, 100%);
 				min-height: 100dvh;
 				margin: auto;
@@ -31,53 +44,200 @@
 				justify-items: center;
 				text-align: center;
 			}
-			img { width: clamp(136px, 42vw, 164px); height: auto; margin-bottom: 38px; }
-			.eyebrow { margin: 0 0 8px; color: #8bf5ca; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-			h1 { margin: 0; font-size: clamp(28px, 8vw, 36px); line-height: 1.15; letter-spacing: -.035em; }
-			.description { margin: 16px 0 24px; color: #adb9c6; font-size: 15px; line-height: 1.6; }
-			button {
-				min-width: 144px;
-				min-height: 48px;
-				padding: 10px 20px;
-				border: 1px solid #8bf5ca;
-				border-radius: 12px;
-				background: #8bf5ca;
-				color: #08231a;
-				font: 600 15px Inter, sans-serif;
+			.fallback-shell img { width: clamp(136px, 42vw, 164px); height: auto; margin-bottom: 38px; }
+			.eyebrow { margin: 0 0 8px; color: var(--mint); font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+			h1 { margin: 0; font-size: clamp(24px, 6vw, 34px); line-height: 1.15; letter-spacing: -.03em; }
+			h2 { margin: 0; font-size: 18px; line-height: 1.3; letter-spacing: -.015em; }
+			h3 { margin: 0; font-size: 15px; line-height: 1.35; }
+			.description { margin: 16px 0 24px; color: var(--muted); font-size: 15px; line-height: 1.6; }
+			.workspace {
+				width: min(1040px, 100%);
+				margin: 0 auto;
+				padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(36px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+				display: grid;
+				gap: 18px;
+			}
+			.topbar {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: space-between;
+				gap: 12px;
+			}
+			.brand { display: flex; align-items: center; gap: 12px; }
+			.brand img { width: 124px; height: auto; }
+			.badge {
+				display: inline-flex;
+				align-items: center;
+				gap: 6px;
+				padding: 4px 10px;
+				border-radius: 999px;
+				border: 1px solid #ffbe7455;
+				background: #ffbe7418;
+				color: var(--warn);
+				font-size: 12px;
+				font-weight: 600;
+			}
+			.badge.ok {
+				border-color: #8bf5ca44;
+				background: #8bf5ca14;
+				color: var(--mint);
+			}
+			.banner {
+				background: var(--surface);
+				border: 1px solid #ffbe7444;
+				border-radius: 16px;
+				padding: 16px;
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: space-between;
+				gap: 14px;
+			}
+			.banner-copy { min-width: 220px; flex: 1; display: grid; gap: 6px; }
+			.banner-copy p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+			.banner-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+			.tabs {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 8px;
+				border-bottom: 1px solid var(--border);
+				padding-bottom: 10px;
+			}
+			.tab {
+				min-height: 44px;
+				padding: 8px 14px;
+				border-radius: 10px;
+				border: 1px solid var(--border);
+				background: var(--surface);
+				color: var(--muted);
+				font: 600 14px Inter, sans-serif;
 				cursor: pointer;
 			}
-			button:hover { background: #a6f8d8; }
-			button:focus-visible { outline: 3px solid #f5f7f9; outline-offset: 4px; }
-			.status { min-height: 20px; margin: 16px 0 0; color: #8f9dae; font-size: 13px; line-height: 1.5; }
-			@media (prefers-reduced-motion: no-preference) { button { transition: background-color 150ms ease; } }
+			.tab[aria-current="page"] {
+				background: var(--surface-2);
+				border-color: var(--mint);
+				color: var(--text);
+			}
+			.grid {
+				display: grid;
+				grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+				gap: 12px;
+			}
+			.card {
+				background: var(--surface);
+				border: 1px solid var(--border);
+				border-radius: 16px;
+				padding: 16px;
+				display: grid;
+				gap: 12px;
+			}
+			.stat-value { font-size: 26px; font-weight: 700; letter-spacing: -.03em; }
+			.caption { margin: 0; color: var(--subtle); font-size: 13px; line-height: 1.5; }
+			.muted { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+			.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+			.row {
+				background: var(--surface-2);
+				border: 1px solid var(--border);
+				border-radius: 12px;
+				padding: 12px 14px;
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: space-between;
+				gap: 10px;
+			}
+			.row-btn {
+				width: 100%;
+				text-align: left;
+				color: inherit;
+				font: inherit;
+				cursor: pointer;
+			}
+			.row-btn:hover { border-color: #8bf5ca66; }
+			.meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+			.chip {
+				padding: 2px 8px;
+				border-radius: 999px;
+				border: 1px solid var(--border);
+				background: var(--bg);
+				color: var(--muted);
+				font-size: 12px;
+			}
+			.bays {
+				display: grid;
+				grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+				gap: 8px;
+			}
+			.bay {
+				background: var(--bg);
+				border: 1px solid var(--border);
+				border-radius: 10px;
+				padding: 10px;
+				display: grid;
+				gap: 4px;
+				font-size: 12px;
+			}
+			.search {
+				width: 100%;
+				min-height: 44px;
+				padding: 10px 12px;
+				border-radius: 10px;
+				border: 1px solid var(--border);
+				background: var(--bg);
+				color: var(--text);
+				font: 14px Inter, sans-serif;
+			}
+			.write-grid {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 8px;
+			}
+			button.primary {
+				min-width: 132px;
+				min-height: 44px;
+				padding: 10px 18px;
+				border: 1px solid var(--mint);
+				border-radius: 12px;
+				background: var(--mint);
+				color: var(--mint-ink);
+				font: 600 14px Inter, sans-serif;
+				cursor: pointer;
+			}
+			button.primary:hover { background: #a6f8d8; }
+			button.secondary {
+				min-height: 44px;
+				padding: 10px 14px;
+				border: 1px solid var(--border);
+				border-radius: 12px;
+				background: var(--surface-2);
+				color: var(--text);
+				font: 600 14px Inter, sans-serif;
+				cursor: pointer;
+			}
+			button.secondary:hover:not(:disabled) { border-color: var(--muted); }
+			button:disabled {
+				opacity: 0.48;
+				cursor: not-allowed;
+			}
+			button:focus-visible, .search:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+			.status { min-height: 20px; margin: 12px 0 0; color: var(--subtle); font-size: 13px; line-height: 1.5; }
+			details summary { cursor: pointer; color: var(--info); font-size: 13px; font-weight: 600; }
+			details p { margin: 8px 0 0; white-space: pre-wrap; color: var(--muted); font-size: 14px; line-height: 1.6; }
+			@media (prefers-reduced-motion: no-preference) { button { transition: background-color 150ms ease, border-color 150ms ease; } }
 		</style>
 	</head>
 	<body>
-		<main>
+		<main id="offline-root" class="fallback-shell">
 			<img src="/brand/ancharr-logo-inverse.svg" alt="Ancharr" />
 			<p class="eyebrow">Offline shell</p>
 			<h1>The bridge is offline.</h1>
 			<p class="description">
-				Ancharr cannot reach your hub. Private inventory, knowledge, account, and AI data remain unavailable until the connection returns.
+				Ancharr cannot reach your hub. No private workspace snapshot is saved on this device. Reconnect to sign in to your hub.
 			</p>
-			<button id="retry" type="button">Try again</button>
+			<button id="retry" class="primary" type="button">Try again</button>
 			<p id="status" class="status" role="status" aria-live="polite">Reconnect to continue to your hub.</p>
 		</main>
-		<script>
-			const retry = document.getElementById("retry");
-			const status = document.getElementById("status");
-
-			function reconnect() {
-				if (!navigator.onLine) {
-					status.textContent = "Still offline. Check your connection and try again.";
-					return;
-				}
-				status.textContent = "Connection restored. Reopening your hub…";
-				window.location.reload();
-			}
-
-			retry.addEventListener("click", reconnect);
-			window.addEventListener("online", reconnect);
-		</script>
+		<script src="/offline-workspace.js" defer></script>
 	</body>
 </html>

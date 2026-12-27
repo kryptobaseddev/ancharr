@@ -44,7 +44,6 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import { hubAiQueryKey } from "#/lib/ai/hub-ai-query";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
@@ -58,11 +57,7 @@ import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import type { DeviceFormState } from "./add-device";
 import { AuthScreen } from "./auth-screen";
 import { Briefing } from "./briefing";
-import {
-	ProviderReadings,
-	providersQueryKey,
-	useConnections,
-} from "./connections";
+import { ProviderReadings, useConnections } from "./connections";
 import type {
 	ContainerLogTarget,
 	ServiceSuggestion,
@@ -110,7 +105,9 @@ import {
 	MediaView,
 	MemberRequestsView,
 	NowPlaying,
+	PlayingSummary,
 	Queue,
+	QueueSummary,
 	RequestReview,
 } from "./hub-media";
 import {
@@ -156,15 +153,15 @@ import {
 } from "./lazy-screen";
 import { ownsInventory } from "./live-setup-model";
 import {
-	downloadsControlQueryKey,
+	ALL_MEDIA_DRIVERS,
 	downloadsHeaderSummary,
 	mediaHeaderSummary,
-	mediaRequestsQueryKey,
 } from "./media-model";
 import { NetworkProfileForm, NetworkProfileSetup } from "./network-profile";
 import { ProxyQuestion } from "./proxy-question";
+import { ownerPrivateQueryKeys } from "./pwa-manager";
 import type { RouteTarget } from "./route-setup-plan";
-import { routinesQueryKey, useRoutines } from "./routines";
+import { useRoutines } from "./routines";
 import {
 	type SetupSnapshot,
 	setupQuery,
@@ -1042,29 +1039,11 @@ export async function removeWorkspaceQueries(
 	queryClient: QueryClient,
 	userId: string,
 ): Promise<void> {
-	const archiveKey = workspaceSnapshotQuery(userId).queryKey;
-	const providerKey = providersQueryKey(userId);
-	const routineKey = routinesQueryKey(userId);
-	const setupKey = setupQueryKey(userId);
-	const mediaRequestsKey = mediaRequestsQueryKey(userId);
-	const downloadsControlKey = downloadsControlQueryKey(userId);
-	const hubAiKey = hubAiQueryKey(userId);
-	await Promise.all([
-		queryClient.cancelQueries({ queryKey: hubAiKey }),
-		queryClient.cancelQueries({ queryKey: setupKey }),
-		queryClient.cancelQueries({ queryKey: archiveKey }),
-		queryClient.cancelQueries({ queryKey: providerKey }),
-		queryClient.cancelQueries({ queryKey: routineKey, exact: true }),
-		queryClient.cancelQueries({ queryKey: mediaRequestsKey, exact: true }),
-		queryClient.cancelQueries({ queryKey: downloadsControlKey, exact: true }),
-	]);
-	queryClient.removeQueries({ queryKey: hubAiKey });
-	queryClient.removeQueries({ queryKey: archiveKey });
-	queryClient.removeQueries({ queryKey: providerKey });
-	queryClient.removeQueries({ queryKey: routineKey, exact: true });
-	queryClient.removeQueries({ queryKey: setupKey });
-	queryClient.removeQueries({ queryKey: mediaRequestsKey, exact: true });
-	queryClient.removeQueries({ queryKey: downloadsControlKey, exact: true });
+	const keys = ownerPrivateQueryKeys(userId);
+	await Promise.all(
+		keys.map((queryKey) => queryClient.cancelQueries({ queryKey })),
+	);
+	for (const queryKey of keys) queryClient.removeQueries({ queryKey });
 }
 
 /** Private records and sample interactions are discarded when switching workspaces. */
@@ -2400,6 +2379,11 @@ export function Workspace({
 	const mediaServices = services.filter((s) =>
 		/media|download|automation|request/i.test(s.category),
 	);
+	const mediaSummary = {
+		model: connections,
+		inspect,
+		manage: manageConnections,
+	};
 	const emptyOverview =
 		!sample &&
 		hosts.length === 0 &&
@@ -2820,6 +2804,17 @@ export function Workspace({
 									{networkCard}
 								</div>
 							)}
+							{connections.providers.some(({ driver }) =>
+								ALL_MEDIA_DRIVERS.includes(driver),
+							) && (
+								<>
+									<PlayingSummary {...mediaSummary} open={() => go("media")} />
+									<QueueSummary
+										{...mediaSummary}
+										open={() => go("downloads")}
+									/>
+								</>
+							)}
 							<ProviderReadings
 								view="overview"
 								model={connections}
@@ -2868,6 +2863,14 @@ export function Workspace({
 							{sample ? (
 								<NowPlaying inspect={inspect} open={() => go("media")} />
 							) : (
+								<PlayingSummary {...mediaSummary} open={() => go("media")} />
+							)}
+						</div>
+						{sample ? (
+							<Queue {...queueProps} open={() => go("downloads")} />
+						) : (
+							<>
+								<QueueSummary {...mediaSummary} open={() => go("downloads")} />
 								<section className="hub-card">
 									<h2 className="hub-heading">Operational notes</h2>
 									{!facts.length && (
@@ -2901,12 +2904,6 @@ export function Workspace({
 										Open knowledge base
 									</button>
 								</section>
-							)}
-						</div>
-						{sample ? (
-							<Queue {...queueProps} open={() => go("downloads")} />
-						) : (
-							<>
 								<ProviderReadings
 									view="overview"
 									model={connections}
@@ -3315,11 +3312,16 @@ export function Workspace({
 		setReturnTo({ panel: from, form });
 		go("connections");
 	}
+	/** Forget where to return to, unless that is another device's form. */
+	const forgetForm = () =>
+		setReturnTo((was) =>
+			was && (was.form?.key ?? "blank") !== formKey ? was : undefined,
+		);
 	function closePanel() {
 		setPanel(undefined);
 		// Closing another dialog leaves the typed form alone, and a receipt that may still get a result.
 		if (panel !== "add" && !deviceDraft) return;
-		setReturnTo(undefined);
+		forgetForm();
 		if (
 			shownReceipt &&
 			receiptSettled(
@@ -3849,7 +3851,7 @@ export function Workspace({
 									}
 									receipt={shownReceipt}
 									onReceipt={(next) => {
-										setReturnTo(undefined);
+										forgetForm();
 										setDeviceReceipt(next);
 									}}
 									resume={

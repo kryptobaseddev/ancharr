@@ -4,6 +4,8 @@ import {
 	KnowledgeValidationError,
 } from "#/lib/kb/knowledge-safety";
 import { readWorkspaceArchive } from "#/lib/kb/workspace-query";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite } from "#/lib/offline-status";
 
 /** Matches the server HTTP import limit in src/lib/kb/http.server.ts. */
 export const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
@@ -995,6 +997,7 @@ export async function requestKnowledge(
 		| `?format=memory${string}`,
 	body?: string,
 ) {
+	if (body !== undefined) assertOnlineForWrite();
 	const response = await fetch(`/api/kb${format}`, {
 		method: body ? "POST" : "GET",
 		credentials: "same-origin",
@@ -1003,6 +1006,7 @@ export async function requestKnowledge(
 		redirect: "error",
 		cache: "no-store",
 	});
+	if (response.status === 401) clearPrivateOfflineSnapshot();
 	if (!response.ok) throw response;
 	return response;
 }

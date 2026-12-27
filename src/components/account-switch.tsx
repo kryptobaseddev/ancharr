@@ -1,6 +1,9 @@
 import { Plus, RefreshCw, Trash2, UserRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { useOnlineStatus } from "#/lib/offline-status";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 
 type DeviceSession = NonNullable<
@@ -18,6 +21,8 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 	const [busy, setBusy] = useState("");
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
+	const writesDisabled = !!busy || !online;
 
 	const load = useCallback(async () => {
 		const result = await authClient.multiSession.listDeviceSessions();
@@ -38,7 +43,8 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 		work: () => Promise<{ error: { message?: string } | null }>,
 		message: string,
 	) {
-		if (busy) return;
+		if (writesDisabled) return;
+		clearPrivateOfflineSnapshot();
 		setBusy(key);
 		setError("");
 		setNotice("");
@@ -78,12 +84,13 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 					type="button"
 					variant="outline"
 					size="sm"
-					disabled={!!busy}
+					disabled={writesDisabled}
 					onClick={() => void load()}
 				>
 					<RefreshCw aria-hidden className="size-4" /> Refresh
 				</Button>
 			</header>
+			<OfflineReadOnlyNotice message="Switching, adding, or removing browser accounts is disabled while offline." />
 			{!items && !error && <p className="hub-caption">Loading accounts…</p>}
 			{items && !currentListed && (
 				<p className="auth-hint">
@@ -114,7 +121,7 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 									type="button"
 									variant="outline"
 									size="sm"
-									disabled={!!busy}
+									disabled={writesDisabled}
 									onClick={() =>
 										void change(
 											`switch:${item.session.token}`,
@@ -133,7 +140,7 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 								type="button"
 								variant="ghost"
 								size="sm"
-								disabled={!!busy}
+								disabled={writesDisabled}
 								aria-label={`Remove ${item.user.name} from this browser`}
 								onClick={() => {
 									if (
@@ -162,7 +169,7 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 				type="button"
 				variant="outline"
 				className="h-11"
-				disabled={!!busy || !currentListed}
+				disabled={writesDisabled || !currentListed}
 				onClick={onAddAccount}
 			>
 				<Plus aria-hidden /> Add another account

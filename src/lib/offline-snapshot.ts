@@ -1,0 +1,631 @@
+import { useSyncExternalStore } from "react";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
+
+export const PRIVATE_OFFLINE_SNAPSHOT_KEY = "ancharr.privateOfflineSnapshot.v1";
+
+/** Maximum lifetime for an offline read-only owner snapshot (always capped by Better Auth session expiry). */
+export const MAX_OFFLINE_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
+/** Tolerance for minor client/server clock skew when validating capturedAt. */
+export const MAX_OFFLINE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+const MAX_SNAPSHOT_BYTES = 1_500_000;
+
+export interface PrivateOfflineSnapshot {
+	version: 1;
+	role: "owner";
+	userId: string;
+	sessionId: string;
+	ownerName: string;
+	capturedAt: string;
+	sessionExpiresAt: string;
+	expiresAt: string;
+	inventory: KnowledgeArchive["inventory"];
+	facts: KnowledgeArchive["facts"];
+}
+
+export interface PrivateSnapshotReadToken {
+	epoch: number;
+	userId: string;
+	sessionId: string;
+}
+
+export type ActiveSnapshotOwner = {
+	userId: string;
+	sessionId: string;
+	ownerName: string;
+	sessionExpiresAt: string;
+};
+
+export type SnapshotValidationResult =
+	| { ok: true; snapshot: PrivateOfflineSnapshot; expiresMs: number }
+	| { ok: false; reason: "missing" | "invalid" | "expired" };
+
+let snapshotEpoch = 0;
+let activeOwner: ActiveSnapshotOwner | null = null;
+let cachedRaw: string | null | undefined;
+let cachedParsed: PrivateOfflineSnapshot | null = null;
+let boundStorage = false;
+const listeners = new Set<() => void>();
+
+function notifySnapshotListeners() {
+	cachedRaw = undefined;
+	for (const listener of listeners) listener();
+}
+
+function getStorage(): Storage | null {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return null;
+		return window.localStorage;
+	} catch {
+		return null;
+	}
+}
+
+function ensureStorageListener() {
+	if (
+		boundStorage ||
+		typeof window === "undefined" ||
+		typeof window.addEventListener !== "function"
+	)
+		return;
+	boundStorage = true;
+	window.addEventListener("storage", (event) => {
+		if (event.key === null || event.key === PRIVATE_OFFLINE_SNAPSHOT_KEY) {
+			if (event.newValue === null) clearPrivateOfflineSnapshot();
+			else notifySnapshotListeners();
+		}
+	});
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Normalize a Better Auth session `expiresAt` (Date, ISO string, or epoch ms) to an ISO string. */
+export function normalizeSessionExpiresAt(value: unknown): string | null {
+	let ms = Number.NaN;
+	if (value instanceof Date) ms = value.getTime();
+	else if (typeof value === "number" && Number.isFinite(value)) ms = value;
+	else if (typeof value === "string" && value.trim()) ms = Date.parse(value);
+	if (!Number.isFinite(ms)) return null;
+	return new Date(ms).toISOString();
+}
+
+/** Compute the effective offline snapshot expiry, bounded by Better Auth session expiry and 24h cap. */
+export function computeOfflineSnapshotExpiresAt(
+	capturedAtIso: string,
+	sessionExpiresAtIso: string,
+	now = Date.now(),
+): string | null {
+	const capturedMs = Date.parse(capturedAtIso);
+	const sessionExpiresMs = Date.parse(sessionExpiresAtIso);
+	if (!Number.isFinite(capturedMs) || !Number.isFinite(sessionExpiresMs)) {
+		return null;
+	}
+	const boundedMs = Math.min(
+		sessionExpiresMs,
+		capturedMs + MAX_OFFLINE_SNAPSHOT_AGE_MS,
+	);
+	if (boundedMs <= now) return null;
+	return new Date(boundedMs).toISOString();
+}
+
+function sanitizeArchiveForOffline(archive: KnowledgeArchive): {
+	inventory: KnowledgeArchive["inventory"];
+	facts: KnowledgeArchive["facts"];
+} {
+	const inv = archive.inventory;
+	const network = inv.network
+		? {
+				...(inv.network.subnet ? { subnet: inv.network.subnet } : {}),
+				...(inv.network.gateway
+					? {
+							gateway: {
+								...(inv.network.gateway.ip
+									? { ip: inv.network.gateway.ip }
+									: {}),
+								...(inv.network.gateway.device
+									? { device: inv.network.gateway.device }
+									: {}),
+								...(inv.network.gateway.dhcpPool
+									? { dhcpPool: inv.network.gateway.dhcpPool }
+									: {}),
+								...(inv.network.gateway.portForwards
+									? {
+											portForwards: inv.network.gateway.portForwards.map(
+												(pf) => ({
+													external: pf.external,
+													target: pf.target,
+													service: pf.service,
+												}),
+											),
+										}
+									: {}),
+							},
+						}
+					: {}),
+				...(inv.network.dns
+					? {
+							dns: {
+								...(inv.network.dns.primary
+									? { primary: inv.network.dns.primary }
+									: {}),
+								...(inv.network.dns.secondary
+									? { secondary: inv.network.dns.secondary }
+									: {}),
+								...(inv.network.dns.provider
+									? { provider: inv.network.dns.provider }
+									: {}),
+								...(inv.network.dns.wildcardTarget
+									? { wildcardTarget: inv.network.dns.wildcardTarget }
+									: {}),
+								...(inv.network.dns.sslCert
+									? { sslCert: inv.network.dns.sslCert }
+									: {}),
+							},
+						}
+					: {}),
+			}
+		: undefined;
+
+	const hosts = inv.hosts?.map((host) => ({
+		id: host.id,
+		name: host.name,
+		role: host.role,
+		ip: host.ip,
+		...(host.aliasIps?.length ? { aliasIps: [...host.aliasIps] } : {}),
+		...(host.os ? { os: host.os } : {}),
+		...(host.status ? { status: host.status } : {}),
+		...(host.statusNote ? { statusNote: host.statusNote } : {}),
+		...(host.url ? { url: host.url } : {}),
+		...(host.volumes?.length
+			? {
+					volumes: host.volumes.map((volume) => ({
+						name: volume.name,
+						...(volume.raid ? { raid: volume.raid } : {}),
+						...(volume.filesystem ? { filesystem: volume.filesystem } : {}),
+						...(volume.capacity ? { capacity: volume.capacity } : {}),
+						...(volume.state ? { state: volume.state } : {}),
+						...(volume.note ? { note: volume.note } : {}),
+					})),
+				}
+			: {}),
+		...(host.drives?.length
+			? {
+					drives: host.drives.map((drive) => ({
+						bay: drive.bay,
+						...(drive.model ? { model: drive.model } : {}),
+						...(drive.size ? { size: drive.size } : {}),
+						...(drive.pool ? { pool: drive.pool } : {}),
+						...(drive.status ? { status: drive.status } : {}),
+					})),
+				}
+			: {}),
+	}));
+
+	const services = inv.services?.map((service) => ({
+		id: service.id,
+		name: service.name,
+		category: service.category,
+		...(service.host ? { host: service.host } : {}),
+		...(service.container ? { container: service.container } : {}),
+		ip: service.ip,
+		port: service.port,
+		...(service.domain ? { domain: service.domain } : {}),
+		url: service.url,
+		...(service.desc ? { desc: service.desc } : {}),
+	}));
+
+	const links = inv.links?.map((link) => ({
+		from: link.from,
+		to: link.to,
+		label: link.label,
+		...(link.type ? { type: link.type } : {}),
+	}));
+
+	const facts = archive.facts.map((fact) => ({
+		slug: fact.slug,
+		category: fact.category,
+		title: fact.title,
+		summary: fact.summary,
+		content: fact.content,
+		...(fact.tags?.length ? { tags: [...fact.tags] } : {}),
+		...(fact.source ? { source: fact.source } : {}),
+		...(fact.confidence ? { confidence: fact.confidence } : {}),
+		...(fact.hostId ? { hostId: fact.hostId } : {}),
+		...(fact.serviceId ? { serviceId: fact.serviceId } : {}),
+	}));
+
+	return {
+		inventory: {
+			...(inv.updated ? { updated: inv.updated } : {}),
+			...(inv.owner ? { owner: inv.owner } : {}),
+			...(inv.domain ? { domain: inv.domain } : {}),
+			...(network ? { network } : {}),
+			...(hosts ? { hosts } : {}),
+			...(services ? { services } : {}),
+			...(links ? { links } : {}),
+		},
+		facts,
+	};
+}
+
+/**
+ * Validate a stored private offline snapshot against the shared local authorization and expiry rule.
+ * Must stay identical to `validateSnapshot` in `public/offline-workspace.js`.
+ */
+export function validatePrivateOfflineSnapshot(
+	raw: string | null,
+	now = Date.now(),
+): SnapshotValidationResult {
+	if (!raw) return { ok: false, reason: "missing" };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return { ok: false, reason: "invalid" };
+	}
+	if (
+		!isRecord(parsed) ||
+		parsed.version !== 1 ||
+		parsed.role !== "owner" ||
+		typeof parsed.userId !== "string" ||
+		!parsed.userId.trim() ||
+		typeof parsed.sessionId !== "string" ||
+		!parsed.sessionId.trim() ||
+		typeof parsed.ownerName !== "string" ||
+		typeof parsed.capturedAt !== "string" ||
+		typeof parsed.sessionExpiresAt !== "string" ||
+		typeof parsed.expiresAt !== "string" ||
+		!isRecord(parsed.inventory) ||
+		!Array.isArray(parsed.facts)
+	) {
+		return { ok: false, reason: "invalid" };
+	}
+
+	const capturedMs = Date.parse(parsed.capturedAt);
+	const sessionExpiresMs = Date.parse(parsed.sessionExpiresAt);
+	const expiresMs = Date.parse(parsed.expiresAt);
+	if (
+		!Number.isFinite(capturedMs) ||
+		!Number.isFinite(sessionExpiresMs) ||
+		!Number.isFinite(expiresMs)
+	) {
+		return { ok: false, reason: "invalid" };
+	}
+	if (capturedMs > now + MAX_OFFLINE_CLOCK_SKEW_MS) {
+		return { ok: false, reason: "invalid" };
+	}
+	if (
+		expiresMs > sessionExpiresMs ||
+		expiresMs > capturedMs + MAX_OFFLINE_SNAPSHOT_AGE_MS
+	) {
+		return { ok: false, reason: "invalid" };
+	}
+	if (sessionExpiresMs <= now || expiresMs <= now) {
+		return { ok: false, reason: "expired" };
+	}
+
+	return {
+		ok: true,
+		snapshot: parsed as unknown as PrivateOfflineSnapshot,
+		expiresMs,
+	};
+}
+
+function removeStoredSnapshot(storage: Storage) {
+	try {
+		storage.removeItem(PRIVATE_OFFLINE_SNAPSHOT_KEY);
+	} catch {
+		// Ignore restricted storage.
+	}
+}
+
+/**
+ * Read the persisted private owner snapshot for the current browser origin, if valid and unexpired.
+ * Expired or unauthorized snapshots are immediately purged from browser storage.
+ */
+export function readPrivateOfflineSnapshot(
+	now = Date.now(),
+): PrivateOfflineSnapshot | null {
+	const storage = getStorage();
+	if (!storage) return null;
+	let raw: string | null = null;
+	try {
+		raw = storage.getItem(PRIVATE_OFFLINE_SNAPSHOT_KEY);
+	} catch {
+		return null;
+	}
+	if (raw === cachedRaw && cachedParsed) {
+		const cachedExpires = Date.parse(cachedParsed.expiresAt);
+		const cachedSessionExpires = Date.parse(cachedParsed.sessionExpiresAt);
+		if (cachedExpires > now && cachedSessionExpires > now) {
+			return cachedParsed;
+		}
+		// Expired while held in memory cache: purge immediately.
+		removeStoredSnapshot(storage);
+		cachedRaw = null;
+		cachedParsed = null;
+		return null;
+	}
+	const result = validatePrivateOfflineSnapshot(raw, now);
+	if (!result.ok) {
+		if (raw !== null) removeStoredSnapshot(storage);
+		cachedRaw = null;
+		cachedParsed = null;
+		return null;
+	}
+	cachedRaw = raw;
+	cachedParsed = result.snapshot;
+	return cachedParsed;
+}
+
+/**
+ * Mark the currently authenticated owner/admin who is allowed to persist an offline snapshot.
+ * Passing `null` (member, anonymous, signed out, or expired session) immediately clears any
+ * cached snapshot and invalidates every pending read.
+ */
+export function setActiveSnapshotOwner(
+	owner: ActiveSnapshotOwner | null,
+	now = Date.now(),
+): void {
+	if (!owner) {
+		if (activeOwner !== null || readPrivateOfflineSnapshot(now) !== null) {
+			clearPrivateOfflineSnapshot();
+		} else {
+			snapshotEpoch += 1;
+		}
+		activeOwner = null;
+		return;
+	}
+
+	const normalizedExpiry = normalizeSessionExpiresAt(owner.sessionExpiresAt);
+	if (
+		!owner.userId.trim() ||
+		!owner.sessionId.trim() ||
+		!normalizedExpiry ||
+		Date.parse(normalizedExpiry) <= now
+	) {
+		clearPrivateOfflineSnapshot();
+		activeOwner = null;
+		return;
+	}
+
+	const changedOwnerOrSession =
+		activeOwner !== null &&
+		(activeOwner.userId !== owner.userId ||
+			activeOwner.sessionId !== owner.sessionId);
+
+	if (changedOwnerOrSession) {
+		clearPrivateOfflineSnapshot();
+	} else {
+		const existing = readPrivateOfflineSnapshot(now);
+		if (
+			existing &&
+			(existing.userId !== owner.userId ||
+				existing.sessionId !== owner.sessionId)
+		) {
+			clearPrivateOfflineSnapshot();
+		}
+	}
+
+	activeOwner = {
+		userId: owner.userId,
+		sessionId: owner.sessionId,
+		ownerName: owner.ownerName.trim() || "Owner",
+		sessionExpiresAt: normalizedExpiry,
+	};
+}
+
+/** Return the active owner authorized for snapshot persistence, if unexpired. */
+export function getActiveSnapshotOwner(
+	now = Date.now(),
+): ActiveSnapshotOwner | null {
+	if (!activeOwner) return null;
+	if (Date.parse(activeOwner.sessionExpiresAt) <= now) {
+		clearPrivateOfflineSnapshot();
+		return null;
+	}
+	return activeOwner;
+}
+
+/**
+ * Clear the private offline snapshot synchronously and advance the epoch so
+ * no in-flight read started before this transition can repopulate the cache.
+ */
+export function clearPrivateOfflineSnapshot(options?: {
+	/** Keep the authenticated owner binding (used when entering sample preview while still signed in). */
+	keepOwner?: boolean;
+}): void {
+	snapshotEpoch += 1;
+	if (!options?.keepOwner) activeOwner = null;
+	const storage = getStorage();
+	if (storage) removeStoredSnapshot(storage);
+	cachedRaw = null;
+	cachedParsed = null;
+	notifySnapshotListeners();
+}
+
+/** Capture an epoch token before starting a private workspace read. */
+export function beginPrivateSnapshotRead(
+	userId: string,
+): PrivateSnapshotReadToken {
+	return {
+		epoch: snapshotEpoch,
+		userId,
+		sessionId:
+			activeOwner && activeOwner.userId === userId ? activeOwner.sessionId : "",
+	};
+}
+
+/** True only if no sign-out, expiry, account switch, or sample switch occurred since this read started. */
+export function isPrivateSnapshotReadCurrent(
+	token: PrivateSnapshotReadToken,
+): boolean {
+	if (token.epoch !== snapshotEpoch) return false;
+	if (activeOwner && activeOwner.userId !== token.userId) return false;
+	if (
+		token.sessionId &&
+		(!activeOwner || activeOwner.sessionId !== token.sessionId)
+	) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Persist a sanitized owner snapshot only if the read token is still current,
+ * belongs to the active authenticated owner session, and that session has not expired.
+ */
+export function savePrivateOfflineSnapshot(
+	token: PrivateSnapshotReadToken,
+	archive: KnowledgeArchive,
+	capturedAt = new Date().toISOString(),
+	now = Date.now(),
+): boolean {
+	if (token.epoch !== snapshotEpoch) return false;
+	if (!activeOwner || activeOwner.userId !== token.userId) return false;
+	if (token.sessionId && token.sessionId !== activeOwner.sessionId)
+		return false;
+
+	const expiresAt = computeOfflineSnapshotExpiresAt(
+		capturedAt,
+		activeOwner.sessionExpiresAt,
+		now,
+	);
+	if (!expiresAt) {
+		clearPrivateOfflineSnapshot();
+		return false;
+	}
+
+	const storage = getStorage();
+	if (!storage) return false;
+
+	const sanitized = sanitizeArchiveForOffline(archive);
+	const payload: PrivateOfflineSnapshot = {
+		version: 1,
+		role: "owner",
+		userId: activeOwner.userId,
+		sessionId: activeOwner.sessionId,
+		ownerName: activeOwner.ownerName || sanitized.inventory.owner || "Owner",
+		capturedAt,
+		sessionExpiresAt: activeOwner.sessionExpiresAt,
+		expiresAt,
+		inventory: sanitized.inventory,
+		facts: sanitized.facts,
+	};
+
+	let serialized = JSON.stringify(payload);
+	if (serialized.length > MAX_SNAPSHOT_BYTES) {
+		const trimmed: PrivateOfflineSnapshot = {
+			...payload,
+			facts: payload.facts.map((fact) => ({
+				...fact,
+				content:
+					fact.content.length > 1000
+						? `${fact.content.slice(0, 1000)}…`
+						: fact.content,
+			})),
+		};
+		serialized = JSON.stringify(trimmed);
+		if (serialized.length > MAX_SNAPSHOT_BYTES) return false;
+	}
+
+	try {
+		storage.setItem(PRIVATE_OFFLINE_SNAPSHOT_KEY, serialized);
+	} catch {
+		return false;
+	}
+	cachedRaw = serialized;
+	cachedParsed = payload;
+	for (const listener of listeners) listener();
+	return true;
+}
+
+/** Persist the latest archive for the active owner (used on in-app archive sync). */
+export function syncActiveOwnerOfflineSnapshot(
+	userId: string,
+	archive: KnowledgeArchive,
+	capturedAt = new Date().toISOString(),
+	now = Date.now(),
+): boolean {
+	if (!activeOwner || activeOwner.userId !== userId) return false;
+	return savePrivateOfflineSnapshot(
+		{ epoch: snapshotEpoch, userId, sessionId: activeOwner.sessionId },
+		archive,
+		capturedAt,
+		now,
+	);
+}
+
+/** Subscribe to private offline snapshot updates (including cross-tab removal). */
+export function subscribePrivateOfflineSnapshot(
+	listener: () => void,
+): () => void {
+	ensureStorageListener();
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+
+/** Reactive reader for the currently stored private offline snapshot. */
+export function usePrivateOfflineSnapshot(): PrivateOfflineSnapshot | null {
+	return useSyncExternalStore(
+		subscribePrivateOfflineSnapshot,
+		() => readPrivateOfflineSnapshot(),
+		() => null,
+	);
+}
+
+/** Format a snapshot timestamp with explicit local time and relative age. */
+export function formatSnapshotTimestamp(
+	iso: string,
+	now = Date.now(),
+): { absolute: string; relative: string; label: string } {
+	const parsed = Date.parse(iso);
+	if (Number.isNaN(parsed)) {
+		return {
+			absolute: "Unknown time",
+			relative: "age unknown",
+			label: "Unknown time",
+		};
+	}
+	const date = new Date(parsed);
+	const absolute = date.toLocaleString([], {
+		month: "short",
+		day: "numeric",
+		hour: "numeric",
+		minute: "2-digit",
+	});
+	const diffMs = Math.max(0, now - parsed);
+	const diffMin = Math.floor(diffMs / 60_000);
+	let relative: string;
+	if (diffMin < 1) relative = "just now";
+	else if (diffMin < 60)
+		relative = `${diffMin} ${diffMin === 1 ? "minute" : "minutes"} ago`;
+	else {
+		const diffHr = Math.floor(diffMin / 60);
+		if (diffHr < 24)
+			relative = `${diffHr} ${diffHr === 1 ? "hour" : "hours"} ago`;
+		else {
+			const diffDays = Math.floor(diffHr / 24);
+			relative = `${diffDays} ${diffDays === 1 ? "day" : "days"} ago`;
+		}
+	}
+	return {
+		absolute,
+		relative,
+		label: `${absolute} (${relative})`,
+	};
+}
+
+/** Reset module state for deterministic unit tests. */
+export function resetOfflineSnapshotStateForTests(): void {
+	snapshotEpoch = 0;
+	activeOwner = null;
+	cachedRaw = undefined;
+	cachedParsed = null;
+	const storage = getStorage();
+	if (storage) removeStoredSnapshot(storage);
+}

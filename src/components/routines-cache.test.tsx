@@ -12,6 +12,7 @@ import { sessionRequest } from "#/lib/owner-request";
 import { providersQueryKey } from "./connections";
 import { removeWorkspaceQueries } from "./hub";
 import { requestRoutines, routinesQueryKey } from "./routines";
+import { tailscaleTaggingCapabilityQueryKey } from "./tailscale-tagging";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -45,6 +46,38 @@ it("removes only the outgoing account's settled private queries", async () => {
 		expect(client.getQueryData(key)).toBeUndefined();
 	for (const key of keys("new-user"))
 		expect(client.getQueryData(key)).toEqual({ owner: "new-user" });
+});
+
+it.each([
+	["setup model", (userId: string) => ["setup-model", userId] as const],
+	["Tailscale tagging capability", tailscaleTaggingCapabilityQueryKey],
+])("purges the outgoing account's %s and ignores its late read", async (_name, key) => {
+	const client = new QueryClient();
+	for (const userId of ["old-user", "new-user"])
+		client.setQueryData(key(userId), { owner: userId });
+	const late = deferred<{ owner: string }>();
+	let signal: AbortSignal | undefined;
+	const pending = client
+		.fetchQuery({
+			queryKey: key("old-user"),
+			queryFn: (context) => {
+				signal = context.signal;
+				return late.promise;
+			},
+		})
+		.catch(() => undefined);
+	await vi.waitFor(() => expect(signal).toBeDefined());
+
+	await removeWorkspaceQueries(client, "old-user");
+	expect(signal?.aborted).toBe(true);
+	late.resolve({ owner: "old-user" });
+	await pending;
+	await new Promise((resolve) => setTimeout(resolve, 0));
+
+	expect(
+		client.getQueryCache().find({ queryKey: key("old-user") }),
+	).toBeUndefined();
+	expect(client.getQueryData(key("new-user"))).toEqual({ owner: "new-user" });
 });
 
 it("forwards Query abort signals without changing POST session behavior", async () => {

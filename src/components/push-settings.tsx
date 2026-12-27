@@ -1,5 +1,6 @@
 import { Bell, BellOff, Send } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useOnlineStatus } from "#/lib/offline-status";
 import {
 	PUSH_EVENT_LABELS,
 	PUSH_EVENTS,
@@ -17,6 +18,7 @@ import {
 	sendTestPush,
 	subscribeCurrentBrowser,
 } from "#/lib/push-client";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 
 function messageOf(error: unknown, fallback: string): string {
@@ -38,6 +40,8 @@ export function PushSettings({
 	const [busy, setBusy] = useState<"enable" | "events" | "test" | "remove">();
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
+	const writesDisabled = busy !== undefined || !online;
 
 	useEffect(() => {
 		let active = true;
@@ -70,7 +74,7 @@ export function PushSettings({
 	}, []);
 
 	async function enable() {
-		if (busy) return;
+		if (writesDisabled) return;
 		setBusy("enable");
 		setError("");
 		setNotice("");
@@ -88,7 +92,7 @@ export function PushSettings({
 	}
 
 	async function toggleEvent(event: PushEvent, checked: boolean) {
-		if (!record || busy) return;
+		if (!record || writesDisabled) return;
 		const previous = events;
 		const next = checked
 			? [...events, event]
@@ -109,7 +113,7 @@ export function PushSettings({
 	}
 
 	async function test() {
-		if (!record || busy) return;
+		if (!record || writesDisabled) return;
 		setBusy("test");
 		setError("");
 		setNotice("");
@@ -129,7 +133,7 @@ export function PushSettings({
 	}
 
 	async function remove() {
-		if (busy) return;
+		if (writesDisabled) return;
 		setBusy("remove");
 		setError("");
 		setNotice("");
@@ -165,6 +169,7 @@ export function PushSettings({
 					{record ? "Enabled" : loading ? "Checking" : "Off"}
 				</span>
 			</header>
+			<OfflineReadOnlyNotice message="Push notification changes and tests are disabled while offline." />
 			{!availability.supported && !loading && (
 				<p className="hub-caption">{availability.reason}</p>
 			)}
@@ -172,7 +177,7 @@ export function PushSettings({
 				<>
 					<fieldset
 						className="auth-form compact m-0 min-w-0 border-0 p-0"
-						disabled={busy !== undefined}
+						disabled={writesDisabled}
 					>
 						<legend className="hub-caption">Notify this browser about</legend>
 						{PUSH_EVENTS.map((event) => (
@@ -193,7 +198,7 @@ export function PushSettings({
 							type="button"
 							variant="outline"
 							className="h-11"
-							disabled={busy !== undefined}
+							disabled={writesDisabled}
 							onClick={() => void test()}
 						>
 							<Send aria-hidden />
@@ -203,7 +208,7 @@ export function PushSettings({
 							type="button"
 							variant="ghost"
 							className="h-11"
-							disabled={busy !== undefined}
+							disabled={writesDisabled}
 							onClick={() => void remove()}
 						>
 							<BellOff aria-hidden />
@@ -215,7 +220,7 @@ export function PushSettings({
 				<Button
 					type="button"
 					className="h-11"
-					disabled={loading || busy !== undefined || !availability.supported}
+					disabled={loading || writesDisabled || !availability.supported}
 					onClick={() => void enable()}
 				>
 					<Bell aria-hidden />

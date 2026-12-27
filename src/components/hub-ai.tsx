@@ -68,7 +68,9 @@ import {
 	needsConsent,
 } from "#/lib/ai/settings";
 import { NOTES_FIELD, noteRefs } from "#/lib/kb/unconfirmed";
+import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 
 const actionsPath = "/api/actions";
 
@@ -288,6 +290,8 @@ export function HubAI({
 	const catalog = userId ? catalogQuery.data : undefined;
 	const [notice, setNotice] = useState("");
 	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const writesDisabled = busy || !online;
 	const [skippedSetup, setSkippedSetup] = useState(false);
 	const [contextCleared, setContextCleared] = useState(false);
 	const [logsCleared, setLogsCleared] = useState(false);
@@ -346,6 +350,7 @@ export function HubAI({
 		decision: "approve" | "reject",
 		entry?: OwnerEntry,
 	) {
+		if (!online) return;
 		setBusy(true);
 		setNotice("");
 		try {
@@ -415,8 +420,9 @@ export function HubAI({
 						variant="outline"
 						className="size-11"
 						aria-label="Refresh activity"
-						disabled={busy}
+						disabled={writesDisabled}
 						onClick={() => {
+							if (!online) return;
 							setNotice("");
 							void refresh();
 						}}
@@ -425,6 +431,7 @@ export function HubAI({
 					</Button>
 				)}
 			</header>
+			<OfflineReadOnlyNotice message="Hub AI chat, provider changes, approvals, and undo actions are disabled while offline." />
 			{shownNotice && (
 				<output className="block text-sm text-[var(--ancharr-warning)]">
 					{shownNotice}
@@ -461,8 +468,9 @@ export function HubAI({
 			{catalog && view !== "settings" && (
 				<AssistantChanges
 					jobs={catalog.jobs}
-					busy={busy}
+					busy={writesDisabled}
 					onUndo={async (job) => {
+						if (!online) return;
 						setBusy(true);
 						setNotice("");
 						try {
@@ -514,7 +522,11 @@ export function HubAI({
 									<pre className="my-3 rounded-lg bg-background p-3 text-sm whitespace-pre-wrap">
 										{JSON.stringify(job.input, null, 2)}
 									</pre>
-									<ProposalActions job={job} busy={busy} decide={decide} />
+									<ProposalActions
+										job={job}
+										busy={writesDisabled}
+										decide={decide}
+									/>
 								</details>
 							))}
 						</section>
@@ -758,6 +770,7 @@ function Conversation({
 	const [input, setInput] = useState(unsent || (draft ?? ""));
 	const [started, setStarted] = useState(current);
 	const [refused, setRefused] = useState(false);
+	const online = useOnlineStatus();
 	/** The page each question was asked from, in order. */
 	const [askedFrom, setAskedFrom] = useState<(string | undefined)[]>([]);
 	const lastSent = useRef("");
@@ -777,6 +790,7 @@ function Conversation({
 				credentials: "same-origin",
 				body: { provider, model, ollamaOrigin },
 				fetchClient: async (url, init) => {
+					assertOnlineForWrite();
 					const response = await fetch(url, init);
 					if (await providerChanged(response)) {
 						setRefused(true);
@@ -901,7 +915,7 @@ function Conversation({
 				onSubmit={(event) => {
 					event.preventDefault();
 					const outgoing = input.trim();
-					if (!outgoing || isLoading || changed) return;
+					if (!online || !outgoing || isLoading || changed) return;
 					lastSent.current = outgoing;
 					setAskedFrom((pages) => [...pages, context?.scopeLabel]);
 					onStarted();
@@ -927,10 +941,13 @@ function Conversation({
 					ref={inputRef}
 					className="h-12"
 					aria-label="Question"
+					disabled={!online}
 					placeholder={
-						context
-							? `Ask about ${context.scopeLabel}`
-							: "Ask about your network"
+						!online
+							? "Offline — reconnect to ask Hub AI"
+							: context
+								? `Ask about ${context.scopeLabel}`
+								: "Ask about your network"
 					}
 					value={input}
 					onChange={(event) => setInput(event.target.value)}
@@ -948,7 +965,7 @@ function Conversation({
 					<Button
 						aria-label="Send message"
 						className="size-12"
-						disabled={!input.trim() || changed}
+						disabled={!online || !input.trim() || changed}
 						type="submit"
 					>
 						<ArrowUp aria-hidden />

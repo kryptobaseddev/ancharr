@@ -5,6 +5,7 @@ import type { Provider } from "#/lib/adapters/providers";
 import { type Infer, ipv4Pattern, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import {
 	type ConnectionEvidence,
@@ -27,6 +28,7 @@ import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubHost } from "./hub-data";
 import { Details } from "./hub-panels";
 import { KindChoice, receipt } from "./kind-choice";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
@@ -293,7 +295,10 @@ export function AddDevice({
 		onSubmit: async ({ value }) => advance(deviceSchema.parse(value)),
 	});
 	const values = useSelector(form.store, (state) => state.values);
-	const busy = useSelector(form.store, (state) => state.isSubmitting);
+	const submitting = useSelector(form.store, (state) => state.isSubmitting);
+	const online = useOnlineStatus();
+	const offlineBlocked = !sample && !online;
+	const busy = submitting || offlineBlocked;
 	const preview = previewOnboarding(inventory, values, {
 		planned,
 		profile,
@@ -358,6 +363,7 @@ export function AddDevice({
 	}
 
 	async function send(command: unknown) {
+		if (offlineBlocked) return;
 		try {
 			return receipt.parse(
 				await sessionRequest<unknown>("/api/actions", command),
@@ -909,6 +915,9 @@ export function AddDevice({
 
 			{step === "review" && (
 				<>
+					{!sample && (
+						<OfflineReadOnlyNotice message="Saving devices is disabled while offline." />
+					)}
 					<OnboardingReview preview={preview} sample={sample} />
 					{profile === "synology" && (
 						<NasConnection

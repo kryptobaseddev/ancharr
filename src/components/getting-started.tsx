@@ -25,6 +25,7 @@ import {
 import type { Driver, Provider } from "#/lib/adapters/providers";
 import { type AISettings, modelSetupState } from "#/lib/ai/settings";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { clockSkewMs, connectionHealth } from "./connection-health";
 import {
@@ -514,6 +515,7 @@ export function GettingStarted({
 	onUnauthorized: () => void;
 }) {
 	const [mode, setMode] = useState(() => savedMode(userId));
+	const online = useOnlineStatus();
 	function chooseMode(next: SetupMode) {
 		setMode(next);
 		try {
@@ -642,7 +644,7 @@ export function GettingStarted({
 
 	if (sample || !isAdmin) return null;
 
-	const busy = saving || goalsBusy;
+	const busy = saving || goalsBusy || !online;
 	async function chooseGoals(selected: GettingStartedGoal[]) {
 		if (!goalReady || busy) return;
 		setGoalsBusy(true);

@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { Driver } from "#/lib/adapters/providers";
 import type { HomeKind } from "#/lib/discovery/self-description";
+import { isOfflineWriteBlockedError } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 
 /**
@@ -467,8 +468,6 @@ export function setupQuery(
 	return queryOptions({
 		queryKey: setupQueryKey(userId, runId),
 		queryFn: ({ signal }) => readSetup(previous(), signal, runId),
-		// The hub is on the local network: it can answer while the browser reports no internet.
-		networkMode: "always",
 		retry: false,
 		staleTime: 0,
 		refetchInterval: (query) => {
@@ -503,6 +502,7 @@ export const isUnreachable = (reason: unknown): boolean =>
 export async function refusal(
 	reason: unknown,
 ): Promise<{ error: string; problem?: string; cidr?: string } | null> {
+	if (isOfflineWriteBlockedError(reason)) return { error: reason.message };
 	if (isUnreachable(reason)) return null;
 	if (!(reason instanceof Response))
 		return { error: "The hub sent an answer this page could not read." };

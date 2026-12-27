@@ -3,6 +3,7 @@ import { CheckCircle2, Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type Infer, object, oneOf, string, uuid } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import {
 	previewService,
@@ -16,6 +17,7 @@ import {
 } from "./container-inventory-model";
 import type { HubService } from "./hub-data";
 import { Details } from "./hub-panels";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import type { ServiceSuggestionDraft } from "./source-suggestions-model";
 import { Button } from "./ui/button";
@@ -208,7 +210,10 @@ export function AddService({
 		onSubmit: async ({ value }) => advance(serviceSchema.parse(value)),
 	});
 	const values = useSelector(form.store, (state) => state.values);
-	const busy = useSelector(form.store, (state) => state.isSubmitting);
+	const submitting = useSelector(form.store, (state) => state.isSubmitting);
+	const online = useOnlineStatus();
+	const offlineBlocked = !sample && !online;
+	const busy = submitting || offlineBlocked;
 	const preview = previewService(inventory, values);
 	const { hostname } = preview;
 
@@ -225,6 +230,7 @@ export function AddService({
 	}
 
 	async function send(command: unknown) {
+		if (offlineBlocked) return;
 		try {
 			return receipt.parse(
 				await sessionRequest<unknown>("/api/actions", command),
@@ -640,7 +646,14 @@ export function AddService({
 				</form.Field>
 			)}
 
-			{step === "review" && <ServiceReview preview={preview} sample={sample} />}
+			{step === "review" && (
+				<>
+					{!sample && (
+						<OfflineReadOnlyNotice message="Saving services is disabled while offline." />
+					)}
+					<ServiceReview preview={preview} sample={sample} />
+				</>
+			)}
 
 			{step === "done" && saved && (
 				<>

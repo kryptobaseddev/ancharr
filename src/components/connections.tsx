@@ -18,6 +18,7 @@ import {
 	type ScheduleInterval,
 	scheduleLabels,
 } from "#/lib/adapters/providers";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { connectionHealth } from "./connection-health";
 import { type Inspect, Meter } from "./hub-panels";
@@ -112,6 +113,7 @@ export function useConnections({
 	const queryClient = useQueryClient();
 	const [mutating, setMutating] = useState(false);
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
 	const active = Boolean(userId && !sample);
 	const key = userId
 		? providersQueryKey(userId)
@@ -143,13 +145,13 @@ export function useConnections({
 	});
 
 	async function load() {
-		if (!active) return;
+		if (!active || !online) return;
 		setNotice("");
 		await query.refetch();
 	}
 
 	async function change(command: ProviderCommand): Promise<boolean> {
-		if (!active || !isAdmin || mutating) return false;
+		if (!active || !isAdmin || mutating || !online) return false;
 		setMutating(true);
 		setNotice("");
 		try {
@@ -263,7 +265,7 @@ export function useConnections({
 		providers: active ? (query.data?.providers ?? []) : [],
 		canSave: active && isAdmin ? query.data?.canSave : false,
 		signInOrigin: active && isAdmin ? query.data?.signInOrigin : undefined,
-		busy: mutating || (active && query.isFetching),
+		busy: mutating || (active && (query.isFetching || !online)),
 		failed: active && query.isError,
 		notice:
 			notice ||
@@ -355,7 +357,8 @@ type ReadingView = {
 const views = {
 	overview: {
 		title: "Provider activity",
-		kinds: ["stream", "transfer", "request", "drive"],
+		// Streams and transfers have their own cards on Overview.
+		kinds: ["request", "drive"],
 		drivers,
 	},
 	devices: {

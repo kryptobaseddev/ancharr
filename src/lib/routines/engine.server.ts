@@ -28,8 +28,13 @@ import {
 	thresholds,
 } from "#/lib/curator/types";
 import { NOTES_PER_DAY, newNotesToday } from "#/lib/kb/akb/chat-saves.server";
-import { primaryCounts, primarySnapshot } from "#/lib/kb/akb/runtime.server";
+import {
+	primaryArchive,
+	primaryCounts,
+	primarySnapshot,
+} from "#/lib/kb/akb/runtime.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
 import {
 	ensureKnowledgeBaseLoaded,
 	exportKnowledgeBase,
@@ -50,6 +55,7 @@ import {
 	type HubState,
 	type RoutineId,
 	sortFindings,
+	storageDegraded,
 } from "./catalog";
 import { buildFindingEvidence, type FindingEvidence } from "./evidence";
 /** Custom checks share one schedule entry. */
@@ -394,12 +400,13 @@ export function readBriefing(): HubBriefing {
 		.filter((value): value is string => value !== null)
 		.sort()
 		.at(-1);
+	const degraded = storageIsDegraded();
 	return {
-		...composeBriefing(open),
-		...(open.length === 0 && uncheckedHeadline(last)),
+		...composeBriefing(open, degraded),
+		...(open.length === 0 && !degraded && uncheckedHeadline(last)),
 		...(!checksRun() && {
-			headline: checksDown,
-			...(open.length === 0 && { status: "unchecked" as const }),
+			headline: degraded ? `${checksDown} · storage is degraded` : checksDown,
+			...(open.length === 0 && !degraded && { status: "unchecked" as const }),
 		}),
 		findings: open,
 		lastRunAt: last ?? null,
@@ -418,6 +425,17 @@ export async function currentBriefing(): Promise<HubBriefing> {
 	// The briefing itself says when knowledge is unavailable.
 	await ensureKnowledgeBaseLoaded().catch(() => undefined);
 	return readBriefing();
+}
+
+function storageIsDegraded(): boolean {
+	const nothing: KnowledgeArchive = { version: 1, inventory: {}, facts: [] };
+	let archive = nothing;
+	try {
+		archive = primaryArchive();
+	} catch {
+		// Unread knowledge says nothing; the readings still count.
+	}
+	return storageDegraded(listPublicProviders(), archive);
 }
 
 /** With no findings, "All clear" needs a run over something real: a reading or the inventory. */

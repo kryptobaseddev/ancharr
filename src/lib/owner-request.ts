@@ -1,3 +1,6 @@
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite } from "#/lib/offline-status";
+
 type ApiPath =
 	| "/api/setup?wizard"
 	| "/api/setup?proxy"
@@ -24,6 +27,7 @@ export async function sessionRequest<T>(
 	data?: unknown,
 	signal?: AbortSignal,
 ): Promise<T> {
+	if (data !== undefined) assertOnlineForWrite();
 	const response = await fetch(path, {
 		credentials: "same-origin",
 		signal,
@@ -36,6 +40,7 @@ export async function sessionRequest<T>(
 		cache: "no-store",
 		redirect: "error",
 	});
+	if (response.status === 401) clearPrivateOfflineSnapshot();
 	if (!response.ok) throw response;
 	return response.json();
 }

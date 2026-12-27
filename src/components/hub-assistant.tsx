@@ -11,6 +11,7 @@ import {
 import { Dialog } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import type { SelectedContainerLogsContext } from "#/lib/adapters/docker-logs";
+import { useOnlineStatus } from "#/lib/offline-status";
 import {
 	canAccessPage,
 	DESKTOP_PAGES,
@@ -712,6 +713,8 @@ export function HubAssistantBar({
 	const [question, setQuestion] = useState("");
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [dialogDraft, setDialogDraft] = useState("");
+	const online = useOnlineStatus();
+	const offlineAskBlocked = !sample && !online;
 	const contextKey = assistantContextKey(context);
 	const lastContextKey = useRef(contextKey);
 	const handingOff = useRef(false);
@@ -745,7 +748,7 @@ export function HubAssistantBar({
 				onFocus={onIntent}
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (!question.trim()) return;
+					if (offlineAskBlocked || !question.trim()) return;
 					onDraftHandoff({
 						draft: formatContextualQuestion(question, context),
 						context,
@@ -757,9 +760,14 @@ export function HubAssistantBar({
 				<Sparkles aria-hidden className="ask-bar-icon" />
 				<input
 					aria-label="Ask Ancharr"
-					placeholder={assistantPlaceholder(context)}
+					placeholder={
+						offlineAskBlocked
+							? "Offline · Read-only"
+							: assistantPlaceholder(context)
+					}
 					value={question}
 					maxLength={500}
+					disabled={offlineAskBlocked}
 					onChange={(event) => setQuestion(event.target.value)}
 				/>
 				<button
@@ -777,6 +785,7 @@ export function HubAssistantBar({
 					type="submit"
 					className="ask-bar-submit"
 					aria-label="Ask"
+					disabled={offlineAskBlocked}
 					onPointerEnter={onIntent}
 				>
 					<ArrowUp aria-hidden />

@@ -1,3 +1,5 @@
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite } from "#/lib/offline-status";
 import {
 	DEFAULT_PUSH_EVENTS,
 	type PushConfiguration,
@@ -50,6 +52,8 @@ async function apiRequest<T>(
 	init?: RequestInit,
 	path = "/api/push",
 ): Promise<T> {
+	const method = (init?.method ?? "GET").toUpperCase();
+	if (method !== "GET" && method !== "HEAD") assertOnlineForWrite();
 	const response = await fetch(path, {
 		...init,
 		credentials: "same-origin",
@@ -57,6 +61,7 @@ async function apiRequest<T>(
 			? { "Content-Type": "application/json", ...init.headers }
 			: init?.headers,
 	});
+	if (response.status === 401) clearPrivateOfflineSnapshot();
 	const body = (await response.json().catch(() => null)) as {
 		error?: unknown;
 	} | null;
@@ -246,8 +251,9 @@ export function sessionConfirmedSignedOut(state: SessionState): boolean {
 	);
 }
 
-/** Drop this browser's subscription and shown alerts when its session ends or changes user. */
+/** Drop this browser's subscription, private offline snapshot, and shown alerts when its session ends or changes user. */
 export async function clearBrowserPush(): Promise<void> {
+	clearPrivateOfflineSnapshot();
 	if (typeof navigator === "undefined" || !("serviceWorker" in navigator))
 		return;
 	const registration = await navigator.serviceWorker.getRegistration();

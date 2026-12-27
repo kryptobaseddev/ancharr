@@ -26,10 +26,11 @@ function navigation(url: string): Request {
 	return { method: "GET", url, mode: "navigate" } as Request;
 }
 
-function createWorker() {
+function createWorker(existingCaches: string[] = []) {
 	const listeners = new Map<string, WorkerListener[]>();
 	const cached = new Map<string, Response>();
 	const added: string[] = [];
+	const deleted: string[] = [];
 	const put = vi.fn();
 	const fetchMock = vi.fn(async () => new Response("network"));
 	const showNotification = vi.fn(async () => undefined);
@@ -59,8 +60,11 @@ function createWorker() {
 			self,
 			caches: {
 				open: vi.fn(async () => cache),
-				keys: vi.fn(async () => []),
-				delete: vi.fn(async () => true),
+				keys: vi.fn(async () => [...existingCaches]),
+				delete: vi.fn(async (name: string) => {
+					deleted.push(name);
+					return true;
+				}),
 			},
 			clients: { matchAll, openWindow },
 			fetch: fetchMock,
@@ -87,6 +91,7 @@ function createWorker() {
 	return {
 		added,
 		cached,
+		deleted,
 		put,
 		fetchMock,
 		showNotification,
@@ -102,6 +107,7 @@ it("precaches only the explicit public offline-shell allowlist", async () => {
 
 	expect(worker.added).toEqual([
 		"/offline.html",
+		"/offline-workspace.js",
 		"/manifest.webmanifest",
 		"/favicon.svg",
 		"/icon-192.png",
@@ -111,6 +117,17 @@ it("precaches only the explicit public offline-shell allowlist", async () => {
 	]);
 	expect(worker.added).not.toContain("/");
 	expect(worker.added.every((url) => !url.includes("api"))).toBe(true);
+});
+
+it("evicts older shell caches on activate without touching unrelated caches", async () => {
+	const worker = createWorker([
+		"ancharr-shell-v1",
+		"ancharr-shell-v2",
+		"other-cache",
+	]);
+	await worker.dispatch("activate");
+
+	expect(worker.deleted).toEqual(["ancharr-shell-v1"]);
 });
 
 it("uses the offline page only when a same-origin navigation rejects", async () => {

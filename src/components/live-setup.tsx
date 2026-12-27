@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
+import { OFFLINE_WRITE_MESSAGE, useOnlineStatus } from "#/lib/offline-status";
 import { catalogQuery, providersQueryKey } from "./connections";
 import type { Send } from "./live-setup-cards";
 import { isOver } from "./live-setup-model";
@@ -19,6 +20,7 @@ import {
 	type StartFailure,
 	StartForm,
 } from "./live-setup-start";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { routinesQueryKey } from "./routines";
 import {
 	isUnreachable,
@@ -55,6 +57,7 @@ export default function LiveSetup({
 	const [again, setAgain] = useState(false);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
 	/** An earlier setup the owner opened; without one, the latest is on screen. */
 	const [earlier, setEarlier] = useState<string>();
 	const latestKey = setupQueryKey(userId);
@@ -120,6 +123,7 @@ export default function LiveSetup({
 	);
 
 	const send: Send = async (command) => {
+		if (!online) return OFFLINE_WRITE_MESSAGE;
 		setError("");
 		setNotice("");
 		try {
@@ -135,6 +139,7 @@ export default function LiveSetup({
 	};
 
 	async function start(command: StartCommand): Promise<StartFailure | null> {
+		if (!online) return { error: OFFLINE_WRITE_MESSAGE };
 		try {
 			await post(command);
 			// Starting approved the ranges.
@@ -147,6 +152,7 @@ export default function LiveSetup({
 	}
 
 	async function undo(changeId?: string): Promise<string> {
+		if (!online) return OFFLINE_WRITE_MESSAGE;
 		if (!view) return "";
 		try {
 			const { report } = await post({
@@ -190,8 +196,12 @@ export default function LiveSetup({
 
 	if (!query.data)
 		return (
-			<section className="hub-card space-y-3" aria-busy={!query.isError}>
+			<section
+				className="hub-card space-y-3"
+				aria-busy={!query.isError && online}
+			>
 				<h1 className="hub-title">Set up your network</h1>
+				<OfflineReadOnlyNotice message="Live setup scans and changes are disabled while offline." />
 				{query.isError ? (
 					<>
 						<p role="alert" className="text-sm text-(--ancharr-warning)">
@@ -220,6 +230,7 @@ export default function LiveSetup({
 	if (view && !(again && isOver(view.run)))
 		return (
 			<>
+				<OfflineReadOnlyNotice message="Live setup controls and undo actions are disabled while offline." />
 				<RunScreen
 					// Another run starts from its own notices and typed names.
 					key={view.run.id}

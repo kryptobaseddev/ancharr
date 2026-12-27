@@ -2,12 +2,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import type { RemovedView, WatchedDevice } from "#/lib/curator/types";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import {
 	builtinRoutines,
 	type CustomCheck,
 	composeBriefing,
 	evaluateAll,
+	storageDegraded,
 } from "#/lib/routines/catalog";
 import { sampleProviders } from "#/lib/routines/sample";
 import type { BriefingView } from "./briefing";
@@ -87,7 +89,7 @@ export function sampleRoutines(
 	const at = new Date(now.getTime() - 3 * 60_000).toISOString();
 	return {
 		briefing: {
-			...composeBriefing(findings),
+			...composeBriefing(findings, storageDegraded(state.providers, archive)),
 			lastRunAt: at,
 			approvals: 0,
 			routines: {
@@ -138,8 +140,10 @@ export function useRoutines({
 	);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
+	const writesDisabled = busy || (!sample && !online);
 	async function send(command: Record<string, unknown>, done?: string) {
-		if (sample || busy) return false;
+		if (sample || writesDisabled) return false;
 		setBusy(true);
 		setNotice("");
 		try {
@@ -168,7 +172,7 @@ export function useRoutines({
 	return {
 		data: sample ? sampleData : query.data,
 		failed: !sample && query.isError,
-		busy,
+		busy: writesDisabled,
 		notice,
 		send,
 	};

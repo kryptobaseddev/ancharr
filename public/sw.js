@@ -1,8 +1,10 @@
 const CACHE_PREFIX = "ancharr-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
+const CACHE_NAME = `${CACHE_PREFIX}v2`;
 const OFFLINE_URL = "/offline.html";
+const OFFLINE_SCRIPT_URL = "/offline-workspace.js";
 const PUBLIC_ASSETS = [
 	OFFLINE_URL,
+	OFFLINE_SCRIPT_URL,
 	"/manifest.webmanifest",
 	"/favicon.svg",
 	"/icon-192.png",
@@ -35,7 +37,12 @@ self.addEventListener("activate", (event) => {
 
 async function keepOfflinePage() {
 	const cache = await caches.open(CACHE_NAME);
-	if (!(await cache.match(OFFLINE_URL))) await cache.addAll(PUBLIC_ASSETS);
+	if (
+		!(await cache.match(OFFLINE_URL)) ||
+		!(await cache.match(OFFLINE_SCRIPT_URL))
+	) {
+		await cache.addAll(PUBLIC_ASSETS);
+	}
 }
 
 function isNetworkOnlyPath(pathname) {

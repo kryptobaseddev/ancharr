@@ -10,6 +10,7 @@ import {
 	scheduleIntervals,
 	scheduleLabels,
 } from "#/lib/adapters/providers";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { ApprovedRanges } from "./approved-ranges";
 import {
 	connectionHealth,
@@ -25,6 +26,7 @@ import {
 	type useConnections,
 } from "./connections";
 import { connectionHash } from "./hub-navigation";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -400,6 +402,7 @@ export function revealOnce(): (card: HTMLElement | null) => void {
 /** Admin-only connection pairing, manual check and removal panel. */
 export function Connections({ model }: { model: Model }) {
 	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
+	const online = useOnlineStatus();
 	const [reveal] = useState(revealOnce);
 
 	if (model.sample || !model.isAdmin) {
@@ -450,8 +453,9 @@ export function Connections({ model }: { model: Model }) {
 				</p>
 			)}
 			<output id="connections-status" className="text-sm empty:hidden">
-				{model.busy ? "Updating connections…" : model.notice}
+				{!online ? "" : model.busy ? "Updating connections…" : model.notice}
 			</output>
+			<OfflineReadOnlyNotice message="Pairing, checking, editing, scheduling, and removing connections are disabled while offline." />
 			{!form && model.failed && (
 				<section
 					id="connections-failed"

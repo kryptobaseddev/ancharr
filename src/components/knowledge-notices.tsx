@@ -1,6 +1,8 @@
 import { BookOpen } from "lucide-react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import type { Notice, NoticeKind } from "#/lib/kb/akb/notices.server";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite } from "#/lib/offline-status";
 import { Button } from "./ui/button";
 
 const moment = (at = "") =>
@@ -54,6 +56,7 @@ const texts: Record<
 };
 
 async function request(query: string, body?: unknown) {
+	if (body !== undefined) assertOnlineForWrite();
 	const response = await fetch(`/api/kb${query}`, {
 		method: body ? "POST" : "GET",
 		credentials: "same-origin",
@@ -62,6 +65,7 @@ async function request(query: string, body?: unknown) {
 		headers: body ? { "Content-Type": "application/json" } : undefined,
 		body: body ? JSON.stringify(body) : undefined,
 	});
+	if (response.status === 401) clearPrivateOfflineSnapshot();
 	if (!response.ok) throw response;
 	return response;
 }

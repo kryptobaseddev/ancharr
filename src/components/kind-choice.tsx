@@ -5,6 +5,7 @@ import {
 	homeKinds,
 	inItsWords,
 } from "#/lib/discovery/self-description";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -131,7 +132,9 @@ export function KindChoice({
 	const [open, setOpen] = useState(false);
 	const [other, setOther] = useState(false);
 	const [word, setWord] = useState("");
-	const [busy, setBusy] = useState(false);
+	const [busyState, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const busy = busyState || !online;
 	const [saved, setSaved] = useState<{ job: string; kind: string }>();
 	const [refused, setRefused] = useState(false);
 	const [problem, setProblem] = useState("");
@@ -156,6 +159,7 @@ export function KindChoice({
 	const refresh = () => onSaved().catch(() => undefined);
 
 	async function run(work: () => Promise<void>) {
+		if (!online) return;
 		pressed.current = true;
 		setBusy(true);
 		setRefused(false);
@@ -323,6 +327,7 @@ export function KindChoice({
 						type="button"
 						variant={offered ? "outline" : "default"}
 						className="h-12 w-full"
+						disabled={busy}
 						onClick={() => {
 							pressed.current = true;
 							setOpen(true);

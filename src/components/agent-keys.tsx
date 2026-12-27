@@ -19,6 +19,9 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 
 type AgentKeyScope = "read" | "propose";
 
@@ -83,6 +86,7 @@ async function agentKeysRequest<T>(
 	method: "GET" | "POST" | "DELETE",
 	body?: unknown,
 ): Promise<T> {
+	if (method !== "GET") assertOnlineForWrite();
 	const response = await fetch(endpoint, {
 		method,
 		credentials: "same-origin",
@@ -92,6 +96,7 @@ async function agentKeysRequest<T>(
 			body === undefined ? undefined : { "Content-Type": "application/json" },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
+	if (response.status === 401) clearPrivateOfflineSnapshot();
 	if (!response.ok) throw response;
 	return response.json() as Promise<T>;
 }
@@ -104,7 +109,9 @@ export function AgentKeys() {
 
 	const [keys, setKeys] = useState<AgentKeySummary[]>([]);
 	const [loading, setLoading] = useState(true);
-	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const [busyState, setBusy] = useState(false);
+	const busy = busyState || !online;
 	const [unauthorized, setUnauthorized] = useState(false);
 	const [notice, setNotice] = useState("");
 
@@ -276,6 +283,8 @@ export function AgentKeys() {
 						Refresh
 					</Button>
 				</header>
+
+				<OfflineReadOnlyNotice message="Creating or revoking agent keys is disabled while offline." />
 
 				<form
 					className="space-y-4"

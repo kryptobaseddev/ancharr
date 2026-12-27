@@ -1,5 +1,11 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { DeviceAt } from "#/lib/discovery/identity";
+import {
+	beginPrivateSnapshotRead,
+	clearPrivateOfflineSnapshot,
+	isPrivateSnapshotReadCurrent,
+	savePrivateOfflineSnapshot,
+} from "#/lib/offline-snapshot";
 import type { KnowledgeArchive } from "./archive";
 
 export class WorkspaceUnauthorizedError extends Error {
@@ -97,13 +103,17 @@ export function workspaceSnapshotQuery(userId: string) {
 	return queryOptions({
 		queryKey: ["workspace-archive", userId] as const,
 		queryFn: async ({ signal }) => {
+			const readToken = beginPrivateSnapshotRead(userId);
 			const response = await fetch("/api/kb?format=workspace", {
 				credentials: "same-origin",
 				cache: "no-store",
 				redirect: "error",
 				signal,
 			});
-			if (response.status === 401) throw new WorkspaceUnauthorizedError();
+			if (response.status === 401) {
+				clearPrivateOfflineSnapshot();
+				throw new WorkspaceUnauthorizedError();
+			}
 			if (response.status === 503) {
 				const body: unknown = await response.json().catch(() => null);
 				if (
@@ -114,9 +124,17 @@ export function workspaceSnapshotQuery(userId: string) {
 					throw new KnowledgeUnavailableError(body.error);
 			}
 			if (!response.ok) throw new Error("Workspace unavailable");
+			const archive = readWorkspaceArchive(await response.json());
+			if (signal?.aborted || !isPrivateSnapshotReadCurrent(readToken)) {
+				throw new DOMException(
+					"Workspace read cancelled after session change",
+					"AbortError",
+				);
+			}
+			savePrivateOfflineSnapshot(readToken, archive);
 			return {
 				userId,
-				archive: readWorkspaceArchive(await response.json()),
+				archive,
 			};
 		},
 		staleTime: 30_000,
@@ -136,6 +154,7 @@ export function knownDevicesQuery(userId: string) {
 				redirect: "error",
 				signal,
 			});
+			if (response.status === 401) clearPrivateOfflineSnapshot();
 			const body: unknown = response.ok ? await response.json() : null;
 			if (!record(body) || !record(body.devices))
 				throw new Error("Devices unavailable");

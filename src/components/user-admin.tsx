@@ -2,6 +2,8 @@ import { Ban, RefreshCw, ShieldCheck, UserPlus } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { authClient } from "#/lib/auth-client";
 import { useAuthMethods } from "#/lib/auth-methods";
+import { useOnlineStatus } from "#/lib/offline-status";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -34,7 +36,9 @@ export function UserAdmin() {
 	const methods = useAuthMethods();
 	const { data: session } = authClient.useSession();
 	const [users, setUsers] = useState<Member[]>([]);
-	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const [busyState, setBusy] = useState(false);
+	const busy = busyState || !online;
 	const [notice, setNotice] = useState("");
 	const [pending, setPending] = useState<Pending>();
 	const [draft, setDraft] = useState({
@@ -55,6 +59,7 @@ export function UserAdmin() {
 			work: () => Promise<{ error: { message?: string } | null }>,
 			done: string,
 		) => {
+			if (!online) return false;
 			setBusy(true);
 			setNotice("");
 			try {
@@ -77,7 +82,7 @@ export function UserAdmin() {
 				setPending(undefined);
 			}
 		},
-		[],
+		[online],
 	);
 	const load = useCallback(() => run(async () => ({ error: null }), ""), [run]);
 	useEffect(() => {
@@ -156,6 +161,8 @@ export function UserAdmin() {
 					<RefreshCw aria-hidden className="size-4" /> Refresh
 				</Button>
 			</header>
+
+			<OfflineReadOnlyNotice message="User administration changes are disabled while offline." />
 
 			<output aria-live="polite" className="block min-h-5 text-sm">
 				{notice}

@@ -6,12 +6,14 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import {
 	catalogQuery,
 	providersQueryKey,
 	type RangeLists,
 } from "./connections";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { refusal } from "./setup-agent-client";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -103,6 +105,7 @@ export function RangeConfirm({
 					type="button"
 					variant="destructive"
 					className="min-h-11"
+					disabled={busy}
 					aria-disabled={busy}
 					onClick={onConfirm}
 				>
@@ -155,6 +158,7 @@ export function RangeList({
 										type="button"
 										variant="outline"
 										className="min-h-11"
+										disabled={busy}
 										aria-disabled={busy}
 										aria-label={`Remove the approval for ${cidr}`}
 										onClick={() => onChange("withdraw", cidr)}
@@ -165,6 +169,7 @@ export function RangeList({
 										type="button"
 										variant="ghost"
 										className="min-h-11"
+										disabled={busy}
 										aria-disabled={busy}
 										aria-label={`Never contact ${cidr}`}
 										onClick={() => onChange("never-contact", cidr)}
@@ -197,6 +202,7 @@ export function RangeList({
 									type="button"
 									variant="outline"
 									className="min-h-11"
+									disabled={busy}
 									aria-disabled={busy}
 									aria-label={`Allow ${shown(cidr)} again`}
 									onClick={() => onLift(cidr)}
@@ -226,10 +232,12 @@ export function ApprovedRanges({
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [asked, setAsked] = useState<{ change: Change; effect: RangeEffect }>();
+	const online = useOnlineStatus();
+	const writesDisabled = busy || !online;
 	const heading = useRef<HTMLHeadingElement>(null);
 
 	async function post<T>(body: Record<string, string>): Promise<T | null> {
-		if (busy) return null;
+		if (writesDisabled) return null;
 		setBusy(true);
 		setError("");
 		setNotice("");
@@ -293,6 +301,7 @@ export function ApprovedRanges({
 	}
 	async function add(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
+		if (writesDisabled) return;
 		const form = event.currentTarget;
 		const cidr = String(new FormData(form).get("cidr") ?? "").trim();
 		if (!cidr) return setError("Enter an address or a range.");
@@ -334,6 +343,7 @@ export function ApprovedRanges({
 					Never contact: those connections stop too, whatever else you approve.
 				</p>
 			</header>
+			<OfflineReadOnlyNotice message="Approved network range changes are disabled while offline." />
 			<output className="block text-sm empty:hidden">{notice}</output>
 			{error && (
 				<p
@@ -348,7 +358,7 @@ export function ApprovedRanges({
 				<RangeConfirm
 					key={`${asked.change}${asked.effect.cidr}`}
 					{...asked}
-					busy={busy}
+					busy={writesDisabled}
 					onConfirm={() => void confirm()}
 					onCancel={() => {
 						setAsked(undefined);
@@ -359,7 +369,7 @@ export function ApprovedRanges({
 			<RangeList
 				lists={lists}
 				userId={userId}
-				busy={busy}
+				busy={writesDisabled}
 				onChange={(change, cidr) => void ask(change, cidr)}
 				onLift={(cidr) => void lift(cidr)}
 			/>
@@ -379,9 +389,15 @@ export function ApprovedRanges({
 						autoComplete="off"
 						spellCheck={false}
 						maxLength={18}
+						disabled={writesDisabled}
 						aria-describedby={error ? "approved-ranges-error" : undefined}
 					/>
-					<Button type="submit" variant="outline" className="h-11">
+					<Button
+						type="submit"
+						variant="outline"
+						className="h-11"
+						disabled={writesDisabled}
+					>
 						Review
 					</Button>
 				</div>

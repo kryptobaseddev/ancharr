@@ -281,6 +281,10 @@ it("takes monitoring only from a good, recent NAS reading at this address", () =
 		state: "attention",
 		detail: "Backup DSM: v1 Degraded",
 	});
+	for (const status of ["Unknown", "Not initialized"])
+		expect(last(nas({ items: [drive("v1", "volume", status)] }))?.state).toBe(
+			"attention",
+		);
 	expect(receiptSettled(linesOf({ ...saved, label: "" }, [degraded]))).toBe(
 		false,
 	);

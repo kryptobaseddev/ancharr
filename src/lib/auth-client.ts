@@ -19,6 +19,22 @@ import {
 	captchaRequestFinished,
 	captchaRequestHeaders,
 } from "#/lib/captcha-client";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite } from "#/lib/offline-status";
+
+const SNAPSHOT_CLEARING_AUTH_PATHS = [
+	"/sign-out",
+	"/multi-session/set-active",
+	"/multi-session/revoke",
+	"/admin/impersonate-user",
+	"/admin/stop-impersonating",
+	"/delete-user",
+];
+
+function isSnapshotClearingAuthUrl(url: string | URL): boolean {
+	const value = typeof url === "string" ? url : url.toString();
+	return SNAPSHOT_CLEARING_AUTH_PATHS.some((path) => value.includes(path));
+}
 
 export const authClient = createAuthClient({
 	plugins: [
@@ -40,11 +56,21 @@ export const authClient = createAuthClient({
 		credentials: "same-origin",
 		cache: "no-store",
 		onRequest: async (context) => {
+			const method = String(context.method ?? "GET").toUpperCase();
+			if (isSnapshotClearingAuthUrl(context.url)) {
+				clearPrivateOfflineSnapshot();
+			}
+			if (method !== "GET" && method !== "HEAD") {
+				assertOnlineForWrite();
+			}
 			const headers = await captchaRequestHeaders(context.url);
 			for (const [name, value] of Object.entries(headers))
 				context.headers.set(name, value);
 		},
 		onResponse: (context) => {
+			if (context.response.status === 401) {
+				clearPrivateOfflineSnapshot();
+			}
 			captchaRequestFinished(context.request.url);
 		},
 	},

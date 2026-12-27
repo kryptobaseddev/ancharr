@@ -16,6 +16,7 @@ import {
 	severities,
 } from "#/lib/routines/catalog";
 import { relativeTime } from "./briefing";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import type { useRoutines } from "./routines";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -141,6 +142,7 @@ export function RemovedDevices({
 							variant="outline"
 							className="h-11"
 							aria-label={`Record again: ${device.name}`}
+							disabled={busy}
 							aria-busy={busy || undefined}
 							onClick={() => !busy && onRecordAgain(device)}
 						>
@@ -202,6 +204,7 @@ function TokenLimit({ model }: { model: Model }) {
 					type="submit"
 					variant="outline"
 					className="h-11"
+					disabled={model.busy}
 					aria-busy={model.busy || undefined}
 				>
 					Save
@@ -405,6 +408,7 @@ function CheckBuilder({ model }: { model: Model }) {
 			<Button
 				type="submit"
 				className="h-11"
+				disabled={model.busy}
 				aria-busy={model.busy || undefined}
 			>
 				{model.busy ? "Saving…" : "Save check"}
@@ -449,6 +453,9 @@ export function Routines({
 						Return to my hub
 					</Button>
 				</section>
+			)}
+			{!sample && (
+				<OfflineReadOnlyNotice message="Routine schedules, custom checks, and manual runs are disabled while offline." />
 			)}
 			{model.notice && (
 				<output className="block text-sm text-(--ancharr-warning)">
@@ -518,6 +525,7 @@ export function Routines({
 											<Switch
 												aria-label={`${routine.title} ${routine.enabled ? "on" : "off"}`}
 												checked={routine.enabled}
+												disabled={model.busy}
 												onCheckedChange={(enabled) =>
 													model.send(
 														{ action: "configure", id: routine.id, enabled },
@@ -542,6 +550,7 @@ export function Routines({
 							<Button
 								variant="outline"
 								className="mt-3 h-11"
+								disabled={model.busy}
 								aria-busy={model.busy || undefined}
 								onClick={() =>
 									model.send(
@@ -584,6 +593,7 @@ export function Routines({
 											<Button
 												variant="ghost"
 												className="size-11"
+												disabled={model.busy}
 												aria-label={`Delete ${check.title}`}
 												onClick={() =>
 													model.send(

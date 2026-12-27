@@ -11,6 +11,9 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -150,7 +153,9 @@ export function OAuthAdmin({
 	initialData?: OAuthAdminSnapshot;
 } = {}) {
 	const [data, setData] = useState<OAuthAdminSnapshot | undefined>(initialData);
-	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const [busyState, setBusy] = useState(false);
+	const busy = busyState || !online;
 	const [notice, setNotice] = useState("");
 	const [warning, setWarning] = useState("");
 	const [error, setError] = useState("");
@@ -276,11 +281,13 @@ export function OAuthAdmin({
 		payload: Record<string, unknown>,
 		successMessage: string,
 	): Promise<{ ok: boolean; body?: Record<string, unknown> }> {
+		if (!online) return { ok: false };
 		setBusy(true);
 		setError("");
 		setNotice("");
 		setWarning("");
 		try {
+			assertOnlineForWrite();
 			const response = await fetch("/api/admin/oauth", {
 				method: "POST",
 				credentials: "same-origin",
@@ -289,6 +296,7 @@ export function OAuthAdmin({
 				cache: "no-store",
 				redirect: "error",
 			});
+			if (response.status === 401) clearPrivateOfflineSnapshot();
 			const body = (await response.json().catch(() => ({}))) as Record<
 				string,
 				unknown
@@ -499,6 +507,7 @@ export function OAuthAdmin({
 
 	return (
 		<section aria-labelledby="oauth-admin-title" className="min-w-0 space-y-6">
+			<OfflineReadOnlyNotice message="Authentication and OAuth provider changes are disabled while offline." />
 			<header className="flex flex-wrap items-center justify-between gap-3">
 				<div className="min-w-0">
 					<h2 id="oauth-admin-title" className="text-lg font-semibold">

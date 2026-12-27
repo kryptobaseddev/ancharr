@@ -2,6 +2,7 @@ import { Plus, Search } from "lucide-react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import type { MemoryItem } from "#/lib/kb/akb/memory.server";
 import { UNCONFIRMED } from "#/lib/kb/unconfirmed";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { requestKnowledge } from "./knowledge-import-review";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -183,7 +184,9 @@ export function AssistantMemory({
 	onUnauthorized: () => void;
 }): ReactElement {
 	const [items, setItems] = useState<MemoryItem[]>();
-	const [busy, setBusy] = useState(false);
+	const [busyState, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const busy = busyState || !online;
 	const [notice, setNotice] = useState("");
 	const [filter, setFilter] = useState<MemoryFilter>("all");
 	const [query, setQuery] = useState("");
@@ -287,7 +290,7 @@ export function AssistantMemory({
 						type="button"
 						variant="secondary"
 						className="h-11 shrink-0"
-						disabled={busy}
+						disabled={busy || !online}
 						aria-expanded={adding}
 						onClick={() => setAdding((open) => !open)}
 					>

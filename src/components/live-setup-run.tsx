@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { ExternalPlan, NeedsYou, type Send } from "./live-setup-cards";
 import { Activity, Conclusions, SetupMap } from "./live-setup-findings";
 import {
@@ -93,10 +94,12 @@ function RunControls({
 	send: Send;
 }): ReactElement | null {
 	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const writesDisabled = busy || !online;
 	const { run } = view;
 	if (isOver(run)) return null;
 	const act = async (command: SetupCommand) => {
-		if (busy) return;
+		if (writesDisabled) return;
 		setBusy(true);
 		await send(command);
 		setBusy(false);
@@ -117,7 +120,8 @@ function RunControls({
 						type="button"
 						variant="outline"
 						className="min-h-11"
-						aria-disabled={busy}
+						disabled={writesDisabled}
+						aria-disabled={writesDisabled}
 						onClick={() => void act({ op: "pause", runId: run.id })}
 					>
 						<Pause aria-hidden />
@@ -128,7 +132,8 @@ function RunControls({
 					<Button
 						type="button"
 						className="min-h-11"
-						aria-disabled={busy}
+						disabled={writesDisabled}
+						aria-disabled={writesDisabled}
 						onClick={() =>
 							void act({ op: "resume", runId: run.id, pace: "slow" })
 						}
@@ -143,7 +148,8 @@ function RunControls({
 							<Button
 								type="button"
 								className="min-h-11"
-								aria-disabled={busy}
+								disabled={writesDisabled}
+								aria-disabled={writesDisabled}
 								onClick={() =>
 									void act({
 										op: "budget",
@@ -161,7 +167,8 @@ function RunControls({
 							type="button"
 							variant={run.pauseReason === "ips" ? "outline" : "default"}
 							className="h-auto min-h-11 max-w-full whitespace-normal"
-							aria-disabled={busy}
+							disabled={writesDisabled}
+							aria-disabled={writesDisabled}
 							onClick={() =>
 								void act({
 									op: "resume",

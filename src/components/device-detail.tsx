@@ -21,6 +21,7 @@ import {
 import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { matchNasProviders } from "./device-receipt";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
 import type { DeviceDetailSource } from "./hub-navigation";
@@ -33,6 +34,7 @@ import {
 	nasFreshness,
 	needsAttention as nasItemNeedsAttention,
 } from "./nas-readings";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
 
@@ -472,6 +474,7 @@ export function DeviceDetail({
 	/** The device whose recorded kind is being changed. */
 	const [changing, setChanging] = useState<string>();
 	const changeKind = useRef<HTMLButtonElement>(null);
+	const online = useOnlineStatus();
 	const model = host
 		? deriveDeviceDetailModel({
 				host,
@@ -532,6 +535,7 @@ export function DeviceDetail({
 			</section>
 		);
 	}
+	const offlineWritesDisabled = !sample && !online;
 	const drives = host.drives ?? [];
 	const volumes = host.volumes ?? [];
 	const bayColumns = Math.min(Math.max(drives.length, 1), 8);
@@ -547,7 +551,12 @@ export function DeviceDetail({
 		tagNasHostEligible(host) &&
 		!!onTagNas;
 	const kindKnown = host.role !== UNKNOWN_KIND;
-	const canSayKind = !sample && isAdmin && !!onKindSaved && !!onUnauthorized;
+	const canSayKind =
+		!sample &&
+		isAdmin &&
+		!offlineWritesDisabled &&
+		!!onKindSaved &&
+		!!onUnauthorized;
 	const connect =
 		isAdmin && model.missing === "connection" ? onConnections : undefined;
 	const hasNextStep = !!connect || (canSayKind && model.missing === "kind");
@@ -997,11 +1006,15 @@ export function DeviceDetail({
 
 					{(canAddService || canRoute || canTag) && (
 						<div className="space-y-2">
+							{!sample && (
+								<OfflineReadOnlyNotice message="Adding services, setting up private routes, and tagging devices are disabled while offline." />
+							)}
 							{canAddService && (
 								<Button
 									type="button"
 									variant={hasNextStep ? "outline" : "default"}
 									className="h-12 w-full"
+									disabled={offlineWritesDisabled}
 									onClick={() => onAddService(host)}
 								>
 									<Plus aria-hidden />
@@ -1013,6 +1026,7 @@ export function DeviceDetail({
 									type="button"
 									variant="outline"
 									className="h-11 w-full"
+									disabled={offlineWritesDisabled}
 									onClick={() => onSetupRoute(host)}
 								>
 									Set up private route (optional)
@@ -1023,6 +1037,7 @@ export function DeviceDetail({
 									type="button"
 									variant="outline"
 									className="h-11 w-full"
+									disabled={offlineWritesDisabled}
 									data-tag-nas-open={host.id}
 									onClick={() => onTagNas(host)}
 								>

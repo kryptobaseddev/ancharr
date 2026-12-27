@@ -5,6 +5,7 @@ import type {
 	CuratorQuestion,
 	CuratorSummary as Summary,
 } from "#/lib/curator/types";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { relativeTime } from "./briefing";
 import { routinesQueryRoot } from "./routines";
@@ -86,7 +87,10 @@ export function CuratorSummary({
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
 	const [undoing, setUndoing] = useState<string | null>(null);
+	const online = useOnlineStatus();
+	const writesDisabled = busy || !online;
 	async function send(command: Record<string, unknown>, done: string) {
+		if (!online) return;
 		setBusy(true);
 		setNotice("");
 		try {
@@ -130,9 +134,11 @@ export function CuratorSummary({
 						size="sm"
 						className="h-11"
 						aria-label="Got it: clear these network changes"
+						disabled={writesDisabled}
 						aria-busy={busy || undefined}
 						onClick={() =>
-							!busy && void send({ action: "curator-seen" }, "Cleared.")
+							!writesDisabled &&
+							void send({ action: "curator-seen" }, "Cleared.")
 						}
 					>
 						Got it
@@ -150,7 +156,7 @@ export function CuratorSummary({
 						<Question
 							key={question.key}
 							question={question}
-							busy={busy}
+							busy={writesDisabled}
 							onAnswer={
 								canManage
 									? (choice) =>

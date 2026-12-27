@@ -9,10 +9,12 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { Provider, Reading } from "#/lib/adapters/providers";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { type ConnectionHealth, connectionHealth } from "./connection-health";
 import { providersQueryRoot } from "./connections";
 import { mediaRequestsQueryKey, mediaRequestsQueryRoot } from "./media-model";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
 
@@ -148,9 +150,11 @@ export function MediaRequests({
 	const [done, setDone] = useState<{ job: OverseerrJob; name: string }>();
 	const [mutating, setMutating] = useState(false);
 	const [notice, setNotice] = useState("");
+	const online = useOnlineStatus();
 
 	const query = useQuery<MediaRequestsSnapshot, unknown>({
 		queryKey,
+		enabled: online,
 		retry: false,
 		refetchOnWindowFocus: false,
 		queryFn: async ({ signal }) => {
@@ -189,9 +193,10 @@ export function MediaRequests({
 	const rows = query.data?.requests;
 	const connections = query.data?.connections ?? [];
 	const jobs = query.data?.jobs ?? [];
-	const busy = mutating || query.isFetching;
+	const busy = mutating || query.isFetching || !online;
 
 	async function refresh(): Promise<OverseerrJob[] | undefined> {
+		if (!online) return undefined;
 		setNotice("");
 		const result = await query.refetch();
 		return result.data?.jobs;
@@ -219,6 +224,7 @@ export function MediaRequests({
 	}
 
 	async function toggle(providerId: string, enabled: boolean) {
+		if (!online) return;
 		await run(
 			() => sessionRequest(path, { reviewAccess: { providerId, enabled } }),
 			"Could not change request reviews.",
@@ -227,6 +233,7 @@ export function MediaRequests({
 	}
 
 	async function propose(row: OverseerrRequestRow, decision: Decision) {
+		if (!online) return;
 		const result = await run(
 			() =>
 				sessionRequest<{ job: OverseerrJob }>(path, {
@@ -246,6 +253,7 @@ export function MediaRequests({
 	}
 
 	async function dismissProposal(job: OverseerrJob) {
+		if (!online) return;
 		const result = await run(
 			() =>
 				sessionRequest<{ job: OverseerrJob }>(path, {
@@ -262,6 +270,7 @@ export function MediaRequests({
 	}
 
 	async function confirm(job: OverseerrJob) {
+		if (!online) return;
 		setMutating(true);
 		setNotice("");
 		let result: { job: OverseerrJob } | undefined;
@@ -442,6 +451,7 @@ export function MediaRequests({
 							Rechecking and sending to Overseerr…
 						</output>
 					)}
+					<OfflineReadOnlyNotice message="Media request approvals and declines are disabled while offline." />
 					<Button
 						className="h-11 w-full"
 						disabled={busy}
@@ -514,6 +524,8 @@ export function MediaRequests({
 					</Button>
 				</div>
 			</header>
+
+			<OfflineReadOnlyNotice message="Media request approvals, declines, and review toggles are disabled while offline." />
 
 			{query.isError && (
 				<section className="hub-card space-y-2" role="alert">

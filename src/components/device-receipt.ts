@@ -137,7 +137,10 @@ export function matchNasProviders(
 }
 
 type Part = Omit<ReceiptLine, "id" | "title">;
-const DAY = 86_400_000;
+/** Older than the longest automatic interval, a day, with time for that check to finish. */
+const OLD = 26 * 3_600_000;
+/** Not read is not good: the NAS itself could not say. */
+const unsure = /unknown|not initiali[sz]ed/i;
 /** The worst comes first, so a good connection never hides a bad one. */
 const worst: ReceiptLine["state"][] = ["failed", "attention", "open", "done"];
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -149,7 +152,7 @@ function reported({ name, reading, schedule }: Provider, now: number): Part {
 	const { checkedAt: at, items } = reading;
 	if (!reading.ok)
 		return { state: "failed", detail: `${name}: the last check failed.`, at };
-	if (now - Date.parse(at) > DAY)
+	if (now - Date.parse(at) > OLD)
 		return { state: "open", detail: `${name} needs a new check.`, at };
 	// As old as it was when read: the time of the check is shown beside it.
 	const freshness = nasFreshness(items, Date.parse(at));
@@ -161,7 +164,9 @@ function reported({ name, reading, schedule }: Provider, now: number): Part {
 		};
 	const { disks, storage, collectors } = groupNasItems(items);
 	const trouble = [
-		...[...disks, ...storage].filter(({ status }) => needsAttention(status)),
+		...[...disks, ...storage].filter(
+			({ status }) => needsAttention(status) || unsure.test(status),
+		),
 		...collectors,
 	];
 	if (trouble.length)

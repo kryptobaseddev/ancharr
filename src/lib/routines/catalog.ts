@@ -828,25 +828,55 @@ export function sortFindings<T extends Pick<Finding, "severity" | "title">>(
 	);
 }
 
-export function composeBriefing(findings: Finding[]): Briefing {
+/** Whether a saved NAS reading or the inventory calls a storage pool or volume degraded. */
+export function storageDegraded(
+	providers: readonly Provider[],
+	{ inventory }: KnowledgeArchive,
+): boolean {
+	return (
+		providers.some(
+			({ reading }) =>
+				reading?.ok &&
+				reading.items.some(
+					({ kind, status, labels }) =>
+						kind === "drive" &&
+						labels?.type !== "drive" &&
+						failing.test(status),
+				),
+		) ||
+		!!inventory.hosts?.some(({ volumes }) =>
+			volumes?.some(({ state }) => state && failing.test(state)),
+		)
+	);
+}
+
+/** `degraded`: storage is, whatever the routines found or whether they ran. It is never "All clear". */
+export function composeBriefing(
+	findings: Finding[],
+	degraded = false,
+): Briefing {
 	const counts = { critical: 0, warning: 0, info: 0 };
 	for (const item of findings) counts[item.severity]++;
 	const status = counts.critical
 		? "critical"
-		: counts.warning
+		: counts.warning || degraded
 			? "attention"
 			: "clear";
-	const headline =
-		status === "clear"
-			? counts.info
+	const found = !!(counts.critical || counts.warning);
+	const headline = !found
+		? degraded
+			? "Storage is degraded"
+			: counts.info
 				? `All clear · ${plural(counts.info, "note")}`
 				: "All clear"
-			: `${[
-					counts.critical && `${counts.critical} critical`,
-					counts.warning && plural(counts.warning, "warning"),
-				]
-					.filter(Boolean)
-					.join(" · ")} need attention`;
+		: `${[
+				counts.critical && `${counts.critical} critical`,
+				counts.warning && plural(counts.warning, "warning"),
+			]
+				.filter(Boolean)
+				.join(
+					" · ",
+				)} need attention${degraded ? " · storage is degraded" : ""}`;
 	return { status, headline, counts, findings: sortFindings(findings) };
 }
 

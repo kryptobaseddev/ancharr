@@ -25,6 +25,7 @@ import { driverLabels } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isMark, isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
 import { readWorkspaceArchive } from "#/lib/kb/workspace-query";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { AssistantMemory } from "./assistant-memory";
 import { useCachedProviders } from "./connections";
 import { Details, type Fields } from "./hub-panels";
@@ -45,6 +46,7 @@ import {
 	stageKnowledgeImport,
 } from "./knowledge-import-review";
 import { KnowledgeNotices } from "./knowledge-notices";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { ProxyQuestion } from "./proxy-question";
 
 const kindLabels: Record<KnowledgeIssueKind, string> = {
@@ -103,7 +105,9 @@ export function KnowledgeExplorer({
 	onUnauthorized: () => void;
 }) {
 	const [markdown, setMarkdown] = useState("");
-	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const [busyState, setBusy] = useState(false);
+	const busy = busyState || (!sample && !online);
 	const [notice, setNotice] = useState("");
 	const [addingNote, setAddingNote] = useState(false);
 	const [noteTitle, setNoteTitle] = useState("");
@@ -444,6 +448,9 @@ export function KnowledgeExplorer({
 						Dismiss
 					</Button>
 				</div>
+			)}
+			{!sample && (
+				<OfflineReadOnlyNotice message="Adding, importing, editing, or removing knowledge notes is disabled while offline." />
 			)}
 			{!sample && canManage && (
 				<div className="flex flex-wrap gap-2">

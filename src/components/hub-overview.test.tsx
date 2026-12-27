@@ -1,0 +1,275 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, expect, it, vi } from "vitest";
+import type { Provider, Reading } from "#/lib/adapters/providers";
+import { Workspace } from "./hub";
+import { sampleArchive } from "./hub-data";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const mounted: ReactTestRenderer[] = [];
+afterEach(() => {
+	for (const tree of mounted.splice(0)) act(() => tree.unmount());
+	vi.unstubAllGlobals();
+});
+
+type Props = Parameters<typeof Workspace>[0];
+const at = new Date("2026-01-01T00:00:00Z");
+const session = (role: "admin" | "user"): Props["session"] => ({
+	session: {
+		id: "s",
+		token: "test-token",
+		userId: "u",
+		expiresAt: new Date("2040-01-01T00:00:00Z"),
+		createdAt: at,
+		updatedAt: at,
+	},
+	user: {
+		id: "u",
+		name: "Test Person",
+		email: "person@example.test",
+		emailVerified: true,
+		image: null,
+		role,
+		isAnonymous: false,
+		banned: false,
+		banReason: null,
+		banExpires: null,
+		twoFactorEnabled: false,
+		createdAt: at,
+		updatedAt: at,
+	},
+	access: { canManageUsers: role === "admin" },
+});
+
+const connection = (
+	driver: Provider["driver"],
+	name: string,
+	reading?: Partial<Reading>,
+): Provider => ({
+	id: name.toLowerCase(),
+	driver,
+	name,
+	baseUrl: "https://192.0.2.10",
+	hasCredential: true,
+	...(reading && {
+		reading: {
+			ok: true,
+			checkedAt: new Date().toISOString(),
+			detail: "",
+			items: [],
+			...reading,
+		},
+	}),
+});
+const film = {
+	id: "f",
+	name: "Example Film",
+	kind: "stream" as const,
+	status: "Playing",
+	detail: "Movie",
+	progress: 61,
+};
+const transfer = {
+	id: "t",
+	name: "Example Show",
+	kind: "transfer" as const,
+	status: "Downloading",
+	detail: "1.2 GB",
+	progress: 72,
+};
+
+async function overview(
+	providers: Provider[] | "error",
+	{ role = "admin" as "admin" | "user", sample = false } = {},
+) {
+	let hash = "#overview";
+	const location = {
+		get hash() {
+			return hash;
+		},
+		set hash(next: string) {
+			hash = next.startsWith("#") ? next : `#${next}`;
+		},
+	};
+	const quiet = {
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn(),
+	};
+	vi.stubGlobal("window", {
+		...quiet,
+		location,
+		localStorage: { getItem: () => null, setItem: vi.fn() },
+		scrollTo: vi.fn(),
+		setTimeout: globalThis.setTimeout,
+		clearTimeout: globalThis.clearTimeout,
+	});
+	vi.stubGlobal("document", {
+		...quiet,
+		activeElement: null,
+		body: null,
+		querySelector: vi.fn(),
+		getElementById: vi.fn(() => null),
+		getRootNode() {
+			return this;
+		},
+	});
+	vi.stubGlobal("self", {});
+	vi.stubGlobal("scrollTo", vi.fn());
+	const fetched = vi.fn(
+		async (input: RequestInfo | URL, _init?: RequestInit) => {
+			const known = String(input).includes("/api/providers");
+			if (!known || providers === "error")
+				return Response.json({ error: "Not here" }, { status: 500 });
+			return Response.json({ providers });
+		},
+	);
+	vi.stubGlobal("fetch", fetched);
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	const root = createRootRoute({
+		component: () => (
+			<QueryClientProvider client={client}>
+				<Workspace
+					session={session(role)}
+					privateArchive={sampleArchive}
+					sample={sample}
+					onSample={vi.fn()}
+					onArchive={vi.fn()}
+					refreshArchive={vi.fn(async () => undefined)}
+					onUnauthorized={vi.fn()}
+					onSignOut={vi.fn(async () => undefined)}
+					onAddAccount={vi.fn()}
+				/>
+			</QueryClientProvider>
+		),
+	});
+	const router = createRouter({
+		routeTree: root,
+		history: createMemoryHistory({ initialEntries: ["/"] }),
+	});
+	await router.load();
+	let tree: ReactTestRenderer | undefined;
+	await act(async () => {
+		tree = create(<RouterProvider router={router} />);
+	});
+	if (!tree) throw new Error("not mounted");
+	const shown = tree;
+	mounted.push(shown);
+	for (let i = 0; i < 5; i++)
+		await act(async () => {
+			await new Promise((done) => setTimeout(done, 5));
+		});
+	const card = (id: string) =>
+		shown.root.findAll(
+			({ type, props }) =>
+				type === "section" && props["aria-labelledby"] === id,
+		)[0];
+	const words = (id: string) => {
+		const read = (node: unknown): string =>
+			typeof node === "string"
+				? node
+				: ((node as { children?: unknown[] })?.children ?? [])
+						.map(read)
+						.join(" ");
+		return read(card(id)).replace(/\s+/g, " ").trim();
+	};
+	const press = (id: string, label: RegExp) => {
+		const button = card(id)
+			?.findAllByType("button")
+			.find(
+				({ props, children }) =>
+					label.test(String(props["aria-label"] ?? "")) ||
+					label.test(children.filter((c) => typeof c === "string").join("")),
+			);
+		if (!button) throw new Error(`no button ${label}`);
+		return act(async () => button.props.onClick());
+	};
+	return { words, press, card, location, fetched };
+}
+const playing = "overview-playing";
+const queue = "overview-downloads";
+
+it("shows what plays and what downloads, for members too, and opens both pages", async () => {
+	const sources = [
+		connection("plex", "Plex", { items: [film] }),
+		connection("sabnzbd", "Sab", { items: [transfer] }),
+	];
+	const view = await overview(sources, { role: "user" });
+	expect(view.words(playing)).toMatch(
+		/Example Film.*Playing · Movie · Plex.*61/,
+	);
+	expect(view.words(queue)).toMatch(
+		/1 in queue.*Example Show.*72.*Downloading/,
+	);
+	// A member gets no way into connections, and nobody a transfer control.
+	expect(view.words(playing) + view.words(queue)).not.toMatch(
+		/Connections|Pause|Resume/,
+	);
+	const calls = view.fetched.mock.calls.filter(([url]) =>
+		String(url).includes("/api/providers"),
+	);
+	expect(calls).toHaveLength(1);
+	for (const [, init] of view.fetched.mock.calls)
+		expect(init?.method ?? "GET").toBe("GET");
+	await view.press(playing, /Open media/);
+	expect(view.location.hash).toBe("#media");
+	const again = await overview(sources);
+	await again.press(queue, /View queue for Example Show/);
+	expect(again.location.hash).toBe("#downloads");
+});
+
+it("tells empty, disconnected, unchecked, failed and old readings apart", async () => {
+	const idle = await overview([
+		connection("plex", "Plex", {}),
+		connection("sabnzbd", "Sab", {}),
+	]);
+	expect(idle.words(playing)).toContain("Nothing playing in the last check.");
+	expect(idle.words(queue)).toContain("No downloads in the last check.");
+
+	const none = await overview([]);
+	expect(none.words(playing)).toContain("Connect Plex or Tautulli");
+	await none.press(queue, /Open Connections/);
+	expect(none.location.hash).toBe("#connections");
+	const member = await overview([], { role: "user" });
+	expect(member.words(playing)).toContain("No media server is connected yet.");
+	expect(member.words(queue)).not.toContain("Connections");
+
+	const unread = await overview([
+		connection("plex", "Plex"),
+		connection("sabnzbd", "Sab", { ok: false, detail: "Refused" }),
+	]);
+	expect(unread.words(playing)).toMatch(
+		/unknown until.*Plex : Not checked yet/,
+	);
+	expect(unread.words(queue)).toMatch(/unknown until.*Sab : Last check failed/);
+	expect(unread.words(playing) + unread.words(queue)).not.toMatch(
+		/Nothing playing|No downloads/,
+	);
+
+	const old = await overview([
+		connection("plex", "Plex", {
+			items: [film],
+			checkedAt: "2026-01-01T00:00:00Z",
+		}),
+	]);
+	expect(old.words(playing)).toMatch(/Example Film.*out of date/);
+
+	const broken = await overview("error");
+	expect(broken.words(playing)).not.toMatch(/Nothing playing|Connect Plex/);
+	expect(broken.words(queue)).not.toMatch(/No downloads|Connect a download/);
+});
+
+it("keeps private readings out of the sample", async () => {
+	const view = await overview([connection("plex", "Plex", { items: [film] })], {
+		sample: true,
+	});
+	expect(view.card(playing)).toBeUndefined();
+	expect(view.card(queue)).toBeUndefined();
+});

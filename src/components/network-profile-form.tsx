@@ -1,8 +1,10 @@
 import { type FormEvent, useState } from "react";
 import { type Infer, object, oneOf, string, uuid } from "#/lib/checks";
 import { networkProfileCheck } from "#/lib/kb/network-address";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { Details } from "./hub-panels";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError } from "./onboarding-parts";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -36,6 +38,8 @@ export function NetworkProfileSetup({
 	const [job, setJob] = useState<Job>();
 	const [busy, setBusy] = useState(false);
 	const [message, setMessage] = useState("");
+	const online = useOnlineStatus();
+	const writesDisabled = busy || !online;
 	const profile = networkProfileCheck.safeParse({
 		zone: values.zone,
 		...((recordedZone || values.ingress.trim()) && { ingress: values.ingress }),
@@ -67,7 +71,7 @@ export function NetworkProfileSetup({
 
 	async function submit(event: FormEvent) {
 		event.preventDefault();
-		if (busy) return;
+		if (writesDisabled) return;
 		setMessage("");
 		if (!profile.success) {
 			const next: Partial<Record<Field, string>> = {};
@@ -126,7 +130,7 @@ export function NetworkProfileSetup({
 				autoComplete="off"
 				spellCheck={false}
 				inputMode={name === "ingress" ? "decimal" : "url"}
-				disabled={busy || !!job}
+				disabled={writesDisabled || !!job}
 				aria-invalid={!!errors[name]}
 				aria-describedby={`network-${name}-hint network-${name}-error`}
 				onChange={(event) => {
@@ -146,6 +150,7 @@ export function NetworkProfileSetup({
 
 	return (
 		<form className="grid gap-3" onSubmit={submit} noValidate>
+			<OfflineReadOnlyNotice message="Network profile changes are disabled while offline." />
 			<p className="hub-caption">
 				{recordedZone
 					? "Add a reverse proxy address to plan private HTTPS routes."
@@ -183,7 +188,7 @@ export function NetworkProfileSetup({
 				</p>
 			)}
 			<div className="flex flex-wrap gap-2">
-				<Button type="submit" disabled={busy} aria-busy={busy}>
+				<Button type="submit" disabled={writesDisabled} aria-busy={busy}>
 					{busy
 						? job
 							? "Saving…"
@@ -196,7 +201,7 @@ export function NetworkProfileSetup({
 					<Button
 						type="button"
 						variant="outline"
-						disabled={busy}
+						disabled={writesDisabled}
 						onClick={() => setJob(undefined)}
 					>
 						Edit

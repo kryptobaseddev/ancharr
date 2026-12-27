@@ -11,6 +11,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
+import { useOnlineStatus } from "#/lib/offline-status";
 import type { HubHost, HubService } from "./hub-data";
 import { InventoryTable } from "./inventory-table";
 import { KindProblem, saveKind, undoKind } from "./kind-choice";
@@ -71,6 +72,8 @@ type Props = {
 function DeviceCollectionView(props: Props) {
 	const { userId, services, selectDevice, selectService, onSaved, canEdit } =
 		props;
+	const online = useOnlineStatus();
+	const effectiveCanEdit = canEdit && online;
 	const [kind, setKind] = useState("all");
 	const [notice, setNotice] = useState("");
 	const [jobs, setJobs] = useState<Record<string, string>>({});
@@ -166,7 +169,7 @@ function DeviceCollectionView(props: Props) {
 				services={services}
 				selectDevice={selectDevice}
 				selectService={selectService}
-				{...(canEdit && {
+				{...(effectiveCanEdit && {
 					onRoleChange: changeKind,
 					onUndoRole: undo,
 					undoRoleIds: new Set(Object.keys(jobs)),

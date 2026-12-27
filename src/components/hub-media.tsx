@@ -22,6 +22,7 @@ import {
 	type Provider,
 	type Reading,
 } from "#/lib/adapters/providers";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { providersQueryRoot } from "./connections";
 import type { HubService } from "./hub-data";
@@ -41,6 +42,7 @@ import {
 	type TransferEntry,
 	transferControlCapability,
 } from "./media-model";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
 
@@ -714,9 +716,11 @@ function AdminDownloadsView({
 	const [polledProviders, setPolledProviders] = useState<
 		Record<string, Provider>
 	>({});
+	const online = useOnlineStatus();
 
 	const query = useQuery<DownloadControlSnapshot, unknown>({
 		queryKey,
+		enabled: online,
 		retry: false,
 		refetchOnWindowFocus: false,
 		queryFn: async ({ signal }) => {
@@ -773,7 +777,7 @@ function AdminDownloadsView({
 	const controller: DownloadControlController = {
 		connections: query.data?.connections ?? [],
 		jobs: query.data?.jobs ?? [],
-		busy: mutating || query.isFetching,
+		busy: mutating || query.isFetching || !online,
 		failed: query.isError,
 		mutating,
 		notice,
@@ -782,6 +786,7 @@ function AdminDownloadsView({
 		setPlan,
 		setDone,
 		async refresh() {
+			if (!online) return;
 			setNotice("");
 			await Promise.all([
 				query.refetch(),
@@ -789,6 +794,7 @@ function AdminDownloadsView({
 			]);
 		},
 		async toggleAccess(providerId, enabled) {
+			if (!online) return;
 			await run(
 				() =>
 					sessionRequest(ACTIONS_PATH, {
@@ -799,6 +805,7 @@ function AdminDownloadsView({
 			await query.refetch();
 		},
 		async propose(providerId, transferId, operation) {
+			if (!online) return;
 			const result = await run(
 				() =>
 					sessionRequest<{ job: DownloadControlJob }>(ACTIONS_PATH, {
@@ -813,6 +820,7 @@ function AdminDownloadsView({
 			}
 		},
 		async dismiss(job) {
+			if (!online) return;
 			const result = await run(
 				() =>
 					sessionRequest<{ job: DownloadControlJob }>(ACTIONS_PATH, {
@@ -828,6 +836,7 @@ function AdminDownloadsView({
 			}
 		},
 		async confirm(job) {
+			if (!online) return;
 			setMutating(true);
 			setNotice("");
 			let result: { job: DownloadControlJob } | undefined;
@@ -1185,6 +1194,7 @@ function DownloadsViewBody({
 							Rechecking and sending to downloader…
 						</output>
 					)}
+					<OfflineReadOnlyNotice message="Download transfer controls are disabled while offline." />
 					<Button
 						className="h-11 w-full"
 						disabled={control.busy}
@@ -1259,6 +1269,7 @@ function DownloadsViewBody({
 
 	return (
 		<div className="space-y-5">
+			<OfflineReadOnlyNotice message="Download transfer pause, resume, and control toggles are disabled while offline." />
 			{control?.failed && (
 				<section className="hub-card space-y-2" role="alert">
 					<h3 className="hub-heading">Download controls unavailable</h3>
@@ -1839,6 +1850,267 @@ export function NowPlaying({
 						</button>
 					);
 				})}
+			</div>
+		</section>
+	);
+}
+
+/** What stands in for rows, and which sources cannot vouch for what is shown. */
+function SummaryState({
+	model,
+	sources,
+	empty,
+	unknown,
+	connect,
+	disconnected,
+	manage,
+}: {
+	model: MediaConnectionsModel;
+	sources: readonly MediaSourceStatus[];
+	/** Nothing in a check that worked; undefined when there are rows. */
+	empty?: string;
+	unknown: string;
+	connect: string;
+	disconnected: string;
+	manage?: () => void;
+}) {
+	const troubled = sources.filter(({ health }) => health.state !== "ok");
+	const read = sources.some(
+		({ health }) => health.state === "ok" || health.state === "stale",
+	);
+	const message = model.failed
+		? model.notice || "Saved readings are unavailable."
+		: sources.length === 0
+			? model.busy
+				? "Loading saved connections…"
+				: model.isAdmin
+					? connect
+					: disconnected
+			: read
+				? empty
+				: unknown;
+	const showManage =
+		model.isAdmin && manage && !model.failed && !model.busy && !sources.length;
+	if (!message && (model.failed || !troubled.length)) return null;
+	return (
+		<div className="space-y-1 py-4 md:py-2">
+			{message && (
+				<p
+					className={
+						model.failed ? "text-sm text-(--ancharr-warning)" : "hub-caption"
+					}
+				>
+					{message}
+				</p>
+			)}
+			{!model.failed &&
+				troubled.map(({ provider, health }) => (
+					<p
+						key={provider.id}
+						className={
+							health.state === "failed"
+								? "text-sm text-(--ancharr-warning)"
+								: "hub-caption"
+						}
+					>
+						{provider.name}: {health.label}
+					</p>
+				))}
+			{showManage && (
+				<button type="button" className="hub-link" onClick={manage}>
+					Open Connections
+				</button>
+			)}
+		</div>
+	);
+}
+
+interface OverviewSummaryProps {
+	model: MediaConnectionsModel;
+	inspect: Inspect;
+	open: () => void;
+	manage?: () => void;
+	now?: number;
+}
+
+const summaryRows = 3;
+
+/** Signed-in Overview card (offline screens 14 & 37): streams from saved readings only. */
+export function PlayingSummary({
+	model,
+	inspect,
+	open,
+	manage,
+	now,
+}: OverviewSummaryProps) {
+	const { sources, streams: playing } = collectStreams(
+		model.failed ? [] : model.providers,
+		now,
+	);
+	return (
+		<section className="hub-playing" aria-labelledby="overview-playing">
+			<header className="flex items-center justify-between gap-2">
+				<h2 id="overview-playing" className="hub-heading">
+					Now playing
+				</h2>
+				<button type="button" className="hub-link" onClick={open}>
+					{playing.length > summaryRows
+						? `All ${playing.length} streams`
+						: "Open media"}
+				</button>
+			</header>
+			<div className="hub-list">
+				{playing.slice(0, summaryRows).map((entry, index) => {
+					const color =
+						index % 2 ? "var(--ancharr-purple)" : "var(--ancharr-warning)";
+					const { name, detail, status, progress } = entry.item;
+					return (
+						<button
+							key={entry.id}
+							type="button"
+							className="hub-row"
+							onClick={() => inspect(name, entryFields(entry))}
+						>
+							<span className="hub-icon" style={{ color }}>
+								<Play aria-hidden />
+							</span>
+							<span className="min-w-0 grow">
+								<strong className="block truncate">{name}</strong>
+								<span className="hub-caption block truncate">
+									{[status, detail, entry.provider.name]
+										.filter(Boolean)
+										.join(" · ")}
+								</span>
+							</span>
+							{progress !== undefined && (
+								<span className="flex shrink-0 items-center gap-4 text-sm text-(--ancharr-secondary) md:w-[40%]">
+									<span className="hidden grow md:block">
+										<Meter percent={progress} color={color} />
+									</span>
+									{progress}%
+								</span>
+							)}
+						</button>
+					);
+				})}
+				<SummaryState
+					model={model}
+					sources={sources}
+					manage={manage}
+					empty={
+						playing.length ? undefined : "Nothing playing in the last check."
+					}
+					unknown="Playback is unknown until a check succeeds."
+					connect="Connect Plex or Tautulli to see what is playing."
+					disconnected="No media server is connected yet."
+				/>
+			</div>
+		</section>
+	);
+}
+
+/** Signed-in Overview card (offline screens 14 & 37): the queue from saved readings only. */
+export function QueueSummary({
+	model,
+	inspect,
+	open,
+	manage,
+	now,
+}: OverviewSummaryProps) {
+	const { sources, transfers } = collectDownloads(
+		model.failed ? [] : model.providers,
+		now,
+	);
+	return (
+		<section className="hub-queue" aria-labelledby="overview-downloads">
+			<header className="flex items-center justify-between gap-2">
+				<h2 id="overview-downloads" className="hub-heading">
+					Downloads
+				</h2>
+				<button type="button" className="hub-link" onClick={open}>
+					{transfers.length ? `${transfers.length} in queue` : "Open downloads"}
+				</button>
+			</header>
+			<div className="hub-list">
+				{transfers.length > 0 && (
+					<div className="queue-line queue-head">
+						<span>Title</span>
+						<span>Client</span>
+						<span>Progress</span>
+						<span>Status</span>
+						<span>Action</span>
+					</div>
+				)}
+				{transfers.slice(0, summaryRows).map((entry) => {
+					const { name, detail, status, progress } = entry.item;
+					return (
+						<div className="queue-line" key={entry.id}>
+							<button
+								type="button"
+								className="hub-row min-w-0"
+								onClick={() => inspect(name, entryFields(entry))}
+							>
+								<span className="hub-icon hidden text-(--ancharr-blue) md:grid">
+									<Download aria-hidden />
+								</span>
+								<span className="min-w-0">
+									<strong className="block truncate">{name}</strong>
+									<span className="hub-caption block truncate">
+										<span className="md:hidden">
+											{entry.provider.name}
+											{detail ? " · " : ""}
+										</span>
+										{detail}
+									</span>
+								</span>
+							</button>
+							<span className="hidden truncate md:block">
+								{entry.provider.name}
+							</span>
+							<div className="queue-progress">
+								{progress === undefined ? (
+									<span className="hub-caption">Not reported</span>
+								) : (
+									<>
+										<Meter
+											percent={progress}
+											color={transferMeterColor(entry)}
+										/>
+										<span>{progress}%</span>
+									</>
+								)}
+							</div>
+							<span
+								className={
+									entry.transferState === "warning"
+										? "text-(--ancharr-warning)"
+										: ""
+								}
+							>
+								{status}
+							</span>
+							<button
+								type="button"
+								onClick={open}
+								className="hub-link"
+								aria-label={`View queue for ${name}`}
+							>
+								View queue
+							</button>
+						</div>
+					);
+				})}
+				<SummaryState
+					model={model}
+					sources={sources}
+					manage={manage}
+					empty={
+						transfers.length ? undefined : "No downloads in the last check."
+					}
+					unknown="The queue is unknown until a check succeeds."
+					connect="Connect a download app to see its queue."
+					disconnected="No download app is connected yet."
+				/>
 			</div>
 		</section>
 	);

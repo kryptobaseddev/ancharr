@@ -14,8 +14,10 @@ import {
 	modelSetupState,
 	needsConsent,
 } from "#/lib/ai/settings";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { rangesToConfirm } from "./live-setup-model";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import {
 	ProviderSettings,
 	providerNames,
@@ -140,11 +142,12 @@ export function ModelSection({
 }): ReactElement {
 	const cache = useQueryClient();
 	const queryKey = ["setup-model", userId];
+	const online = useOnlineStatus();
 	const { data, isError } = useQuery({
 		queryKey,
+		enabled: online,
 		queryFn: ({ signal }) =>
 			sessionRequest<AISettings>(settingsPath, undefined, signal),
-		networkMode: "always",
 		retry: false,
 	});
 	return (
@@ -196,6 +199,8 @@ export function StartForm({
 	const [tailscaleRange, setTailscaleRange] = useState("");
 	const [failure, setFailure] = useState<StartFailure | null>(null);
 	const [busy, setBusy] = useState(false);
+	const online = useOnlineStatus();
+	const writesDisabled = busy || !online;
 	const [open, setOpen] = useState(false);
 	const excepted = neverContacted.length > 0;
 	// Worth knowing before a scan, and it may only be read after this page is on screen.
@@ -223,7 +228,7 @@ export function StartForm({
 	}
 
 	async function begin(confirmWide: boolean) {
-		if (busy) return;
+		if (writesDisabled) return;
 		const extra = tailscale ? tailscaleRange.trim() : "";
 		if (!ranges.length || (tailscale && !extra)) {
 			setFailure({
@@ -332,6 +337,7 @@ export function StartForm({
 
 	return (
 		<div className="space-y-4 md:space-y-5" aria-busy={busy}>
+			<OfflineReadOnlyNotice message="Starting network setup is disabled while offline." />
 			<section className="hub-card space-y-3" aria-labelledby="setup-start">
 				<header className="space-y-1">
 					<p className="auth-eyebrow">Setup</p>
@@ -381,7 +387,7 @@ export function StartForm({
 					// Enter in a field starts here, and never counts as confirming.
 					onSubmit={(event) => {
 						event.preventDefault();
-						void begin(false);
+						if (!writesDisabled) void begin(false);
 					}}
 				>
 					{failure && !confirming && (
@@ -423,8 +429,11 @@ export function StartForm({
 								<Button
 									type="button"
 									className="h-auto min-h-11 max-w-full whitespace-normal"
-									aria-disabled={busy}
-									onClick={() => void begin(true)}
+									disabled={writesDisabled}
+									aria-disabled={writesDisabled}
+									onClick={() => {
+										if (!writesDisabled) void begin(true);
+									}}
 								>
 									{busy ? "Starting…" : "Confirm these ranges and start"}
 								</Button>
@@ -439,7 +448,11 @@ export function StartForm({
 							</div>
 						</section>
 					) : (
-						<Button type="submit" className="min-h-11 w-full sm:w-auto">
+						<Button
+							type="submit"
+							disabled={writesDisabled}
+							className="min-h-11 w-full sm:w-auto"
+						>
 							{busy ? "Starting…" : "Start setup"}
 						</Button>
 					)}

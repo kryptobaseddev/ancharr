@@ -1,7 +1,9 @@
 import { type ReactElement, useEffect, useState } from "react";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import type { ProxyState } from "#/lib/trusted-proxy.server";
 import { ANCHARR_VERSION } from "#/lib/version";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { refusal } from "./setup-agent-client";
 import { Button } from "./ui/button";
 
@@ -30,6 +32,7 @@ export function ProxyCard({
 			type="button"
 			variant={first ? "default" : "outline"}
 			className="min-h-11"
+			disabled={busy}
 			aria-disabled={busy}
 			onClick={() => {
 				if (!busy) onAnswer(answer);
@@ -103,14 +106,16 @@ export function ProxyQuestion({
 	const [proxy, setProxy] = useState<ProxyState>({ state: "none" });
 	const [busy, setBusy] = useState(false);
 	const [message, setMessage] = useState("");
+	const online = useOnlineStatus();
 	useEffect(() => {
+		if (!online) return;
 		sessionRequest<ProxyState>("/api/setup?proxy")
 			.then(setProxy)
 			.catch(() => undefined);
-	}, []);
+	}, [online]);
 
 	async function answer(choice: Answer) {
-		if (proxy.state === "none") return;
+		if (proxy.state === "none" || !online) return;
 		setBusy(true);
 		setMessage("");
 		try {
@@ -138,11 +143,14 @@ export function ProxyQuestion({
 
 	return (
 		<>
+			{proxy.state !== "none" && (
+				<OfflineReadOnlyNotice message="Proxy trust changes are disabled while offline." />
+			)}
 			<output className="block text-sm empty:hidden">{message}</output>
 			<ProxyCard
 				proxy={proxy}
 				settled={settled}
-				busy={busy}
+				busy={busy || !online}
 				onAnswer={(choice) => void answer(choice)}
 			/>
 		</>

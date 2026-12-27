@@ -3,9 +3,11 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Lock, Network } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
+import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import type { HubHost } from "./hub-data";
 import { Details, type Fields } from "./hub-panels";
+import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import {
 	tagNasHostEligible,
@@ -293,22 +295,22 @@ export function TailscaleTagging({
 	const [notice, setNotice] = useState("");
 	const [nodesLoadedFor, setNodesLoadedFor] = useState<string>();
 	const [loadingNodes, setLoadingNodes] = useState(false);
+	const online = useOnlineStatus();
 	const heading = useRef<HTMLHeadingElement>(null);
 	const stageRef = useRef<Stage>(stage);
 	stageRef.current = stage;
 	const moved = useRef(false);
 	const capabilityQuery = useQuery({
 		queryKey: tailscaleTaggingCapabilityQueryKey(userId),
-		enabled: Boolean(userId && !sample && isAdmin),
+		enabled: Boolean(userId && !sample && isAdmin && online),
 		retry: false,
-		networkMode: "always",
 		gcTime: 0,
 		staleTime: 0,
 		refetchOnWindowFocus: false,
-		queryFn: async () => {
+		queryFn: async ({ signal }) => {
 			try {
 				return parseTailscaleTaggingCapability(
-					await sessionRequest<unknown>("/api/actions"),
+					await sessionRequest<unknown>("/api/actions", undefined, signal),
 				);
 			} catch (error) {
 				if (error instanceof Response && error.status === 401) {
@@ -336,7 +338,6 @@ export function TailscaleTagging({
 				),
 			),
 		retry: false,
-		networkMode: "always",
 		onSuccess: (result, input) => {
 			form.setFieldValue("acknowledgeOwnership", false);
 			form.setFieldValue("confirmName", "");
@@ -366,7 +367,6 @@ export function TailscaleTagging({
 				),
 			),
 		retry: false,
-		networkMode: "always",
 		onSuccess: (result, current) => {
 			if (
 				!tagNasPendingMatches(result, current.preview, current.confirmation)
@@ -401,7 +401,6 @@ export function TailscaleTagging({
 				current,
 			),
 		retry: false,
-		networkMode: "always",
 		onSuccess: (result) => {
 			setJob(result);
 			setNotice("");
@@ -443,6 +442,7 @@ export function TailscaleTagging({
 			},
 		},
 		onSubmit: ({ value }) => {
+			if (!online) return;
 			setNotice("");
 			try {
 				if (stage === "configure") {
@@ -520,6 +520,7 @@ export function TailscaleTagging({
 		approveMutation.isPending ||
 		connectionsBusy ||
 		loadingNodes;
+	const writesDisabled = busy || !online;
 
 	function resetReview() {
 		previewMutation.reset();
@@ -573,6 +574,14 @@ export function TailscaleTagging({
 					Planned devices and non-NAS inventory records are not eligible. No
 					node was contacted.
 				</p>
+				{cancel}
+			</section>
+		);
+	}
+	if (!online) {
+		return (
+			<section className="hub-card mt-5 space-y-3">
+				<OfflineReadOnlyNotice message="Tailscale tag previews and changes are disabled while offline." />
 				{cancel}
 			</section>
 		);
@@ -654,6 +663,7 @@ export function TailscaleTagging({
 
 	return (
 		<div className="mt-5 space-y-4">
+			<OfflineReadOnlyNotice message="Tailscale tag previews and changes are disabled while offline." />
 			<StepBar steps={steps} current={stage} />
 			<h3
 				ref={heading}
@@ -672,11 +682,11 @@ export function TailscaleTagging({
 				onSubmit={(event) => {
 					event.preventDefault();
 					event.stopPropagation();
-					if (!busy) void form.handleSubmit();
+					if (!writesDisabled) void form.handleSubmit();
 				}}
 			>
 				{stage === "configure" && (
-					<fieldset disabled={busy} className="space-y-4">
+					<fieldset disabled={writesDisabled} className="space-y-4">
 						<p className="hub-caption">
 							Optional and separate from inventory approval and private route
 							setup. Checking consent sends nothing. Loading the node list reads
@@ -921,7 +931,7 @@ export function TailscaleTagging({
 							</p>
 						)}
 						{preview.canApply ? (
-							<fieldset disabled={busy} className="space-y-3">
+							<fieldset disabled={writesDisabled} className="space-y-3">
 								<form.Field name="acknowledgeOwnership">
 									{(field) => (
 										<div className="rounded-md border p-3">
@@ -1028,8 +1038,10 @@ export function TailscaleTagging({
 					<TailscaleTagPlanReview
 						preview={preview}
 						job={job}
-						busy={busy}
-						onApprove={() => approveMutation.mutate(job)}
+						busy={writesDisabled}
+						onApprove={() => {
+							if (online) approveMutation.mutate(job);
+						}}
 						onBack={resetReview}
 					/>
 				)}
