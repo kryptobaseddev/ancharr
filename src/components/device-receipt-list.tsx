@@ -16,6 +16,11 @@ const states = {
 		Icon: AlertCircle,
 		tone: "text-(--ancharr-warning)",
 	},
+	attention: {
+		word: "Needs attention",
+		Icon: AlertCircle,
+		tone: "text-(--ancharr-warning)",
+	},
 	open: {
 		word: "Still to do",
 		Icon: Circle,

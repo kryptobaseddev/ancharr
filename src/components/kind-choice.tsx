@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
-import { object, oneOf, string, uuid } from "#/lib/checks";
+import { array, object, oneOf, string, uuid } from "#/lib/checks";
 import {
 	type HomeKind,
 	homeKinds,
@@ -16,6 +16,10 @@ export const receipt = object({
 		id: uuid(),
 		planHash: string().length(64),
 		status: oneOf(["pending", "succeeded"]),
+		/** The journal; its "verify" step is when the server read the change back. */
+		steps: array(
+			object({ name: string(), status: string(), createdAt: string() }),
+		).optional(),
 	}),
 });
 

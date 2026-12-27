@@ -3317,6 +3317,8 @@ export function Workspace({
 	}
 	function closePanel() {
 		setPanel(undefined);
+		// Closing another dialog leaves the typed form alone, and a receipt that may still get a result.
+		if (panel !== "add" && !deviceDraft) return;
 		setReturnTo(undefined);
 		if (
 			shownReceipt &&
@@ -3615,7 +3617,7 @@ export function Workspace({
 				{returnTo && page === "connections" && (
 					<section
 						aria-label="Device setup"
-						className="hub-card flex flex-wrap items-center justify-between gap-3"
+						className="hub-card mb-4 flex flex-wrap items-center justify-between gap-3"
 					>
 						<p className="hub-caption">
 							Your device setup is kept until you are done here.
@@ -3922,9 +3924,7 @@ export function Workspace({
 										panel.receipt &&
 										(() => {
 											setDeviceReceipt((was) =>
-												was?.address?.state === "done"
-													? was
-													: was && { ...was, label: "" },
+												was?.address ? was : was && { ...was, label: "" },
 											);
 											setPanel("add");
 										})

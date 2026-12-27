@@ -281,8 +281,8 @@ export function TailscaleTagging({
 	isAdmin: boolean;
 	onReloadConnections: () => Promise<void>;
 	onManageConnections: () => void;
-	/** How an approved tag ended: the server's receipt, or why there is none. */
-	onOutcome?: (preview: TagNasPreview, outcome: TagNasJob | string) => void;
+	/** An approved tag: first without an outcome, then the server's receipt or why there is none. */
+	onOutcome?: (preview: TagNasPreview, outcome?: TagNasJob | string) => void;
 	closeLabel?: string;
 	onUnauthorized: () => void;
 	onClose: () => void;
@@ -389,6 +389,9 @@ export function TailscaleTagging({
 		},
 	});
 	const approveMutation = useMutation({
+		onMutate: () => {
+			if (preview) onOutcome?.(preview);
+		},
 		mutationFn: async (current: TagNasJob) =>
 			parseTagNasApprovalResponse(
 				await sessionRequest<unknown>(

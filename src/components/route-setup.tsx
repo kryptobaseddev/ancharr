@@ -358,8 +358,8 @@ export function RouteSetup({
 	onReloadConnections: () => Promise<void>;
 	onManageConnections: () => void;
 	onCompleted: () => Promise<void>;
-	/** How an approved change ended: the server's receipt, or why there is none. */
-	onOutcome?: (preview: RoutePreview, outcome: RouteJob | string) => void;
+	/** An approved change: first without an outcome, then the server's receipt or why there is none. */
+	onOutcome?: (preview: RoutePreview, outcome?: RouteJob | string) => void;
 	/** Instead of onClose when no private name is wanted after all. */
 	onKeepPrivateIp?: () => void;
 	/** The private name that was already asked for. */
@@ -431,6 +431,9 @@ export function RouteSetup({
 		},
 	});
 	const approveMutation = useMutation({
+		onMutate: () => {
+			if (preview) onOutcome?.(preview);
+		},
 		mutationFn: async (current: RouteJob) =>
 			parseApprovalResponse(
 				await sessionRequest<unknown>("/api/actions", approvalCommand(current)),

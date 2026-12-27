@@ -1,6 +1,6 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it, vi } from "vitest";
-import type { Provider } from "#/lib/adapters/providers";
+import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import { AddDevice, type DeviceFormState } from "./add-device";
 import { dxp8800Inventory as inventory } from "./add-device.fixture";
 import {
@@ -125,6 +125,13 @@ const tagged: TagNasJob = {
 		{ name: "verify", status: "succeeded" },
 	],
 };
+const drive = (name: string, type: string, status: string): ReadingItem => ({
+	id: name,
+	name,
+	kind: "drive",
+	status,
+	labels: { type, exported: verifiedAt },
+});
 const nas = (reading?: Partial<Provider["reading"]>): Provider => ({
 	id: "dsm",
 	driver: "synology",
@@ -137,30 +144,25 @@ const nas = (reading?: Partial<Provider["reading"]>): Provider => ({
 			ok: true,
 			checkedAt: verifiedAt,
 			detail: "",
-			items: [
-				{
-					id: "nas:freshness",
-					name: "Export",
-					kind: "device",
-					status: "Normal",
-					labels: { exported: verifiedAt },
-				},
-			],
+			items: [drive("d1", "drive", "Normal"), drive("v1", "volume", "Normal")],
 			...reading,
 		},
 	}),
 });
-const states = (
+const linesOf = (
 	receipt: DeviceReceipt,
 	providers: Provider[] | undefined = [],
 	sample = false,
 ) =>
-	Object.fromEntries(
-		receiptLines({ receipt, providers, sample }).map((line) => [
-			line.id,
-			line.state,
-		]),
-	);
+	receiptLines({
+		receipt,
+		host: receipt.host,
+		providers,
+		sample,
+		now: Date.parse(verifiedAt),
+	});
+const states = (...args: Parameters<typeof linesOf>) =>
+	Object.fromEntries(linesOf(...args).map(({ id, state }) => [id, state]));
 
 it("shows an asked-for name as still to do and an address-only device as not wanted", () => {
 	expect(states(saved)).toEqual({
@@ -175,11 +177,8 @@ it("shows an asked-for name as still to do and an address-only device as not wan
 		https: "skipped",
 	});
 	const router = { ...saved, label: "", host: { ...host, role: "Router" } };
-	const lines = receiptLines({ receipt: router, providers: [], sample: false });
-	expect(receiptSettled(lines)).toBe(true);
-	expect(receiptSettled(receiptLines({ receipt: saved, sample: false }))).toBe(
-		false,
-	);
+	expect(receiptSettled(linesOf(router))).toBe(true);
+	expect(receiptSettled(linesOf(saved))).toBe(false);
 });
 
 it("reads done only with the server's own read-back and time", () => {
@@ -193,7 +192,7 @@ it("reads done only with the server's own read-back and time", () => {
 		https: "done",
 		tag: "done",
 	});
-	for (const line of receiptLines({ receipt: done, sample: false }))
+	for (const line of linesOf(done))
 		if (line.state === "done") expect(line.at).toBeTruthy();
 	for (const outcome of [
 		job("succeeded", ""),
@@ -205,6 +204,16 @@ it("reads done only with the server's own read-back and time", () => {
 			address: "failed",
 			https: "failed",
 		});
+	// Approved, and the answer has not come: neither done nor failed, and never "ready".
+	const waiting = recordRoute({ ...saved, label: "" }, preview, undefined);
+	expect(states(waiting)).toMatchObject({ address: "open", https: "open" });
+	expect(states(recordRoute(waiting, preview, job("succeeded")))).toMatchObject(
+		{ address: "done", https: "done" },
+	);
+	// The saved line needs the server's time and the device in the inventory.
+	expect(states({ ...saved, at: undefined }).saved).toBe("open");
+	const gone = { receipt: saved, host: undefined, sample: false };
+	expect(receiptLines(gone)[0]?.state).toBe("open");
 	const { proxy: _, ...input } = preview.input;
 	expect(
 		states(recordRoute(saved, { ...preview, input }, job("succeeded"))),
@@ -225,6 +234,22 @@ it("keeps finished parts when another part or a later attempt fails", () => {
 		https: "done",
 	});
 	expect(states(recordTag(failedTag, tagPreview, tagged)).tag).toBe("done");
+	// What was tried stays visible when no name is wanted after all.
+	const refused = recordRoute(saved, preview, "Rejected.");
+	expect(states({ ...refused, label: "" })).toMatchObject({
+		address: "failed",
+		https: "failed",
+	});
+	// HTTPS is added to the name that was confirmed.
+	const renamed = {
+		...preview,
+		fqdn: "nas1.lab.example",
+		input: { ...preview.input, label: "nas1" },
+	};
+	const result = { ...job("succeeded") };
+	if (result.result) result.result = { ...result.result, fqdn: renamed.fqdn };
+	expect(recordRoute(saved, renamed, result).label).toBe("nas1");
+	expect(recordRoute(saved, renamed, "Rejected.").label).toBe("backup");
 	// Another device's result never lands on this receipt.
 	const other = { ...preview, input: { ...preview.input, targetId: "nas" } };
 	expect(recordRoute(saved, other, job("succeeded"))).toBe(saved);
@@ -237,36 +262,64 @@ it("keeps finished parts when another part or a later attempt fails", () => {
 	).toBe(saved);
 });
 
-it("takes monitoring only from a NAS connection at this address", () => {
-	expect(states(saved, [nas()]).monitoring).toBe("open");
-	expect(states(saved, [nas({ ok: false })]).monitoring).toBe("failed");
-	expect(
-		receiptLines({ receipt: saved, providers: [nas({})], sample: false }),
-	).toContainEqual({
+it("takes monitoring only from a good, recent NAS reading at this address", () => {
+	const last = (...providers: Provider[]) => linesOf(saved, providers).at(-1);
+	expect(last(nas({}))).toEqual({
 		id: "monitoring",
 		title: "Monitoring",
 		state: "done",
-		detail: "Backup DSM reports this device",
+		detail: "Backup DSM: 1 disk and 1 storage area read",
 		at: verifiedAt,
 	});
-	// A check that only found an old export is not monitoring.
-	const old = nas({ checkedAt: "2026-02-02T03:05:00Z" });
+	expect(last(nas())?.state).toBe("open");
+	expect(last(nas({ ok: false }))?.state).toBe("failed");
+	// One good connection never hides a bad one.
+	expect(last(nas({}), nas({ ok: false }))?.state).toBe("failed");
+	// Read well, but something is wrong with the storage: never "ready".
+	const degraded = nas({ items: [drive("v1", "volume", "Degraded")] });
+	expect(last(degraded)).toMatchObject({
+		state: "attention",
+		detail: "Backup DSM: v1 Degraded",
+	});
+	expect(receiptSettled(linesOf({ ...saved, label: "" }, [degraded]))).toBe(
+		false,
+	);
+	// An old export, and an old check.
+	const later = "2026-02-02T03:05:00Z";
 	expect(
-		receiptLines({ receipt: saved, providers: [old], sample: false }).at(-1),
+		receiptLines({
+			receipt: saved,
+			host,
+			providers: [nas({ checkedAt: later })],
+			sample: false,
+			now: Date.parse(later),
+		}).at(-1),
 	).toMatchObject({
 		state: "failed",
 		detail: expect.stringContaining("Stale"),
 	});
-	const elsewhere = { ...nas({}), baseUrl: "https://192.0.2.61:5001" };
-	expect(states(saved, [elsewhere]).monitoring).toBe("open");
-	// A named connection counts by the address it is pinned to.
+	expect(
+		receiptLines({
+			receipt: saved,
+			host,
+			providers: [nas({})],
+			sample: false,
+			now: Date.parse(later),
+		}).at(-1)?.state,
+	).toBe("open");
+	expect(last({ ...nas({}), baseUrl: "https://192.0.2.61:5001" })?.state).toBe(
+		"open",
+	);
+	// A name may be pinned to the proxy in front of the NAS, so it matches no device.
 	const named = {
-		...nas({ ok: false }),
+		...nas({}),
 		baseUrl: "https://nas.lab.example",
 		address: "192.0.2.60",
 	};
-	expect(states(saved, [named]).monitoring).toBe("failed");
-	expect(states(saved, undefined).monitoring).toBe("open");
+	expect(last(named)?.state).toBe("open");
+	expect(receiptLines({ receipt: saved, host, sample: false }).at(-1)).toEqual(
+		expect.objectContaining({ state: "open" }),
+	);
 });
 
 it("marks every sample part as an example or not wanted", () => {
@@ -287,7 +340,7 @@ function mount(props: Partial<Parameters<typeof AddDevice>[0]>) {
 	act(() => {
 		tree = create(
 			<AddDevice
-				inventory={inventory}
+				inventory={{ ...inventory, hosts: [...(inventory.hosts ?? []), host] }}
 				sample={false}
 				providers={[]}
 				onSaved={async () => {}}
@@ -313,6 +366,14 @@ it("starts each part from the receipt with the name that was asked for", () => {
 	expect(onTagNas).toHaveBeenCalledWith(host);
 	act(() => button(tree, "Connect the NAS").props.onClick());
 	expect(onConnections).toHaveBeenCalledWith(undefined);
+
+	// While an approval waits for its answer it cannot be started twice.
+	const waiting = mount({
+		...props,
+		receipt: recordRoute(saved, preview, undefined),
+	});
+	expect(text(waiting)).toContain('"address:open"');
+	expect(text(waiting)).not.toContain("Set up private address");
 
 	const failed = mount({
 		...props,

@@ -299,11 +299,10 @@ export function AddDevice({
 		profile,
 	});
 	const { hostname } = preview;
-	const savedHost =
-		saved && (hosts.find(({ id }) => id === saved.host.id) ?? saved.host);
+	const listed = saved && hosts.find(({ id }) => id === saved.host.id);
+	const savedHost = listed ?? saved?.host;
 	const lines =
-		saved &&
-		receiptLines({ receipt: saved, host: savedHost, providers, sample });
+		saved && receiptLines({ receipt: saved, host: listed, providers, sample });
 	const ready = lines && receiptSettled(lines);
 	const formKey = draft?.key ?? "blank";
 	const openConnections =
@@ -420,7 +419,7 @@ export function AddDevice({
 			}
 			return setStep("review");
 		}
-		let jobId: string | undefined;
+		let done: Job | undefined;
 		if (!sample) {
 			if (!job) return back("device");
 			const result = await send({ approve: job.id, planHash: job.planHash });
@@ -438,14 +437,16 @@ export function AddDevice({
 				);
 				return;
 			}
-			jobId = result.id;
+			done = result;
 		}
 		const host: HubHost = { ...current.kb, status: "unverified" };
 		setSaved({
 			key: formKey,
 			host,
-			at: new Date().toISOString(),
-			job: jobId,
+			at: done?.steps?.find(
+				({ name, status }) => name === "verify" && status === "succeeded",
+			)?.createdAt,
+			job: done?.id,
 			label:
 				current.hostname.state === "available"
 					? values.label.toLowerCase()
@@ -474,7 +475,8 @@ export function AddDevice({
 			</Button>
 		);
 		if (sample || !saved || !savedHost) return {};
-		const { host, label } = saved;
+		const { host, label, address } = saved;
+		const canStart = (part: string) => part === "failed" || part === "skipped";
 		const connections = (text: string) =>
 			openConnections && action(text, openConnections);
 		const route = (text: string) =>
@@ -485,15 +487,15 @@ export function AddDevice({
 			address:
 				state.address === "failed"
 					? route("Try the address again")
-					: state.address === "open"
+					: state.address === "open" && !address
 						? route("Set up private address")
 						: state.address === "skipped" && route("Add a private address"),
 			https:
 				state.address === "done" &&
-				state.https !== "done" &&
+				canStart(state.https) &&
 				route(state.https === "failed" ? "Try HTTPS again" : "Add HTTPS"),
 			tag:
-				state.tag !== "done" &&
+				canStart(state.tag) &&
 				onTagNas &&
 				tagNasHostEligible(savedHost) &&
 				action(
@@ -502,7 +504,7 @@ export function AddDevice({
 					savedHost.id,
 				),
 			monitoring:
-				(state.monitoring === "open" || state.monitoring === "failed") &&
+				["open", "failed", "attention"].includes(state.monitoring) &&
 				providers &&
 				connections(
 					matchNasProviders(savedHost, providers).length
