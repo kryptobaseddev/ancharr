@@ -10,7 +10,7 @@ import {
 } from "./device-receipt";
 import type { HubService } from "./hub-data";
 import type { RouteJob, RoutePreview } from "./route-setup-plan";
-import { appConnection, serviceReceiptLines } from "./service-receipt";
+import { appConnections, serviceReceiptLines } from "./service-receipt";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -161,6 +161,18 @@ it("says of the container only what the last Docker check on its device says", (
 		state: "open",
 		detail: "No Docker connection reports this device yet.",
 	});
+	// A name may lead through a proxy on this device to Docker on another one.
+	expect(
+		container({
+			...docker("running"),
+			baseUrl: "https://docker.lab.example",
+			address: host.ip,
+		}).state,
+	).toBe("open");
+	expect(container(docker("running"), docker("exited")).state).toBe(
+		"attention",
+	);
+	expect(container(docker("running", "starting")).state).toBe("open");
 	expect(lines(undefined).container.state).toBe("open");
 	expect(
 		lines([docker("running")], saved, { ...service, container: undefined })
@@ -180,10 +192,15 @@ it("calls the first check done only when the connection to this very app answere
 	// Another port is another app; a recorded private name is this one.
 	const other = connection("sonarr", `http://${host.ip}:8989`, []);
 	const named = connection("sonarr", "https://tv4k.lab.example", []);
-	expect(appConnection(service, host, [other, named])).toBeUndefined();
-	expect(
-		appConnection({ ...service, domain: "tv4k.lab.example" }, host, [named]),
-	).toBe(named);
+	expect(appConnections(service, host, [other, named])).toEqual([]);
+	const recorded = { ...service, domain: "tv4k.lab.example" };
+	expect(appConnections(recorded, host, [named])).toEqual([named]);
+	// One name can serve several apps, each on its own port.
+	const radarr = connection("radarr", "https://tv4k.lab.example:7878", []);
+	expect(appConnections(recorded, host, [radarr])).toEqual([]);
+	// A good answer never hides a bad one, and a time to come proves nothing.
+	expect(check(app([]), app("failed")).state).toBe("failed");
+	expect(check(app([], "2026-01-03T00:00:00Z")).state).toBe("open");
 });
 
 it("takes the private address and HTTPS only from the route's own result", () => {

@@ -1539,7 +1539,7 @@ export function Workspace({
 	const dialogContent = useRef<HTMLDivElement>(null);
 	const dialogClose = useRef<HTMLButtonElement>(null);
 	const dialogInteracted = useRef(false);
-	const dialogOpener = useRef<HTMLElement>(null);
+	const dialogOpener = useRef<HTMLElement | null>(null);
 	const focusLoadedDialogControl = useCallback(
 		(marker: HTMLSpanElement | null) => {
 			if (!marker || dialogInteracted.current) return;
@@ -2116,6 +2116,8 @@ export function Workspace({
 		initialPanel?: Panel,
 		options?: { keepHandoff?: boolean },
 	) {
+		// Another page is where the keyboard goes on, not the button that opened the dialog.
+		dialogOpener.current = null;
 		const closingOverlay = tabletOverlayOpen;
 		if (closingOverlay) closeTabletOverlay("main");
 		const nextHash = `#${next}`;
@@ -2145,6 +2147,7 @@ export function Workspace({
 					? "network"
 					: "devices");
 		leaveAssistant();
+		dialogOpener.current = null;
 		setPanel(undefined);
 		const hash = deviceDetailHash(h.id, source);
 		selectRoute(hash);

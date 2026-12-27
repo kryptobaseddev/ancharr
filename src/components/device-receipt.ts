@@ -158,6 +158,8 @@ export const OLD = 26 * 3_600_000;
 const unsure = /unknown|not initiali[sz]ed/i;
 /** The worst comes first, so a good connection never hides a bad one. */
 const worst: ReceiptLine["state"][] = ["failed", "attention", "open", "done"];
+export const worstOf = (parts: Part[]): Part | undefined =>
+	parts.sort((a, b) => worst.indexOf(a.state) - worst.indexOf(b.state))[0];
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** What the last check of one connection says. */
@@ -204,9 +206,11 @@ function monitoring(
 ): Part {
 	if (!providers)
 		return { state: "open", detail: "Your saved connections are not loaded." };
-	const [found] = matchNasProviders(host, providers)
-		.map((provider) => reported(provider, now))
-		.sort((a, b) => worst.indexOf(a.state) - worst.indexOf(b.state));
+	const found = worstOf(
+		matchNasProviders(host, providers).map((provider) =>
+			reported(provider, now),
+		),
+	);
 	if (found) return found;
 	return tagNasHostEligible(host) || host.role === UNKNOWN_KIND
 		? { state: "open", detail: "No NAS connection reports this address yet." }

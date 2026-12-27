@@ -25,7 +25,7 @@ import { receipt } from "./kind-choice";
 import { appPages } from "./network-tables";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
-import { appConnection, serviceReceiptLines } from "./service-receipt";
+import { appConnections, serviceReceiptLines } from "./service-receipt";
 import type { ServiceSuggestionDraft } from "./source-suggestions-model";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -346,10 +346,10 @@ export function AddService({
 		saved && inventory.services?.find(({ id }) => id === saved.service.id);
 	const savedService = listed ?? saved?.service;
 	const savedOn = hosts.find(({ id }) => id === savedService?.host);
-	const app =
+	const [app] =
 		savedService && !sample
-			? appConnection(savedService, savedOn, providers)
-			: undefined;
+			? appConnections(savedService, savedOn, providers)
+			: [];
 	const lines =
 		saved &&
 		serviceReceiptLines({

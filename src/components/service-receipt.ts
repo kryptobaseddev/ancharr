@@ -1,5 +1,4 @@
-import type { Driver, Provider } from "#/lib/adapters/providers";
-import { connectionAddress } from "#/lib/discovery/seeds";
+import type { Provider } from "#/lib/adapters/providers";
 import { urlHost } from "#/lib/topology/view";
 import { containerInventory } from "./container-inventory-model";
 import {
@@ -11,36 +10,78 @@ import {
 	type ServiceReceipt,
 	savedLines,
 	skipped,
+	worstOf,
 } from "./device-receipt";
 import type { HubHost, HubService } from "./hub-data";
 
 const addressesOf = (service: HubService, host?: HubHost) =>
-	new Set([service.ip, host?.ip, ...(host?.aliasIps ?? [])]);
+	new Set<string | undefined>([
+		service.ip,
+		host?.ip,
+		...(host?.aliasIps ?? []),
+	]);
 
 /**
- * The saved connection to this very app: its address and port, or the private name recorded for it.
- * Two different apps there prove neither, and a name alone says nothing.
+ * The saved connections to this very app: its address and port, or the private name recorded for it.
+ * Different apps there prove neither. An address a named connection is pinned to proves nothing: it
+ * may be the proxy in front.
  */
-export function appConnection(
+export function appConnections(
 	service: HubService,
 	host: HubHost | undefined,
 	providers: Provider[] = [],
-): Provider | undefined {
+): Provider[] {
 	const addresses = addressesOf(service, host);
 	const found = providers.filter(({ baseUrl }) => {
 		const url = urlHost(baseUrl);
-		return (
-			url &&
-			(url.host === service.domain?.toLowerCase() ||
-				(addresses.has(url.host) && url.port === service.port))
-		);
+		if (!url) return false;
+		return url.host === service.domain?.toLowerCase()
+			? [80, 443, service.port].includes(url.port)
+			: addresses.has(url.host) && url.port === service.port;
 	});
-	return new Set(found.map(({ driver }): Driver => driver)).size === 1
-		? found[0]
-		: undefined;
+	return new Set(found.map(({ driver }) => driver)).size === 1 ? found : [];
 }
 
-/** What the last check of the Docker connection on the same device says about the container. */
+/** What the last check of one Docker connection says about the container. */
+function reportedContainer(
+	container: string,
+	provider: Provider,
+	now: number,
+): Part {
+	const { sources, rows } = containerInventory([provider], [], now);
+	const [{ name, state: check, stale, truncated, checkedAt: at }] = sources;
+	if (check === "failed")
+		return { state: "failed", detail: `${name}: the last check failed.`, at };
+	if (check === "pending") return open(`${name} has not been checked yet.`);
+	if (stale) return { ...open(`${name} needs a new check.`), at };
+	const row = rows.find((r) => r.name === container);
+	if (!row)
+		return truncated
+			? { ...open(`${container} is not in the last check of ${name}.`), at }
+			: {
+					state: "attention",
+					detail: `${name} has no container named ${container}.`,
+					at,
+				};
+	const { state, health } = row;
+	if (!state || health === "starting")
+		return {
+			...open(
+				state
+					? `${name}: ${container} is starting.`
+					: `${name} did not say if ${container} runs.`,
+			),
+			at,
+		};
+	return state === "running" && health !== "unhealthy"
+		? { state: "done", detail: `${name} · ${container}`, at }
+		: {
+				state: "attention",
+				detail: `${name}: ${container} is ${state === "running" ? health : state}`,
+				at,
+			};
+}
+
 function containerPart(
 	service: HubService,
 	host: HubHost | undefined,
@@ -51,55 +92,44 @@ function containerPart(
 	if (!container) return skipped("No container name was entered");
 	if (!providers) return open("Your saved connections are not loaded.");
 	const addresses = addressesOf(service, host);
-	const here = providers.filter(
-		(p) => p.driver === "docker" && addresses.has(connectionAddress(p) ?? ""),
+	return (
+		worstOf(
+			providers
+				.filter(
+					({ driver, baseUrl }) =>
+						driver === "docker" && addresses.has(urlHost(baseUrl)?.host),
+				)
+				.map((provider) => reportedContainer(container, provider, now)),
+		) ?? open("No Docker connection reports this device yet.")
 	);
-	const { sources, rows } = containerInventory(here, [], now);
-	const row = rows.find(({ name }) => name === container);
-	if (row) {
-		const { source, checkedAt: at, stale, state, health } = row;
-		if (stale) return { ...open(`${source} needs a new check.`), at };
-		if (!state)
-			return { ...open(`${source} did not say if ${container} runs.`), at };
-		return state === "running" && health !== "unhealthy"
-			? { state: "done", detail: `${source} · ${container}`, at }
-			: {
-					state: "attention",
-					detail: `${source}: ${container} is ${state === "running" ? health : state}`,
-					at,
-				};
-	}
-	const [source] = sources;
-	if (!source) return open("No Docker connection reports this device yet.");
-	const { name, state, stale, truncated, checkedAt: at } = source;
-	if (state === "failed")
-		return { state: "failed", detail: `${name}: the last check failed.`, at };
-	if (state === "pending") return open(`${name} has not been checked yet.`);
-	return stale || truncated || sources.length > 1
-		? { ...open(`${container} is not in the last check of ${name}.`), at }
-		: {
-				state: "attention",
-				detail: `${name} has no container named ${container}.`,
-				at,
-			};
 }
 
 function checkPart(
 	service: HubService,
-	app: Provider | undefined,
+	host: HubHost | undefined,
 	providers: Provider[] | undefined,
 	now: number,
 ): Part {
 	if (!providers) return open("Your saved connections are not loaded.");
-	if (!app) return open(`Ancharr has no connection to ${service.name} yet.`);
-	const { name, reading } = app;
-	if (!reading) return open(`${name} has not been checked yet.`);
-	const at = reading.checkedAt;
-	if (!reading.ok)
-		return { state: "failed", detail: `${name}: the last check failed.`, at };
-	return now - Date.parse(at) > OLD
-		? { ...open(`${name} needs a new check.`), at }
-		: { state: "done", detail: `${name} answered`, at };
+	return (
+		worstOf(
+			appConnections(service, host, providers).map(({ name, reading }) => {
+				if (!reading) return open(`${name} has not been checked yet.`);
+				const at = reading.checkedAt;
+				if (!reading.ok)
+					return {
+						state: "failed",
+						detail: `${name}: the last check failed.`,
+						at,
+					};
+				const age = now - Date.parse(at);
+				// A time ahead of the clock proves nothing either.
+				return age <= OLD && age > -5 * 60_000
+					? { state: "done", detail: `${name} answered`, at }
+					: { ...open(`${name} needs a new check.`), at };
+			}),
+		) ?? open(`Ancharr has no connection to ${service.name} yet.`)
+	);
 }
 
 /** The five parts of an added service. Nothing reads done from a plan or an intention. */
@@ -138,12 +168,7 @@ export function serviceReceiptLines({
 			title: "First check",
 			...(sample
 				? example("A connection to the app would show its first answer")
-				: checkPart(
-						current,
-						appConnection(current, host, providers),
-						providers,
-						now,
-					)),
+				: checkPart(current, host, providers, now)),
 		},
 	];
 }
