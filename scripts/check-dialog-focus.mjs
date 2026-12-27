@@ -318,18 +318,14 @@ async function main() {
 
 			await closeByEscape(cdp, 'button.hub-search[aria-label="Search dashboard"]', `Search Escape ${suffix}`);
 			await closeByButton(cdp, 'button.hub-search[aria-label="Search dashboard"]', `Search Close ${suffix}`);
-			await closeByAction(
-				cdp,
-				'button.hub-search[aria-label="Search dashboard"]',
-				`Search finish ${suffix}`,
-				async () => {
-					await cdp.eval(`(() => {
-						const result = [...document.querySelectorAll('[role=dialog] button')].find((item) => item.textContent.trim().startsWith('Network'));
-						if (!result) throw new Error('Missing Network search result');
-						result.click();
-					})()`);
-				},
-			);
+			// A chosen result opens its page, so the keyboard goes on there.
+			await focusOpener(cdp, 'button.hub-search[aria-label="Search dashboard"]');
+			await cdp.eval(`(() => {
+				const result = [...document.querySelectorAll('[role=dialog] button')].find((item) => item.textContent.trim().startsWith('Network'));
+				if (!result) throw new Error('Missing Network search result');
+				result.click();
+			})()`);
+			await assertLandmarkFocus(cdp, `Search finish ${suffix}`);
 			await cdp.eval("window.location.hash = 'overview'");
 			await waitFor(async () => cdp.eval("location.hash.includes('overview')"), "overview route");
 
