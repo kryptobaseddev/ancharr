@@ -146,10 +146,24 @@ function code(table: Record<number, string>, value: number): string {
 	return table[value] ?? `Unknown (code ${value})`;
 }
 
-function usedPercent(total?: number, free?: number): number | undefined {
-	if (total === undefined || free === undefined || total <= 0 || free > total)
-		return;
-	return Math.round(((total - free) / total) * 100);
+function capacity(
+	used?: number | null,
+	total?: number | null,
+): {
+	progress?: number;
+	labels?: { usedBytes: string; totalBytes: string };
+} {
+	if (used == null || total == null || total <= 0 || used < 0 || used > total)
+		return {};
+	return {
+		progress: Math.round((used / total) * 100),
+		labels: { usedBytes: String(used), totalBytes: String(total) },
+	};
+}
+
+function usedCapacity(total?: number, free?: number) {
+	if (total === undefined || free === undefined) return {};
+	return capacity(total - free, total);
 }
 
 function freshness(generatedAt: string, now: number): Record<string, string> {
@@ -266,19 +280,26 @@ function synology(
 							: `${disk.diskTemperature} °C`,
 					],
 				),
-				labels: { ...labels, type: "drive" },
+				labels: {
+					...labels,
+					type: "drive",
+					...(disk.diskTemperature !== undefined && {
+						temperatureC: String(disk.diskTemperature),
+					}),
+				},
 			};
 		}),
-		...raids.map(
-			(raid): ReadingItem => ({
+		...raids.map((raid): ReadingItem => {
+			const cap = usedCapacity(raid.raidTotalSize, raid.raidFreeSize);
+			return {
 				id: `synology:storage:${raid.raidName}`,
 				name: raid.raidName,
 				kind: "drive",
 				status: code(raidStatus, raid.raidStatus),
-				progress: usedPercent(raid.raidTotalSize, raid.raidFreeSize),
-				labels: { ...labels, type: "storage" },
-			}),
-		),
+				...(cap.progress !== undefined && { progress: cap.progress }),
+				labels: { ...labels, type: "storage", ...cap.labels },
+			};
+		}),
 	].slice(0, MAX_ITEMS);
 }
 
@@ -288,11 +309,11 @@ function ugreen(value: unknown, now: number): ReadingItem[] {
 	const { volumes, generatedAt } = parsed.data;
 	const labels = freshness(generatedAt, now);
 	return volumes.slice(0, MAX_ITEMS).map((volume) => {
+		const cap = capacity(volume.used_bytes, volume.total_bytes);
 		const progress =
-			volume.usage_percent ??
-			(volume.total_bytes > 0
-				? (volume.used_bytes / volume.total_bytes) * 100
-				: undefined);
+			volume.usage_percent !== undefined
+				? Math.round(Math.min(100, Math.max(0, volume.usage_percent)))
+				: cap.progress;
 		return {
 			id: `ugreen:volume:${volume.name}`,
 			name: volume.label || volume.name,
@@ -300,10 +321,8 @@ function ugreen(value: unknown, now: number): ReadingItem[] {
 			// The official API lists ready volumes only and reports no health state.
 			status: "Ready volume",
 			detail: "Usage only · health not exported by UGOS Pro",
-			...(progress !== undefined && {
-				progress: Math.round(Math.min(100, Math.max(0, progress))),
-			}),
-			labels: { ...labels, type: "volume" },
+			...(progress !== undefined && { progress }),
+			labels: { ...labels, type: "volume", ...cap.labels },
 		};
 	});
 }
@@ -422,11 +441,6 @@ function rawText(value: z.infer<typeof raw>): string | undefined {
 	return `${value.field} ${value.code}`;
 }
 
-function percent(part?: number | null, total?: number | null) {
-	if (part == null || total == null || total <= 0 || part > total) return {};
-	return { progress: Math.round((part / total) * 100) };
-}
-
 const joined = (parts: unknown[]) =>
 	parts
 		.filter((part) => part !== undefined && part !== null && part !== "")
@@ -449,52 +463,75 @@ function v2(
 		key: string,
 		entry: { state: keyof typeof stateLabel },
 		rest: Partial<ReadingItem>,
+		extraLabels?: Record<string, string>,
 	): ReadingItem => ({
 		id: `${driver}:${type}:${key}`,
 		name: key,
 		kind: "drive",
 		status: stateLabel[entry.state],
 		...rest,
-		labels: { ...labels, type },
+		labels: { ...labels, type, ...extraLabels },
 	});
 	return [
-		...data.disks.map((disk) =>
-			item("drive", disk.name, disk, {
-				detail: joined([
-					disk.model,
-					disk.temperatureCelsius == null
-						? undefined
-						: `${Math.round(disk.temperatureCelsius)} °C`,
-					rawText(disk.raw),
-				]),
-			}),
-		),
-		...data.pools.map((pool) =>
-			item("storage", pool.name, pool, {
-				detail: joined([
-					pool.level,
-					pool.degradedDevices != null && pool.raidDevices != null
-						? `${pool.degradedDevices} of ${pool.raidDevices} devices degraded`
-						: undefined,
-					pool.syncAction,
-					pool.statusMessage,
-					rawText(pool.raw),
-				]),
-				...percent(
-					pool.allocatedBytes ??
-						(pool.sizeBytes != null && pool.freeBytes != null
-							? pool.sizeBytes - pool.freeBytes
-							: undefined),
-					pool.sizeBytes,
-				),
-			}),
-		),
-		...data.volumes.map((volume) =>
-			item("volume", volume.mountPoint, volume, {
-				detail: rawText(volume.raw),
-				...percent(volume.usedBytes, volume.totalBytes),
-			}),
-		),
+		...data.disks.map((disk) => {
+			const temp =
+				disk.temperatureCelsius == null
+					? undefined
+					: Math.round(disk.temperatureCelsius);
+			return item(
+				"drive",
+				disk.name,
+				disk,
+				{
+					detail: joined([
+						disk.model,
+						temp === undefined ? undefined : `${temp} °C`,
+						rawText(disk.raw),
+					]),
+				},
+				temp === undefined ? undefined : { temperatureC: String(temp) },
+			);
+		}),
+		...data.pools.map((pool) => {
+			const cap = capacity(
+				pool.allocatedBytes ??
+					(pool.sizeBytes != null && pool.freeBytes != null
+						? pool.sizeBytes - pool.freeBytes
+						: undefined),
+				pool.sizeBytes,
+			);
+			return item(
+				"storage",
+				pool.name,
+				pool,
+				{
+					detail: joined([
+						pool.level,
+						pool.degradedDevices != null && pool.raidDevices != null
+							? `${pool.degradedDevices} of ${pool.raidDevices} devices degraded`
+							: undefined,
+						pool.syncAction,
+						pool.statusMessage,
+						rawText(pool.raw),
+					]),
+					...(cap.progress !== undefined && { progress: cap.progress }),
+				},
+				cap.labels,
+			);
+		}),
+		...data.volumes.map((volume) => {
+			const cap = capacity(volume.usedBytes, volume.totalBytes);
+			return item(
+				"volume",
+				volume.mountPoint,
+				volume,
+				{
+					detail: rawText(volume.raw),
+					...(cap.progress !== undefined && { progress: cap.progress }),
+				},
+				cap.labels,
+			);
+		}),
 		// A collector that failed leaves its part of the reading empty: say so instead of implying health.
 		...data.collectors
 			.filter((collector) => !collector.ok)

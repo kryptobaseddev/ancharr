@@ -135,6 +135,7 @@ it.each(
 				status: "Downloading",
 				detail: "Not an upgrade",
 				progress: 75,
+				labels: { size: "150 B of 200 B transferred" },
 			},
 			{
 				id: `${driver}:missing:total`,
@@ -585,6 +586,8 @@ it("reads SABnzbd queue status and clamps transfer progress", async () => {
 								filename: "Synthetic queue item",
 								status: "Downloading",
 								percentage: "140",
+								mb: "10",
+								mbleft: "2.8",
 								sizeleft: "500 MB",
 								timeleft: "0:10:00",
 								password: "private-password",
@@ -612,6 +615,7 @@ it("reads SABnzbd queue status and clamps transfer progress", async () => {
 			status: "Downloading",
 			detail: "500 MB · 0:10:00",
 			progress: 100,
+			labels: { size: "7.2 MB of 10 MB transferred" },
 		},
 	]);
 	expect(JSON.stringify(items)).not.toContain("private-password");
@@ -676,6 +680,7 @@ it("uses read-only NZBGet RPC methods and maps queue status", async () => {
 			kind: "transfer",
 			status: "Downloading",
 			progress: 50,
+			labels: { size: "50 MB of 100 MB transferred" },
 		},
 	]);
 });
@@ -922,10 +927,13 @@ it("reads what qBittorrent has not finished, in its queue order, and no paths or
 			[
 				path,
 				[
-					torrent("b", "stoppedDL", 0, { priority: 2 }),
+					torrent("b", "stoppedDL", 0, { priority: 2, eta: 8_640_000 }),
 					torrent("a", "downloading", 0.5, {
 						priority: 1,
 						amount_left: 1024 ** 3,
+						size: 2 * 1024 ** 3,
+						total_size: 9 * 1024 ** 3,
+						eta: 28 * 60,
 					}),
 					torrent("almost", "checkingUP", 0.996, {
 						priority: 4,
@@ -941,18 +949,25 @@ it("reads what qBittorrent has not finished, in its queue order, and no paths or
 		{ path, options: { headers: { Authorization: "Bearer synthetic-token" } } },
 	]);
 	expect(
-		items.map(({ name, status, detail, progress }) => [
+		items.map(({ name, status, detail, progress, labels }) => [
 			name,
 			status,
 			detail,
 			progress,
+			labels,
 		]),
 	).toEqual([
-		["Download queue", "Ready", "4 unfinished", undefined],
-		["a", "Downloading", "1.0 GB left", 50],
-		["b", "Paused", undefined, 0],
-		["gone", "Failed", "Its files are missing", 100],
-		["almost", "Verifying", "1 MB left", 99],
+		["Download queue", "Ready", "4 unfinished", undefined, undefined],
+		[
+			"a",
+			"Downloading",
+			"1.0 GB left",
+			50,
+			{ size: "1 GB of 2 GB transferred", timeLeft: "28 min left" },
+		],
+		["b", "Paused", undefined, 0, undefined],
+		["gone", "Failed", "Its files are missing", 100, undefined],
+		["almost", "Verifying", "1 MB left", 99, undefined],
 	]);
 	expect(JSON.stringify(items)).not.toContain("private");
 });

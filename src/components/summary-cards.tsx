@@ -8,7 +8,7 @@ import {
 	type ServiceSuggestion,
 } from "./container-inventory-model";
 import { deriveDeviceDetailModel } from "./device-detail";
-import { matchDeviceProviders } from "./device-receipt";
+import { matchDeviceProviders, matchNasProviders } from "./device-receipt";
 import type { HubHost, HubService } from "./hub-data";
 import {
 	CheckedLine,
@@ -33,9 +33,13 @@ const networkDrivers = [
 	"tailscale",
 ] as const;
 
-/** The device the network and device cards are about: the first one with recorded storage. */
-export const mainNas = (hosts: readonly HubHost[]): HubHost | undefined =>
+/** The device the network and device cards are about: the first one with storage. */
+const mainNas = (
+	hosts: readonly HubHost[],
+	providers: Provider[],
+): HubHost | undefined =>
 	hosts.find((host) => host.drives?.length || host.volumes?.length) ??
+	hosts.find((host) => matchNasProviders(host, providers).length > 0) ??
 	hosts.find((host) => /\bnas\b/i.test(host.role));
 
 /** "6 records", from a check that worked. A reading keeps 200 items at most. */
@@ -137,7 +141,7 @@ export function NasRoute({
 	services: readonly HubService[];
 	select: (host: HubHost) => void;
 }) {
-	const nas = mainNas(hosts);
+	const nas = mainNas(hosts, model.providers);
 	if (!nas) return null;
 	const providers = model.failed ? [] : model.providers;
 	const ips = [nas.ip, ...(nas.aliasIps ?? [])];
@@ -236,7 +240,7 @@ export function NasSummary({
 	inventory: Parameters<typeof deriveDeviceDetailModel>[0]["inventory"];
 	select: (host: HubHost) => void;
 }) {
-	const nas = mainNas(inventory.hosts ?? []);
+	const nas = mainNas(inventory.hosts ?? [], model.providers);
 	if (!nas) return null;
 	const providers = model.failed ? [] : model.providers;
 	const { access, connector } = deriveDeviceDetailModel({

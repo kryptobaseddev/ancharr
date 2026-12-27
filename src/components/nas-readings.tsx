@@ -6,7 +6,12 @@ import {
 	type ReadingItem,
 } from "#/lib/adapters/providers";
 import { cn } from "#/lib/utils";
-import { type Inspect, Meter } from "./hub-panels";
+import {
+	diskTemperatureC,
+	type Inspect,
+	Meter,
+	readingCapacity,
+} from "./hub-panels";
 
 /** Same limit the NAS adapter uses when it reads an export (nas.server.ts). */
 export const NAS_STALE_AFTER_MS = 15 * 60_000;
@@ -122,16 +127,26 @@ export function NasReadings({
 				const { disks, storage, collectors } = groupNasItems(reading.items);
 				const freshNote = freshnessText(freshness);
 				const headingId = `nas-${provider.id}`;
-				const open = (item: ReadingItem) =>
+				const open = (item: ReadingItem) => {
+					const cap = readingCapacity(item);
+					const pct = item.progress ?? cap?.percent;
+					const temp =
+						item.labels?.type === "drive" ? diskTemperatureC(item) : undefined;
+					const usage =
+						cap && pct !== undefined
+							? `${cap.text} (${pct}%)`
+							: cap
+								? cap.text
+								: pct !== undefined
+									? `${pct}%`
+									: undefined;
 					inspect(item.name, [
 						["Source", provider.name],
 						["Type", kindLabel(item)],
 						["Status", item.status],
+						["Temperature", temp !== undefined ? `${temp} °C` : undefined],
 						["Details", item.detail],
-						[
-							"Usage",
-							item.progress === undefined ? undefined : `${item.progress}%`,
-						],
+						["Usage", usage],
 						[
 							"Exported",
 							freshness.state === "missing"
@@ -141,6 +156,7 @@ export function NasReadings({
 						["Export freshness", freshNote],
 						["Checked by Ancharr", local(reading.checkedAt)],
 					]);
+				};
 				return (
 					<section
 						key={provider.id}
@@ -186,14 +202,15 @@ export function NasReadings({
 							>
 								{disks.map((item) => {
 									const warn = needsAttention(item.status);
+									const temp = diskTemperatureC(item);
 									return (
 										<li key={item.id}>
 											<button
 												type="button"
 												data-nas-disk={item.name}
-												aria-label={`Disk ${item.name}, ${item.status}`}
+												aria-label={`Disk ${item.name}, ${item.status}${temp !== undefined ? `, ${temp} °C` : ""}`}
 												className={cn(
-													"flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 rounded-lg border bg-secondary px-3 py-2 text-sm hover:border-primary",
+													"flex h-full min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 rounded-lg border bg-secondary px-3 py-2 text-sm hover:border-primary",
 													warn && "border-(--ancharr-warning)",
 												)}
 												onClick={() => open(item)}
@@ -204,6 +221,11 @@ export function NasReadings({
 												>
 													{item.name}
 												</span>
+												{temp !== undefined && (
+													<span className="text-xs font-medium text-foreground">
+														{temp} °C
+													</span>
+												)}
 												<span
 													className={cn(
 														"max-w-36 text-xs wrap-anywhere",
@@ -224,6 +246,8 @@ export function NasReadings({
 							<div className="divide-y">
 								{storage.map((item) => {
 									const warn = needsAttention(item.status);
+									const cap = readingCapacity(item);
+									const pct = item.progress ?? cap?.percent;
 									return (
 										<button
 											key={item.id}
@@ -251,24 +275,45 @@ export function NasReadings({
 													</span>
 													{item.detail ? ` · ${item.detail}` : ""}
 												</span>
-												{item.progress === undefined ? (
+												{pct === undefined && !cap ? (
 													<span className="mt-1 block text-xs text-muted-foreground">
 														Usage not in export
 													</span>
 												) : (
-													<span className="mt-2 flex items-center gap-3 text-sm">
-														<Meter
-															percent={Math.min(
-																100,
-																Math.max(0, item.progress),
-															)}
-															color={
-																warn
-																	? "var(--ancharr-warning)"
-																	: "var(--primary)"
-															}
-														/>
-														{item.progress}% used
+													<span className="mt-2 block space-y-1.5 text-sm">
+														{cap && (
+															<span className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 font-medium">
+																<span className="wrap-anywhere">
+																	{cap.text}
+																</span>
+																{pct !== undefined && (
+																	<span
+																		className={
+																			warn
+																				? "text-(--ancharr-warning)"
+																				: "text-primary"
+																		}
+																	>
+																		{pct}% used
+																	</span>
+																)}
+															</span>
+														)}
+														{pct !== undefined && (
+															<span className="flex items-center gap-3">
+																<Meter
+																	percent={Math.min(100, Math.max(0, pct))}
+																	color={
+																		warn
+																			? "var(--ancharr-warning)"
+																			: "var(--primary)"
+																	}
+																/>
+																{!cap && (
+																	<span className="shrink-0">{pct}% used</span>
+																)}
+															</span>
+														)}
 													</span>
 												)}
 											</span>

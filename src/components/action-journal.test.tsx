@@ -243,3 +243,20 @@ it("leads a proposed scene to the page that says what it switches", () => {
 	expect(html).toContain("Reject");
 	expect(html).not.toContain("Approve");
 });
+
+it("does not approve a Docker restart from the general proposal list", () => {
+	const restart = job({
+		action: "docker_container_restart",
+		actor: "ui",
+		input: {
+			providerId: "dock-1",
+			containerId: "a".repeat(64),
+			observed: { id: "a".repeat(64), state: "running" },
+		},
+	});
+	const html = renderToStaticMarkup(
+		<ProposalActions job={restart} busy={false} decide={() => undefined} />,
+	);
+	expect(html).not.toContain("Approve and apply");
+	expect(approvableJobs({ ...catalog, jobs: [restart] })).toEqual([]);
+});

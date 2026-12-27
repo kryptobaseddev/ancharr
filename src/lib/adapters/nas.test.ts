@@ -75,7 +75,7 @@ it("reads the Synology export with one GET and maps official MIB codes", async (
 			kind: "drive",
 			status: "Healthy",
 			detail: "Normal · Synthetic HDD · 34 °C",
-			labels: { ...labels, type: "drive" },
+			labels: { ...labels, type: "drive", temperatureC: "34" },
 		},
 		{
 			id: "synology:disk:Drive 2",
@@ -98,7 +98,12 @@ it("reads the Synology export with one GET and maps official MIB codes", async (
 			kind: "drive",
 			status: "Degraded",
 			progress: 75,
-			labels: { ...labels, type: "storage" },
+			labels: {
+				...labels,
+				type: "storage",
+				usedBytes: "750",
+				totalBytes: "1000",
+			},
 		},
 		{
 			id: "synology:storage:Volume 1",
@@ -248,7 +253,12 @@ it("reads UGREEN volume usage without claiming drive health", async () => {
 			status: "Ready volume",
 			detail: "Usage only · health not exported by UGOS Pro",
 			progress: 25,
-			labels: { exported: "2026-01-10T11:59:00.000Z", type: "volume" },
+			labels: {
+				exported: "2026-01-10T11:59:00.000Z",
+				type: "volume",
+				usedBytes: "1000",
+				totalBytes: "4000",
+			},
 		},
 		{
 			id: "ugreen:volume:volume2",
@@ -338,7 +348,7 @@ it("reads a Synology v2 agent export as given, including failed collectors", asy
 			kind: "drive",
 			status: "Healthy",
 			detail: "Synthetic HDD · 34 °C · Healthy",
-			labels: { ...exported, type: "drive" },
+			labels: { ...exported, type: "drive", temperatureC: "34" },
 		},
 		{
 			id: "synology:drive:Drive 2",
@@ -355,7 +365,12 @@ it("reads a Synology v2 agent export as given, including failed collectors", asy
 			status: "Degraded",
 			detail: "raid5 · 1 of 4 devices degraded · Degraded",
 			progress: 75,
-			labels: { ...exported, type: "storage" },
+			labels: {
+				...exported,
+				type: "storage",
+				usedBytes: "750",
+				totalBytes: "1000",
+			},
 		},
 		{
 			id: "synology:volume:/volume1",
@@ -403,7 +418,12 @@ it("reads a UGREEN v2 agent export without adding health it did not report", asy
 			status: "Unknown",
 			detail: "status ready",
 			progress: 25,
-			labels: { ...labels, type: "volume" },
+			labels: {
+				...labels,
+				type: "volume",
+				usedBytes: "1000",
+				totalBytes: "4000",
+			},
 		},
 		{
 			id: "ugreen:collector:ugos-openapi",
@@ -466,4 +486,82 @@ it("hands over the Synology system values an export has, and nothing for one wit
 		}),
 	).toEqual(without);
 	expect(onVitals).toHaveBeenCalledWith({ cpu: 8, temperature: 38 });
+});
+
+it("emits capacity and temperature labels only when reported and valid", async () => {
+	const { items: synoV1 } = await read("synology", {
+		...synologyExport,
+		disks: [{ diskName: "Drive 1", diskStatus: 1, diskTemperature: 0 }],
+		raids: [
+			{ raidName: "Only Total", raidStatus: 1, raidTotalSize: 1000 },
+			{ raidName: "Only Free", raidStatus: 1, raidFreeSize: 200 },
+			{
+				raidName: "Inconsistent",
+				raidStatus: 1,
+				raidTotalSize: 1000,
+				raidFreeSize: 1200,
+			},
+		],
+	});
+	expect(synoV1[0]?.labels?.temperatureC).toBe("0");
+	for (const raid of synoV1.slice(1)) {
+		expect(raid.progress).toBeUndefined();
+		expect(raid.labels?.usedBytes).toBeUndefined();
+		expect(raid.labels?.totalBytes).toBeUndefined();
+	}
+
+	const { items: v2Items } = await read("synology", {
+		...v2Base,
+		agent: { version: "0.2.0", platform: "synology-dsm" },
+		disks: [{ name: "Drive 1", temperatureCelsius: 0, state: "healthy" }],
+		pools: [
+			{
+				name: "tank",
+				kind: "zfs",
+				sizeBytes: 16_000_000_000_000,
+				allocatedBytes: 0,
+				state: "healthy",
+			},
+			{
+				name: "partial",
+				kind: "md",
+				sizeBytes: 16_000_000_000_000,
+				state: "healthy",
+			},
+		],
+		volumes: [
+			{
+				mountPoint: "/only-total",
+				totalBytes: 8_000_000_000_000,
+				state: "healthy",
+			},
+		],
+	});
+	expect(v2Items[0]?.labels?.temperatureC).toBe("0");
+	expect(v2Items[1]?.progress).toBe(0);
+	expect(v2Items[1]?.labels).toMatchObject({
+		usedBytes: "0",
+		totalBytes: "16000000000000",
+	});
+	expect(v2Items[2]?.labels?.usedBytes).toBeUndefined();
+	expect(v2Items[2]?.labels?.totalBytes).toBeUndefined();
+	expect(v2Items[3]?.labels?.usedBytes).toBeUndefined();
+	expect(v2Items[3]?.labels?.totalBytes).toBeUndefined();
+
+	const { items: badUgreen } = await read("ugreen", {
+		format: "ancharr.nas-export.v1",
+		source: "ugreen-openapi",
+		generatedAt: "2026-01-10T11:59:00.000Z",
+		volumes: [
+			{
+				name: "vol-over",
+				total_bytes: 1000,
+				used_bytes: 1500,
+				usage_percent: 50,
+			},
+		],
+	});
+	expect(badUgreen[0]?.progress).toBe(50);
+	expect(badUgreen[0]?.labels?.usedBytes).toBeUndefined();
+	expect(badUgreen[0]?.labels?.totalBytes).toBeUndefined();
 });

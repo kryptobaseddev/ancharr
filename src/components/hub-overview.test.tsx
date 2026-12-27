@@ -191,7 +191,21 @@ async function overview(
 		if (!button) throw new Error(`no button ${label}`);
 		return act(async () => button.props.onClick());
 	};
-	return { words, press, card, location, fetched };
+	const textOf = (node: unknown): string =>
+		typeof node === "string"
+			? node
+			: ((node as { children?: unknown[] })?.children ?? [])
+					.map(textOf)
+					.join(" ");
+	const storageText = () => {
+		const panel = shown.root.findAll(
+			({ type, props }) =>
+				type === "section" &&
+				String(props.className ?? "").includes("storage-panel"),
+		)[0];
+		return panel ? textOf(panel).replace(/\s+/g, " ").trim() : "";
+	};
+	return { words, press, card, location, fetched, storageText };
 }
 const playing = "overview-playing";
 const queue = "overview-downloads";
@@ -286,4 +300,48 @@ it("keeps private readings out of the sample", async () => {
 	});
 	expect(view.card(playing)).toBeUndefined();
 	expect(view.card(queue)).toBeUndefined();
+});
+
+it("shows matched NAS capacity and bay temperatures on the signed-in overview, omitting unreported values", async () => {
+	const nasExport: Provider = {
+		...connection("synology", "Media NAS Export", {
+			items: [
+				{
+					id: "synology:disk:Drive 1",
+					name: "Drive 1",
+					kind: "drive",
+					status: "Healthy",
+					labels: {
+						exported: new Date().toISOString(),
+						type: "drive",
+						temperatureC: "36",
+					},
+				},
+				{
+					id: "synology:storage:Media",
+					name: "Media",
+					kind: "drive",
+					status: "Normal",
+					progress: 58,
+					labels: {
+						exported: new Date().toISOString(),
+						type: "storage",
+						usedBytes: "18400000000000",
+						totalBytes: "32000000000000",
+					},
+				},
+			],
+		}),
+		baseUrl: "http://192.168.1.42:8080",
+	};
+	const view = await overview([nasExport]);
+	const text = view.storageText();
+	expect(text).toContain("18.4 TB of 32 TB");
+	expect(text).toContain("58 %");
+	expect(text).toContain("36 °");
+
+	const empty = await overview([]);
+	const emptyText = empty.storageText();
+	expect(emptyText).not.toContain(" of ");
+	expect(emptyText).not.toContain("°");
 });

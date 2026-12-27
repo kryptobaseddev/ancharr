@@ -2,6 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { prerender } from "react-dom/static";
 import { describe, expect, it } from "vitest";
 import { ProviderReadings } from "#/components/connections";
+import { sampleArchive } from "#/components/hub-data";
+import {
+	diskTemperatureC,
+	formatStorageBytes,
+	matchDiskForBay,
+	readingCapacity,
+	StoragePanel,
+} from "#/components/hub-panels";
 import {
 	NAS_STALE_AFTER_MS,
 	NasReadings,
@@ -142,6 +150,8 @@ describe("NasReadings", () => {
 		);
 		expect(html).toContain('data-nas-source="provider-archive"');
 		expect(html).toContain('data-nas-disk="sata1"');
+		expect(html).toContain("34 °C");
+		expect(html).toContain('aria-label="Disk sata1, Healthy, 34 °C"');
 		expect(html).toContain('aria-label="Disk sata2, Warning"');
 		expect(html).toContain('data-nas-storage="md2"');
 		expect(html).toContain("Degraded");
@@ -153,6 +163,61 @@ describe("NasReadings", () => {
 		expect(html).toContain("Exported 5 min ago");
 		expect(html).toContain("Checked by Ancharr");
 		expect(html).not.toMatch(/Bay |SMART|°C<\/strong>/);
+	});
+
+	it("shows used of total next to percentage with a bar only when both bytes are reported", () => {
+		const withCapacity = synology(at(5), [
+			{
+				id: "synology:drive:Drive 1",
+				name: "Drive 1",
+				kind: "drive",
+				status: "Healthy",
+				labels: { exported: at(5), type: "drive", temperatureC: "0" },
+			},
+			{
+				id: "synology:drive:Drive 2",
+				name: "Drive 2",
+				kind: "drive",
+				status: "Healthy",
+				labels: { exported: at(5), type: "drive" },
+			},
+			{
+				id: "synology:storage:Pool 1",
+				name: "Pool 1",
+				kind: "drive",
+				status: "Normal",
+				progress: 58,
+				labels: {
+					exported: at(5),
+					type: "storage",
+					usedBytes: "18400000000000",
+					totalBytes: "32000000000000",
+				},
+			},
+			{
+				id: "synology:volume:/volume2",
+				name: "/volume2",
+				kind: "drive",
+				status: "Normal",
+				progress: 40,
+				labels: {
+					exported: at(5),
+					type: "volume",
+					totalBytes: "16000000000000",
+				},
+			},
+		]);
+		const html = renderToStaticMarkup(
+			<NasReadings sources={[withCapacity]} inspect={inspect} now={now} />,
+		);
+		expect(html).toContain("18.4 TB of 32 TB");
+		expect(html).toContain("58% used");
+		expect(html).toContain("width:58%");
+		expect(html).toContain("40% used");
+		expect(html).not.toContain("of 16 TB");
+		expect(html).toContain('aria-label="Disk Drive 1, Healthy, 0 °C"');
+		expect(html).toContain("0 °C");
+		expect(html).toContain('aria-label="Disk Drive 2, Healthy"');
 	});
 
 	it("recomputes freshness for v1 exports and warns on stale, future or missing times", () => {
@@ -237,4 +302,141 @@ it("devices view shows NAS detail once beside unchanged Tailscale rows and no em
 	expect(html).toContain("Not checked yet · New NAS");
 	expect(html).not.toContain("No matching items");
 	expect(html.match(/data-nas-disk="sata1"/g)).toHaveLength(1);
+});
+
+describe("storage capacity and drive-bay temperature helpers and StoragePanel", () => {
+	it("formats byte counts and rejects incomplete or inconsistent capacity labels", () => {
+		expect(formatStorageBytes(0)).toBe("0 B");
+		expect(formatStorageBytes(750)).toBe("750 B");
+		expect(formatStorageBytes(4_800_000_000_000)).toBe("4.8 TB");
+		expect(formatStorageBytes(16_000_000_000_000)).toBe("16 TB");
+		expect(formatStorageBytes(18_400_000_000_000)).toBe("18.4 TB");
+		expect(formatStorageBytes(999_990_000_000)).toBe("1 TB");
+
+		expect(
+			readingCapacity({
+				labels: { usedBytes: "4800000000000", totalBytes: "16000000000000" },
+			}),
+		).toEqual({
+			usedBytes: 4_800_000_000_000,
+			totalBytes: 16_000_000_000_000,
+			percent: 30,
+			text: "4.8 TB of 16 TB",
+		});
+		expect(
+			readingCapacity({ labels: { totalBytes: "16000000000000" } }),
+		).toBeUndefined();
+		expect(
+			readingCapacity({ labels: { usedBytes: "0", totalBytes: "0" } }),
+		).toBeUndefined();
+		expect(
+			readingCapacity({ labels: { usedBytes: "2000", totalBytes: "1000" } }),
+		).toBeUndefined();
+
+		expect(diskTemperatureC({ labels: { temperatureC: "35" } })).toBe(35);
+		expect(diskTemperatureC({ labels: { temperatureC: "0" } })).toBe(0);
+		expect(diskTemperatureC({ detail: "ST4000VN008 · 37 °C" })).toBe(37);
+		expect(diskTemperatureC({ detail: "ST4000VN008" })).toBeUndefined();
+	});
+
+	it("matches drive bays only by explicit device path or unique numbered slot, never by index", () => {
+		const disks: ReadingItem[] = [
+			{
+				id: "synology:drive:Drive 1",
+				name: "Drive 1",
+				kind: "drive",
+				status: "Healthy",
+				labels: { type: "drive", temperatureC: "34" },
+			},
+			{
+				id: "synology:drive:sda",
+				name: "sda",
+				kind: "drive",
+				status: "Healthy",
+				labels: { type: "drive", temperatureC: "39" },
+			},
+		];
+		expect(matchDiskForBay({ bay: "01" }, disks)?.name).toBe("Drive 1");
+		expect(matchDiskForBay({ bay: "02" }, disks)).toBeUndefined();
+		expect(matchDiskForBay({ bay: "02", dev: "/dev/sda" }, disks)?.name).toBe(
+			"sda",
+		);
+	});
+
+	it("renders reported used of total, bar and bay temperatures on signed-in StoragePanel and omits unreported values", () => {
+		const nasHost = sampleArchive.inventory.hosts?.[0];
+		expect(nasHost).toBeDefined();
+		if (!nasHost) return;
+		const reported: Provider = {
+			id: "provider-nas",
+			driver: "synology",
+			name: "Media Export",
+			baseUrl: "http://192.168.1.42:8080",
+			updatedAt: at(10),
+			reading: {
+				ok: true,
+				checkedAt: at(1),
+				detail: "Read",
+				items: [
+					{
+						id: "synology:disk:Drive 1",
+						name: "Drive 1",
+						kind: "drive",
+						status: "Healthy",
+						labels: { exported: at(2), type: "drive", temperatureC: "35" },
+					},
+					{
+						id: "synology:disk:Drive 2",
+						name: "Drive 2",
+						kind: "drive",
+						status: "Healthy",
+						labels: { exported: at(2), type: "drive" },
+					},
+					{
+						id: "synology:storage:Volume 1",
+						name: "Volume 1",
+						kind: "drive",
+						status: "Normal",
+						progress: 58,
+						labels: {
+							exported: at(2),
+							type: "storage",
+							usedBytes: "18400000000000",
+							totalBytes: "32000000000000",
+						},
+					},
+				],
+			},
+		};
+		const withReadings = renderToStaticMarkup(
+			<StoragePanel
+				host={nasHost}
+				sample={false}
+				providers={[reported]}
+				inspect={inspect}
+				select={() => undefined}
+			/>,
+		);
+		expect(withReadings).toContain("18.4 TB of 32 TB");
+		expect(withReadings).toContain("58%");
+		expect(withReadings).toContain("width:58%");
+		expect(withReadings).toContain('aria-label="Bay 01, healthy, 35 °C"');
+		expect(withReadings).toContain("<strong>35°</strong>");
+		expect(withReadings).toContain('aria-label="Bay 02, healthy"');
+		expect(withReadings.match(/<strong>\d+°<\/strong>/g)).toHaveLength(1);
+
+		const withoutReadings = renderToStaticMarkup(
+			<StoragePanel
+				host={nasHost}
+				sample={false}
+				providers={[]}
+				inspect={inspect}
+				select={() => undefined}
+			/>,
+		);
+		expect(withoutReadings).not.toContain("hub-meter");
+		expect(withoutReadings).not.toContain(" of ");
+		expect(withoutReadings).not.toContain("°");
+		expect(withoutReadings).toContain("Media · 32 TB · healthy");
+	});
 });

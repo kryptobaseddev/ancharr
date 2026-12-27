@@ -26,7 +26,14 @@ import { connectionHealth } from "./connection-health";
 import { matchDeviceProviders, matchNasProviders } from "./device-receipt";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
 import type { DeviceDetailSource } from "./hub-navigation";
-import { Details, type Fields, type Inspect } from "./hub-panels";
+import {
+	collectNasDriveItems,
+	Details,
+	diskTemperatureC,
+	type Fields,
+	type Inspect,
+	matchDiskForBay,
+} from "./hub-panels";
 import { KindChoice } from "./kind-choice";
 import {
 	freshnessText,
@@ -592,6 +599,7 @@ export function DeviceDetail({
 	const offlineWritesDisabled = !sample && !online;
 	const drives = host.drives ?? [];
 	const volumes = host.volumes ?? [];
+	const { disks: nasDisks } = collectNasDriveItems(model.okNasProviders);
 	const bayColumns = Math.min(Math.max(drives.length, 1), 8);
 	const hardwareFields = formatHardware(host.hardware);
 	const canAddService = (sample || isAdmin) && !model.planned && !!onAddService;
@@ -794,7 +802,7 @@ export function DeviceDetail({
 								)}
 							</header>
 
-							{drives.length === 0 && (
+							{drives.length === 0 && nasDisks.length === 0 && (
 								<p className="hub-caption">
 									No drive details yet. They appear after a storage connection
 									reports them.
@@ -810,7 +818,13 @@ export function DeviceDetail({
 									aria-label={`${host.name} drive bays`}
 								>
 									{drives.map((drive) => {
-										const warn = WARNING_TEXT.test(drive.status ?? "");
+										const matched = matchDiskForBay(drive, nasDisks);
+										const temp = matched
+											? diskTemperatureC(matched)
+											: undefined;
+										const warn =
+											WARNING_TEXT.test(drive.status ?? "") ||
+											(matched ? nasItemNeedsAttention(matched.status) : false);
 										const bayNumber =
 											drive.bay.match(/\d+$/)?.[0].padStart(2, "0") ??
 											drive.bay;
@@ -818,21 +832,29 @@ export function DeviceDetail({
 											<button
 												type="button"
 												key={drive.bay}
-												aria-label={`Bay ${drive.bay}, ${drive.status ?? "status unknown"}`}
+												aria-label={`Bay ${drive.bay}, ${drive.status ?? matched?.status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
 												className={warn ? "warn" : ""}
 												onClick={() =>
 													inspect(`Bay ${drive.bay}`, [
 														["Device", host.name],
-														["Status", drive.status ?? "Not reported"],
+														[
+															"Status",
+															drive.status ?? matched?.status ?? "Not reported",
+														],
 														["Device path", drive.dev],
 														["Model", drive.model],
 														["Capacity", drive.size],
 														["Serial", drive.serial],
 														["Pool", drive.pool],
+														[
+															"Temperature",
+															temp !== undefined ? `${temp} °C` : undefined,
+														],
 													])
 												}
 											>
 												<span>{bayNumber}</span>
+												{temp !== undefined && <strong>{temp}°</strong>}
 												<i />
 											</button>
 										);

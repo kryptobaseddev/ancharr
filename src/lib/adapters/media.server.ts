@@ -33,6 +33,66 @@ function percentage(total?: number, remaining?: number): number | undefined {
 	return clampPercentage(((total - remaining) / total) * 100);
 }
 
+function byteSize(bytes: number): string {
+	const units = ["B", "KB", "MB", "GB", "TB"];
+	let value = bytes;
+	let unit = 0;
+	while (value >= 1024 && unit < units.length - 1) {
+		value /= 1024;
+		unit += 1;
+	}
+	const rounded =
+		unit === 0 || value >= 100
+			? Math.round(value)
+			: Math.round(value * 10) / 10;
+	return `${rounded} ${units[unit]}`;
+}
+
+function transferLabels(
+	total?: number,
+	remaining?: number,
+	eta?: number,
+): ReadingItem["labels"] {
+	const labels: Record<string, string> = {};
+	if (
+		total !== undefined &&
+		remaining !== undefined &&
+		Number.isFinite(total) &&
+		Number.isFinite(remaining) &&
+		total <= Number.MAX_SAFE_INTEGER &&
+		remaining <= Number.MAX_SAFE_INTEGER &&
+		total >= remaining &&
+		remaining >= 0
+	) {
+		labels.size = `${byteSize(total - remaining)} of ${byteSize(total)} transferred`;
+	}
+	if (
+		eta !== undefined &&
+		Number.isFinite(eta) &&
+		eta >= 0 &&
+		eta < 8_640_000
+	) {
+		const minutes = Math.ceil(eta / 60);
+		const hours = Math.floor(minutes / 60);
+		const rest = minutes % 60;
+		labels.timeLeft =
+			minutes < 60
+				? `${minutes} min left`
+				: `${hours}h${rest ? ` ${rest}m` : ""} left`;
+	}
+	return Object.keys(labels).length > 0 ? labels : undefined;
+}
+
+function megabytes(value: string | undefined): number | undefined {
+	if (value === undefined || value.trim() === "") return;
+	const parsed = Number(value) * 1024 ** 2;
+	return Number.isFinite(parsed) &&
+		parsed >= 0 &&
+		parsed <= Number.MAX_SAFE_INTEGER
+		? parsed
+		: undefined;
+}
+
 function apiKey(token: string | undefined): Record<string, string> {
 	return token ? { "X-Api-Key": token } : {};
 }
@@ -174,21 +234,25 @@ async function readArr(
 		request(`/api/${version}/calendar?${range}${include}`, options),
 	]);
 	const transfers = parse(queueSchema, queue, driver).records.map(
-		(item, index) => ({
-			id: `${driver}:queue:${item.id ?? index}`,
-			name: item.title || `Queue item ${item.id ?? index + 1}`,
-			kind: "transfer" as const,
-			status: human(item.trackedDownloadState ?? item.status, "Queued"),
-			detail:
-				item.errorMessage ||
-				(item.statusMessages
-					?.flatMap(({ messages }) => messages ?? [])
-					.find(Boolean) ??
-					// Some reasons come as a title without messages.
-					item.statusMessages?.find(({ title }) => title)?.title ??
-					undefined),
-			progress: percentage(item.size, item.sizeleft),
-		}),
+		(item, index) => {
+			const labels = transferLabels(item.size, item.sizeleft);
+			return {
+				id: `${driver}:queue:${item.id ?? index}`,
+				name: item.title || `Queue item ${item.id ?? index + 1}`,
+				kind: "transfer" as const,
+				status: human(item.trackedDownloadState ?? item.status, "Queued"),
+				detail:
+					item.errorMessage ||
+					(item.statusMessages
+						?.flatMap(({ messages }) => messages ?? [])
+						.find(Boolean) ??
+						// Some reasons come as a title without messages.
+						item.statusMessages?.find(({ title }) => title)?.title ??
+						undefined),
+				progress: percentage(item.size, item.sizeleft),
+				...(labels && { labels }),
+			};
+		},
 	);
 	const paged = parse(pagingSchema, missing, driver);
 	const wanted = arrRecords(driver, paged.records).map(
@@ -963,6 +1027,8 @@ const sabSchema = z.object({
 					filename: z.string().optional(),
 					status: z.string().optional(),
 					percentage: z.string().optional(),
+					mb: z.string().optional(),
+					mbleft: z.string().optional(),
 					sizeleft: z.string().optional(),
 					timeleft: z.string().optional(),
 				}),
@@ -992,14 +1058,18 @@ async function readSabnzbd(
 	};
 	return [
 		summary,
-		...queue.slots.map((slot, index) => ({
-			id: `sabnzbd:transfer:${slot.nzo_id ?? index}`,
-			name: slot.filename || `Download ${index + 1}`,
-			kind: "transfer" as const,
-			status: human(slot.status, "Queued"),
-			detail: [slot.sizeleft, slot.timeleft].filter(Boolean).join(" · "),
-			progress: clampPercentage(Number(slot.percentage)),
-		})),
+		...queue.slots.map((slot, index) => {
+			const labels = transferLabels(megabytes(slot.mb), megabytes(slot.mbleft));
+			return {
+				id: `sabnzbd:transfer:${slot.nzo_id ?? index}`,
+				name: slot.filename || `Download ${index + 1}`,
+				kind: "transfer" as const,
+				status: human(slot.status, "Queued"),
+				detail: [slot.sizeleft, slot.timeleft].filter(Boolean).join(" · "),
+				progress: clampPercentage(Number(slot.percentage)),
+				...(labels && { labels }),
+			};
+		}),
 	];
 }
 
@@ -1066,13 +1136,24 @@ async function readNzbget(
 	};
 	return [
 		summary,
-		...groups.result.map((group, index) => ({
-			id: `nzbget:transfer:${group.NZBID ?? index}`,
-			name: group.NZBName || `Download ${group.NZBID ?? index + 1}`,
-			kind: "transfer" as const,
-			status: human(group.Status, "Queued"),
-			progress: percentage(group.FileSizeMB, group.RemainingSizeMB),
-		})),
+		...groups.result.map((group, index) => {
+			const labels = transferLabels(
+				group.FileSizeMB === undefined
+					? undefined
+					: group.FileSizeMB * 1024 ** 2,
+				group.RemainingSizeMB === undefined
+					? undefined
+					: group.RemainingSizeMB * 1024 ** 2,
+			);
+			return {
+				id: `nzbget:transfer:${group.NZBID ?? index}`,
+				name: group.NZBName || `Download ${group.NZBID ?? index + 1}`,
+				kind: "transfer" as const,
+				status: human(group.Status, "Queued"),
+				progress: percentage(group.FileSizeMB, group.RemainingSizeMB),
+				...(labels && { labels }),
+			};
+		}),
 	];
 }
 
@@ -1133,6 +1214,9 @@ const torrentsSchema = z.array(
 		state: z.string(),
 		progress: z.number(),
 		amount_left: z.number().optional(),
+		/** The files chosen for download, as amount_left counts them; total_size has the others too. */
+		size: z.number().optional(),
+		eta: z.number().optional(),
 		priority: z.number().optional(),
 	}),
 );
@@ -1162,19 +1246,25 @@ async function readQbittorrent(
 		)
 		// Without queuing every place is 0 or less, and the order of the answer stays.
 		.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
-	const items = open.map(({ hash, name, state, progress, amount_left }) => ({
-		id: `qbittorrent:transfer:${hash}`,
-		name: name || "Unnamed download",
-		kind: "transfer" as const,
-		status: torrentStates[state] ?? "Unknown",
-		detail:
-			state === "missingFiles"
-				? "Its files are missing"
-				: amount_left
-					? left(amount_left)
-					: undefined,
-		progress: clampPercentage(Math.floor(progress * 100)),
-	}));
+	const items = open.map(
+		({ hash, name, state, progress, amount_left, size, eta }) => {
+			const labels = transferLabels(size, amount_left, eta);
+			return {
+				id: `qbittorrent:transfer:${hash}`,
+				name: name || "Unnamed download",
+				kind: "transfer" as const,
+				status: torrentStates[state] ?? "Unknown",
+				detail:
+					state === "missingFiles"
+						? "Its files are missing"
+						: amount_left
+							? left(amount_left)
+							: undefined,
+				progress: clampPercentage(Math.floor(progress * 100)),
+				...(labels && { labels }),
+			};
+		},
+	);
 	const more = open.length === maxTorrents ? " or more" : "";
 	return [
 		{

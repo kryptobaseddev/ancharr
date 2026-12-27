@@ -651,6 +651,7 @@ export interface DownloadControlJob {
 	target: string;
 	status: string;
 	planHash: string;
+	createdAt: string;
 	expiresAt: string;
 	canReject?: boolean;
 	input: {
@@ -682,6 +683,22 @@ function downloadNeverSent(job: DownloadControlJob): boolean {
 	return (
 		job.status === "failed" && !job.steps.some((step) => step.name === "apply")
 	);
+}
+
+function downloadActivityAt(job: DownloadControlJob): string {
+	return (
+		job.result?.verifiedAt ??
+		job.steps.find((step) => step.name === "apply")?.createdAt ??
+		job.createdAt
+	);
+}
+
+function downloadActivityTitle(job: DownloadControlJob): string {
+	const operation = job.input.operation === "resume" ? "Resume" : "Pause";
+	if (job.status === "succeeded")
+		return operation === "Resume" ? "Transfer resumed" : "Transfer paused";
+	if (job.status === "failed") return `${operation} failed`;
+	return `${operation} outcome unconfirmed`;
 }
 
 interface DownloadControlController {
@@ -1324,6 +1341,20 @@ function DownloadsViewBody({
 	const unknownJobs = (control?.jobs ?? []).filter(
 		(job) => job.status === "running" || job.status === "unverified",
 	);
+	const journalActions = (control?.jobs ?? []).filter((job) =>
+		job.steps.some((step) => step.name === "apply"),
+	);
+	const activityJobs = journalActions.slice(0, 5);
+	const selectedActivity = selected
+		? journalActions.find(
+				(job) =>
+					job.input.providerId === selected.provider.id &&
+					extractDownloadTransferId(
+						selected.provider.driver,
+						selected.item.id,
+					) === job.input.transferId,
+			)
+		: undefined;
 
 	return (
 		<div className="space-y-5">
@@ -1548,6 +1579,11 @@ function DownloadsViewBody({
 											}
 										>
 											<span className="block">{entry.item.status}</span>
+											{entry.item.labels?.timeLeft && (
+												<span className="hub-caption block">
+													{entry.item.labels.timeLeft}
+												</span>
+											)}
 											{entry.item.detail && (
 												<span className="hub-caption block truncate">
 													{entry.item.detail}
@@ -1636,11 +1672,29 @@ function DownloadsViewBody({
 					) : (
 						<p className="hub-caption">Progress percentage not reported.</p>
 					)}
+					{selected.item.labels?.size && (
+						<p className="text-sm text-(--ancharr-secondary)">
+							{selected.item.labels.size}
+						</p>
+					)}
+					{selected.item.labels?.timeLeft && (
+						<p className="text-sm text-(--ancharr-secondary)">
+							{selected.item.labels.timeLeft}
+						</p>
+					)}
 					{selected.item.detail && (
 						<p className="text-sm text-(--ancharr-secondary)">
 							{selected.item.detail}
 						</p>
 					)}
+					{selected.transferState === "paused" &&
+						selectedActivity?.status === "succeeded" &&
+						selectedActivity.input.operation === "pause" && (
+							<p className="text-sm text-(--ancharr-secondary)">
+								Paused by{" "}
+								{downloadActors[selectedActivity.actor] ?? "another actor"}.
+							</p>
+						)}
 					{!selectedActionReady && (
 						<p className="text-sm text-(--ancharr-secondary)">
 							{selectedMeta.capability.reason}
@@ -1654,6 +1708,55 @@ function DownloadsViewBody({
 							<span>{selectedMeta.capability.reason}</span>
 						)}
 					</div>
+				</section>
+			)}
+
+			{activityJobs.length > 0 && (
+				<section
+					className="hub-card space-y-3"
+					aria-labelledby="queue-activity-heading"
+				>
+					<h3 id="queue-activity-heading" className="hub-heading">
+						Queue activity
+					</h3>
+					<ul className="divide-y">
+						{activityJobs.map((job) => {
+							const at = downloadActivityAt(job);
+							return (
+								<li
+									key={job.id}
+									className="flex items-start gap-3 py-3 first:pt-0 last:pb-0"
+								>
+									<span
+										className={
+											job.status === "succeeded" &&
+											job.input.operation === "resume"
+												? "hub-icon text-primary"
+												: "hub-icon text-(--ancharr-warning)"
+										}
+									>
+										{job.input.operation === "resume" ? (
+											<Play aria-hidden />
+										) : (
+											<Pause aria-hidden />
+										)}
+									</span>
+									<div className="min-w-0">
+										<strong className="block font-medium">
+											{downloadActivityTitle(job)}
+										</strong>
+										<p className="hub-caption wrap-anywhere">
+											{jobLabel(job)} · by{" "}
+											{downloadActors[job.actor] ?? "another actor"}
+										</p>
+										<time className="hub-caption block" dateTime={at}>
+											{relativeTime(at, now)}
+										</time>
+									</div>
+								</li>
+							);
+						})}
+					</ul>
 				</section>
 			)}
 

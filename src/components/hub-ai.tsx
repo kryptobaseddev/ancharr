@@ -183,6 +183,7 @@ export function ProviderChangedNotice({
 const removal = "kb_delete_propose";
 const preference = "preference_propose";
 const scene = "home_turn_on_scene";
+const dockerRestart = "docker_container_restart";
 
 export function ProposalActions({
 	job,
@@ -232,16 +233,20 @@ export function ProposalActions({
 						Review in Smart home
 					</a>
 				)}
-				{job.status === "pending" && job.action !== scene && (
-					<Button
-						type={job.needs ? "submit" : "button"}
-						className="min-h-11 flex-1"
-						disabled={busy}
-						onClick={job.needs ? undefined : () => void decide(job, "approve")}
-					>
-						{job.action === preference ? "Confirm" : "Approve and apply"}
-					</Button>
-				)}
+				{job.status === "pending" &&
+					job.action !== scene &&
+					job.action !== dockerRestart && (
+						<Button
+							type={job.needs ? "submit" : "button"}
+							className="min-h-11 flex-1"
+							disabled={busy}
+							onClick={
+								job.needs ? undefined : () => void decide(job, "approve")
+							}
+						>
+							{job.action === preference ? "Confirm" : "Approve and apply"}
+						</Button>
+					)}
 				{canRejectProposal(job) && (
 					<Button
 						type="button"

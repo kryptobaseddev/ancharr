@@ -120,6 +120,33 @@ const sabProvider: Provider = {
 	},
 };
 
+const qbittorrentProvider: Provider = {
+	id: "prov-qbit",
+	driver: "qbittorrent",
+	name: "Main qBittorrent",
+	baseUrl: "http://192.0.2.15:8080",
+	updatedAt: FRESH_AT,
+	reading: {
+		ok: true,
+		checkedAt: FRESH_AT,
+		detail: "1 item reported.",
+		items: [
+			{
+				id: "qbittorrent:transfer:synthetic-hash",
+				name: "Synthetic qBittorrent transfer",
+				kind: "transfer",
+				status: "Downloading",
+				detail: "2.8 GB left",
+				progress: 72,
+				labels: {
+					size: "7.2 GB of 10 GB transferred",
+					timeLeft: "12 min left",
+				},
+			},
+		],
+	},
+};
+
 const sonarrStaleProvider: Provider = {
 	id: "prov-sonarr",
 	driver: "sonarr",
@@ -671,6 +698,22 @@ it("renders signed-in DownloadsView omitting disabled Unavailable buttons, expla
 	expect(emptyAdminDownloads).not.toContain("paired");
 });
 
+it("shows reported transfer size and qBittorrent time left to members without actor names", () => {
+	const html = renderToStaticMarkup(
+		<DownloadsView
+			model={makeModel({ isAdmin: false, providers: [qbittorrentProvider] })}
+			inspect={() => undefined}
+			onOpenRequests={() => undefined}
+			now={NOW}
+		/>,
+	);
+	expect(html).toContain("7.2 GB of 10 GB transferred");
+	expect(html).toContain("12 min left");
+	expect(html).not.toContain("Paused by");
+	expect(html).not.toContain("Queue activity");
+	expect(html).not.toContain("Keaton");
+});
+
 it("updates the selected transfer detail card when a user selects another transfer row", () => {
 	const inspect = vi.fn();
 	let renderer: ReturnType<typeof create> | undefined;
@@ -798,6 +841,7 @@ it("wires signed-in admin DownloadsView to /api/actions for opt-in, plan-bound p
 					target: `sabnzbd:${sabProvider.id}:transfer:nzo-1`,
 					status: "succeeded",
 					planHash,
+					createdAt: FRESH_AT,
 					expiresAt: "2026-06-01T12:15:00.000Z",
 					input: {
 						providerId: sabProvider.id,
@@ -907,6 +951,20 @@ it("wires signed-in admin DownloadsView to /api/actions for opt-in, plan-bound p
 			Boolean((entry.body as { approve?: string } | undefined)?.approve),
 		),
 	).toHaveLength(1);
+
+	const backBtn = renderer.root.find(
+		(node) =>
+			node.type === "button" && nodeText(node).includes("Back to downloads"),
+	);
+	await act(async () => {
+		backBtn.props.onClick();
+		await flush();
+	});
+	expect(nodeText(renderer.root)).toContain("Queue activity");
+	expect(nodeText(renderer.root)).toContain("Transfer paused");
+	expect(nodeText(renderer.root)).toContain("by you");
+	expect(nodeText(renderer.root)).toContain("Paused by you.");
+	expect(nodeText(renderer.root)).toContain("15 min ago");
 });
 
 it("shows a visible admin error state when action/control metadata fails to load and recovers on Refresh (M4)", async () => {
@@ -1374,6 +1432,7 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 				const isPause = body.planHash === pauseHash;
 				// Mirror server approveDownloadControl: writes to downloader only, does not update saved reading.
 				liveStatus = isPause ? "Paused" : "Downloading";
+				const activityAt = isPause ? PAUSED_AT : RESUMED_AT;
 				const settled = {
 					id: body.approve,
 					action: "download_control_transfer",
@@ -1381,6 +1440,7 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 					target: `sabnzbd:${sabProvider.id}:transfer:nzo-1`,
 					status: "succeeded",
 					planHash: body.planHash,
+					createdAt: activityAt,
 					expiresAt: "2026-06-01T12:15:00.000Z",
 					input: {
 						providerId: sabProvider.id,
@@ -1398,7 +1458,7 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 						{ name: "verify", status: "succeeded", createdAt: savedCheckedAt },
 					],
 				};
-				jobs = [settled];
+				jobs = [settled, ...jobs];
 				return Response.json({ job: settled });
 			}
 			throw new Error(
@@ -1519,6 +1579,9 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 				node.props["aria-label"] === "Pause Documentary.2026.1080p",
 		).props.disabled,
 	).toBe(false);
+	expect(nodeText(renderer.root)).toContain("Queue activity");
+	expect(nodeText(renderer.root)).toContain("Transfer resumed");
+	expect(nodeText(renderer.root)).toContain("Transfer paused");
 });
 
 it("keeps the download control outcome shown and warns that the list is older if the post-write check fails (J)", async () => {

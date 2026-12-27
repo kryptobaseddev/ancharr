@@ -65,6 +65,7 @@ import type {
 } from "./container-inventory-model";
 import {
 	type DeviceReceipt,
+	matchNasProviders,
 	receiptLines,
 	receiptSettled,
 	recordRoute,
@@ -1579,10 +1580,6 @@ export function Workspace({
 	const { inventory, facts } = sample ? sampleData : privateArchive;
 	const { hosts = [], services = [], network, domain } = inventory;
 	const warnings = hosts.filter(needsAttention);
-	const primary =
-		warnings[0] ??
-		hosts.find((host) => host.drives?.length || host.volumes?.length) ??
-		hosts[0];
 	const containers = services.filter((service) => service.container);
 	const owner = session?.user.name || inventory.owner || "Owner";
 	const isAdmin =
@@ -1596,6 +1593,14 @@ export function Workspace({
 		isAdmin,
 		onUnauthorized,
 	});
+	const primary =
+		warnings[0] ??
+		hosts.find((host) => host.drives?.length || host.volumes?.length) ??
+		hosts.find(
+			(host) =>
+				!sample && matchNasProviders(host, connections.providers).length > 0,
+		) ??
+		hosts[0];
 	const queryClient = useQueryClient();
 	const setup = useQuery({
 		...setupQuery(session?.user.id ?? "signed-out", () =>
@@ -2418,6 +2423,9 @@ export function Workspace({
 		<StoragePanel
 			host={primary}
 			sample={sample}
+			providers={
+				sample ? [] : matchNasProviders(primary, connections.providers)
+			}
 			inspect={inspect}
 			select={device}
 		/>
@@ -3039,12 +3047,25 @@ export function Workspace({
 					<>
 						<div className="hub-top">
 							{hosts
-								.filter((h) => h.drives?.length || h.volumes?.length)
+								.filter(
+									(h) =>
+										h.drives?.length ||
+										h.volumes?.length ||
+										(!sample &&
+											matchNasProviders(h, connections.providers).some(
+												(p) => p.reading?.ok,
+											)),
+								)
 								.map((host) => (
 									<StoragePanel
 										key={host.id}
 										host={host}
 										sample={sample}
+										providers={
+											sample
+												? []
+												: matchNasProviders(host, connections.providers)
+										}
 										inspect={inspect}
 										select={device}
 									/>

@@ -30,6 +30,8 @@ export type ProviderReader = (
 export interface ProviderRequestOptions {
 	fetchImpl?: typeof fetch;
 	allowedMethods?: readonly string[];
+	/** Bounded request time; defaults to 5 seconds and is capped at 15 seconds. */
+	timeoutMs?: number;
 	/** Asked after a timeout: whether the other end accepts or refuses a connection at all. */
 	reachable?: () => Promise<boolean>;
 }
@@ -90,6 +92,7 @@ export async function isReachable(
 const TAILSCALE_ORIGIN = "https://api.tailscale.com";
 export const MAX_PROVIDER_RESPONSE_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 5_000;
+const MAX_REQUEST_TIMEOUT_MS = 15_000;
 const BLOCKED_DOCKER_PORTS = new Set(["2375", "2376"]);
 const DEFAULT_ALLOWED_METHODS = ["GET", "HEAD", "POST", "DELETE"] as const;
 
@@ -483,6 +486,13 @@ export function createProviderRequest(
 			: (optionsOrFetch?.allowedMethods ?? DEFAULT_ALLOWED_METHODS)
 		).map((method) => method.toUpperCase()),
 	);
+	const timeoutMs = Math.max(
+		1,
+		Math.min(
+			transport?.timeoutMs ?? REQUEST_TIMEOUT_MS,
+			MAX_REQUEST_TIMEOUT_MS,
+		),
+	);
 
 	return async (path: string, options?: RequestInit): Promise<unknown> => {
 		const href = resolveRelativePath(origin, path);
@@ -491,7 +501,7 @@ export function createProviderRequest(
 			throw new ProviderError(400, "Unsupported provider request method");
 		}
 		const headers = sanitizeHeaders(options?.headers);
-		const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+		const timeout = AbortSignal.timeout(timeoutMs);
 		const signal = options?.signal
 			? AbortSignal.any([timeout, options.signal])
 			: timeout;

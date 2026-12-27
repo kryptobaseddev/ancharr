@@ -10,6 +10,7 @@ import {
 	Server,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import {
 	type HubHost,
 	type HubService,
@@ -17,6 +18,142 @@ import {
 	temperatures,
 	trafficCurves,
 } from "./hub-data";
+
+const STORAGE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
+const NAS_ATTENTION = /degraded|warning|critical|fail|crash|disconnect/i;
+
+/** Formats a reported byte count into compact SI units (e.g. "18.4 TB", "32 TB"). */
+export function formatStorageBytes(bytes: number): string {
+	if (!Number.isFinite(bytes) || bytes < 0) return "";
+	let value = bytes;
+	let unit = 0;
+	while (value >= 1000 && unit < STORAGE_UNITS.length - 1) {
+		value /= 1000;
+		unit += 1;
+	}
+	if (unit === 0) return `${Math.round(value)} B`;
+	const rounded = Math.round(value * 10) / 10;
+	if (rounded >= 1000 && unit < STORAGE_UNITS.length - 1) {
+		return `1 ${STORAGE_UNITS[unit + 1]}`;
+	}
+	const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+	return `${text} ${STORAGE_UNITS[unit]}`;
+}
+
+export interface StorageCapacity {
+	usedBytes: number;
+	totalBytes: number;
+	percent: number;
+	text: string;
+}
+
+function parseNonNegInt(raw?: string): number | undefined {
+	if (!raw || !/^\d+$/.test(raw)) return undefined;
+	const value = Number(raw);
+	return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** Reads reported used/total bytes from a storage reading; returns undefined if either is absent or invalid. */
+export function readingCapacity(
+	item: Pick<ReadingItem, "labels">,
+): StorageCapacity | undefined {
+	const usedBytes = parseNonNegInt(item.labels?.usedBytes);
+	const totalBytes = parseNonNegInt(item.labels?.totalBytes);
+	if (
+		usedBytes === undefined ||
+		totalBytes === undefined ||
+		totalBytes <= 0 ||
+		usedBytes > totalBytes
+	)
+		return undefined;
+	return {
+		usedBytes,
+		totalBytes,
+		percent: Math.round((usedBytes / totalBytes) * 100),
+		text: `${formatStorageBytes(usedBytes)} of ${formatStorageBytes(totalBytes)}`,
+	};
+}
+
+/** Reads a reported disk temperature in °C from labels or the adapter's formatted detail segment. */
+export function diskTemperatureC(
+	item: Pick<ReadingItem, "detail" | "labels">,
+): number | undefined {
+	const labeled = item.labels?.temperatureC;
+	if (labeled && /^-?\d+$/.test(labeled)) {
+		const value = Number(labeled);
+		if (Number.isFinite(value) && value >= -40 && value <= 150) return value;
+	}
+	if (!item.detail) return undefined;
+	for (const part of item.detail.split(" · ")) {
+		const match = /^(-?\d+)\s*°C$/.exec(part.trim());
+		if (match) {
+			const value = Number(match[1]);
+			if (Number.isFinite(value) && value >= -40 && value <= 150) return value;
+		}
+	}
+	return undefined;
+}
+
+const bayIndex = (raw: string): number | undefined => {
+	const match = /^(?:bay|drive|disk|slot)?\s*#?\s*0*(\d+)$/i.exec(raw.trim());
+	return match ? Number(match[1]) : undefined;
+};
+
+const diskSlotIndex = (raw: string): number | undefined => {
+	const match = /^(?:bay|drive|disk|slot|sata|sas)\s*#?\s*0*(\d+)$/i.exec(
+		raw.trim(),
+	);
+	return match ? Number(match[1]) : undefined;
+};
+
+const shortDiskBayLabel = (name: string): string => {
+	const match = /^(?:bay|drive|disk|slot)\s*#?\s*0*(\d+)$/i.exec(name.trim());
+	return match ? match[1].padStart(2, "0") : name;
+};
+
+/**
+ * Matches one recorded drive bay to a reported NAS disk reading by explicit device path,
+ * exact name, or unique numbered bay/drive/slot label. Never guesses by array index.
+ */
+export function matchDiskForBay(
+	drive: { bay: string; dev?: string },
+	disks: ReadingItem[],
+): ReadingItem | undefined {
+	if (!disks.length) return undefined;
+	if (drive.dev) {
+		const devBase = drive.dev
+			.trim()
+			.replace(/^\/dev\//i, "")
+			.toLowerCase();
+		const byDev = disks.filter(
+			(disk) => disk.name.trim().toLowerCase() === devBase,
+		);
+		if (byDev.length === 1) return byDev[0];
+	}
+	const bayLower = drive.bay.trim().toLowerCase();
+	const byExact = disks.filter(
+		(disk) => disk.name.trim().toLowerCase() === bayLower,
+	);
+	if (byExact.length === 1) return byExact[0];
+	const num = bayIndex(drive.bay);
+	if (num === undefined) return undefined;
+	const byNumber = disks.filter((disk) => diskSlotIndex(disk.name) === num);
+	return byNumber.length === 1 ? byNumber[0] : undefined;
+}
+
+export function collectNasDriveItems(providers: Provider[] = []) {
+	const disks: ReadingItem[] = [];
+	const storage: ReadingItem[] = [];
+	for (const provider of providers) {
+		if (!provider.reading?.ok) continue;
+		for (const item of provider.reading.items) {
+			if (item.kind !== "drive") continue;
+			if (item.labels?.type === "drive") disks.push(item);
+			else storage.push(item);
+		}
+	}
+	return { disks, storage };
+}
 
 export type Fields = [string, string | undefined][];
 export type Inspect = (name: string, fields: Fields) => void;
@@ -54,18 +191,46 @@ export function Meter({
 export function StoragePanel({
 	host,
 	sample,
+	providers = [],
 	inspect,
 	select,
 }: {
 	host: HubHost;
 	sample: boolean;
+	/** Matched NAS providers for this host (ignored in sample mode). */
+	providers?: Provider[];
 	inspect: Inspect;
 	select: (host: HubHost) => void;
 }) {
-	const warning = needsAttention(host);
+	const example = sample && host.id === "nas";
+	const { disks: nasDisks, storage: nasStorage } = sample
+		? { disks: [] as ReadingItem[], storage: [] as ReadingItem[] }
+		: collectNasDriveItems(providers);
+	const reportedStorage = nasStorage.filter(
+		(item) =>
+			item.progress !== undefined || readingCapacity(item) !== undefined,
+	);
+	// Each export has its own time; the oldest one says how far these numbers can be trusted.
+	const reportedAt = [...nasDisks, ...reportedStorage].length
+		? providers
+				.flatMap(({ reading }) =>
+					reading?.ok
+						? [
+								reading.items.find(({ labels }) => labels?.exported)?.labels
+									?.exported ?? reading.checkedAt,
+							]
+						: [],
+				)
+				.sort()[0]
+		: undefined;
+	const nasWarning = [...nasDisks, ...nasStorage].some((item) =>
+		NAS_ATTENTION.test(item.status),
+	);
+	const warning = needsAttention(host) || nasWarning;
 	const drives = host.drives ?? [];
 	const volume = host.volumes?.[0];
-	const example = sample && host.id === "nas";
+	const bayCount = drives.length || nasDisks.length;
+	const bayColumns = Math.min(Math.max(bayCount, 1), 8);
 	return (
 		<section className="hub-card storage-panel">
 			<div className="flex items-center justify-between gap-2">
@@ -88,38 +253,91 @@ export function StoragePanel({
 				</span>
 			</div>
 			{drives.length > 0 ? (
-				<div className="hub-bays">
+				<div
+					className="hub-bays"
+					style={{
+						gridTemplateColumns: `repeat(${bayColumns}, minmax(0, 1fr))`,
+					}}
+				>
 					{drives.map((d, i) => {
 						const id = d.bay;
 						const label = `Bay ${id}`;
-						const temp = example ? temperatures[i] : undefined;
+						const matched = example ? undefined : matchDiskForBay(d, nasDisks);
+						const temp = example
+							? temperatures[i]
+							: matched
+								? diskTemperatureC(matched)
+								: undefined;
+						const bayWarn =
+							d.status !== "healthy" ||
+							(matched ? NAS_ATTENTION.test(matched.status) : false);
 						return (
 							<button
 								type="button"
 								key={id}
-								aria-label={`${label}, ${d.status ?? "status unknown"}`}
-								className={d.status === "healthy" ? "" : "warn"}
+								aria-label={`${label}, ${d.status ?? matched?.status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
+								className={bayWarn ? "warn" : ""}
 								onClick={() =>
 									inspect(label, [
 										["Device", host.name],
-										["Status", d.status ?? "Needs pairing"],
+										["Status", d.status ?? matched?.status ?? "Needs pairing"],
 										["Model", d.model],
 										["Capacity", d.size],
 										["Serial", d.serial],
 										["Pool", d.pool],
-										["Temperature", temp ? `${temp} °C` : "No reading"],
-										["SMART", example ? "Passed" : "No reading"],
+										[
+											"Temperature",
+											temp !== undefined ? `${temp} °C` : undefined,
+										],
+										["SMART", example ? "Passed" : undefined],
 										[
 											"History",
 											example
 												? `Last hour · ${(temp ?? 35) - 1}–${(temp ?? 35) + 1} °C`
-												: "No measurements yet",
+												: undefined,
 										],
 									])
 								}
 							>
 								<span>{id.match(/\d+$/)?.[0].padStart(2, "0") ?? id}</span>
-								{temp && <strong>{temp}°</strong>}
+								{temp !== undefined && <strong>{temp}°</strong>}
+								<i />
+							</button>
+						);
+					})}
+				</div>
+			) : nasDisks.length > 0 ? (
+				<div
+					className="hub-bays"
+					style={{
+						gridTemplateColumns: `repeat(${bayColumns}, minmax(0, 1fr))`,
+					}}
+				>
+					{nasDisks.map((disk) => {
+						const temp = diskTemperatureC(disk);
+						const diskWarn = NAS_ATTENTION.test(disk.status);
+						return (
+							<button
+								type="button"
+								key={disk.id}
+								aria-label={`Disk ${disk.name}, ${disk.status}${temp !== undefined ? `, ${temp} °C` : ""}`}
+								className={diskWarn ? "warn" : ""}
+								onClick={() =>
+									inspect(disk.name, [
+										["Device", host.name],
+										["Status", disk.status],
+										[
+											"Temperature",
+											temp !== undefined ? `${temp} °C` : undefined,
+										],
+										["Details", disk.detail],
+									])
+								}
+							>
+								<span className="max-w-full truncate px-1">
+									{shortDiskBayLabel(disk.name)}
+								</span>
+								{temp !== undefined && <strong>{temp}°</strong>}
 								<i />
 							</button>
 						);
@@ -141,11 +359,57 @@ export function StoragePanel({
 					</div>
 					<Meter percent={57.5} />
 				</>
+			) : reportedStorage.length > 0 ? (
+				<div className="space-y-3">
+					{reportedStorage.map((item) => {
+						const cap = readingCapacity(item);
+						const pct = item.progress ?? cap?.percent;
+						const itemWarn = NAS_ATTENTION.test(item.status);
+						return (
+							<div
+								key={item.id}
+								data-storage-volume={item.name}
+								className="space-y-2"
+							>
+								{reportedStorage.length > 1 && cap && (
+									<p className="hub-caption truncate">{item.name}</p>
+								)}
+								<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-sm font-medium">
+									<span className="min-w-0 wrap-anywhere">
+										{cap ? cap.text : item.name}
+									</span>
+									{pct !== undefined && (
+										<span
+											className={
+												itemWarn ? "text-(--ancharr-warning)" : "text-primary"
+											}
+										>
+											{pct}%
+										</span>
+									)}
+								</div>
+								{pct !== undefined && (
+									<Meter
+										percent={Math.min(100, Math.max(0, pct))}
+										color={
+											itemWarn ? "var(--ancharr-warning)" : "var(--primary)"
+										}
+									/>
+								)}
+							</div>
+						);
+					})}
+				</div>
 			) : (
 				<p className="text-sm wrap-anywhere">
 					{[volume?.name, volume?.capacity, volume?.state]
 						.filter(Boolean)
 						.join(" · ") || host.ip}
+				</p>
+			)}
+			{reportedAt && (
+				<p className="hub-caption mt-3">
+					Reported {new Date(reportedAt).toLocaleString()}
 				</p>
 			)}
 		</section>

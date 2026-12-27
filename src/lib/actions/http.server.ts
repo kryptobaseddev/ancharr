@@ -1,20 +1,15 @@
 import { z } from "zod";
 import { sqlite } from "#/db";
 
-import {
-	type DownloadControlDeps,
-	setDownloadControlAccess,
-} from "#/lib/adapters/download-control.server";
-import {
-	type OverseerrReviewDeps,
-	setOverseerrReviewAccess,
-} from "#/lib/adapters/overseerr-review.server";
+import { setDownloadControlAccess } from "#/lib/adapters/download-control.server";
+import { setOverseerrReviewAccess } from "#/lib/adapters/overseerr-review.server";
 import { setSceneAccess } from "#/lib/adapters/scene-control.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
 import { AGENT_CHANGE_ACTION } from "#/lib/kb/akb/agent-lane.server";
+import type { ActionDeps } from "#/lib/mcp/action";
 import { canUndo, ownerNeeds, undoChange } from "#/lib/mcp/hub-actions.server";
 import {
 	actionRegistry,
@@ -24,10 +19,14 @@ import {
 } from "#/lib/mcp/tools";
 import { proveOwner } from "#/lib/owner-proof.server";
 import { limitActionRequest } from "#/lib/rate-limit.server";
+import {
+	DOCKER_RESTART_ACTION,
+	dockerRestartAvailable,
+	proposeDockerRestart,
+} from "./docker-restart.server";
 import { ActionFailure, listJobs } from "./journal.server";
 import {
 	PRIVATE_ROUTE_ACTION,
-	type PrivateRouteDeps,
 	previewPrivateRoute,
 	proposePrivateRoute,
 } from "./private-route.server";
@@ -35,7 +34,6 @@ import {
 	previewTailscaleTag,
 	proposeTailscaleTag,
 	TAILSCALE_TAG_ACTION,
-	type TailscaleTagDeps,
 	tailscaleTagConfirmSchema,
 	tailscaleTaggingAvailable,
 	tailscaleTaggingEnabled,
@@ -134,10 +132,7 @@ function rejectionTargets() {
 /** Admin-only discovery, preview and approval surface. */
 export async function handleActionRequest(
 	request: Request,
-	deps?: OverseerrReviewDeps &
-		DownloadControlDeps &
-		PrivateRouteDeps &
-		TailscaleTagDeps,
+	deps?: ActionDeps,
 ): Promise<Response> {
 	const viewer = await authorize(request, "admin");
 	if (viewer instanceof Response) return viewer;
@@ -151,18 +146,20 @@ export async function handleActionRequest(
 async function respond(
 	request: Request,
 	viewer: AuthSession,
-	deps?: OverseerrReviewDeps &
-		DownloadControlDeps &
-		PrivateRouteDeps &
-		TailscaleTagDeps,
+	deps?: ActionDeps,
 ): Promise<Response> {
 	try {
 		if (request.method === "GET") {
 			const tagging = tailscaleTaggingEnabled();
+			const restart = dockerRestartAvailable();
 			const jobs = listJobs();
 			const rejectable = rejectionTargets();
 			const actions = actionRegistry
-				.filter(({ name }) => tagging || name !== TAILSCALE_TAG_ACTION)
+				.filter(
+					({ name }) =>
+						(tagging || name !== TAILSCALE_TAG_ACTION) &&
+						(restart || name !== DOCKER_RESTART_ACTION),
+				)
 				.map(
 					({
 						name,
@@ -278,7 +275,9 @@ async function respond(
 					? await proposePrivateRoute(data.input, "ui", deps)
 					: data.action === TAILSCALE_TAG_ACTION
 						? await proposeTailscaleTag(data.input, "ui", deps)
-						: await invokeAction(data.action, data.input, "ui");
+						: data.action === DOCKER_RESTART_ACTION
+							? await proposeDockerRestart(data.input, "ui", deps)
+							: await invokeAction(data.action, data.input, "ui");
 		return Response.json(result, { headers });
 	} catch (error) {
 		if (error instanceof Response) return error;

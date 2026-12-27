@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DockerRestartDeps } from "#/lib/actions/docker-restart.server";
 import type { ActionActor, proposeAction } from "#/lib/actions/journal.server";
 import type { PrivateRouteDeps } from "#/lib/actions/private-route.server";
 import type { TailscaleTagDeps } from "#/lib/actions/tailscale-tag.server";
@@ -10,6 +11,7 @@ import type { ActingOwner } from "#/lib/owner-proof.server";
 
 export type ActionDeps = OverseerrReviewDeps &
 	DownloadControlDeps &
+	DockerRestartDeps &
 	PrivateRouteDeps &
 	TailscaleTagDeps;
 

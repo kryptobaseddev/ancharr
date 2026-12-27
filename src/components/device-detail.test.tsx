@@ -200,6 +200,14 @@ const synologyFresh: Provider = {
 				name: "sata1",
 				kind: "drive",
 				status: "Healthy",
+				detail: "Archive HDD · 34 °C",
+				labels: { exported: at(4), type: "drive", temperatureC: "34" },
+			},
+			{
+				id: "synology:drive:sata2",
+				name: "sata2",
+				kind: "drive",
+				status: "Healthy",
 				labels: { exported: at(4), type: "drive" },
 			},
 			{
@@ -208,7 +216,12 @@ const synologyFresh: Provider = {
 				kind: "drive",
 				status: "Healthy",
 				progress: 30,
-				labels: { exported: at(4), type: "storage" },
+				labels: {
+					exported: at(4),
+					type: "storage",
+					usedBytes: "4800000000000",
+					totalBytes: "16000000000000",
+				},
 			},
 		],
 	},
@@ -675,7 +688,12 @@ describe("DeviceDetail states (Screens 15, 16, 17)", () => {
 		expect(synoHtml).toContain("Synology connector");
 		expect(synoHtml).toContain("Exported 4 min ago");
 		expect(synoHtml).toContain('data-nas-source="provider-syno-archive"');
+		expect(synoHtml).toContain("4.8 TB of 16 TB");
 		expect(synoHtml).toContain("30% used");
+		expect(synoHtml).toContain('aria-label="Bay 01, healthy, 34 °C"');
+		expect(synoHtml).toContain("<strong>34°</strong>");
+		expect(synoHtml).toContain('aria-label="Bay 02, healthy"');
+		expect(synoHtml.match(/<strong>\d+°<\/strong>/g)).toHaveLength(1);
 
 		// Screen 17: Direct access / raw IP HTTPS URL
 		const directHtml = renderToStaticMarkup(
@@ -698,6 +716,8 @@ describe("DeviceDetail states (Screens 15, 16, 17)", () => {
 		expect(directHtml).toContain("Direct HTTPS");
 		expect(directHtml).toContain("LAN only · Port 9443");
 		expect(directHtml).toContain("2 bays");
+		expect(directHtml).not.toContain("°");
+		expect(directHtml).not.toContain(" of ");
 
 		// Strictly read-only: never contacts any provider.
 		expect(fetchSpy).not.toHaveBeenCalled();

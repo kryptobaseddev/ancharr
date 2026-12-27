@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+	approveDockerRestart,
+	DOCKER_RESTART_ACTION,
+	dockerRestartInputSchema,
+	proposeDockerRestart,
+} from "#/lib/actions/docker-restart.server";
+import {
 	type ActionActor,
 	ActionFailure,
 	approveAction,
@@ -1242,6 +1248,21 @@ const actions: Action[] = [
 			(await previewTailscaleTag(input, undefined, actor)).preview,
 		"network.tailscale.read",
 	),
+	{
+		...writeAction(
+			DOCKER_RESTART_ACTION,
+			"Propose restarting exactly one observed Docker container through the owner's separately configured admin endpoint. The plan expires after one minute and only an administrator may approve it in Ancharr.",
+			dockerRestartInputSchema,
+			() => {
+				throw new ActionFailure(409, "Approve this change in Ancharr");
+			},
+		),
+		uiOnly: true,
+		capability: "docker.restart.propose",
+		propose: async (raw, actor) => (await proposeDockerRestart(raw, actor)).job,
+		approve: (id, planHash, _owner, deps) =>
+			approveDockerRestart(id, planHash, stored(id), deps),
+	},
 	{
 		...writeAction(
 			TAILSCALE_TAG_ACTION,
