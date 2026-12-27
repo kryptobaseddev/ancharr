@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { publishedPorts, readInfra } from "./infra.server";
-import type { ProviderConfig } from "./provider-fetch.server";
+import {
+	createProviderRequest,
+	type ProviderConfig,
+} from "./provider-fetch.server";
 
 const secret = "synthetic-secret-value";
 type Call = {
@@ -353,6 +356,40 @@ it("reads NGINX Proxy Manager hosts with a short-lived token", async () => {
 		method: "GET",
 		headers: { authorization: "Bearer jwt-1" },
 	});
+});
+
+it("stops when NGINX Proxy Manager asks for a 2FA code instead of issuing a token", async () => {
+	const { calls, result } = read(
+		{ driver: "npm", identity: "admin@example.test", token: secret },
+		{
+			"POST /api/tokens": { requires_2fa: true, challenge_token: "synthetic" },
+		},
+	);
+	await expect(result).rejects.toThrow("2FA accounts are not supported");
+	expect(calls).toHaveLength(1);
+});
+
+it.each([
+	["technitium", "/api/zones/list"],
+	["npm", "/api/tokens"],
+] as const)("stops at a redirect from %s without a secret in the URL", async (driver, path) => {
+	const baseUrl = "http://192.0.2.1";
+	const urls: string[] = [];
+	const result = readInfra(
+		{ driver, baseUrl, identity: "admin@example.test", token: secret },
+		createProviderRequest(baseUrl, {
+			allowedMethods: ["GET", "POST"],
+			fetchImpl: async (input) => {
+				urls.push(String(input));
+				return new Response(null, {
+					status: 307,
+					headers: { location: "http://192.0.2.99/" },
+				});
+			},
+		}),
+	);
+	await expect(result).rejects.toThrow("Provider redirect rejected");
+	expect(urls).toEqual([`${baseUrl}${path}`]);
 });
 
 it("lists Caddy routes from the read-only config export", async () => {

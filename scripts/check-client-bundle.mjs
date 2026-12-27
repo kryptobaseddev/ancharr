@@ -51,14 +51,14 @@ export const BUNDLE_RULES = [
 		category: "adapter-module",
 		description: "Server-only adapter module path or specifier",
 		pattern:
-			/\b(?:adapters\/(?:registry|infra|media|nas|provider-fetch|pinned-fetch|route-providers|overseerr-review|schedule|upstreams)\.server|adapters\/(?:dns-technitium|proxy-npm|arr-client)|(?:dns-technitium|proxy-npm|arr-client)\.ts)\b/,
+			/\badapters\/[\w-]+\.server\b/,
 	},
 	{
 		id: "server-adapter-export",
 		category: "adapter-module",
 		description: "Server-only adapter function or factory identifier",
 		pattern:
-			/\b(?:handleProvidersRequest|openSavedConnection|readInfra|readMedia|readNas|createProviderRequest|validateProviderOrigin|allowedMethodsForDriver|pinnedFetch|peerKeySha256|inspectRouteProviders|applyRouteProviders|readNpmChoices|technitiumHostsZone|prepareOverseerrReview|approveOverseerrReview|listOverseerrRequests|createProviderScheduler|startProviderScheduler|createTechnitiumAdapter|createNpmAdapter|createArrAdapter|createOverseerrAdapter)\b/,
+			/\b(?:handleProvidersRequest|openSavedConnection|readInfra|readMedia|readNas|createProviderRequest|validateProviderOrigin|allowedMethodsForDriver|pinnedFetch|peerKeySha256|inspectRouteProviders|applyRouteProviders|readNpmChoices|technitiumHostsZone|prepareOverseerrReview|approveOverseerrReview|listOverseerrRequests|createProviderScheduler|startProviderScheduler|createProviderBytesRequest|readDockerStats|readOwnHost|handleDockerLogsRequest|readDockerContainerLogs|listArrOverview|prepareDownloadControl|approveDownloadControl|prepareSceneControl|approveSceneControl)\b/,
 	},
 	{
 		id: "server-adapter-runtime-marker",
@@ -118,8 +118,9 @@ export const BUNDLE_RULES = [
 	},
 ];
 
+// Under lib/adapters only the named browser-safe modules may be imported, so a new one fails closed.
 const FORBIDDEN_CLIENT_IMPORT_TARGET =
-	/(?:\.server(?:\/index)?(?:\.[cm]?[jt]s)?$)|(?:^|[#/])lib\/secrets(?:\.server)?$|(?:^|[#/])lib\/adapters\/(?:dns-technitium|proxy-npm|arr-client)(?:\.[cm]?[jt]s)?$|(?:^|[#/])db(?:\/(?:index|schema))?(?:\.[cm]?[jt]s)?$|\b(?:better-sqlite3|drizzle-orm|node:crypto|node:tls|node:net)\b/;
+	/(?:\.server(?:\/index)?(?:\.[cm]?[jt]s)?$)|(?:^|[#/])lib\/secrets(?:\.server)?$|(?:^|[#/])lib\/adapters\/(?!(?:providers|docker-logs|download-control)(?:\.[cm]?[jt]s)?$)|(?:^|[#/])db(?:\/(?:index|schema))?(?:\.[cm]?[jt]s)?$|\b(?:better-sqlite3|drizzle-orm|node:crypto|node:tls|node:net)\b/;
 
 function walkFiles(dir) {
 	const files = [];

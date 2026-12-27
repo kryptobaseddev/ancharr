@@ -124,10 +124,22 @@ describe("T007 production client-bundle boundary check", () => {
 			"server-adapter-module-path",
 		],
 		[
-			"standalone adapter factory",
-			"export const x = createTechnitiumAdapter;",
+			"live provider reader",
+			"export const x = readInfra;",
 			"adapter-module",
 			"server-adapter-export",
+		],
+		[
+			"live route provider writer",
+			"export const x = applyRouteProviders;",
+			"adapter-module",
+			"server-adapter-export",
+		],
+		[
+			"Docker log reader module path",
+			'import "./adapters/docker-logs.server";',
+			"adapter-module",
+			"server-adapter-module-path",
 		],
 		[
 			"minified adapter endpoint literal",
@@ -274,8 +286,12 @@ describe("T007 production client-bundle boundary check", () => {
 					'import { readInfra } from "#/lib/adapters/infra.server";\nexport const x = readInfra;\n',
 				"components/bad-sealing.tsx":
 					'import { sealSecret } from "#/lib/secrets.server";\nexport const y = sealSecret;\n',
-				"components/bad-standalone.tsx":
-					'import { createNpmAdapter } from "#/lib/adapters/proxy-npm";\nexport const z = createNpmAdapter;\n',
+				"components/bad-route.tsx":
+					'import { applyRouteProviders } from "#/lib/adapters/route-providers.server";\nexport const z = applyRouteProviders;\n',
+				"components/bad-unlisted.tsx":
+					'import { create } from "#/lib/adapters/unlisted";\nexport const v = create;\n',
+				"components/good-shared.tsx":
+					'import { drivers } from "#/lib/adapters/providers";\nimport { dockerLogsPath } from "#/lib/adapters/docker-logs";\nimport { downloadControlFields } from "#/lib/adapters/download-control";\nexport const ok = [drivers, dockerLogsPath, downloadControlFields];\n',
 				"components/bad-db.tsx":
 					'const mod = () => import("#/db/schema");\nexport const w = mod;\n',
 				"components/bad-mixed.tsx":
@@ -290,7 +306,9 @@ describe("T007 production client-bundle boundary check", () => {
 		const files = result.violations.map((v) => v.file);
 		expect(files).toContain("src/components/bad-adapter.tsx");
 		expect(files).toContain("src/components/bad-sealing.tsx");
-		expect(files).toContain("src/components/bad-standalone.tsx");
+		expect(files).toContain("src/components/bad-route.tsx");
+		expect(files).toContain("src/components/bad-unlisted.tsx");
+		expect(files).not.toContain("src/components/good-shared.tsx");
 		expect(files).toContain("src/components/bad-db.tsx");
 		expect(files).toContain("src/components/bad-mixed.tsx");
 	});

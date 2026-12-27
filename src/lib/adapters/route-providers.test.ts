@@ -92,6 +92,10 @@ function lab() {
 				{ directive: "deny", address: "all" },
 			],
 		} as unknown,
+		onLogin: (): Reply => ({
+			token: NPM_JWT,
+			expires: "2099-01-01T00:00:00.000Z",
+		}),
 		onAdd: (): Reply => {
 			state.records.push(aRecord);
 			return { status: "ok", response: {} };
@@ -108,10 +112,7 @@ function lab() {
 			response: { zone: state.zone, records: state.records },
 		}),
 		[`POST ${DNS}/api/zones/records/add`]: () => state.onAdd(),
-		[`POST ${NPM}/api/tokens`]: () => ({
-			token: NPM_JWT,
-			expires: "2099-01-01T00:00:00.000Z",
-		}),
+		[`POST ${NPM}/api/tokens`]: () => state.onLogin(),
 		[`GET ${NPM}/api/nginx/proxy-hosts`]: () => state.proxyHosts,
 		[`GET ${NPM}/api/nginx/redirection-hosts`]: () => state.redirectionHosts,
 		[`GET ${NPM}/api/nginx/dead-hosts`]: () => state.deadHosts,
@@ -465,6 +466,47 @@ it("reports an uncertain DNS write as unverified without retrying or touching th
 	expect(writes().map((call) => call.url)).toEqual([
 		`http://${DNS}/api/zones/records/add`,
 	]);
+});
+
+it("stops when NPM asks for a 2FA code instead of issuing a token", async () => {
+	const { state, calls, fetchImpl, writes } = lab();
+	state.onLogin = () => ({ requires_2fa: true, challenge_token: "synthetic" });
+	await expect(inspectRouteProviders(spec(), fetchImpl)).rejects.toThrow(
+		"2FA accounts are not supported",
+	);
+	expect(
+		calls.filter((call) => call.url.includes(NPM)).map((call) => call.url),
+	).toEqual([`http://${NPM}/api/tokens`]);
+	expect(writes()).toEqual([]);
+});
+
+it("never follows a redirect at login or on a create, and reports the create as unverified", async () => {
+	const redirect = () =>
+		new Response(null, {
+			status: 307,
+			headers: { location: "http://10.0.0.99/" },
+		});
+	const login = lab();
+	login.state.onLogin = redirect;
+	await expect(inspectRouteProviders(spec(), login.fetchImpl)).rejects.toThrow(
+		"Provider redirect rejected",
+	);
+
+	const { state, calls, fetchImpl, writes } = lab();
+	const before = await inspectRouteProviders(spec(), fetchImpl);
+	state.onAdd = redirect;
+	const outcome = await applyRouteProviders(
+		spec(),
+		before,
+		() => {},
+		fetchImpl,
+	);
+	expect(outcome.status).toBe("unverified");
+	expect(writes().map((call) => call.url)).toEqual([
+		`http://${DNS}/api/zones/records/add`,
+	]);
+	for (const call of [...login.calls, ...calls])
+		expect(call.url).not.toContain("10.0.0.99");
 });
 
 it("fails cleanly when Technitium definitely refuses the record", async () => {
