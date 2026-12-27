@@ -64,6 +64,8 @@ export interface OverseerrReviewDeps {
 	fetchImpl?: typeof fetch;
 }
 
+const reported = z.number().nullish().catch(undefined);
+
 const liveRequestSchema = z.object({
 	id: z.number(),
 	status: z.number(),
@@ -71,8 +73,11 @@ const liveRequestSchema = z.object({
 		.object({
 			mediaType: z.enum(["movie", "tv"]).optional(),
 			tmdbId: z.number().optional(),
+			externalServiceId: reported,
+			externalServiceId4k: reported,
 		})
 		.optional(),
+	is4k: z.boolean().nullish().catch(undefined),
 });
 type Identity = { mediaType: "movie" | "tv"; tmdbId: number };
 
@@ -378,10 +383,6 @@ function replayOrReject(claim: ReturnType<typeof claimAction>) {
 	throw new ActionFailure(409, "Plan is no longer pending");
 }
 
-/**
- * Two-phase approval: fresh GET, one-shot claim in SQLite, one POST, final GET, settle.
- * Never retries the POST; any doubt is recorded as unverified rather than success.
- */
 function openReader(connection: Connection, deps?: OverseerrReviewDeps) {
 	let saved: ReturnType<typeof openSavedConnection>;
 	try {
@@ -406,15 +407,24 @@ function openReader(connection: Connection, deps?: OverseerrReviewDeps) {
 }
 
 const downloadsSchema = z
-	.array(z.object({ size: z.number(), sizeLeft: z.number() }))
+	.array(
+		z.object({
+			size: z.number(),
+			sizeLeft: z.number(),
+			episode: z
+				.object({ seasonNumber: z.number() })
+				.nullish()
+				.catch(undefined),
+		}),
+	)
 	.nullish()
 	.catch(undefined);
-const reported = z.number().nullish().catch(undefined);
 /** The request as Overseerr's own page reads it (server/entity/Media.ts); 4K has fields of its own. */
 const progressSchema = z.object({
 	id: z.number(),
 	status: z.number(),
 	is4k: z.boolean().nullish().catch(undefined),
+	seasons: z.array(z.object({ seasonNumber: z.number() })).catch([]),
 	media: z.object({
 		mediaType: z.enum(["movie", "tv"]),
 		tmdbId: z.number(),
@@ -426,6 +436,15 @@ const progressSchema = z.object({
 		externalServiceId4k: reported,
 		downloadStatus: downloadsSchema,
 		downloadStatus4k: downloadsSchema,
+		seasons: z
+			.array(
+				z.object({
+					seasonNumber: z.number(),
+					status: reported,
+					status4k: reported,
+				}),
+			)
+			.catch([]),
 	}),
 });
 
@@ -433,7 +452,7 @@ export interface OverseerrProgress {
 	/** Overseerr could not hand the request to Radarr or Sonarr. */
 	failed: boolean;
 	/** The server that has the title; without a name when Overseerr did not tell it. */
-	added?: { manager?: string };
+	added?: { manager?: string; before?: true };
 	downloads?: { count: number; percent?: number };
 	library?: "some" | "all";
 	checkedAt: string;
@@ -441,7 +460,8 @@ export interface OverseerrProgress {
 
 /**
  * What Overseerr reports now about a request approved here: at most two reads, no write. Only a
- * verified approval can be followed, so no other request can be looked up this way.
+ * verified approval can be followed, so no other request can be looked up this way. Overseerr keeps
+ * its stages with the title, which other requests share, so only what fits this request is told.
  */
 export async function readOverseerrProgress(
 	jobId: string,
@@ -452,7 +472,11 @@ export async function readOverseerrProgress(
 		JSON.parse(job?.inputJson ?? "null"),
 	);
 	const approved = z
-		.object({ mediaType: z.string(), tmdbId: z.number() })
+		.object({
+			mediaType: z.string(),
+			tmdbId: z.number(),
+			titleIdBefore: z.number().nullable(),
+		})
 		.safeParse(JSON.parse(job?.resultJson ?? "null"));
 	if (
 		job?.action !== OVERSEERR_REVIEW_ACTION ||
@@ -481,6 +505,8 @@ export async function readOverseerrProgress(
 		media.tmdbId !== approved.data.tmdbId
 	)
 		throw new ActionFailure(409, "Request changed");
+	const checkedAt = new Date().toISOString();
+	if (live.status === 4) return { failed: true, checkedAt };
 	const [state, serviceId, titleId, downloads] = live.is4k
 		? [
 				media.status4k,
@@ -509,14 +535,34 @@ export async function readOverseerrProgress(
 		} catch {
 			// It was added all the same; only the server's name is missing.
 		}
-	const size = (downloads ?? []).reduce((sum, one) => sum + one.size, 0);
-	const left = (downloads ?? []).reduce((sum, one) => sum + one.sizeLeft, 0);
+	const series = media.mediaType === "tv";
+	const asked = new Set(live.seasons.map((one) => one.seasonNumber));
+	const mine = (downloads ?? []).filter(
+		({ episode }) => !series || (episode && asked.has(episode.seasonNumber)),
+	);
+	// MediaStatus (server/constants/media.ts): 4 partially available, 5 available.
+	const states = series
+		? [...asked].map((number) => {
+				const season = media.seasons.find((one) => one.seasonNumber === number);
+				return live.is4k ? season?.status4k : season?.status;
+			})
+		: [state];
+	const complete = states.length > 0 && states.every((one) => one === 5);
+	const size = mine.reduce((sum, one) => sum + one.size, 0);
+	const left = mine.reduce((sum, one) => sum + one.sizeLeft, 0);
 	return {
-		failed: live.status === 4,
-		...(added && { added: manager ? { manager } : {} }),
-		...(downloads?.length && {
+		failed: false,
+		...(added && {
+			added: {
+				...(manager && { manager }),
+				...(titleId === approved.data.titleIdBefore && {
+					before: true as const,
+				}),
+			},
+		}),
+		...(mine.length > 0 && {
 			downloads: {
-				count: downloads.length,
+				count: mine.length,
 				...(size > 0 &&
 					left >= 0 &&
 					left <= size && {
@@ -524,13 +570,19 @@ export async function readOverseerrProgress(
 					}),
 			},
 		}),
-		// MediaStatus (server/constants/media.ts): 4 partially available, 5 available.
-		...(state === 4 && { library: "some" as const }),
-		...(state === 5 && { library: "all" as const }),
-		checkedAt: new Date().toISOString(),
+		...(complete
+			? { library: "all" as const }
+			: states.some((one) => one === 4 || one === 5) && {
+					library: "some" as const,
+				}),
+		checkedAt,
 	};
 }
 
+/**
+ * Two-phase approval: fresh GET, one-shot claim in SQLite, one POST, final GET, settle.
+ * Never retries the POST; any doubt is recorded as unverified rather than success.
+ */
 export async function approveOverseerrReview(
 	id: string,
 	planHash: string,
@@ -642,6 +694,11 @@ export async function approveOverseerrReview(
 			decision: input.decision,
 			mediaType: liveMedia?.mediaType ?? null,
 			tmdbId: liveMedia?.tmdbId ?? null,
+			// Tells later whether Radarr or Sonarr got the title from this approval or had it before.
+			titleIdBefore:
+				(before.is4k
+					? before.media?.externalServiceId4k
+					: before.media?.externalServiceId) ?? null,
 			applied,
 			observed:
 				after === null ? "unreadable" : (requestStatus[after] ?? "unknown"),

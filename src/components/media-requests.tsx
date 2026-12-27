@@ -67,7 +67,7 @@ export type OverseerrJob = {
 /** What Overseerr reports about a request after its approval. */
 type Progress = {
 	failed: boolean;
-	added?: { manager?: string };
+	added?: { manager?: string; before?: true };
 	downloads?: { count: number; percent?: number };
 	library?: "some" | "all";
 	checkedAt: string;
@@ -849,6 +849,7 @@ function Outcome({
 	const declined = job.input.decision === "decline";
 	const verified = job.status === "succeeded";
 	const follow = verified && !declined;
+	const queryClient = useQueryClient();
 	const progress = useQuery<Progress, unknown>({
 		queryKey: [...mediaRequestsQueryKey(userId), "progress", job.id],
 		enabled: follow && online,
@@ -856,7 +857,7 @@ function Outcome({
 		refetchOnWindowFocus: false,
 		// Overseerr adds the title a moment after the approval, so the first minute is watched.
 		refetchInterval: ({ state }) =>
-			!state.data?.added &&
+			(!state.data?.added || state.data.added.before) &&
 			!state.data?.failed &&
 			state.dataUpdateCount + state.errorUpdateCount < 6
 				? 10_000
@@ -870,7 +871,10 @@ function Outcome({
 				);
 				return answer.progress;
 			} catch (error) {
-				if (error instanceof Response && error.status === 401) onUnauthorized();
+				if (error instanceof Response && error.status === 401) {
+					queryClient.removeQueries({ queryKey: mediaRequestsQueryRoot });
+					onUnauthorized();
+				}
 				throw error;
 			}
 		},
@@ -916,8 +920,10 @@ function Outcome({
 		]);
 	if (now?.added)
 		steps.push([
-			`Added to ${now.added.manager ?? "Radarr or Sonarr"}`,
-			"Reported by Overseerr",
+			`${now.added.before ? "Already in" : "Added to"} ${now.added.manager ?? "Radarr or Sonarr"}`,
+			now.added.before
+				? "It was there before this approval"
+				: "Reported by Overseerr",
 			true,
 		]);
 	if (now?.downloads)

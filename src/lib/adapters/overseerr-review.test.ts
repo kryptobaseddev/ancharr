@@ -29,6 +29,7 @@ function fakeOverseerr(initial = 1) {
 		postReply: 200 as number | "hang",
 		media: {} as Record<string, unknown>,
 		is4k: false,
+		seasons: [] as { seasonNumber: number }[],
 		servers: [{ id: 0, name: "Radarr" }] as unknown,
 		reads: [] as string[],
 	};
@@ -42,6 +43,8 @@ function fakeOverseerr(initial = 1) {
 		state.reads.push(url.pathname);
 		if (url.pathname === "/api/v1/service/radarr")
 			return Response.json(state.servers);
+		if (url.pathname === "/api/v1/service/sonarr")
+			return Response.json([{ id: 0, name: "Sonarr" }]);
 		const match = /^\/api\/v1\/request\/(\d+)(?:\/(approve|decline))?$/.exec(
 			url.pathname,
 		);
@@ -58,6 +61,7 @@ function fakeOverseerr(initial = 1) {
 			id: Number(match[1]),
 			status: state.status,
 			is4k: state.is4k,
+			seasons: state.seasons,
 			media: {
 				mediaType: state.mediaType,
 				tmdbId: state.tmdbId,
@@ -365,18 +369,67 @@ it("follows an approved request with reads only, and says no more than Overseerr
 		library: "all",
 		checkedAt,
 	});
-	t.state.media = { status: 4 };
 	t.state.status = 4;
-	expect((await follow()).body.progress).toEqual({
-		failed: true,
-		library: "some",
-		checkedAt,
-	});
+	expect((await follow()).body.progress).toEqual({ failed: true, checkedAt });
 
 	// Another title under the same number is not this request.
 	t.state.tmdbId = 604;
 	expect((await follow()).status).toBe(409);
 	expect(t.state.posts).toHaveLength(posts);
+});
+
+it("never takes an earlier season for the one just approved", async () => {
+	const t = await setup();
+	await t.enable();
+	const { sqlite } = t;
+	t.state.mediaType = "tv";
+	sqlite.exec(
+		'UPDATE providers SET config_json = replace(config_json, \'"mediaType":"movie"\', \'"mediaType":"tv"\')',
+	);
+	const season = (seasonNumber: number, status: number) => ({
+		seasonNumber,
+		status,
+	});
+	// Season 1 is in the library and season 1 extras download; season 2 is asked for.
+	t.state.seasons = [{ seasonNumber: 2 }];
+	const media = {
+		status: 4,
+		serviceId: 0,
+		externalServiceId: 12,
+		downloadStatus: [
+			{ size: 10, sizeLeft: 5, episode: { seasonNumber: 1 } },
+			{ size: 10, sizeLeft: 5 },
+		],
+		seasons: [season(1, 5), season(2, 3)],
+	};
+	t.state.media = media;
+	const { job } = await t.propose();
+	await t.call({ approve: job.id, planHash: job.planHash });
+	const follow = async () =>
+		(await (await t.call({ requestProgress: job.id })).json()).progress;
+	const checkedAt = expect.any(String);
+	expect(await follow()).toEqual({
+		failed: false,
+		added: { manager: "Sonarr", before: true },
+		checkedAt,
+	});
+	t.state.media = {
+		...media,
+		downloadStatus: [{ size: 10, sizeLeft: 4, episode: { seasonNumber: 2 } }],
+		seasons: [season(1, 5), season(2, 4)],
+	};
+	expect(await follow()).toMatchObject({
+		downloads: { count: 1, percent: 60 },
+		library: "some",
+	});
+	// Every season asked for is there, though the series as a whole is not.
+	t.state.media = { ...media, seasons: [season(1, 5), season(2, 5)] };
+	expect(await follow()).toMatchObject({ library: "all" });
+	// Removed and added again since: a new number, so this approval did it.
+	t.state.media = { ...media, externalServiceId: 13 };
+	expect((await follow()).added).toEqual({ manager: "Sonarr" });
+	t.state.status = 4;
+	expect(await follow()).toEqual({ failed: true, checkedAt });
 });
 
 it("marks the plan stale when Overseerr no longer reports it pending and sends nothing", async () => {
