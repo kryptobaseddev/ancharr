@@ -146,7 +146,7 @@ const nodeText = (node: ReactTestInstance): string =>
 		.join(" ")
 		.replace(/\s+/g, " ");
 
-async function review(providers: Provider[] = []) {
+async function review(providers: Provider[] = [], label = device.label) {
 	const onCheck = vi.fn(async () => true);
 	const onSaved = vi.fn(async () => undefined);
 	const onUnauthorized = vi.fn();
@@ -159,7 +159,7 @@ async function review(providers: Provider[] = []) {
 				providers={[syntheticDnsProvider(), ...providers]}
 				resume={{
 					key: "blank",
-					values: device,
+					values: { ...device, label },
 					profile: "generic",
 					step: "hostname",
 				}}
@@ -303,8 +303,73 @@ it("says what is missing and still saves", async () => {
 		"No HTTPS yet. No private address of your proxy is recorded.",
 	);
 	expect(view.text()).toContain("a NAS needs a saved connection");
+	// A name set up alone would stand in the way of HTTPS later, so it is not the default.
+	expect(view.boxes()[0].props.checked).toBe(false);
+	expect(view.text()).toContain("you first remove this record there");
 	await view.submit();
-	expect(kinds().at(-1)).toBe("approve route");
+	expect(kinds().at(-1)).toBe("approve save");
+});
+
+it("keeps the created name and shows the server's account when the proxy refuses", async () => {
+	const guidance =
+		"NGINX Proxy Manager rejected the proxy host. The DNS record was created and left in place.";
+	server.approve = () => ({
+		status: "failed",
+		result: {
+			targetType: "host",
+			targetId: "backup-box",
+			fqdn: "vault.lab.example",
+			recordIp: "192.0.2.10",
+			upstream: "https://192.0.2.60:9443",
+			zone: "lab.example",
+			dns: "create",
+			proxy: "create",
+			outcome: "failed",
+			guidance,
+			kbRecorded: false,
+		},
+		steps: [
+			{ name: "route.dns", status: "running", createdAt: at },
+			{ name: "route.dns", status: "succeeded", createdAt: at },
+			{ name: "route.proxy", status: "running", createdAt: at },
+			{ name: "route.proxy", status: "failed", createdAt: at },
+		],
+	});
+	const view = await review();
+	await view.submit();
+	expect(view.text()).toContain("vault.lab.example → 192.0.2.10");
+	expect(view.text()).toContain(guidance);
+	expect(view.text()).not.toContain("The server did not confirm this");
+});
+
+it("names the check in the review when only an address is saved", async () => {
+	const view = await review([nas], "");
+	expect(view.text()).toContain("Monitoring: checks Backup readings once.");
+	expect(view.text()).toContain("without a name or HTTPS");
+	expect(view.text()).not.toContain("does not contact");
+	await view.submit();
+	expect(kinds()).toEqual(["kb_add_device", "approve save"]);
+	expect(view.onCheck.mock.calls).toEqual([["nas-1"]]);
+});
+
+it("says so without a check when only an address is saved", async () => {
+	const view = await review([], "");
+	expect(view.text()).toContain("does not contact");
+	await view.submit();
+	expect(view.onCheck).not.toHaveBeenCalled();
+});
+
+it("stops everything once the sign-in ended, and the receipt says so", async () => {
+	server.approve = () => {
+		throw new Response(null, { status: 401 });
+	};
+	const view = await review([nas]);
+	await view.submit();
+	expect(view.onUnauthorized).toHaveBeenCalledOnce();
+	expect(view.text()).toContain(
+		"Your sign-in ended before the server answered",
+	);
+	expect(view.onCheck).not.toHaveBeenCalled();
 });
 
 it("checks only connections without a good recent reading", () => {

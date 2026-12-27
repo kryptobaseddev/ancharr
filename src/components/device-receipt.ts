@@ -64,7 +64,20 @@ export interface ReceiptLine {
 /** The server's receipt, why there is none, or undefined: approved, and no answer yet. */
 type Outcome<Job> = Job | string | undefined;
 
-const unconfirmed = (outcome: Outcome<unknown>): PartResult =>
+const NOT_STARTED = "Not started, because the private address stopped.";
+const UNCONFIRMED =
+	"The server did not confirm this. Check the action journal in Hub AI before trying again.";
+
+/** The last thing the server journaled for each half of a route. */
+const stepsOf = ({ steps }: RouteJob) => ({
+	dns: steps.findLast(({ name }) => name === "route.dns"),
+	proxy: steps.findLast(({ name }) => name === "route.proxy"),
+});
+
+/** What one approved change ended in. A stopped one shows the server's own account and undo steps. */
+const unconfirmed = (
+	outcome: Outcome<{ result?: { guidance?: string } | null }>,
+): PartResult =>
 	outcome === undefined
 		? { state: "open", detail: "Approved. Waiting for the server to confirm." }
 		: {
@@ -72,7 +85,7 @@ const unconfirmed = (outcome: Outcome<unknown>): PartResult =>
 				detail:
 					typeof outcome === "string"
 						? outcome
-						: "The server did not confirm this. Check the action journal in Hub AI before trying again.",
+						: outcome.result?.guidance || UNCONFIRMED,
 			};
 
 /** A later attempt never takes back what was already confirmed. */
@@ -99,13 +112,31 @@ export function recordRoute<R extends DeviceReceipt | ServiceReceipt>(
 			: undefined;
 	const part = (detail: string): PartResult =>
 		at ? { state: "done", detail, at } : unconfirmed(outcome);
+	const recorded = `${fqdn} → ${preview.recordIp}`;
+	// The proxy stopped after the name was read back: the name stays, and the receipt says so.
+	const stopped =
+		!at && typeof outcome === "object" ? stepsOf(outcome) : undefined;
+	const nameAt =
+		stopped &&
+		["succeeded", "skipped"].includes(stopped.dns?.status ?? "") &&
+		["failed", "unverified"].includes(stopped.proxy?.status ?? "")
+			? stopped.dns?.createdAt
+			: undefined;
 	return {
 		...receipt,
 		// HTTPS is added later to the name that was confirmed, not to the one first typed.
-		label: at ? input.label : receipt.label || input.label,
-		address: settle(receipt.address, part(`${fqdn} → ${preview.recordIp}`)),
+		label: at || nameAt ? input.label : receipt.label || input.label,
+		address: settle(
+			receipt.address,
+			nameAt ? { state: "done", detail: recorded, at: nameAt } : part(recorded),
+		),
 		https: input.proxy
-			? settle(receipt.https, part(`${fqdn} → ${preview.upstream}`))
+			? settle(
+					receipt.https,
+					stopped && !stopped.proxy
+						? { state: "failed", detail: NOT_STARTED }
+						: part(`${fqdn} → ${preview.upstream}`),
+				)
 			: receipt.https,
 	};
 }
@@ -125,7 +156,7 @@ export const routeParts = (
 			https: part(
 				problem === undefined
 					? "Follows with the private address."
-					: "Not started, because the private address stopped.",
+					: NOT_STARTED,
 			),
 		}),
 	};

@@ -84,6 +84,7 @@ const routeStepSchema = object({
 	resourceId: string()
 		.regex(/^(?:[\w.:/-]{1,256}|route:[\w.-]{1,253})$/)
 		.nullish(),
+	createdAt: string().optional(),
 });
 export const routeJobSchema = object({
 	id: uuid(),

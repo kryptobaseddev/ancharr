@@ -37,6 +37,7 @@ import { appPages } from "./network-tables";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import {
+	firstWish,
 	needsCheck,
 	type ReviewedRoute,
 	type RouteSuggestion,
@@ -216,7 +217,7 @@ export function AddService({
 	const setSaved = onReceipt ?? setOwnReceipt;
 	const step: Step = saved ? "done" : formStep;
 	const [suggestedRoute, setSuggestedRoute] = useState<RouteSuggestion>();
-	const [wish, setWish] = useState({ name: true, https: true });
+	const [wish, setWish] = useState(() => firstWish());
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
@@ -364,7 +365,7 @@ export function AddService({
 				}
 				setJob(pending);
 				setSuggestedRoute(offered);
-				setWish({ name: true, https: true });
+				setWish(firstWish(offered));
 			}
 			return setStep("review");
 		}
@@ -411,7 +412,7 @@ export function AddService({
 
 	/** The rest of the approved review, in order. A route that stops never stops the checks. */
 	async function setUp(service: HubService, route?: ReviewedRoute) {
-		if (
+		const end =
 			route &&
 			(await runReviewedRoute<ServiceReceipt>(
 				route,
@@ -420,9 +421,9 @@ export function AddService({
 						was?.service.id === service.id ? update(was) : was,
 					),
 				onUnauthorized,
-			))
-		)
-			await refreshed(service);
+			));
+		if (end === "signed-out") return;
+		if (end === "done") await refreshed(service);
 		for (const { id } of checks) await onCheck?.(id);
 	}
 
@@ -837,14 +838,15 @@ export function AddService({
 						<OfflineReadOnlyNotice message="Saving services is disabled while offline." />
 					)}
 					<ServiceReview preview={preview} sample={sample}>
-						{named && suggestedRoute && (
+						{named || checks.length ? (
 							<RouteWishes
-								fqdn={hostname.fqdn}
+								fqdn={named ? hostname.fqdn : ""}
 								ip={preview.kb.ip}
 								upstream={preview.kb.url}
-								suggestion={suggestedRoute}
+								suggestion={named ? suggestedRoute : undefined}
 								wish={wish}
 								onChange={setWish}
+								disabled={busy}
 							>
 								<p className="hub-caption">
 									{checks.length
@@ -854,7 +856,7 @@ export function AddService({
 											: "Monitoring: needs a saved connection to this app. You can add it after saving."}
 								</p>
 							</RouteWishes>
-						)}
+						) : undefined}
 					</ServiceReview>
 				</>
 			)}

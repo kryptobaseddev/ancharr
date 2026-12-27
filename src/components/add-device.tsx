@@ -41,6 +41,7 @@ import { KindChoice, receipt } from "./kind-choice";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
 import {
+	firstWish,
 	needsCheck,
 	type ReviewedRoute,
 	type RouteSuggestion,
@@ -310,7 +311,7 @@ export function AddDevice({
 	const setSaved = onReceipt ?? setOwnReceipt;
 	const step: Step = saved ? "done" : formStep;
 	const [suggestion, setSuggestion] = useState<RouteSuggestion>();
-	const [wish, setWish] = useState({ name: true, https: true });
+	const [wish, setWish] = useState(() => firstWish());
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
@@ -516,7 +517,7 @@ export function AddDevice({
 				}
 				setJob(pending);
 				setSuggestion(offered);
-				setWish({ name: true, https: true });
+				setWish(firstWish(offered));
 			}
 			return setStep("review");
 		}
@@ -570,16 +571,16 @@ export function AddDevice({
 
 	/** The rest of the approved review, in order. A route that stops never stops the checks. */
 	async function setUp(host: HubHost, route?: ReviewedRoute) {
-		if (
+		const end =
 			route &&
 			(await runReviewedRoute<DeviceReceipt>(
 				route,
 				(update) =>
 					setSaved((was) => (was?.host.id === host.id ? update(was) : was)),
 				onUnauthorized,
-			))
-		)
-			await refreshed(host);
+			));
+		if (end === "signed-out") return;
+		if (end === "done") await refreshed(host);
 		for (const { id } of checks) await onCheck?.(id);
 	}
 
@@ -1134,14 +1135,15 @@ export function AddDevice({
 						<OfflineReadOnlyNotice message="Saving devices is disabled while offline." />
 					)}
 					<OnboardingReview preview={preview} sample={sample}>
-						{named && suggestion && (
+						{named || checks.length ? (
 							<RouteWishes
-								fqdn={hostname.fqdn}
+								fqdn={named ? hostname.fqdn : ""}
 								ip={values.ip}
 								upstream={preview.adminTarget}
-								suggestion={suggestion}
+								suggestion={named ? suggestion : undefined}
 								wish={wish}
 								onChange={setWish}
+								disabled={busy}
 							>
 								<p className="hub-caption">
 									{checks.length
@@ -1151,7 +1153,7 @@ export function AddDevice({
 											: "Monitoring: a NAS needs a saved connection with its own sign-in. You can add it after saving."}
 								</p>
 							</RouteWishes>
-						)}
+						) : undefined}
 					</OnboardingReview>
 					{profile === "synology" && (
 						<NasConnection

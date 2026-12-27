@@ -40,11 +40,20 @@ const suggestionSchema = object({
 });
 export type RouteSuggestion = Infer<typeof suggestionSchema>;
 
-/** Which offered parts the owner wants; both, until a box is cleared. */
+/** Which offered parts the owner wants. */
 export interface RouteWish {
 	name: boolean;
 	https: boolean;
 }
+
+/**
+ * Both parts, until a box is cleared. Without HTTPS the name starts cleared: it would point at the
+ * device, and the server never changes that record to the proxy later.
+ */
+export const firstWish = (offered?: RouteSuggestion): RouteWish => ({
+	name: Boolean(offered?.https),
+	https: true,
+});
 
 /** What the server can set up for this name without another choice. Changes nothing. */
 export async function suggestRoute(label: string): Promise<RouteSuggestion> {
@@ -114,10 +123,15 @@ function planProblem(
 		return `Nothing was changed: ${preview.reason ?? "this route cannot be applied"}`;
 }
 
+const signedOut = (phase: RoutePhase) =>
+	phase === "approve"
+		? "Your sign-in ended before the server answered. Check the action journal in Hub AI before trying again."
+		: "Your sign-in ended before this was approved. Nothing was changed.";
+
 /**
  * Carries out a route the owner approved in the review: the server previews it, stores the exact
  * plan and applies it once. It stops at the first difference or refusal and never repeats a step.
- * True only when the server confirmed the route.
+ * "done" only when the server confirmed the route; "signed-out" when nothing more may be sent.
  */
 export async function runReviewedRoute<
 	R extends DeviceReceipt | ServiceReceipt,
@@ -125,7 +139,7 @@ export async function runReviewedRoute<
 	reviewed: ReviewedRoute,
 	record: (update: (was: R) => R) => void,
 	onUnauthorized: () => void,
-): Promise<boolean> {
+): Promise<"done" | "stopped" | "signed-out"> {
 	let phase: RoutePhase = "preview";
 	let preview: RoutePreview | undefined;
 	try {
@@ -142,7 +156,7 @@ export async function runReviewedRoute<
 				...was,
 				...routeParts(Boolean(reviewed.input.proxy), problem),
 			}));
-			return false;
+			return "stopped";
 		}
 		phase = "provision";
 		const job = parseRouteJobResponse(
@@ -155,20 +169,18 @@ export async function runReviewedRoute<
 			job,
 		);
 		record((was) => recordRoute(was, plan, done));
-		return routeSucceeded(done);
+		return routeSucceeded(done) ? "done" : "stopped";
 	} catch (error) {
-		if (error instanceof SessionChangedError) return false;
-		if (error instanceof Response && error.status === 401) {
-			onUnauthorized();
-			return false;
-		}
-		const message = routeErrorMessage(phase, error);
+		const expired = error instanceof Response && error.status === 401;
+		const ended = expired || error instanceof SessionChangedError;
+		const message = ended ? signedOut(phase) : routeErrorMessage(phase, error);
 		record((was) =>
 			preview && phase === "approve"
 				? recordRoute(was, preview, message)
 				: { ...was, ...routeParts(Boolean(reviewed.input.proxy), message) },
 		);
-		return false;
+		if (expired) onUnauthorized();
+		return ended ? "signed-out" : "stopped";
 	}
 }
 
@@ -179,22 +191,28 @@ export const needsCheck = (providers: Provider[], now = Date.now()) =>
 			!reading?.ok || !(now - Date.parse(reading.checkedAt) <= OLD),
 	);
 
-/** The parts that the review's one button sets up after saving, each with its exact effect. */
+/**
+ * The parts that the review's one button sets up after saving, each with its exact effect. Without a
+ * suggestion no name was asked for, and only the monitoring line applies.
+ */
 export function RouteWishes({
 	fqdn,
 	ip,
 	upstream,
-	suggestion,
+	suggestion = {},
 	wish,
 	onChange,
+	disabled,
 	children,
 }: {
 	fqdn: string;
 	ip: string;
 	upstream: string;
-	suggestion: RouteSuggestion;
+	suggestion?: RouteSuggestion;
 	wish: RouteWish;
 	onChange: (wish: RouteWish) => void;
+	/** While saving, the choice is already sent. */
+	disabled?: boolean;
 	/** The monitoring line. */
 	children?: ReactNode;
 }) {
@@ -211,6 +229,7 @@ export function RouteWishes({
 						type="checkbox"
 						className="mt-1 size-4 shrink-0"
 						checked={wish.name}
+						disabled={disabled}
 						onChange={(event) =>
 							onChange({ ...wish, name: event.target.checked })
 						}
@@ -219,6 +238,8 @@ export function RouteWishes({
 						<span className="block font-medium">Private name {fqdn}</span>
 						<span className="hub-caption block">
 							{`${dns.name} gets the record ${fqdn} → ${secured ? `${secured.address}, your proxy` : ip}.`}
+							{!secured &&
+								" This is without HTTPS. To add HTTPS later, you first remove this record there, because the name must then point to your proxy."}
 						</span>
 					</span>
 				</label>
@@ -229,7 +250,7 @@ export function RouteWishes({
 						type="checkbox"
 						className="mt-1 size-4 shrink-0"
 						checked={wish.name && wish.https}
-						disabled={!wish.name}
+						disabled={disabled || !wish.name}
 						onChange={(event) =>
 							onChange({ ...wish, https: event.target.checked })
 						}
@@ -246,15 +267,20 @@ export function RouteWishes({
 			{problem && (
 				<p className="text-sm text-(--ancharr-warning)">
 					{dns ? "No HTTPS yet. " : "No private name yet. "}
-					{problem} You can add it after saving.
+					{problem} You can set up the name and HTTPS together after saving.
 				</p>
 			)}
+			{!dns && !problem && (
+				<p className="hub-caption">Reached by {ip}, without a name or HTTPS.</p>
+			)}
 			{children}
-			<p className="hub-caption">
-				The server checks each step again before it changes anything, and stops
-				if it differs from this review. A Tailscale tag stays a separate
-				approval.
-			</p>
+			{dns && (
+				<p className="hub-caption">
+					The server checks each step again before it changes anything, and
+					stops if it differs from this review. A Tailscale tag stays a separate
+					approval.
+				</p>
+			)}
 		</section>
 	);
 }

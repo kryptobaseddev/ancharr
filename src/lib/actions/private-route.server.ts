@@ -670,7 +670,7 @@ export async function suggestPrivateRoute(
 	if (!certificate || !accessList)
 		return {
 			dns,
-			problem: `Your private routes do not share one ${certificate ? "access list" : "valid certificate"}, so choose it in route setup.`,
+			problem: `Your existing private routes do not show which ${certificate ? "access list" : "certificate"} to use, so choose it in route setup.`,
 		};
 	return {
 		dns,
