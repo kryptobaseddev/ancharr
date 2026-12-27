@@ -1088,8 +1088,11 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 			pwaAuth.current = next;
 			await act(async () => {
 				tree.update(app(client, true));
-				await new Promise((resolve) => setTimeout(resolve, 20));
 			});
+			for (let tries = 0; screen() === "loading" && tries < 100; tries++)
+				await act(async () => {
+					await new Promise((resolve) => setTimeout(resolve, 10));
+				});
 		}
 		beforeEach(async () => {
 			globalThis.fetch = vi.fn(
