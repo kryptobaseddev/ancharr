@@ -713,7 +713,7 @@ export function MediaRequests({
 						<dl className="space-y-2 text-sm">
 							{row.requestedBy && (
 								<div className="flex justify-between gap-4">
-									<dt className="hub-caption">Requested by</dt>
+									<dt className="hub-caption shrink-0">Requested by</dt>
 									<dd className="min-w-0 wrap-anywhere">{row.requestedBy}</dd>
 								</div>
 							)}

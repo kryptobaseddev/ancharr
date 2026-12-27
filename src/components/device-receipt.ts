@@ -1,6 +1,6 @@
 import type { Provider } from "#/lib/adapters/providers";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
-import type { HubHost } from "./hub-data";
+import type { HubHost, HubService } from "./hub-data";
 import {
 	freshnessText,
 	groupNasItems,
@@ -26,23 +26,35 @@ interface PartResult {
 	at?: string;
 }
 
-/** One added device and what was really set up for it. Kept by the workspace, never stored. */
-export interface DeviceReceipt {
+/** One saved entry and what was really set up for it. Kept by the workspace, never stored. */
+interface SavedReceipt {
 	/** The form it came from: a suggestion's key, or "blank". */
 	key: string;
-	host: HubHost;
-	/** When the server read the saved device back. */
+	/** When the server read the saved entry back. */
 	at?: string;
 	job?: string;
 	/** The private name that was asked for; empty means address only. */
 	label: string;
 	address?: PartResult;
 	https?: PartResult;
+}
+export interface DeviceReceipt extends SavedReceipt {
+	host: HubHost;
 	tag?: PartResult;
+}
+export interface ServiceReceipt extends SavedReceipt {
+	service: HubService;
 }
 
 export interface ReceiptLine {
-	id: "saved" | "address" | "https" | "tag" | "monitoring";
+	id:
+		| "saved"
+		| "address"
+		| "https"
+		| "tag"
+		| "monitoring"
+		| "container"
+		| "check";
 	title: string;
 	state: "done" | "skipped" | "failed" | "open" | "attention" | "example";
 	detail: string;
@@ -68,14 +80,17 @@ const settle = (was: PartResult | undefined, now: PartResult) =>
 	now.state !== "done" && was?.state === "done" ? was : now;
 
 /** Add the end of an approved route change. */
-export function recordRoute(
-	receipt: DeviceReceipt,
+export function recordRoute<R extends DeviceReceipt | ServiceReceipt>(
+	receipt: R,
 	preview: RoutePreview,
 	outcome: Outcome<RouteJob>,
-): DeviceReceipt {
+): R {
 	const { input, fqdn } = preview;
-	if (input.targetType !== "host" || input.targetId !== receipt.host.id)
-		return receipt;
+	const [type, id] =
+		"service" in receipt
+			? ["service", receipt.service.id]
+			: ["host", receipt.host.id];
+	if (input.targetType !== type || input.targetId !== id) return receipt;
 	const at =
 		typeof outcome === "object" &&
 		routeSucceeded(outcome) &&
@@ -136,9 +151,9 @@ export function matchNasProviders(
 	});
 }
 
-type Part = Omit<ReceiptLine, "id" | "title">;
+export type Part = Omit<ReceiptLine, "id" | "title">;
 /** Older than the longest automatic interval, a day, with time for that check to finish. */
-const OLD = 26 * 3_600_000;
+export const OLD = 26 * 3_600_000;
 /** Not read is not good: the NAS itself could not say. */
 const unsure = /unknown|not initiali[sz]ed/i;
 /** The worst comes first, so a good connection never hides a bad one. */
@@ -201,16 +216,49 @@ function monitoring(
 			};
 }
 
-const example = (detail: string): Part => ({ state: "example", detail });
-const skipped = (detail: string): Part => ({ state: "skipped", detail });
-const open = (detail: string): Part => ({ state: "open", detail });
+export const example = (detail: string): Part => ({ state: "example", detail });
+export const skipped = (detail: string): Part => ({ state: "skipped", detail });
+export const open = (detail: string): Part => ({ state: "open", detail });
 
-function savedPart(host: HubHost | undefined, at?: string): Part {
-	if (!host)
-		return open("Not in the inventory shown here. Reload to look again.");
-	return at
-		? { state: "done", detail: host.url ?? host.ip, at }
-		: open("The server did not say when it read this back.");
+/** The entry itself, its private address and HTTPS: the same for a device and a service. */
+export function savedLines(
+	{ label, address, https, at }: SavedReceipt,
+	/** The entry as the inventory has it now; undefined when it is not there. */
+	entry: { ip: string; url?: string } | undefined,
+	sample: boolean,
+	noun: "device" | "service",
+): ReceiptLine[] {
+	const saved = !entry
+		? open("Not in the inventory shown here. Reload to look again.")
+		: at
+			? { state: "done" as const, detail: entry.url ?? entry.ip, at }
+			: open("The server did not say when it read this back.");
+	// What was tried is shown first, also when no name is wanted after all.
+	const addressPart =
+		address ??
+		(!label
+			? skipped("Reached by its IP address")
+			: sample
+				? example(`The name ${label} would point to this ${noun}`)
+				: open(`The name ${label} is not set up yet`));
+	const httpsPart =
+		https ??
+		(address
+			? skipped("No HTTPS proxy was chosen")
+			: !label
+				? skipped("No private address to secure")
+				: sample
+					? example("Your proxy would secure it")
+					: open("Set up together with the private address"));
+	return [
+		{
+			id: "saved",
+			title: "Saved in inventory",
+			...(sample ? example("In this tab only") : saved),
+		},
+		{ id: "address", title: "Private address", ...addressPart },
+		{ id: "https", title: "Secure connection (HTTPS)", ...httpsPart },
+	];
 }
 
 /** The five parts in a fixed order. Nothing reads done from a plan or an intention. */
@@ -229,32 +277,9 @@ export function receiptLines({
 	sample: boolean;
 	now?: number;
 }): ReceiptLine[] {
-	const { label, address, https, tag } = receipt;
-	// What was tried is shown first, also when no name is wanted after all.
-	const addressPart =
-		address ??
-		(!label
-			? skipped("Reached by its IP address")
-			: sample
-				? example(`The name ${label} would point to this device`)
-				: open(`The name ${label} is not set up yet`));
-	const httpsPart =
-		https ??
-		(address
-			? skipped("No HTTPS proxy was chosen")
-			: !label
-				? skipped("No private address to secure")
-				: sample
-					? example("Your proxy would secure it")
-					: open("Set up together with the private address"));
+	const { tag } = receipt;
 	return [
-		{
-			id: "saved",
-			title: "Saved in inventory",
-			...(sample ? example("In this tab only") : savedPart(host, receipt.at)),
-		},
-		{ id: "address", title: "Private address", ...addressPart },
-		{ id: "https", title: "Secure connection (HTTPS)", ...httpsPart },
+		...savedLines(receipt, host, sample, "device"),
 		{
 			id: "tag",
 			title: "Tailscale tag",
@@ -273,3 +298,14 @@ export function receiptLines({
 /** Nothing left to do or to look at. */
 export const receiptSettled = (lines: ReceiptLine[]): boolean =>
 	lines.every(({ state }) => ["done", "skipped", "example"].includes(state));
+
+/** Whether closing may forget a service's receipt: all but a route in progress is read again. */
+export const routeSettled = (
+	receipt: ServiceReceipt,
+	sample: boolean,
+): boolean =>
+	receiptSettled(
+		savedLines(receipt, receipt.service, sample, "service").filter(
+			({ id }) => id !== "saved",
+		),
+	);

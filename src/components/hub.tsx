@@ -69,7 +69,10 @@ import {
 	receiptSettled,
 	recordRoute,
 	recordTag,
+	routeSettled,
+	type ServiceReceipt,
 } from "./device-receipt";
+import { dialogFocusTarget } from "./dialog-focus";
 import { GettingStarted, LiveSetup } from "./getting-started";
 import {
 	exitWizard,
@@ -956,18 +959,24 @@ export function pageScreens(hash: string, access: NavAccess) {
 	}
 }
 
+const isServicePanel = (panel: Panel | undefined) =>
+	panel === "add-service" ||
+	(typeof panel === "object" &&
+		("addService" in panel ||
+			"addServiceDraft" in panel ||
+			"addServiceHostId" in panel));
+
+/** Where a dialog that was started from a receipt goes back to. */
+const backLabel = (receipt: Panel) =>
+	`Back to ${isServicePanel(receipt) ? "service" : "device"} setup`;
+
 function panelScreens(panel: Panel | undefined) {
 	if (!panel || panel === "search") return [];
 	if (panel === "notifications") return [NotificationCenter];
 	if (panel === "add" || (typeof panel === "object" && "addDevice" in panel))
 		return [AddDevice];
-	if (
-		panel === "add-service" ||
-		"addService" in panel ||
-		"addServiceDraft" in panel ||
-		"addServiceHostId" in panel
-	)
-		return [AddService];
+	if (isServicePanel(panel)) return [AddService];
+	if (typeof panel !== "object") return [];
 	if ("routeSetup" in panel) return [RouteSetup];
 	if ("tagNas" in panel) return [TailscaleTagging];
 	return [];
@@ -1494,6 +1503,8 @@ export function Workspace({
 	const deferredPanel = useDeferredValue(requestedPanel);
 	/** What was really set up for the device added last; gone with the account or a reload. */
 	const [deviceReceipt, setDeviceReceipt] = useState<DeviceReceipt>();
+	/** The same for the service added last. */
+	const [serviceReceipt, setServiceReceipt] = useState<ServiceReceipt>();
 	/** The dialog that Connections was opened from, and its form as typed. */
 	const [returnTo, setReturnTo] = useState<{
 		panel: Panel;
@@ -1528,6 +1539,7 @@ export function Workspace({
 	const dialogContent = useRef<HTMLDivElement>(null);
 	const dialogClose = useRef<HTMLButtonElement>(null);
 	const dialogInteracted = useRef(false);
+	const dialogOpener = useRef<HTMLElement>(null);
 	const focusLoadedDialogControl = useCallback(
 		(marker: HTMLSpanElement | null) => {
 			if (!marker || dialogInteracted.current) return;
@@ -1991,6 +2003,7 @@ export function Workspace({
 		setQuery("");
 		clearAssistantHandoff();
 		setDeviceReceipt(undefined);
+		setServiceReceipt(undefined);
 		go("welcome");
 	}
 
@@ -3374,6 +3387,12 @@ export function Workspace({
 		);
 	function closePanel() {
 		setPanel(undefined);
+		if (isServicePanel(panel)) {
+			setReturnTo((was) => (isServicePanel(was?.panel) ? undefined : was));
+			if (shownServiceReceipt && routeSettled(shownServiceReceipt, sample))
+				setServiceReceipt(undefined);
+			return;
+		}
 		// Closing another dialog leaves the typed form alone, and a receipt that may still get a result.
 		if (panel !== "add" && !deviceDraft) return;
 		forgetForm();
@@ -3402,13 +3421,23 @@ export function Workspace({
 		panel && typeof panel === "object" && "addServiceHostId" in panel
 			? panel.addServiceHostId
 			: undefined;
+	const serviceKey =
+		linkDraft?.key ?? serviceDraft?.key ?? serviceHostId ?? "blank";
+	const shownServiceReceipt =
+		panel === "add-service" || serviceReceipt?.key === serviceKey
+			? serviceReceipt
+			: undefined;
+	/** Undefined while they could not be read, and in the sample. */
+	const savedProviders =
+		sample ||
+		connections.failed ||
+		(connections.busy && !connections.providers.length)
+			? undefined
+			: connections.providers;
 	const widePanel =
 		panel === "add" ||
-		panel === "add-service" ||
+		isServicePanel(panel) ||
 		!!deviceDraft ||
-		!!linkDraft ||
-		!!serviceDraft ||
-		!!serviceHostId ||
 		(panel && typeof panel === "object" && "routeSetup" in panel);
 	return (
 		<div
@@ -3673,19 +3702,21 @@ export function Workspace({
 				)}
 				{returnTo && page === "connections" && (
 					<section
-						aria-label="Device setup"
+						aria-label="Setup in progress"
 						className="hub-card mb-4 flex flex-wrap items-center justify-between gap-3"
 					>
 						<p className="hub-caption">
-							Your device setup is kept until you are done here.
+							Your setup is kept until you are done here.
 						</p>
 						<Button
 							type="button"
 							className="h-11 w-full sm:w-auto"
-							{...intent(AddDevice)}
+							{...intent(
+								isServicePanel(returnTo.panel) ? AddService : AddDevice,
+							)}
 							onClick={() => setPanel(returnTo.panel)}
 						>
-							Back to device setup
+							{backLabel(returnTo.panel)}
 						</Button>
 					</section>
 				)}
@@ -3801,6 +3832,18 @@ export function Workspace({
 						ref={dialogContent}
 						onOpenAutoFocus={() => {
 							dialogInteracted.current = false;
+							const { activeElement } = document;
+							dialogOpener.current =
+								activeElement instanceof HTMLElement &&
+								activeElement !== document.body
+									? activeElement
+									: null;
+						}}
+						onCloseAutoFocus={(event) => {
+							event.preventDefault();
+							dialogFocusTarget(dialogOpener.current, main.current)?.focus({
+								preventScroll: true,
+							});
 						}}
 						onPointerDownCapture={() => {
 							dialogInteracted.current = true;
@@ -3891,13 +3934,7 @@ export function Workspace({
 									onEnableAlerts={
 										!sample && session ? openNotifications : undefined
 									}
-									providers={
-										sample ||
-										connections.failed ||
-										(connections.busy && !connections.providers.length)
-											? undefined
-											: connections.providers
-									}
+									providers={savedProviders}
 									onConnections={
 										sample || !isAdmin
 											? undefined
@@ -3912,18 +3949,9 @@ export function Workspace({
 										returnTo?.form?.key === formKey ? returnTo.form : undefined
 									}
 								/>
-							) : panel === "add-service" ||
-								(typeof panel === "object" &&
-									("addService" in panel ||
-										"addServiceDraft" in panel ||
-										"addServiceHostId" in panel)) ? (
+							) : isServicePanel(panel) ? (
 								<AddService
-									key={
-										linkDraft?.key ??
-										serviceDraft?.key ??
-										serviceHostId ??
-										"blank"
-									}
+									key={serviceKey}
 									suggestion={linkDraft}
 									draft={serviceDraft}
 									hostId={serviceHostId}
@@ -3943,17 +3971,30 @@ export function Workspace({
 									}}
 									onSetupRoute={
 										canPreviewRoutes
-											? (service) =>
+											? (service, label) =>
 													setPanel({
 														title: "Private route setup",
 														routeSetup: {
 															targetType: "service",
 															targetId: service.id,
 														},
+														receipt: panel,
+														label,
 													})
 											: undefined
 									}
-									onView={() => go("services")}
+									onView={(page) => {
+										setServiceReceipt(undefined);
+										go(page);
+									}}
+									providers={savedProviders}
+									onConnections={
+										sample || !isAdmin
+											? undefined
+											: () => connectionsFrom(panel ?? "add-service")
+									}
+									receipt={shownServiceReceipt}
+									onReceipt={setServiceReceipt}
 								/>
 							) : panel && "routeSetup" in panel ? (
 								<RouteSetup
@@ -3971,19 +4012,27 @@ export function Workspace({
 											: go("connections")
 									}
 									onCompleted={refreshArchive}
-									onOutcome={(preview, outcome) =>
+									onOutcome={(preview, outcome) => {
 										setDeviceReceipt(
 											(was) => was && recordRoute(was, preview, outcome),
-										)
-									}
+										);
+										setServiceReceipt(
+											(was) => was && recordRoute(was, preview, outcome),
+										);
+									}}
 									label={panel.label}
-									closeLabel={panel.receipt && "Back to device setup"}
+									closeLabel={panel.receipt && backLabel(panel.receipt)}
 									onKeepPrivateIp={
 										panel.receipt &&
 										(() => {
-											setDeviceReceipt((was) =>
-												was?.address ? was : was && { ...was, label: "" },
-											);
+											const nameless = <
+												R extends DeviceReceipt | ServiceReceipt,
+											>(
+												was?: R,
+											) => (was?.address ? was : was && { ...was, label: "" });
+											if (isServicePanel(panel.receipt))
+												setServiceReceipt(nameless);
+											else setDeviceReceipt(nameless);
 											setPanel(panel.receipt);
 										})
 									}
@@ -4010,7 +4059,7 @@ export function Workspace({
 											(was) => was && recordTag(was, preview, outcome),
 										)
 									}
-									closeLabel={panel.receipt && "Back to device setup"}
+									closeLabel={panel.receipt && backLabel(panel.receipt)}
 									onUnauthorized={onUnauthorized}
 									onClose={() => setPanel(panel.receipt)}
 								/>

@@ -1,7 +1,8 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { CheckCircle2, Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type Infer, object, oneOf, string, uuid } from "#/lib/checks";
+import type { Provider } from "#/lib/adapters/providers";
+import { type Infer, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
@@ -15,22 +16,21 @@ import {
 	portSummary,
 	type ServiceSuggestion,
 } from "./container-inventory-model";
+import type { ReceiptLine, ServiceReceipt } from "./device-receipt";
+import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubService } from "./hub-data";
+import type { DesktopPage } from "./hub-navigation";
 import { Details } from "./hub-panels";
+import { receipt } from "./kind-choice";
+import { appPages } from "./network-tables";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
+import { appConnection, serviceReceiptLines } from "./service-receipt";
 import type { ServiceSuggestionDraft } from "./source-suggestions-model";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
-const receipt = object({
-	job: object({
-		id: uuid(),
-		planHash: string().length(64),
-		status: oneOf(["pending", "succeeded"]),
-	}),
-});
 type Job = Infer<typeof receipt>["job"];
 
 const serviceSchema = object({
@@ -147,6 +147,10 @@ export function AddService({
 	onSetupRoute,
 	onView,
 	onUnauthorized,
+	providers,
+	onConnections,
+	receipt: keptReceipt,
+	onReceipt,
 }: {
 	inventory: KnowledgeArchive["inventory"];
 	sample: boolean;
@@ -157,8 +161,16 @@ export function AddService({
 	/** Strictly observed values from a fresh saved provider reading; never inferred. */
 	draft?: ServiceSuggestionDraft;
 	onSaved: (service: HubService) => Promise<void>;
-	onSetupRoute?: (service: HubService) => void;
-	onView: () => void;
+	onSetupRoute?: (service: HubService, label: string) => void;
+	/** Opens the page that shows the app. */
+	onView: (page: DesktopPage) => void;
+	/** Saved provider records (no contact); undefined while loading, failed or in the sample. */
+	providers?: Provider[];
+	/** Opens Connections; omitted for members and in the sample. */
+	onConnections?: () => void;
+	/** The receipt when the workspace keeps it, so it outlives this dialog. */
+	receipt?: ServiceReceipt;
+	onReceipt?: (receipt?: ServiceReceipt) => void;
 	onUnauthorized: () => void;
 }) {
 	const { domain } = inventory;
@@ -167,11 +179,14 @@ export function AddService({
 		!sample && draft?.hostId && hosts.some((host) => host.id === draft.hostId)
 			? draft.hostId
 			: "";
-	const [step, setStep] = useState<Step>(
+	const [formStep, setStep] = useState<Exclude<Step, "done">>(
 		hostId && !suggestion && !draft ? "service" : "host",
 	);
 	const [job, setJob] = useState<Job>();
-	const [saved, setSaved] = useState<{ service: HubService; job?: string }>();
+	const [ownReceipt, setOwnReceipt] = useState<ServiceReceipt>();
+	const saved = keptReceipt ?? ownReceipt;
+	const setSaved = onReceipt ?? setOwnReceipt;
+	const step: Step = saved ? "done" : formStep;
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
@@ -223,7 +238,7 @@ export function AddService({
 		moved.current = true;
 	}, [step]);
 
-	function back(to: Step) {
+	function back(to: Exclude<Step, "done">) {
 		setJob(undefined);
 		setMessage("");
 		setStep(to);
@@ -293,7 +308,7 @@ export function AddService({
 			}
 			return setStep("review");
 		}
-		let jobId: string | undefined;
+		let done: Job | undefined;
 		if (!sample) {
 			if (!job) return back("service");
 			const result = await send({ approve: job.id, planHash: job.planHash });
@@ -304,17 +319,100 @@ export function AddService({
 				);
 				return back("service");
 			}
-			jobId = result.id;
+			done = result;
 		}
 		const service: HubService = current.kb;
-		setSaved({ service, job: jobId });
+		setSaved({
+			key: suggestion?.key ?? draft?.key ?? (hostId || "blank"),
+			service,
+			at: done?.steps?.find(
+				({ name, status }) => name === "verify" && status === "succeeded",
+			)?.createdAt,
+			job: done?.id,
+			label:
+				current.hostname.state === "available"
+					? values.label.toLowerCase()
+					: "",
+		});
 		setJob(undefined);
-		setStep("done");
 		try {
 			await onSaved(service);
 		} catch {
 			setMessage("Saved. Refresh the knowledge base to update the inventory.");
 		}
+	}
+
+	const listed =
+		saved && inventory.services?.find(({ id }) => id === saved.service.id);
+	const savedService = listed ?? saved?.service;
+	const savedOn = hosts.find(({ id }) => id === savedService?.host);
+	const app =
+		savedService && !sample
+			? appConnection(savedService, savedOn, providers)
+			: undefined;
+	const lines =
+		saved &&
+		serviceReceiptLines({
+			receipt: saved,
+			service: listed,
+			host: savedOn,
+			providers,
+			sample,
+		});
+
+	/** Each part's own next step. Every change ends in a separate approval. */
+	function partActions(all: ReceiptLine[]) {
+		if (sample || !saved || !savedService) return {};
+		const state = Object.fromEntries(all.map((line) => [line.id, line.state]));
+		const action = (text: string, onClick?: () => void) =>
+			onClick && (
+				<Button
+					type="button"
+					variant="outline"
+					className="h-11 w-full sm:w-auto"
+					onClick={onClick}
+				>
+					{text}
+				</Button>
+			);
+		const route = (text: string) =>
+			onSetupRoute
+				? action(text, () => onSetupRoute(savedService, saved.label))
+				: action("Connect your DNS server", onConnections);
+		const settled = (part: string) => part === "done" || part === "skipped";
+		return {
+			container:
+				!settled(state.container) &&
+				action("Check the Docker connection", onConnections),
+			address:
+				state.address === "failed"
+					? route("Try the address again")
+					: state.address === "open" && !saved.address
+						? route("Set up private address")
+						: state.address === "skipped" && route("Add a private address"),
+			https:
+				state.address === "done" &&
+				(state.https === "failed" || state.https === "skipped") &&
+				route(state.https === "failed" ? "Try HTTPS again" : "Add HTTPS"),
+			check:
+				!settled(state.check) &&
+				action(app ? "Check the connection" : "Connect the app", onConnections),
+		};
+	}
+
+	function another() {
+		form.reset({
+			hostId: "",
+			name: "",
+			category: "",
+			port: "",
+			scheme: "http",
+			container: "",
+			label: "",
+		});
+		setMessage("");
+		setStep("host");
+		setSaved(undefined);
 	}
 
 	const visibleSteps = (
@@ -634,6 +732,7 @@ export function AddService({
 								<Button
 									type="button"
 									variant="outline"
+									className="h-11"
 									onClick={() =>
 										field.handleChange(hostname.suggestion?.split(".")[0] ?? "")
 									}
@@ -655,39 +754,35 @@ export function AddService({
 				</>
 			)}
 
-			{step === "done" && saved && (
+			{saved && savedService && lines && (
 				<>
-					<Details
-						fields={[
-							["Endpoint", saved.service.url],
-							[
-								"Inventory",
-								sample ? "Sample · This tab only" : "Saved · Unverified",
-							],
-							["DNS and proxy", "Not changed"],
-							["Container", "Not changed"],
-							["Journal", saved.job && `Job ${saved.job.slice(0, 8)}`],
-						]}
-					/>
-					<p className="hub-caption">
-						{sample
-							? "Reload to reset the sample. "
-							: "Only the inventory entry changed, and it stays Unverified. The journal entry records this change. "}
-						Nothing on the device, the container or your network changed.
+					<p className="hub-caption wrap-anywhere">
+						{savedService.domain ?? savedService.url}
+						{savedOn && ` · ${savedOn.name}`}
+						{saved.job && ` · Job ${saved.job.slice(0, 8)}`}
 					</p>
-					<Button type="button" className="h-12 w-full" onClick={onView}>
-						View services
-					</Button>
-					{onSetupRoute && (
-						<Button
-							type="button"
-							variant="outline"
-							className="h-12 w-full"
-							onClick={() => onSetupRoute(saved.service)}
-						>
-							Set up private route (optional)
-						</Button>
+					<DeviceReceiptList lines={lines} actions={partActions(lines)} />
+					{sample && (
+						<p className="hub-caption">
+							This is an example. Nothing was contacted or changed. Reload to
+							reset the sample.
+						</p>
 					)}
+					<Button
+						type="button"
+						className="h-12 w-full"
+						onClick={() => onView(app ? appPages[app.driver].page : "services")}
+					>
+						{app ? appPages[app.driver].open : "View services"}
+					</Button>
+					<Button
+						type="button"
+						variant="ghost"
+						className="h-11 w-full"
+						onClick={another}
+					>
+						Add another service
+					</Button>
 				</>
 			)}
 
