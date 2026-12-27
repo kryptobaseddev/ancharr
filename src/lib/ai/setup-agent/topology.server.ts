@@ -37,10 +37,7 @@ function scans(runId: string): DiscoveryResult[] {
 export function connectedResolvers(runId: string): string[] {
 	const readable = listPublicProviders().filter(
 		(p) =>
-			(p.driver === "pihole" ||
-				p.driver === "technitium" ||
-				p.driver === "adguard") &&
-			p.reading?.ok,
+			(p.driver === "pihole" || p.driver === "technitium") && p.reading?.ok,
 	);
 	if (!readable.length) return [];
 	const answers = new Set(

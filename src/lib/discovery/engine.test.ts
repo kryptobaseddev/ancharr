@@ -230,16 +230,7 @@ const expected: [ServiceId, number, number, Handler][] = [
 		}),
 	],
 	["ugreen", 27, 9999, ugosPro],
-	[
-		"adguard",
-		30,
-		3000,
-		routes({
-			"/": page("", "", 302, { location: "/login.html" }),
-			"/login.html": page("AdGuard Home", '<div id="root">AdGuard Home</div>'),
-			"/control/status": page("Forbidden", "", 403),
-		}),
-	],
+	["adguard", 30, 3000, routes({ "/": page("AdGuard Home") })],
 	[
 		"traefik",
 		31,
@@ -348,19 +339,6 @@ const expected: [ServiceId, number, number, Handler][] = [
 			}),
 		}),
 	],
-	[
-		"beszel",
-		45,
-		8090,
-		routes({
-			"/": page("Beszel"),
-			"/api/health": jsonReply({
-				code: 200,
-				message: "API is healthy.",
-				data: { canBackup: false },
-			}),
-		}),
-	],
 ];
 
 const hostile =
@@ -463,19 +441,9 @@ it("identifies every supported driver but Tailscale and every listed unsupported
 		scheme: "http",
 	});
 	expect(at(30, 3000)).toMatchObject({
-		driver: "adguard",
+		driver: null,
 		service: "adguard",
-		needsCredential: true,
-	});
-	expect(at(31, 8080)).toMatchObject({
-		driver: "traefik",
-		service: "traefik",
 		needsCredential: false,
-	});
-	expect(at(45, 8090)).toMatchObject({
-		driver: "beszel",
-		service: "beszel",
-		needsCredential: true,
 	});
 	expect(at(35, 8006)).toMatchObject({
 		scheme: "https",

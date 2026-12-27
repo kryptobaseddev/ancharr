@@ -208,7 +208,6 @@ export const categories: Record<string, string> = {
 	truenas: "Storage",
 	unraid: "Storage",
 	"home-assistant": "Smart home",
-	beszel: "Monitoring",
 	grafana: "Monitoring",
 };
 

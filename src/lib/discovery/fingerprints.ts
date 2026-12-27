@@ -390,13 +390,10 @@ const caddyUpstreams: Rule = {
  *
  * technitium      /api/zones/list answers invalid-token with an errorMessage
  * pihole          /api/auth reports the session state and the time taken
- * adguard         / redirects to /login.html or /control/status refuses unauthenticated reads (or returns ServerStatus)
  * npm             /api/ answers status OK with a version
  * caddy           /reverse_proxy/upstreams on the admin API (never /config/); the Server
  *                 header alone is a proxy with no driver
- * traefik         /api/version reports Version and Codename
  * docker          /version with ApiVersion and the api-version header
- * beszel          / titles Beszel and /api/health answers PocketBase healthy JSON
  * radarr, sonarr,
  * lidarr, prowlarr  the exact /ping and a 401 on /api/v3 or /api/v1; which app it is comes
  *                 from its own title or words, never from the port, else only possible
@@ -632,43 +629,21 @@ export const fingerprints: readonly Fingerprint[] = [
 		]),
 		requires: ["/", "/desktop/?os=ugospro"],
 	},
-	supported("adguard", [3000, 80], true, [
-		title("/", /AdGuard Home/i, 0.75),
-		// "/" redirects to the login page, which names the product.
-		{
-			path: "/",
-			rule: "/ redirects to AdGuard Home /login.html",
-			weight: 0.35,
-			specific: true,
-			test: (r) =>
-				r.status >= 300 &&
-				r.status < 400 &&
-				r.headers.location === "/login.html"
-					? r.headers.location
-					: null,
-		},
-		body("/login.html", /AdGuard Home/, 0.75),
-		{
-			path: "/control/status",
-			rule: "/control/status refuses a request without credentials",
-			weight: 0.35,
-			specific: true,
-			test: (r) =>
-				r.status === 401 || r.status === 403 ? String(r.status) : null,
-		},
-		json(
-			"/control/status",
-			"AdGuard Home status API",
-			(j) =>
-				typeof j.protection_enabled === "boolean" &&
-				typeof j.running === "boolean"
-					? String(j.version ?? "running")
-					: null,
-			0.9,
-		),
-	]),
-	{
-		...supported("traefik", [8080], false, [
+	unsupported(
+		"adguard",
+		"AdGuard Home",
+		[3000, 80],
+		[
+			title("/", /AdGuard Home/i, 0.85),
+			// "/" redirects to the login page, which names the product.
+			body("/login.html", /AdGuard Home/, 0.85),
+		],
+	),
+	unsupported(
+		"traefik",
+		"Traefik",
+		[8080],
+		[
 			json(
 				"/api/version",
 				"Traefik version API",
@@ -677,22 +652,8 @@ export const fingerprints: readonly Fingerprint[] = [
 				0.9,
 			),
 			title("/dashboard/", /Traefik/i, 0.7),
-		]),
-		requires: ["/api/version"],
-	},
-	{
-		...supported("beszel", [8090], true, [
-			title("/", /^Beszel$/i, 0.75),
-			json(
-				"/api/health",
-				"Beszel PocketBase health API",
-				(j) =>
-					j.code === 200 && j.message === "API is healthy." ? "healthy" : null,
-				0.5,
-			),
-		]),
-		requires: ["/", "/api/health"],
-	},
+		],
+	),
 	supported("jellyfin", [8096, 8920], true, [
 		json(
 			"/System/Info/Public",

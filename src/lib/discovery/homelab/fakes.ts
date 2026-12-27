@@ -1464,183 +1464,6 @@ export function qbittorrent(base: Base & { key: string }): SimService {
 	};
 }
 
-/** AdGuard Home OpenAPI (/control): Basic Auth on status, rewrite list and DHCP status. */
-export function adguard(
-	base: Base & {
-		username: string;
-		password: string;
-		rewrites?: { domain: string; answer: string; enabled?: boolean }[];
-	},
-): SimService {
-	const allowed = (request: SimRequest) => {
-		const auth = basic(request);
-		return auth?.user === base.username && auth?.pass === base.password;
-	};
-	return {
-		...base,
-		truth: driver("adguard"),
-		source:
-			"https://github.com/AdguardTeam/AdGuardHome/blob/master/openapi/openapi.yaml (HTTP Basic Auth)",
-		credential: { identity: base.username, token: base.password },
-		handler: routes({
-			"/": () => ({ status: 302, headers: { location: "/login.html" } }),
-			"/login.html": () =>
-				page("Login", '<div id="root" data-app="AdGuard Home"></div>'),
-			"/control/status": (request) =>
-				allowed(request)
-					? json({
-							version: "v0.107.55",
-							running: true,
-							protection_enabled: true,
-							dns_addresses: ["0.0.0.0"],
-							dns_port: 53,
-						})
-					: text("Forbidden", 403),
-			"/control/rewrite/list": (request) =>
-				allowed(request)
-					? json(
-							(base.rewrites ?? []).map((entry) => ({
-								enabled: true,
-								...entry,
-							})),
-						)
-					: text("Forbidden", 403),
-			"/control/dhcp/status": (request) =>
-				allowed(request)
-					? json({ enabled: false, leases: [], static_leases: [] })
-					: text("Forbidden", 403),
-		}),
-	};
-}
-
-/** Traefik Operations API (doc.traefik.io/traefik/operations/api/): read-only routers and services. */
-export function traefik(
-	base: Base & {
-		routes: SimRoute[];
-		username?: string;
-		password?: string;
-	},
-): SimService {
-	const allowed = (request: SimRequest) => {
-		if (!base.username && !base.password) return true;
-		const auth = basic(request);
-		return auth?.user === base.username && auth?.pass === base.password;
-	};
-	const unauthorized = () =>
-		text("401 Unauthorized", 401, {
-			"www-authenticate": 'Basic realm="traefik"',
-		});
-	return {
-		...base,
-		truth: driver("traefik"),
-		source:
-			"https://doc.traefik.io/traefik/operations/api/ (GET /api/version, /api/http/routers, /api/http/services)",
-		...(base.username &&
-			base.password && {
-				credential: { identity: base.username, token: base.password },
-			}),
-		handler: routes({
-			"/api/version": (request) =>
-				allowed(request)
-					? json({
-							Version: "3.2.1",
-							Codename: "saintnectaire",
-							startDate: "2026-12-20T00:00:00Z",
-						})
-					: unauthorized(),
-			"/dashboard/": () => page("Traefik", '<div id="q-app"></div>'),
-			"/api/http/routers": (request) =>
-				allowed(request)
-					? json(
-							base.routes.map((route, index) => ({
-								name: `route-${index + 1}@docker`,
-								provider: "docker",
-								status: "enabled",
-								entryPoints: [route.scheme === "https" ? "websecure" : "web"],
-								service: `svc-${index + 1}`,
-								rule: route.names
-									.map((name) => `Host(\`${name}\`)`)
-									.join(" || "),
-								...(route.scheme === "https" && { tls: {} }),
-							})),
-						)
-					: unauthorized(),
-			"/api/http/services": (request) =>
-				allowed(request)
-					? json(
-							base.routes.map((route, index) => ({
-								name: `svc-${index + 1}@docker`,
-								provider: "docker",
-								status: "enabled",
-								type: "loadbalancer",
-								loadBalancer: {
-									servers: [
-										{ url: `${route.scheme}://${route.host}:${route.port}` },
-									],
-								},
-							})),
-						)
-					: unauthorized(),
-		}),
-	};
-}
-
-/** Beszel Hub REST API (beszel.dev/guide/rest-api, PocketBase): readonly user token and systems list. */
-export function beszel(
-	base: Base & {
-		email: string;
-		password: string;
-		systems: {
-			id: string;
-			name: string;
-			host: string;
-			status: "up" | "down" | "paused" | "pending";
-			info?: { cpu?: number; mp?: number; dp?: number; t?: number; v?: string };
-		}[];
-	},
-): SimService {
-	const jwt = `sim-beszel-jwt-${base.id}`;
-	return {
-		...base,
-		truth: driver("beszel"),
-		source:
-			"https://beszel.dev/guide/rest-api (POST /api/collections/users/auth-with-password, GET /api/collections/systems/records)",
-		credential: { identity: base.email, token: base.password },
-		handler: routes({
-			"/": () => page("Beszel", '<div id="app"></div>'),
-			"/api/health": () =>
-				json({
-					code: 200,
-					message: "API is healthy.",
-					data: { canBackup: false },
-				}),
-			"/api/collections/users/auth-with-password": (request) => {
-				if (request.method !== "POST") return notFound();
-				const body = parseBody(request);
-				return body.identity === base.email && body.password === base.password
-					? json({
-							token: jwt,
-							record: { id: "u1", email: base.email, role: "readonly" },
-						})
-					: json({ status: 400, message: "Failed to authenticate." }, 400);
-			},
-			"/api/collections/systems/records": (request) =>
-				bearer(request) === jwt
-					? json({
-							page: 1,
-							perPage: 200,
-							totalItems: base.systems.length,
-							totalPages: 1,
-							items: base.systems,
-						})
-					: json(
-							{ status: 403, message: "Only authenticated users can read." },
-							403,
-						),
-		}),
-	};
-}
-
 // ---------------------------------------------------------------------------
 // Unsupported products (must be named, never connected as a supported driver)
 
@@ -1651,6 +1474,21 @@ export function unsupportedService(
 }
 
 export const unsupportedHandlers = {
+	adguard: routes({
+		"/": () => ({ status: 302, headers: { location: "/login.html" } }),
+		"/login.html": () =>
+			page("Login", '<div id="root" data-app="AdGuard Home"></div>'),
+		"/control/status": () => text("Forbidden", 403),
+	}),
+	traefik: routes({
+		"/api/version": () =>
+			json({
+				Version: "3.2.1",
+				Codename: "saintnectaire",
+				startDate: "2026-12-20T00:00:00Z",
+			}),
+		"/dashboard/": () => page("Traefik", '<div id="q-app"></div>'),
+	}),
 	grafana: routes({
 		"/api/health": () =>
 			json({ commit: "a1b2c3d", database: "ok", version: "11.3.1" }),

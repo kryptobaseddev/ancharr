@@ -2,10 +2,8 @@
 export const drivers = [
 	"technitium",
 	"pihole",
-	"adguard",
 	"npm",
 	"caddy",
-	"traefik",
 	"docker",
 	"tailscale",
 	"radarr",
@@ -23,7 +21,6 @@ export const drivers = [
 	"qbittorrent",
 	"synology",
 	"ugreen",
-	"beszel",
 ] as const;
 export type Driver = (typeof drivers)[number];
 
@@ -39,10 +36,8 @@ export const MEDIA_AUTOMATION_DRIVERS = [
 export const driverLabels: Record<Driver, string> = {
 	technitium: "Technitium DNS",
 	pihole: "Pi-hole",
-	adguard: "AdGuard Home",
 	npm: "NGINX Proxy Manager",
 	caddy: "Caddy",
-	traefik: "Traefik",
 	docker: "Docker connector",
 	tailscale: "Tailscale",
 	radarr: "Radarr",
@@ -60,7 +55,6 @@ export const driverLabels: Record<Driver, string> = {
 	qbittorrent: "qBittorrent",
 	synology: "Synology NAS",
 	ugreen: "UGREEN NAS",
-	beszel: "Beszel",
 };
 
 export interface ReadingItem {
@@ -157,7 +151,6 @@ export const scheduleLabels: Record<ScheduleInterval, string> = {
 export const defaultIntervals: Partial<Record<Driver, ScheduleInterval>> = {
 	technitium: 60,
 	pihole: 60,
-	adguard: 60,
 };
 
 /** The longest wait after failed checks where names depend on it, so they are back soon and seldom go. */

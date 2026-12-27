@@ -1,9 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
-	adguard,
 	arr,
 	bazarr,
-	beszel,
 	caddyAdmin,
 	docker,
 	homeAssistant,
@@ -23,7 +21,6 @@ import {
 	tailscaleApi,
 	tautulli,
 	technitium,
-	traefik,
 	ugreenPortal,
 	unsupportedHandlers,
 	unsupportedService,
@@ -604,12 +601,13 @@ export function buildHomelab(
 			name: "adguard",
 			state: "up",
 			services: [
-				adguard({
+				unsupportedService({
 					id: "adguard",
 					port: 3000,
-					username: "admin",
-					password: secret(),
-					rewrites: [{ domain: "nas.home.lan", answer: A(10) }],
+					product: "AdGuard Home",
+					handler: unsupportedHandlers.adguard,
+					source:
+						"https://github.com/AdguardTeam/AdGuardHome/tree/master/openapi; page shape simplified",
 				}),
 			],
 		},
@@ -666,39 +664,13 @@ export function buildHomelab(
 			name: "traefik",
 			state: "up",
 			services: [
-				traefik({
+				unsupportedService({
 					id: "traefik",
 					port: 8080,
-					routes: [
-						{
-							names: ["status.home.lan"],
-							scheme: "http",
-							host: A(42),
-							port: 3000,
-						},
-					],
-				}),
-			],
-		},
-		{
-			ip: A(48),
-			name: "beszel",
-			state: "up",
-			services: [
-				beszel({
-					id: "beszel",
-					port: 8090,
-					email: "readonly@home.lan",
-					password: secret(),
-					systems: [
-						{
-							id: "sys1",
-							name: "nas",
-							host: A(10),
-							status: "up",
-							info: { cpu: 14, mp: 42, dp: 61, t: 41, v: "0.9.1" },
-						},
-					],
+					product: "Traefik",
+					handler: unsupportedHandlers.traefik,
+					source:
+						"https://doc.traefik.io/traefik/operations/api/ (GET /api/version)",
 				}),
 			],
 		},

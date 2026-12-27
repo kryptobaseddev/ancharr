@@ -97,10 +97,8 @@ type Model = ReturnType<typeof useConnections>;
 export const networkDrivers: Driver[] = [
 	"technitium",
 	"pihole",
-	"adguard",
 	"npm",
 	"caddy",
-	"traefik",
 	"tailscale",
 ];
 export const nasDrivers: Driver[] = ["synology", "ugreen"];
@@ -290,10 +288,8 @@ export function useConnections({
 const driverIcons: Record<Driver, LucideIcon> = {
 	technitium: Globe,
 	pihole: Globe,
-	adguard: Globe,
 	npm: Lock,
 	caddy: Lock,
-	traefik: Lock,
 	docker: Box,
 	tailscale: Network,
 	radarr: Layers,
@@ -311,7 +307,6 @@ const driverIcons: Record<Driver, LucideIcon> = {
 	qbittorrent: Download,
 	synology: HardDrive,
 	ugreen: HardDrive,
-	beszel: Activity,
 };
 
 export function DriverIcon({ driver }: { driver: Driver }) {
@@ -392,13 +387,13 @@ const views = {
 	devices: {
 		title: "Storage and nodes",
 		kinds: ["drive", "device"],
-		drivers: ["tailscale", "beszel", ...nasDrivers],
+		drivers: ["tailscale", ...nasDrivers],
 	},
 	network: {
 		title: "DNS and mesh readings",
 		// Proxy routes have their own table on Network.
 		kinds: ["dns", "device"],
-		drivers: ["technitium", "pihole", "adguard", "tailscale"],
+		drivers: ["technitium", "pihole", "tailscale"],
 	},
 	containers: {
 		title: "Container status",

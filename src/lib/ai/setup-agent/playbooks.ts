@@ -57,13 +57,6 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 		leads: "Local DNS records inside scope.",
 		next: "Check whether clients use it as their resolver.",
 	},
-	adguard: {
-		keyLocation:
-			"AdGuard Home web console username and password; use HTTPS on your LAN when available.",
-		reveals: "DNS protection status, custom DNS rewrites and DHCP leases.",
-		leads: "Every rewrite pointing to a private address inside scope.",
-		next: "Compare rewrites with recorded hosts and check whether clients use it as their resolver.",
-	},
 	npm: {
 		keyLocation:
 			"The NGINX Proxy Manager admin email and password; the owner enters them on a secure card.",
@@ -77,14 +70,6 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 			"Routes from the admin API on port 2019 when it listens on the LAN.",
 		leads: "Reverse proxy upstreams.",
 		next: "Match routes to services.",
-	},
-	traefik: {
-		keyLocation:
-			"Optional: Basic Auth middleware username and password when the private Traefik API requires sign-in.",
-		reveals:
-			"HTTP routers, host rules, TLS state and backend service upstreams from the Traefik API.",
-		leads: "Each static load-balancer upstream address and port.",
-		next: "Match routes to services and check certificate coverage.",
 	},
 	docker: {
 		keyLocation:
@@ -196,14 +181,10 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 		leads: "None.",
 		next: "Link it to the *arr apps that use it.",
 	},
-	beszel: {
-		keyLocation:
-			"Beszel Hub, Users: create a read-only user (role: readonly), share the monitored systems with it, and enter its email and password.",
-		reveals:
-			"Monitored hosts, online state, CPU, memory, disk and temperature metrics.",
-		leads: "None.",
-		next: "Match monitored systems to recorded devices and add a connection health check.",
-	},
+	adguard: unsupported(
+		"DNS filtering; record it and note which clients use it.",
+	),
+	traefik: unsupported("Reverse proxy; record it and its dashboard address."),
 	emby: unsupported("Media server; record it."),
 	portainer: unsupported(
 		"Container management; the Docker host behind it is a lead.",

@@ -100,10 +100,8 @@ const DEFAULT_ALLOWED_METHODS = ["GET", "HEAD", "POST", "DELETE"] as const;
 const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	technitium: ["GET"],
 	pihole: ["GET", "POST", "DELETE"],
-	adguard: ["GET"],
 	npm: ["GET", "POST"],
 	caddy: ["GET"],
-	traefik: ["GET"],
 	docker: ["GET"],
 	tailscale: ["GET"],
 	radarr: ["GET"],
@@ -121,7 +119,6 @@ const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	qbittorrent: ["GET"],
 	synology: ["GET"],
 	ugreen: ["GET"],
-	beszel: ["GET", "POST"],
 };
 
 const STRIPPED_HEADERS = new Set([

@@ -95,7 +95,7 @@ function dnsAnswers(
 	proxyIps: readonly string[],
 ): DnsAnswer[] {
 	const servers = view.readable.filter(({ driver }) =>
-		["technitium", "pihole", "adguard"].includes(driver),
+		["technitium", "pihole"].includes(driver),
 	);
 	const answers = servers.flatMap((server): DnsAnswer[] => {
 		const at = server.reading?.checkedAt;
@@ -145,7 +145,6 @@ function certificateOf(driver: Driver, item: ReadingItem): string {
 	// Caddy may serve HTTPS on another port or with a certificate of the owner's own.
 	const plain =
 		driver === "npm" ||
-		driver === "traefik" ||
 		item.detail?.split(", ").every((listen) => /:80$/.test(listen));
 	return tls === "off" && plain ? "No HTTPS" : notReported;
 }
@@ -156,7 +155,7 @@ export function privateRoutes(
 	recorded: Recorded,
 ) {
 	const view = viewOf(providers, recorded);
-	return (["npm", "caddy", "traefik"] as const).flatMap((driver) =>
+	return (["npm", "caddy"] as const).flatMap((driver) =>
 		view.items(driver, "route").map(({ connection, item }) => {
 			// The view leaves out routes that are turned off; they are listed here as such.
 			const route = view.routes.find(
@@ -240,11 +239,7 @@ export function PrivateRoutes({
 	now,
 }: TableProps & { inspect: Inspect }) {
 	const providers = model.failed ? [] : model.providers;
-	const sources = summarizeMediaSources(
-		providers,
-		["npm", "caddy", "traefik"],
-		now,
-	);
+	const sources = summarizeMediaSources(providers, ["npm", "caddy"], now);
 	const routes = privateRoutes(providers, { hosts, services });
 	// A reading keeps 200 items at most, so a full one may leave routes out.
 	const cut = sources.some(
@@ -339,7 +334,7 @@ export function PrivateRoutes({
 					manage={manage}
 					empty={routes.length ? undefined : "No routes in the last check."}
 					unknown="Routes are unknown until a check succeeds."
-					connect="Connect NGINX Proxy Manager, Caddy or Traefik to see your routes."
+					connect="Connect NGINX Proxy Manager or Caddy to see your routes."
 					disconnected="No reverse proxy is connected yet."
 				/>
 			</div>
@@ -354,13 +349,10 @@ export const appPages: Record<
 > = {
 	technitium: { job: "Private DNS", page: "network", open: "View network" },
 	pihole: { job: "Private DNS", page: "network", open: "View network" },
-	adguard: { job: "Private DNS", page: "network", open: "View network" },
 	npm: { job: "HTTPS routes", page: "network", open: "View network" },
 	caddy: { job: "HTTPS routes", page: "network", open: "View network" },
-	traefik: { job: "HTTPS routes", page: "network", open: "View network" },
 	tailscale: { job: "Private mesh", page: "network", open: "View network" },
 	docker: { job: "Containers", page: "containers", open: "View containers" },
-	beszel: { job: "Host metrics", page: "devices", open: "View devices" },
 	radarr: { job: "Movies", page: "downloads", open: "View queue" },
 	sonarr: { job: "Series", page: "downloads", open: "View queue" },
 	lidarr: { job: "Music", page: "downloads", open: "View queue" },

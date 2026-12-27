@@ -95,20 +95,6 @@ export const pairingPreflight: Partial<Record<Driver, string[]>> = {
 		"Ancharr signs in once per check and reads proxy hosts only. Changes happen only through a separate reviewed approval.",
 		"Use the private address and admin port of NGINX Proxy Manager, not a proxied site.",
 	],
-	adguard: [
-		"Enter the username and password of your AdGuard Home web console. Ancharr reads status, DNS rewrites and DHCP leases with HTTP GET and Basic Auth only.",
-		"Use the private address and port of the AdGuard Home web console (for example port 3000 or 80). Use HTTPS on your LAN when available.",
-	],
-	traefik: [
-		"Enable the read-only Traefik API on a private address and port only; never expose api@internal to the internet.",
-		"If your Traefik API sits behind Basic Auth middleware, enter its username and password; otherwise leave both blank.",
-		"Ancharr reads HTTP routers and services with GET only and never modifies routes.",
-	],
-	beszel: [
-		"Create a dedicated read-only user (role: readonly) in Beszel and share only the monitored systems you want Ancharr to read.",
-		"Ancharr signs in once per check as that user and reads system metrics with GET only.",
-		"Use the private address and port of your Beszel hub (default port 8090).",
-	],
 };
 
 export type SignInAccess = "secure" | "local-http" | "other" | "http";

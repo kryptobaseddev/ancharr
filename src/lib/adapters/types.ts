@@ -7,8 +7,7 @@ export type ProviderKind =
 	| "downloader"
 	| "docker"
 	| "nas"
-	| "smarthome"
-	| "monitoring";
+	| "smarthome";
 
 export interface HealthResult {
 	ok: boolean;
