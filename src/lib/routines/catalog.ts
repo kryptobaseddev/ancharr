@@ -9,6 +9,7 @@ import {
 import { type CuratorJob, curatorJobs } from "#/lib/curator/types";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isBehindProxy } from "#/lib/kb/named-service";
+import { isUnconfirmed } from "#/lib/kb/unconfirmed";
 
 /**
  * Built-in routines: deterministic checks over state Ancharr already holds.
@@ -815,6 +816,8 @@ export interface Briefing {
 	headline: string;
 	counts: Record<Severity, number>;
 	findings: Finding[];
+	/** Unhealthy storage that no open finding tells of. */
+	storage?: string[];
 }
 
 const rank: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
@@ -828,33 +831,55 @@ export function sortFindings<T extends Pick<Finding, "severity" | "title">>(
 	);
 }
 
-/** Whether a saved NAS reading or the inventory calls a storage pool or volume degraded. */
-export function storageDegraded(
+/** One pool or volume that a saved NAS reading or the inventory calls unhealthy. */
+export interface StorageProblem {
+	/** The reading's item, or undefined when only the inventory says so. */
+	id?: string;
+	text: string;
+}
+
+const brokenStorage =
+	/degraded|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
+
+/** Storage that is not whole, from saved state alone, whatever ran or was turned off. */
+export function storageProblems(
 	providers: readonly Provider[],
 	{ inventory }: KnowledgeArchive,
-): boolean {
-	return (
-		providers.some(
-			({ reading }) =>
-				reading?.ok &&
-				reading.items.some(
+): StorageProblem[] {
+	return [
+		...providers.flatMap((provider) =>
+			(provider.reading?.ok ? provider.reading.items : [])
+				.filter(
 					({ kind, status, labels }) =>
 						kind === "drive" &&
 						labels?.type !== "drive" &&
-						failing.test(status),
-				),
-		) ||
-		!!inventory.hosts?.some(({ volumes }) =>
-			volumes?.some(({ state }) => state && failing.test(state)),
-		)
-	);
+						brokenStorage.test(status),
+				)
+				.map(({ id, name, status }) => ({
+					id,
+					text: `${name} is ${status.toLowerCase()}, reported by ${connectionAt(provider)}.`,
+				})),
+		),
+		...(inventory.hosts ?? [])
+			.filter(({ volumes }) =>
+				volumes?.some(({ state }) => state && brokenStorage.test(state)),
+			)
+			.map((host) => ({
+				text: `Storage on ${isUnconfirmed(host) ? host.id : host.name} is recorded as degraded. If it is repaired, update the device.`,
+			})),
+	];
 }
 
-/** `degraded`: storage is, whatever the routines found or whether they ran. It is never "All clear". */
+/** With a `storage` problem the briefing is never "All clear", whatever the routines found or whether they ran. */
 export function composeBriefing(
 	findings: Finding[],
-	degraded = false,
+	storage: readonly StorageProblem[] = [],
 ): Briefing {
+	const degraded =
+		storage.length > 0 &&
+		(storage.some(({ id }) => id)
+			? "storage is degraded"
+			: "storage is recorded as degraded");
 	const counts = { critical: 0, warning: 0, info: 0 };
 	for (const item of findings) counts[item.severity]++;
 	const status = counts.critical
@@ -865,7 +890,7 @@ export function composeBriefing(
 	const found = !!(counts.critical || counts.warning);
 	const headline = !found
 		? degraded
-			? "Storage is degraded"
+			? `S${degraded.slice(1)}`
 			: counts.info
 				? `All clear · ${plural(counts.info, "note")}`
 				: "All clear"
@@ -874,10 +899,17 @@ export function composeBriefing(
 				counts.warning && plural(counts.warning, "warning"),
 			]
 				.filter(Boolean)
-				.join(
-					" · ",
-				)} need attention${degraded ? " · storage is degraded" : ""}`;
-	return { status, headline, counts, findings: sortFindings(findings) };
+				.join(" · ")} need attention${degraded ? ` · ${degraded}` : ""}`;
+	return {
+		status,
+		headline,
+		counts,
+		findings: sortFindings(findings),
+		// A finding about the same pool already says it.
+		storage: storage
+			.filter(({ id }) => !findings.some(({ subject }) => subject.id === id))
+			.map(({ text }) => text),
+	};
 }
 
 /** Run every enabled built-in routine and custom check over one state. */

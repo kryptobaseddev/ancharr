@@ -75,8 +75,12 @@ export function briefingCaption(
 
 /** No findings means different things before anything was checked and after a clean run. */
 export function emptyBriefingText(
-	briefing: Pick<BriefingView, "status" | "lastRunAt">,
+	briefing: Pick<BriefingView, "status" | "lastRunAt" | "storage">,
 ): string {
+	if (briefing.storage?.length)
+		return briefing.lastRunAt
+			? "The last run found nothing else that needs you."
+			: "No routine has run yet, so nothing else is known. Run checks, or wait for the next scheduled run.";
 	if (briefing.status !== "unchecked")
 		return "Nothing needs you right now. The last run found no problems in your connections, storage or inventory.";
 	return briefing.lastRunAt
@@ -315,6 +319,7 @@ export function Briefing({
 				<p className="hub-caption">Loading the briefing…</p>
 			</section>
 		);
+	const { storage = [] } = briefing;
 	const shown = briefing.findings.slice(0, limit);
 	const more = briefing.findings.length - shown.length;
 	return (
@@ -355,6 +360,13 @@ export function Briefing({
 				<output className="block px-1 text-sm text-(--ancharr-warning)">
 					{notice}
 				</output>
+			)}
+			{storage.length > 0 && (
+				<ul className="space-y-1 px-1 text-sm text-(--ancharr-warning) wrap-anywhere">
+					{storage.map((text) => (
+						<li key={text}>{text}</li>
+					))}
+				</ul>
 			)}
 			{briefing.approvals > 0 && onApprovals && (
 				<button type="button" className="briefing-inbox" onClick={onApprovals}>

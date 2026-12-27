@@ -3304,8 +3304,13 @@ export function Workspace({
 			? panel.addDevice
 			: undefined;
 	const formKey = deviceDraft?.key ?? "blank";
+	// A form that waits for its return comes before the receipt of something saved meanwhile.
+	const formWaits =
+		returnTo?.form?.key === formKey && deviceReceipt?.key !== formKey;
 	const shownReceipt =
-		deviceReceipt && (!deviceDraft || deviceReceipt.key === formKey)
+		deviceReceipt &&
+		!formWaits &&
+		(!deviceDraft || deviceReceipt.key === formKey)
 			? deviceReceipt
 			: undefined;
 	function connectionsFrom(from: Panel, form?: DeviceFormState) {

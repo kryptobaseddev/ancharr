@@ -11,6 +11,7 @@ import {
 	unknown,
 	uuid,
 } from "#/lib/checks";
+import { isOfflineWriteBlockedError } from "#/lib/offline-status";
 
 const nodeId = /^[A-Za-z0-9]{1,64}$/;
 const TAG_NAS_ACTION = "tag_tailscale_nas";
@@ -258,6 +259,8 @@ export function tagNasSucceeded(
 export type TagNasPhase = "preview" | "propose" | "approve";
 
 export function tagNasErrorMessage(phase: TagNasPhase, error: unknown): string {
+	if (isOfflineWriteBlockedError(error))
+		return "You are offline, so nothing was sent and nothing changed. Try again once you are connected.";
 	const status = error instanceof Response ? error.status : 0;
 	if (status === 403) {
 		return "Administrator access is required. No tag change was approved.";

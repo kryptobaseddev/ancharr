@@ -9,7 +9,7 @@ import {
 	type CustomCheck,
 	composeBriefing,
 	evaluateAll,
-	storageDegraded,
+	storageProblems,
 } from "#/lib/routines/catalog";
 import { sampleProviders } from "#/lib/routines/sample";
 import type { BriefingView } from "./briefing";
@@ -89,7 +89,7 @@ export function sampleRoutines(
 	const at = new Date(now.getTime() - 3 * 60_000).toISOString();
 	return {
 		briefing: {
-			...composeBriefing(findings, storageDegraded(state.providers, archive)),
+			...composeBriefing(findings, storageProblems(state.providers, archive)),
 			lastRunAt: at,
 			approvals: 0,
 			routines: {

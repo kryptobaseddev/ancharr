@@ -24,6 +24,7 @@ import {
 } from "#/lib/adapters/providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { relativeTime } from "./briefing";
 import { providersQueryRoot } from "./connections";
 import type { HubService } from "./hub-data";
 import { type Inspect, Meter, ServiceTile } from "./hub-panels";
@@ -1874,6 +1875,7 @@ function SummaryState({
 	disconnected: string;
 	manage?: () => void;
 }) {
+	const online = useOnlineStatus();
 	const troubled = sources.filter(({ health }) => health.state !== "ok");
 	const read = sources.some(
 		({ health }) => health.state === "ok" || health.state === "stale",
@@ -1881,16 +1883,23 @@ function SummaryState({
 	const message = model.failed
 		? model.notice || "Saved readings are unavailable."
 		: sources.length === 0
-			? model.busy
-				? "Loading saved connections…"
-				: model.isAdmin
-					? connect
-					: disconnected
+			? !online
+				? "You are offline and no saved reading is here."
+				: model.busy
+					? "Loading saved connections…"
+					: model.isAdmin
+						? connect
+						: disconnected
 			: read
 				? empty
 				: unknown;
 	const showManage =
-		model.isAdmin && manage && !model.failed && !model.busy && !sources.length;
+		online &&
+		model.isAdmin &&
+		manage &&
+		!model.failed &&
+		!model.busy &&
+		!sources.length;
 	if (!message && (model.failed || !troubled.length)) return null;
 	return (
 		<div className="space-y-1 py-4 md:py-2">
@@ -1925,6 +1934,40 @@ function SummaryState({
 	);
 }
 
+/** When the shown readings were made: the oldest one, so nothing looks newer than it is. */
+function CheckedLine({ sources }: { sources: readonly MediaSourceStatus[] }) {
+	const read = sources.flatMap(({ provider: { reading } }) =>
+		reading?.ok ? [reading.checkedAt] : [],
+	);
+	const oldest = read.sort()[0];
+	if (!oldest) return null;
+	return (
+		<p className="hub-caption">
+			{read.length > 1 ? "Oldest check" : "Checked"}{" "}
+			<time dateTime={oldest}>{relativeTime(oldest)}</time>
+		</p>
+	);
+}
+
+/** Two apps can report the same film or download, and *arr apps hand over one page of 50. */
+function entryCount(
+	entries: readonly MediaReadingEntry[],
+	[one, many]: readonly [string, string],
+): string {
+	const perSource = new Map<string, number>();
+	for (const { provider } of entries)
+		perSource.set(provider.id, (perSource.get(provider.id) ?? 0) + 1);
+	const cut = entries.some(
+		({ provider }) =>
+			["radarr", "sonarr", "lidarr"].includes(provider.driver) &&
+			(perSource.get(provider.id) ?? 0) >= 50,
+	);
+	const count = `${entries.length}${cut ? "+" : ""}`;
+	return perSource.size > 1
+		? `${count} entries from ${perSource.size} apps`
+		: `${count} ${entries.length === 1 ? one : many}`;
+}
+
 interface OverviewSummaryProps {
 	model: MediaConnectionsModel;
 	inspect: Inspect;
@@ -1950,12 +1993,15 @@ export function PlayingSummary({
 	return (
 		<section className="hub-playing" aria-labelledby="overview-playing">
 			<header className="flex items-center justify-between gap-2">
-				<h2 id="overview-playing" className="hub-heading">
-					Now playing
-				</h2>
+				<div>
+					<h2 id="overview-playing" className="hub-heading">
+						Now playing
+					</h2>
+					<CheckedLine sources={sources} />
+				</div>
 				<button type="button" className="hub-link" onClick={open}>
 					{playing.length > summaryRows
-						? `All ${playing.length} streams`
+						? entryCount(playing, ["stream", "streams"])
 						: "Open media"}
 				</button>
 			</header>
@@ -2024,11 +2070,16 @@ export function QueueSummary({
 	return (
 		<section className="hub-queue" aria-labelledby="overview-downloads">
 			<header className="flex items-center justify-between gap-2">
-				<h2 id="overview-downloads" className="hub-heading">
-					Downloads
-				</h2>
+				<div>
+					<h2 id="overview-downloads" className="hub-heading">
+						Downloads
+					</h2>
+					<CheckedLine sources={sources} />
+				</div>
 				<button type="button" className="hub-link" onClick={open}>
-					{transfers.length ? `${transfers.length} in queue` : "Open downloads"}
+					{transfers.length
+						? entryCount(transfers, ["in queue", "in queue"])
+						: "Open downloads"}
 				</button>
 			</header>
 			<div className="hub-list">

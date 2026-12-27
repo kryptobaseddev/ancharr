@@ -54,8 +54,9 @@ import {
 	type FindingSubject,
 	type HubState,
 	type RoutineId,
+	type StorageProblem,
 	sortFindings,
-	storageDegraded,
+	storageProblems,
 } from "./catalog";
 import { buildFindingEvidence, type FindingEvidence } from "./evidence";
 /** Custom checks share one schedule entry. */
@@ -400,13 +401,16 @@ export function readBriefing(): HubBriefing {
 		.filter((value): value is string => value !== null)
 		.sort()
 		.at(-1);
-	const degraded = storageIsDegraded();
+	const storage = brokenStorage();
 	return {
-		...composeBriefing(open, degraded),
-		...(open.length === 0 && !degraded && uncheckedHeadline(last)),
+		...composeBriefing(open, storage),
+		...(open.length === 0 && !storage.length && uncheckedHeadline(last)),
 		...(!checksRun() && {
-			headline: degraded ? `${checksDown} · storage is degraded` : checksDown,
-			...(open.length === 0 && !degraded && { status: "unchecked" as const }),
+			headline: storage.length
+				? `${checksDown} · storage needs attention`
+				: checksDown,
+			...(open.length === 0 &&
+				!storage.length && { status: "unchecked" as const }),
 		}),
 		findings: open,
 		lastRunAt: last ?? null,
@@ -427,7 +431,7 @@ export async function currentBriefing(): Promise<HubBriefing> {
 	return readBriefing();
 }
 
-function storageIsDegraded(): boolean {
+function brokenStorage(): StorageProblem[] {
 	const nothing: KnowledgeArchive = { version: 1, inventory: {}, facts: [] };
 	let archive = nothing;
 	try {
@@ -435,7 +439,7 @@ function storageIsDegraded(): boolean {
 	} catch {
 		// Unread knowledge says nothing; the readings still count.
 	}
-	return storageDegraded(listPublicProviders(), archive);
+	return storageProblems(listPublicProviders(), archive);
 }
 
 /** With no findings, "All clear" needs a run over something real: a reading or the inventory. */

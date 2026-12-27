@@ -129,7 +129,7 @@ export const sampleArchive: KnowledgeArchive = {
 export function needsAttention(host: HubHost): boolean {
 	// A bare "warning" status counts; free text such as "no warnings" does not.
 	const warning =
-		/degraded|removed|failed|offline|fault|critical|unhealthy|^\s*warning\s*$/i;
+		/degraded|removed|failed|offline|fault|critical|unhealthy|crash|^\s*warning\s*$/i;
 	return (
 		warning.test(host.status ?? "") ||
 		!!host.volumes?.some((v) => warning.test(v.state ?? "")) ||

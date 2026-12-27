@@ -260,6 +260,20 @@ it("tells empty, disconnected, unchecked, failed and old readings apart", async 
 		}),
 	]);
 	expect(old.words(playing)).toMatch(/Example Film.*out of date/);
+	// Without a schedule a reading counts as current for a day, so its age is said.
+	const hours = new Date(Date.now() - 20 * 3_600_000).toISOString();
+	const aged = await overview([
+		connection("plex", "Plex", { items: [film], checkedAt: hours }),
+		connection("sabnzbd", "Sab", { items: [transfer] }),
+		connection("sonarr", "Sonarr", {
+			items: [{ ...transfer, id: "s" }],
+			checkedAt: hours,
+		}),
+	]);
+	expect(aged.words(playing)).toContain("Checked 20 h ago");
+	expect(aged.words(queue)).toContain("Oldest check 20 h ago");
+	// Both apps report the same download: entries, never two downloads.
+	expect(aged.words(queue)).toContain("2 entries from 2 apps");
 
 	const broken = await overview("error");
 	expect(broken.words(playing)).not.toMatch(/Nothing playing|Connect Plex/);

@@ -11,6 +11,7 @@ import {
 	uuid,
 } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { isOfflineWriteBlockedError } from "#/lib/offline-status";
 import type { HubHost, HubService } from "./hub-data";
 
 export const routeTargetSchema = strictObject({
@@ -238,6 +239,8 @@ export type RoutePhase = "preview" | "provision" | "approve";
 
 /** Distinguish stale/rejected work from an outcome the client cannot know. */
 export function routeErrorMessage(phase: RoutePhase, error: unknown): string {
+	if (isOfflineWriteBlockedError(error))
+		return "You are offline, so nothing was sent and nothing changed. Try again once you are connected.";
 	const status = error instanceof Response ? error.status : 0;
 	if (status === 403) {
 		return "Administrator access is required. No route change was approved.";
