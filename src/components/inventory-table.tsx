@@ -107,6 +107,7 @@ export function InventoryTable({
 		getScrollElement: () => scroll.current,
 		estimateSize: () => 64,
 		overscan: 6,
+		useFlushSync: false,
 	});
 
 	function select(row: InventoryRow) {

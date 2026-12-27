@@ -55,6 +55,7 @@ import {
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
+import type { DeviceFormState } from "./add-device";
 import { AuthScreen } from "./auth-screen";
 import { Briefing } from "./briefing";
 import {
@@ -66,6 +67,13 @@ import type {
 	ContainerLogTarget,
 	ServiceSuggestion,
 } from "./container-inventory-model";
+import {
+	type DeviceReceipt,
+	receiptLines,
+	receiptSettled,
+	recordRoute,
+	recordTag,
+} from "./device-receipt";
 import { GettingStarted, LiveSetup } from "./getting-started";
 import {
 	exitWizard,
@@ -889,8 +897,14 @@ type Panel =
 			route?: RouteTarget;
 			tagNasHost?: HubHost;
 	  }
-	| { title: string; tagNas: HubHost }
-	| { title: string; routeSetup: RouteTarget | undefined }
+	// "receipt": started from an added device's receipt, and returns to it.
+	| { title: string; tagNas: HubHost; receipt?: true }
+	| {
+			title: string;
+			routeSetup: RouteTarget | undefined;
+			receipt?: true;
+			label?: string;
+	  }
 	| { title: string; containerLogs: ContainerLogTarget };
 
 const neverChanges = () => () => undefined;
@@ -1484,6 +1498,13 @@ export function Workspace({
 	const [sampleData, setSampleData] = useState(sampleArchive);
 	const [requestedPanel, setPanel] = useState<Panel>();
 	const deferredPanel = useDeferredValue(requestedPanel);
+	/** What was really set up for the device added last; gone with the account or a reload. */
+	const [deviceReceipt, setDeviceReceipt] = useState<DeviceReceipt>();
+	/** The dialog that Connections was opened from, and its form as typed. */
+	const [returnTo, setReturnTo] = useState<{
+		panel: Panel;
+		form?: DeviceFormState;
+	}>();
 	const panel = requestedPanel && deferredPanel;
 	const [query, setQuery] = useState("");
 	const onMac = useSyncExternalStore(
@@ -1975,6 +1996,7 @@ export function Workspace({
 		setApproved(false);
 		setQuery("");
 		clearAssistantHandoff();
+		setDeviceReceipt(undefined);
 		go("welcome");
 	}
 
@@ -2250,6 +2272,7 @@ export function Workspace({
 		else await refreshArchive();
 	}
 	function viewSavedDevice(host?: HubHost) {
+		setDeviceReceipt(undefined);
 		if (host) device(host, "onboarding");
 		else go("devices");
 	}
@@ -3283,6 +3306,31 @@ export function Workspace({
 		panel && typeof panel === "object" && "addDevice" in panel
 			? panel.addDevice
 			: undefined;
+	const formKey = deviceDraft?.key ?? "blank";
+	const shownReceipt =
+		deviceReceipt && (!deviceDraft || deviceReceipt.key === formKey)
+			? deviceReceipt
+			: undefined;
+	function connectionsFrom(from: Panel, form?: DeviceFormState) {
+		setReturnTo({ panel: from, form });
+		go("connections");
+	}
+	function closePanel() {
+		setPanel(undefined);
+		setReturnTo(undefined);
+		if (
+			shownReceipt &&
+			receiptSettled(
+				receiptLines({
+					receipt: shownReceipt,
+					host: hosts.find(({ id }) => id === shownReceipt.host.id),
+					providers: connections.providers,
+					sample,
+				}),
+			)
+		)
+			setDeviceReceipt(undefined);
+	}
 	const linkDraft =
 		panel && typeof panel === "object" && "addService" in panel
 			? panel.addService
@@ -3564,6 +3612,24 @@ export function Workspace({
 						)}
 					</div>
 				)}
+				{returnTo && page === "connections" && (
+					<section
+						aria-label="Device setup"
+						className="hub-card flex flex-wrap items-center justify-between gap-3"
+					>
+						<p className="hub-caption">
+							Your device setup is kept until you are done here.
+						</p>
+						<Button
+							type="button"
+							className="h-11 w-full sm:w-auto"
+							{...intent(AddDevice)}
+							onClick={() => setPanel(returnTo.panel)}
+						>
+							Back to device setup
+						</Button>
+					</section>
+				)}
 				{canAsk &&
 					page !== "ai" &&
 					!sampleSetup &&
@@ -3667,7 +3733,7 @@ export function Workspace({
 			<Dialog.Root
 				open={!!panel}
 				onOpenChange={(open) => {
-					if (!open) setPanel(undefined);
+					if (!open) closePanel();
 				}}
 			>
 				<Dialog.Portal>
@@ -3740,13 +3806,15 @@ export function Workspace({
 									onSaved={saveDevice}
 									onSetupRoute={
 										canPreviewRoutes
-											? (host) =>
+											? (host, label) =>
 													setPanel({
 														title: "Private route setup",
 														routeSetup: {
 															targetType: "host",
 															targetId: host.id,
 														},
+														receipt: true,
+														label,
 													})
 											: undefined
 									}
@@ -3756,6 +3824,7 @@ export function Workspace({
 													setPanel({
 														title: "Tailscale tag:nas",
 														tagNas: host,
+														receipt: true,
 													})
 											: undefined
 									}
@@ -3770,7 +3839,20 @@ export function Workspace({
 											? undefined
 											: connections.providers
 									}
-									onConnections={sample ? undefined : manageConnections}
+									onConnections={
+										sample || !isAdmin
+											? undefined
+											: (form) =>
+													connectionsFrom(form && panel ? panel : "add", form)
+									}
+									receipt={shownReceipt}
+									onReceipt={(next) => {
+										setReturnTo(undefined);
+										setDeviceReceipt(next);
+									}}
+									resume={
+										returnTo?.form?.key === formKey ? returnTo.form : undefined
+									}
 								/>
 							) : panel === "add-service" ||
 								(typeof panel === "object" &&
@@ -3825,10 +3907,30 @@ export function Workspace({
 									sample={sample}
 									isAdmin={isAdmin}
 									onReloadConnections={connections.load}
-									onManageConnections={() => go("connections")}
+									onManageConnections={() =>
+										panel.receipt ? connectionsFrom("add") : go("connections")
+									}
 									onCompleted={refreshArchive}
+									onOutcome={(preview, outcome) =>
+										setDeviceReceipt(
+											(was) => was && recordRoute(was, preview, outcome),
+										)
+									}
+									label={panel.label}
+									closeLabel={panel.receipt && "Back to device setup"}
+									onKeepPrivateIp={
+										panel.receipt &&
+										(() => {
+											setDeviceReceipt((was) =>
+												was?.address?.state === "done"
+													? was
+													: was && { ...was, label: "" },
+											);
+											setPanel("add");
+										})
+									}
 									onUnauthorized={onUnauthorized}
-									onClose={() => setPanel(undefined)}
+									onClose={() => setPanel(panel.receipt && "add")}
 								/>
 							) : panel && "tagNas" in panel ? (
 								<TailscaleTagging
@@ -3840,9 +3942,17 @@ export function Workspace({
 									sample={sample}
 									isAdmin={isAdmin}
 									onReloadConnections={connections.load}
-									onManageConnections={() => go("connections")}
+									onManageConnections={() =>
+										panel.receipt ? connectionsFrom("add") : go("connections")
+									}
+									onOutcome={(preview, outcome) =>
+										setDeviceReceipt(
+											(was) => was && recordTag(was, preview, outcome),
+										)
+									}
+									closeLabel={panel.receipt && "Back to device setup"}
 									onUnauthorized={onUnauthorized}
-									onClose={() => setPanel(undefined)}
+									onClose={() => setPanel(panel.receipt && "add")}
 								/>
 							) : panel && "containerLogs" in panel ? (
 								<ContainerLogsPanel

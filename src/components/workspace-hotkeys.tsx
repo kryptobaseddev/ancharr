@@ -1,5 +1,5 @@
 import {
-	formatForDisplay,
+	useFormatForDisplay,
 	useHotkey,
 	useHotkeyRegistrations,
 } from "@tanstack/react-hotkeys";
@@ -37,6 +37,7 @@ export function WorkspaceHotkeys({
 /** Present current registrations inside the search panel without re-registering them. */
 export function ShortcutHelp() {
 	const hotkeys = useHotkeyRegistrations();
+	const formatForDisplay = useFormatForDisplay();
 	return (
 		<section className="mt-4 border-t pt-3" data-shortcut-help>
 			<h3 className="text-sm font-medium">Keyboard shortcuts</h3>

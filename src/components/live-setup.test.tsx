@@ -864,7 +864,7 @@ it("keeps the ways out of setup when its status cannot be read", async () => {
 			defaultOptions: { queries: { retryOnMount: false } },
 		});
 		await client
-			.fetchQuery({
+			.query({
 				queryKey: setupQueryKey("owner"),
 				queryFn: () => Promise.reject(reason),
 				retry: false,

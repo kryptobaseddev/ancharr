@@ -23,6 +23,7 @@
     "tanstack-query",
     "form",
     "ai",
+    "store",
     "db",
     "better-auth",
     "mcp",

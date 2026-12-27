@@ -16,6 +16,14 @@ import {
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
+import {
+	type DeviceReceipt,
+	matchNasProviders,
+	type ReceiptLine,
+	receiptLines,
+	receiptSettled,
+} from "./device-receipt";
+import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubHost } from "./hub-data";
 import { Details } from "./hub-panels";
 import { KindChoice, receipt } from "./kind-choice";
@@ -53,6 +61,15 @@ const deviceSchema = object({
 		),
 });
 type DeviceForm = Infer<typeof deviceSchema>;
+
+/** A half-filled form, kept while the user is in Connections. */
+export interface DeviceFormState {
+	key: string;
+	values: OnboardingValues;
+	profile: DeviceProfile;
+	planned?: HubHost;
+	step: "device" | "hostname";
+}
 
 type Step = "device" | "hostname" | "review" | "done";
 const stepTitles = { device: "Device", hostname: "Name", review: "Review" };
@@ -214,6 +231,9 @@ export function AddDevice({
 	onUnauthorized,
 	providers,
 	onConnections,
+	receipt: keptReceipt,
+	onReceipt,
+	resume,
 }: {
 	inventory: KnowledgeArchive["inventory"];
 	sample: boolean;
@@ -221,11 +241,16 @@ export function AddDevice({
 	draft?: DeviceSuggestionDraft;
 	/** Saved provider records (no contact); undefined while loading, failed or in the sample. */
 	providers?: Provider[];
-	/** Opens Connections; omitted for members and in the sample. */
-	onConnections?: () => void;
+	/** Opens Connections, with the form as typed; omitted for members and in the sample. */
+	onConnections?: (form?: DeviceFormState) => void;
+	/** The receipt when the workspace keeps it, so it outlives this dialog. */
+	receipt?: DeviceReceipt;
+	onReceipt?: (receipt?: DeviceReceipt) => void;
+	/** The form as it was before Connections was opened. */
+	resume?: DeviceFormState;
 	/** Refresh or update the inventory after the reviewed entry is saved. */
 	onSaved: (host: HubHost) => Promise<void>;
-	onSetupRoute?: (host: HubHost) => void;
+	onSetupRoute?: (host: HubHost, label: string) => void;
 	onTagNas?: (host: HubHost) => void;
 	onView: (host?: HubHost) => void;
 	onEnableAlerts?: () => void;
@@ -234,30 +259,36 @@ export function AddDevice({
 	const { domain, hosts = [], network } = inventory;
 	const initialProfile: DeviceProfile =
 		!sample && draft?.profile ? draft.profile : "generic";
-	const [planned, setPlanned] = useState<HubHost>();
-	const [profile, setProfile] = useState<DeviceProfile>(initialProfile);
-	const [step, setStep] = useState<Step>("device");
+	const [planned, setPlanned] = useState(resume?.planned);
+	const [profile, setProfile] = useState(resume?.profile ?? initialProfile);
+	const [formStep, setStep] = useState<Exclude<Step, "done">>(
+		resume?.step ?? "device",
+	);
 	const [job, setJob] = useState<Job>();
-	const [saved, setSaved] = useState<{ host: HubHost; job?: string }>();
+	const [ownReceipt, setOwnReceipt] = useState<DeviceReceipt>();
+	const saved = keptReceipt ?? ownReceipt;
+	const setSaved = onReceipt ?? setOwnReceipt;
+	const step: Step = saved ? "done" : formStep;
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
 	const form = useForm({
-		defaultValues: (!sample && draft
-			? {
-					name: draft.name,
-					ip: draft.ip ?? "",
-					port: profileDefaults[initialProfile].port,
-					scheme: profileDefaults[initialProfile].scheme,
-					label: draft.label ?? "",
-				}
-			: {
-					name: sample ? "Backup NAS" : "",
-					ip: sample ? "192.168.1.53" : "",
-					port: profileDefaults.generic.port,
-					scheme: "https",
-					label: sample ? "backup" : "",
-				}) as DeviceForm,
+		defaultValues: (resume?.values ??
+			(!sample && draft
+				? {
+						name: draft.name,
+						ip: draft.ip ?? "",
+						port: profileDefaults[initialProfile].port,
+						scheme: profileDefaults[initialProfile].scheme,
+						label: draft.label ?? "",
+					}
+				: {
+						name: sample ? "Backup NAS" : "",
+						ip: sample ? "192.168.1.53" : "",
+						port: profileDefaults.generic.port,
+						scheme: "https",
+						label: sample ? "backup" : "",
+					})) as DeviceForm,
 		validators: { onSubmit: deviceSchema },
 		onSubmit: async ({ value }) => advance(deviceSchema.parse(value)),
 	});
@@ -268,8 +299,28 @@ export function AddDevice({
 		profile,
 	});
 	const { hostname } = preview;
-	const savedKind =
-		hosts.find(({ id }) => id === saved?.host.id)?.role ?? UNKNOWN_KIND;
+	const savedHost =
+		saved && (hosts.find(({ id }) => id === saved.host.id) ?? saved.host);
+	const lines =
+		saved &&
+		receiptLines({ receipt: saved, host: savedHost, providers, sample });
+	const ready = lines && receiptSettled(lines);
+	const formKey = draft?.key ?? "blank";
+	const openConnections =
+		onConnections &&
+		(() =>
+			onConnections(
+				saved
+					? undefined
+					: {
+							key: formKey,
+							values: form.state.values,
+							profile,
+							planned,
+							// The review holds a plan that is not kept, so it is made again.
+							step: step === "device" || !domain ? "device" : "hostname",
+						},
+			));
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
@@ -286,7 +337,22 @@ export function AddDevice({
 		setProfile(next);
 	}
 
-	function back(to: Step) {
+	/** A blank form for the next device. */
+	function another() {
+		setSaved(undefined);
+		setPlanned(undefined);
+		setProfile("generic");
+		form.reset({
+			name: "",
+			ip: "",
+			port: profileDefaults.generic.port,
+			scheme: profileDefaults.generic.scheme,
+			label: "",
+		});
+		back("device");
+	}
+
+	function back(to: Exclude<Step, "done">) {
 		setJob(undefined);
 		setMessage("");
 		setStep(to);
@@ -375,14 +441,77 @@ export function AddDevice({
 			jobId = result.id;
 		}
 		const host: HubHost = { ...current.kb, status: "unverified" };
-		setSaved({ host, job: jobId });
+		setSaved({
+			key: formKey,
+			host,
+			at: new Date().toISOString(),
+			job: jobId,
+			label:
+				current.hostname.state === "available"
+					? values.label.toLowerCase()
+					: "",
+		});
 		setJob(undefined);
-		setStep("done");
 		try {
 			await onSaved(host);
 		} catch {
 			setMessage("Saved. Refresh the knowledge base to update the inventory.");
 		}
+	}
+
+	/** Each part's own next step. Every one ends in a separate approval. */
+	function partActions(all: ReceiptLine[]) {
+		const state = Object.fromEntries(all.map((line) => [line.id, line.state]));
+		const action = (text: string, onClick: () => void, tagFor?: string) => (
+			<Button
+				type="button"
+				variant="outline"
+				className="h-11 w-full sm:w-auto"
+				data-tag-nas-open={tagFor}
+				onClick={onClick}
+			>
+				{text}
+			</Button>
+		);
+		if (sample || !saved || !savedHost) return {};
+		const { host, label } = saved;
+		const connections = (text: string) =>
+			openConnections && action(text, openConnections);
+		const route = (text: string) =>
+			onSetupRoute
+				? action(text, () => onSetupRoute(host, label))
+				: connections("Connect your DNS server");
+		return {
+			address:
+				state.address === "failed"
+					? route("Try the address again")
+					: state.address === "open"
+						? route("Set up private address")
+						: state.address === "skipped" && route("Add a private address"),
+			https:
+				state.address === "done" &&
+				state.https !== "done" &&
+				route(state.https === "failed" ? "Try HTTPS again" : "Add HTTPS"),
+			tag:
+				state.tag !== "done" &&
+				onTagNas &&
+				tagNasHostEligible(savedHost) &&
+				action(
+					state.tag === "failed" ? "Try the tag again" : "Tag with Tailscale",
+					() => onTagNas(savedHost),
+					savedHost.id,
+				),
+			monitoring:
+				(state.monitoring === "open" || state.monitoring === "failed") &&
+				providers &&
+				connections(
+					matchNasProviders(savedHost, providers).length
+						? "Check the connection"
+						: profile === "synology"
+							? "Connect Synology NAS"
+							: "Connect the NAS",
+				),
+		};
 	}
 
 	const visibleSteps = (
@@ -435,7 +564,8 @@ export function AddDevice({
 				{step === "done" && saved && (
 					<>
 						<CheckCircle2 aria-hidden className="size-5 text-primary" />
-						{saved.host.name} is in your inventory
+						{saved.host.name} is {ready ? "ready" : "saved"}
+						{sample && " · Example"}
 					</>
 				)}
 			</h3>
@@ -783,7 +913,7 @@ export function AddDevice({
 							ip={values.ip}
 							sample={sample}
 							providers={providers}
-							onConnections={onConnections}
+							onConnections={openConnections}
 						/>
 					)}
 					<Button type="submit" disabled={busy} className="h-12 w-full">
@@ -805,46 +935,27 @@ export function AddDevice({
 				</>
 			)}
 
-			{step === "done" && saved && (
+			{saved && savedHost && lines && (
 				<>
-					<Details
-						fields={[
-							["Address", saved.host.url],
-							[
-								"Kind",
-								saved.host.role === UNKNOWN_KIND ? undefined : saved.host.role,
-							],
-							[
-								"Inventory",
-								sample ? "Sample · This tab only" : "Saved · Unverified",
-							],
-							["DNS and proxy", "Not changed"],
-							["Tailscale", "Not changed"],
-							["Health check", "Pending · Not run"],
-							["Journal", saved.job && `Job ${saved.job.slice(0, 8)}`],
-						]}
-					/>
-					<p className="hub-caption">
-						{sample
-							? "Use Restart setup demo in More to reset the sample. "
-							: "Only the inventory entry changed, and it stays Unverified. The journal entry records this change. "}
-						Nothing on the device or your network changed.
+					<p className="hub-caption wrap-anywhere">
+						{savedHost.url ?? savedHost.ip}
+						{savedHost.role !== UNKNOWN_KIND && ` · ${savedHost.role}`}
+						{saved.job && ` · Job ${saved.job.slice(0, 8)}`}
 					</p>
+					<DeviceReceiptList lines={lines} actions={partActions(lines)} />
+					{sample && (
+						<p className="hub-caption">
+							This is an example. Nothing was contacted or changed. Use Restart
+							setup demo in More to reset the sample.
+						</p>
+					)}
 					{!sample && saved.host.role === UNKNOWN_KIND && (
 						<KindChoice
 							hostId={saved.host.id}
-							kind={savedKind}
-							unknown={savedKind === UNKNOWN_KIND}
+							kind={savedHost.role}
+							unknown={savedHost.role === UNKNOWN_KIND}
 							onSaved={() => onSaved(saved.host)}
 							onUnauthorized={onUnauthorized}
-						/>
-					)}
-					{profile === "synology" && (
-						<NasConnection
-							ip={saved.host.ip}
-							sample={sample}
-							providers={providers}
-							onConnections={onConnections}
 						/>
 					)}
 					<Button
@@ -864,27 +975,14 @@ export function AddDevice({
 							Set up alerts
 						</Button>
 					)}
-					{onSetupRoute && (
-						<Button
-							type="button"
-							variant="outline"
-							className="h-12 w-full"
-							onClick={() => onSetupRoute(saved.host)}
-						>
-							Set up private route (optional)
-						</Button>
-					)}
-					{onTagNas && tagNasHostEligible(saved.host) && (
-						<Button
-							type="button"
-							variant="outline"
-							className="h-12 w-full"
-							data-tag-nas-open={saved.host.id}
-							onClick={() => onTagNas(saved.host)}
-						>
-							Tag NAS with Tailscale (optional)
-						</Button>
-					)}
+					<Button
+						type="button"
+						variant="ghost"
+						className="h-11 w-full"
+						onClick={another}
+					>
+						Add another device
+					</Button>
 				</>
 			)}
 

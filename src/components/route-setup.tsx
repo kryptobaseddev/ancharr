@@ -241,6 +241,7 @@ export function RouteOutcome({
 	targetName,
 	providers,
 	recordedDomain,
+	closeLabel = "Close route setup",
 	onClose,
 }: {
 	preview: RoutePreview;
@@ -248,6 +249,7 @@ export function RouteOutcome({
 	targetName: string;
 	providers: Provider[];
 	recordedDomain?: string;
+	closeLabel?: string;
 	onClose: () => void;
 }) {
 	const result = job.result;
@@ -321,7 +323,7 @@ export function RouteOutcome({
 				</section>
 			)}
 			<Button type="button" className="h-12 w-full" onClick={onClose}>
-				Close route setup
+				{closeLabel}
 			</Button>
 		</>
 	);
@@ -339,6 +341,10 @@ export function RouteSetup({
 	onReloadConnections,
 	onManageConnections,
 	onCompleted,
+	onOutcome,
+	onKeepPrivateIp,
+	label = "",
+	closeLabel,
 	onUnauthorized,
 	onClose,
 }: {
@@ -352,6 +358,13 @@ export function RouteSetup({
 	onReloadConnections: () => Promise<void>;
 	onManageConnections: () => void;
 	onCompleted: () => Promise<void>;
+	/** How an approved change ended: the server's receipt, or why there is none. */
+	onOutcome?: (preview: RoutePreview, outcome: RouteJob | string) => void;
+	/** Instead of onClose when no private name is wanted after all. */
+	onKeepPrivateIp?: () => void;
+	/** The private name that was already asked for. */
+	label?: string;
+	closeLabel?: string;
 	onUnauthorized: () => void;
 	onClose: () => void;
 }) {
@@ -404,10 +417,11 @@ export function RouteSetup({
 			),
 		retry: false,
 		networkMode: "always",
-		onSuccess: (result) => {
+		onSuccess: (result, current) => {
 			setJob(result);
 			setNotice("");
 			setStage(result.status === "pending" ? "plan" : "done");
+			if (result.status !== "pending") onOutcome?.(current, result);
 		},
 		onError: (error) => {
 			showError("provision", error);
@@ -428,6 +442,7 @@ export function RouteSetup({
 			setJob(result);
 			setNotice("");
 			setStage("done");
+			if (preview) onOutcome?.(preview, result);
 			if (routeSucceeded(result)) {
 				try {
 					await onCompleted();
@@ -440,6 +455,8 @@ export function RouteSetup({
 		},
 		onError: (error) => {
 			showError("approve", error);
+			if (preview && !(error instanceof Response && error.status === 401))
+				onOutcome?.(preview, routeErrorMessage("approve", error));
 			setStage("configure");
 			setPreview(undefined);
 			setJob(undefined);
@@ -448,7 +465,7 @@ export function RouteSetup({
 	const form = useForm({
 		defaultValues: {
 			target: selectedTarget?.key ?? "",
-			label: "",
+			label,
 			dnsProviderId: "",
 			proxyEnabled: false,
 			proxyProviderId: "",
@@ -818,7 +835,7 @@ export function RouteSetup({
 						setPreview(undefined);
 					}}
 					onBuild={() => provisionMutation.mutate(preview)}
-					onKeepPrivateIp={onClose}
+					onKeepPrivateIp={onKeepPrivateIp ?? onClose}
 				/>
 			)}
 			{stage === "plan" && preview && job && activeTarget && (
@@ -844,6 +861,7 @@ export function RouteSetup({
 					targetName={activeTarget.name}
 					providers={providers}
 					recordedDomain={activeTarget.domain}
+					closeLabel={closeLabel}
 					onClose={onClose}
 				/>
 			)}

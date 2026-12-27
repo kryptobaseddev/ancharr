@@ -268,7 +268,7 @@ it("guards malformed workspace collections and keeps signed-in cache and expiry 
 			),
 		);
 	vi.stubGlobal("fetch", fetch);
-	expect(await client.fetchQuery(workspaceSnapshotQuery("member"))).toEqual({
+	expect(await client.query(workspaceSnapshotQuery("member"))).toEqual({
 		userId: "member",
 		archive: incoming,
 	});
@@ -282,13 +282,13 @@ it("guards malformed workspace collections and keeps signed-in cache and expiry 
 		}),
 	);
 	await expect(
-		client.fetchQuery(workspaceSnapshotQuery("other")),
+		client.query(workspaceSnapshotQuery("other")),
 	).rejects.toBeInstanceOf(WorkspaceUnauthorizedError);
+	await expect(client.query(workspaceSnapshotQuery("third"))).rejects.toThrow(
+		"Invalid workspace response",
+	);
 	await expect(
-		client.fetchQuery(workspaceSnapshotQuery("third")),
-	).rejects.toThrow("Invalid workspace response");
-	await expect(
-		client.fetchQuery(workspaceSnapshotQuery("fourth")),
+		client.query(workspaceSnapshotQuery("fourth")),
 	).rejects.toMatchObject({
 		name: "KnowledgeUnavailableError",
 		message: "Free some space.",

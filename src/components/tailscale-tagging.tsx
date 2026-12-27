@@ -267,6 +267,8 @@ export function TailscaleTagging({
 	isAdmin,
 	onReloadConnections,
 	onManageConnections,
+	onOutcome,
+	closeLabel = "Close tag receipt",
 	onUnauthorized,
 	onClose,
 }: {
@@ -279,6 +281,9 @@ export function TailscaleTagging({
 	isAdmin: boolean;
 	onReloadConnections: () => Promise<void>;
 	onManageConnections: () => void;
+	/** How an approved tag ended: the server's receipt, or why there is none. */
+	onOutcome?: (preview: TagNasPreview, outcome: TagNasJob | string) => void;
+	closeLabel?: string;
 	onUnauthorized: () => void;
 	onClose: () => void;
 }) {
@@ -398,9 +403,12 @@ export function TailscaleTagging({
 			setJob(result);
 			setNotice("");
 			setStage("done");
+			if (preview) onOutcome?.(preview, result);
 		},
 		onError: (error) => {
 			showError("approve", error);
+			if (preview && !(error instanceof Response && error.status === 401))
+				onOutcome?.(preview, tagNasErrorMessage("approve", error));
 			setStage("done");
 		},
 	});
@@ -537,7 +545,7 @@ export function TailscaleTagging({
 			onClick={onClose}
 		>
 			<Network aria-hidden />
-			{stage === "done" ? "Close tag receipt" : "Cancel Tailscale tagging"}
+			{stage === "done" ? closeLabel : "Cancel Tailscale tagging"}
 		</Button>
 	);
 

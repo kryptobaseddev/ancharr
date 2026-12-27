@@ -1,3 +1,4 @@
+import { HotkeysProvider } from "@tanstack/react-hotkeys";
 import type { QueryClient } from "@tanstack/react-query";
 import {
 	createRootRouteWithContext,
@@ -7,6 +8,7 @@ import {
 
 import { PwaManager } from "../components/pwa-manager";
 import { AncharrDevtools } from "../integrations/tanstack-devtools";
+import { getHotkeysPlatform } from "../lib/hotkeys-platform";
 import "../styles.css";
 
 interface MyRouterContext {
@@ -14,6 +16,7 @@ interface MyRouterContext {
 }
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
+	loader: () => getHotkeysPlatform(),
 	head: () => ({
 		meta: [
 			{ charSet: "utf-8" },
@@ -41,13 +44,16 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 });
 
 function RootDocument({ children }: { children: React.ReactNode }) {
+	const platform = Route.useLoaderData();
 	return (
 		<html lang="en" className="dark">
 			<head>
 				<HeadContent />
 			</head>
 			<body>
-				{children}
+				<HotkeysProvider defaultOptions={{ platform }}>
+					{children}
+				</HotkeysProvider>
 				<PwaManager />
 				{/* Devtools expose cached private records, so they never ship in production. */}
 				{import.meta.env.DEV && <AncharrDevtools />}

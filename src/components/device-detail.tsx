@@ -21,6 +21,7 @@ import {
 import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { matchNasProviders } from "./device-receipt";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
 import type { DeviceDetailSource } from "./hub-navigation";
 import { Details, type Fields, type Inspect } from "./hub-panels";
@@ -105,30 +106,6 @@ function isIpLiteral(hostname: string, host: HubHost): boolean {
 		/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower) ||
 		lower.includes(":")
 	);
-}
-
-function hostIps(host: HubHost): Set<string> {
-	return new Set(
-		[host.ip, ...(host.aliasIps ?? [])]
-			.map((ip) => ip.trim().toLowerCase())
-			.filter(Boolean),
-	);
-}
-
-/** Match already-loaded NAS providers strictly by exact host or alias IP; never makes network calls. */
-function matchNasProviders(
-	host: HubHost,
-	providers: Provider[],
-	sample: boolean,
-): Provider[] {
-	if (sample) return [];
-	const ips = hostIps(host);
-	return providers.filter((provider) => {
-		if (provider.driver !== "synology" && provider.driver !== "ugreen")
-			return false;
-		const parsed = parseUrl(provider.baseUrl);
-		return parsed ? ips.has(parsed.hostname.toLowerCase()) : false;
-	});
 }
 
 function formatHardware(hardware?: Record<string, unknown>): Fields {
@@ -277,7 +254,7 @@ export function deriveDeviceDetailModel({
 	const links = (inventory.links ?? []).filter(
 		(link) => link.from === host.id || link.to === host.id,
 	);
-	const matchedNasProviders = matchNasProviders(host, providers, sample);
+	const matchedNasProviders = sample ? [] : matchNasProviders(host, providers);
 	const okNasProviders = matchedNasProviders.filter((p) => p.reading?.ok);
 	const failedNasProviders = matchedNasProviders.filter(
 		(p) => p.reading && !p.reading.ok,

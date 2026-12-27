@@ -1,7 +1,9 @@
-import { HotkeyManager } from "@tanstack/react-hotkeys";
+import { HotkeyManager, HotkeysProvider } from "@tanstack/react-hotkeys";
+import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
-import { WorkspaceHotkeys } from "./workspace-hotkeys";
+import { hotkeysPlatformForRequest } from "#/lib/hotkeys-platform";
+import { ShortcutHelp, WorkspaceHotkeys } from "./workspace-hotkeys";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -81,6 +83,30 @@ function textField(localName: string) {
 		hasAttribute: () => false,
 	};
 }
+
+it.each([
+	["Mac OS X", "⌘"],
+	["Windows NT 10.0", "Ctrl+K"],
+])("formats registered shortcuts for a %s request during SSR", (agent, label) => {
+	const registration = HotkeyManager.getInstance().register(
+		"Mod+K",
+		() => undefined,
+		{ meta: { name: "Search dashboard" } },
+	);
+	const request = new Request("http://localhost", {
+		headers: { "user-agent": agent },
+	});
+	const html = renderToStaticMarkup(
+		<HotkeysProvider
+			defaultOptions={{ platform: hotkeysPlatformForRequest(request) }}
+		>
+			<ShortcutHelp />
+		</HotkeysProvider>,
+	);
+	expect(html).toContain("Search dashboard");
+	expect(html).toContain(label);
+	registration.unregister();
+});
 
 it("runs search, add, and help on macOS Option chords", () => {
 	const { onSearch, onAddDevice, onHelp } = mount();

@@ -100,12 +100,12 @@ it.each([
 		.mockImplementationOnce(() => newRequest.promise);
 	vi.stubGlobal("fetch", fetchMock);
 	const unauthorized = vi.fn();
-	const oldPending = client.fetchQuery({
+	const oldPending = client.query({
 		queryKey: routinesQueryKey("old-user"),
 		queryFn: ({ signal }) => requestRoutines(signal, unauthorized),
 	});
 	const oldHandled = oldPending.catch((error: unknown) => error);
-	const newPending = client.fetchQuery({
+	const newPending = client.query({
 		queryKey: routinesQueryKey("new-user"),
 		queryFn: ({ signal }) => requestRoutines(signal, unauthorized),
 	});
