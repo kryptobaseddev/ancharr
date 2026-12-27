@@ -412,9 +412,19 @@ it("summarizes Home Assistant entities without exposing attributes", async () =>
 					{
 						entity_id: "light.one",
 						state: "on",
-						attributes: { friendly_name: "Private room" },
+						attributes: { friendly_name: "Kitchen lamp", brightness: 200 },
 					},
-					{ entity_id: "light.two", state: "off" },
+					{ entity_id: "light.two_left", state: "unavailable" },
+					{
+						entity_id: "person.sam",
+						state: "home",
+						attributes: { friendly_name: "Private person" },
+					},
+					{
+						entity_id: "sensor.bedroom",
+						state: "21.5",
+						attributes: { friendly_name: "Private sensor" },
+					},
 					{ entity_id: "scene.movie", state: "unknown" },
 				],
 			],
@@ -423,23 +433,42 @@ it("summarizes Home Assistant entities without exposing attributes", async () =>
 	expect(calls[0].options?.headers).toEqual({
 		Authorization: "Bearer synthetic-token",
 	});
+	const group = (domain: string, name: string, active: number) => ({
+		id: `home-assistant:${domain}`,
+		name,
+		kind: domain === "scene" ? "scene" : "service",
+		status: domain === "light" ? "2 entities" : "1 entity",
+		detail: `${active} active`,
+	});
 	expect(items).toEqual([
+		group("light", "Light", 1),
+		group("person", "Person", 1),
+		group("sensor", "Sensor", 0),
+		group("scene", "Scene", 0),
 		{
-			id: "home-assistant:light",
-			name: "Light",
+			id: "home-assistant:entity:light.one",
+			name: "Kitchen lamp",
 			kind: "service",
-			status: "2 entities",
-			detail: "1 active",
+			status: "Light",
+			labels: { domain: "light" },
 		},
 		{
-			id: "home-assistant:scene",
-			name: "Scene",
+			id: "home-assistant:entity:light.two_left",
+			name: "Two left",
+			kind: "service",
+			status: "Light",
+			detail: "Not reachable",
+			labels: { domain: "light" },
+		},
+		{
+			id: "home-assistant:entity:scene.movie",
+			name: "Movie",
 			kind: "scene",
-			status: "1 entity",
-			detail: "0 active",
+			status: "Scene",
+			labels: { domain: "scene" },
 		},
 	]);
-	expect(JSON.stringify(items)).not.toContain("Private room");
+	expect(JSON.stringify(items)).not.toMatch(/Private|21\.5|brightness/);
 });
 
 it("reads SABnzbd queue status and clamps transfer progress", async () => {

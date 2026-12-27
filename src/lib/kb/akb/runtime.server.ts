@@ -454,7 +454,9 @@ export async function primarySearch(
 
 export async function primaryContext(actor: Actor = reader(), query = "") {
 	// Loaded here because that module needs this one.
-	const { datedReadings } = await import("./provider-sync.server");
+	const { datedReadings, readingTitles } = await import(
+		"./provider-sync.server"
+	);
 	return readShared(actor, async (kb) => {
 		const { snapshot } = current();
 		const { network, hosts, services, facts } = snapshot;
@@ -469,18 +471,7 @@ export async function primaryContext(actor: Actor = reader(), query = "") {
 				.join(" ")
 				.trim() || "network";
 		const asked = query.trim();
-		const syncedReadings = !asked
-			? await kb.list(actor, {
-					spaces: ["main"],
-					kind: "provider_reading",
-					limit: 12,
-				})
-			: [];
-		const syncedTerms = syncedReadings
-			.slice(0, 6)
-			.map((entry) => entry.title)
-			.join(" ")
-			.trim();
+		const syncedTerms = asked ? "" : readingTitles(6).join(" ").trim();
 		const dated = datedReadings();
 		const entries = new Set<string>();
 		const cited = new Set<string>();

@@ -1,6 +1,7 @@
 import {
 	type Driver,
 	driverLabels,
+	isHomeEntity,
 	type Provider,
 	type ReadingItem,
 } from "#/lib/adapters/providers";
@@ -1389,12 +1390,13 @@ export function buildSourceSuggestions(
 				domains: endpoint.hostname && !endpoint.isIp ? [endpoint.hostname] : [],
 				names: [provider.name, "home-assistant", "homeassistant"],
 			});
-			const entityHighlights = reading.items
+			const groups = reading.items.filter((item) => !isHomeEntity(item));
+			const entityHighlights = groups
 				.slice(0, 3)
 				.map((item) => `${item.name} (${item.status})`)
 				.join(", ");
 			const uncertaintyReasons: string[] = [
-				"Reading summarizes entity domains only — individual smart-home devices and rooms are not inferred.",
+				"Smart-home devices are listed under Smart home and are not suggested one by one.",
 			];
 			if (!exactHost) {
 				uncertaintyReasons.push(
@@ -1440,7 +1442,7 @@ export function buildSourceSuggestions(
 						address: endpoint.hostname,
 						addressLabel: "Saved connection host",
 						port: endpoint.port ? String(endpoint.port) : undefined,
-						state: `${reading.items.length} ${reading.items.length === 1 ? "group" : "groups"}`,
+						state: `${groups.length} ${groups.length === 1 ? "group" : "groups"}`,
 						detail: entityHighlights || reading.detail,
 					},
 					matchedHosts,

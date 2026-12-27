@@ -76,11 +76,12 @@ function checkedArchive(input: unknown) {
 	return archive;
 }
 
-// AKB's version/date detector is private. Keep digits in the searchable data,
-// never in headers, and avoid splitting a surrogate pair at the title limit.
-function header(title: string, kind: string) {
+// AKB's version/date detector is private. It also refuses marks such as "(old)". Keep digits in
+// the searchable data, never in headers, and avoid splitting a surrogate pair at the title limit.
+export function header(title: string, kind: string) {
 	const label = title
 		.replace(/(?:\bv)?\p{N}+(?:[._:/-]\p{N}+)*/giu, " ")
+		.replace(/[()[\]]/g, " ")
 		.replace(/\s+/g, " ")
 		.slice(0, 500)
 		.replace(/\p{Surrogate}$/u, "")

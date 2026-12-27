@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ProviderReader } from "./provider-fetch.server";
-import type { ReadingItem } from "./providers";
+import { homeEntityPrefix, type ReadingItem } from "./providers";
 
 type Request = Parameters<ProviderReader>[1];
 type Config = Parameters<ProviderReader>[0];
@@ -376,8 +376,35 @@ async function readTautulli(
 }
 
 const homeSchema = z.array(
-	z.object({ entity_id: z.string(), state: z.string() }),
+	z.object({
+		entity_id: z.string(),
+		state: z.string(),
+		attributes: z
+			.object({ friendly_name: z.string().optional().catch(undefined) })
+			.optional()
+			.catch(undefined),
+	}),
 );
+/**
+ * Entities listed by name: things in the home that can be switched. People, trackers and
+ * calendars never are, sensors are only counted, and what a listed one is doing is not read.
+ * In this order when there are too many: a home has few locks and many lamps.
+ */
+const namedDomains = [
+	"climate",
+	"lock",
+	"cover",
+	"media_player",
+	"vacuum",
+	"fan",
+	"humidifier",
+	"water_heater",
+	"light",
+	"switch",
+	"scene",
+];
+/** What one saved reading may hold, groups included. */
+const homeItems = 200;
 const activeStates = new Set([
 	"active",
 	"home",
@@ -397,7 +424,8 @@ async function readHomeAssistant(
 		headers: config.token ? { Authorization: `Bearer ${config.token}` } : {},
 	});
 	const groups = new Map<string, { total: number; active: number }>();
-	for (const entity of parse(homeSchema, value, "Home Assistant")) {
+	const entities = parse(homeSchema, value, "Home Assistant");
+	for (const entity of entities) {
 		const domain = entity.entity_id.split(".")[0];
 		if (!domain) continue;
 		const group = groups.get(domain) ?? { total: 0, active: 0 };
@@ -405,13 +433,46 @@ async function readHomeAssistant(
 		if (activeStates.has(entity.state.toLowerCase())) group.active += 1;
 		groups.set(domain, group);
 	}
-	return [...groups.entries()].map(([domain, group]) => ({
-		id: `home-assistant:${domain}`,
-		name: human(domain, "Entities"),
-		kind: domain === "scene" ? ("scene" as const) : ("service" as const),
-		status: `${group.total} ${group.total === 1 ? "entity" : "entities"}`,
-		detail: `${group.active} active`,
-	}));
+	const named = namedDomains
+		.flatMap((domain) =>
+			entities
+				.filter(({ entity_id }) => entity_id.startsWith(`${domain}.`))
+				.sort((a, b) => (a.entity_id < b.entity_id ? -1 : 1))
+				.map((entity) => ({ domain, ...entity })),
+		)
+		.map((entity, index) => ({
+			...entity,
+			listed: index < homeItems - groups.size,
+		}));
+	return [
+		...[...groups.entries()].map(([domain, group]) => {
+			const left = named.filter(
+				(entity) => entity.domain === domain && !entity.listed,
+			).length;
+			return {
+				id: `home-assistant:${domain}`,
+				name: human(domain, "Entities"),
+				kind: domain === "scene" ? ("scene" as const) : ("service" as const),
+				status: `${group.total} ${group.total === 1 ? "entity" : "entities"}`,
+				detail: [`${group.active} active`, left && `${left} not listed by name`]
+					.filter(Boolean)
+					.join(" · "),
+			};
+		}),
+		...named
+			.filter(({ listed }) => listed)
+			.map(({ domain, entity_id, state, attributes }) => ({
+				id: `${homeEntityPrefix}${entity_id}`,
+				name:
+					attributes?.friendly_name?.trim() ||
+					human(entity_id.slice(domain.length + 1), entity_id),
+				kind: domain === "scene" ? ("scene" as const) : ("service" as const),
+				// Its type, not its state: a lamp that is unplugged is no alert and no new knowledge.
+				status: human(domain, "Entity"),
+				...(state === "unavailable" && { detail: "Not reachable" }),
+				labels: { domain },
+			})),
+	];
 }
 
 const sabSchema = z.object({

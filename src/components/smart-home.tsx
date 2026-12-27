@@ -324,7 +324,8 @@ export function SmartHome({
 										) && (
 											<p className="smart-reading-note">
 												Room-level names and states are not included in this
-												reading. Only returned entity groups are shown.
+												reading. Things you can switch are listed by name,
+												sensors and people are only counted.
 											</p>
 										)}
 										<div className="smart-reading-groups">

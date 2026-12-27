@@ -162,3 +162,8 @@ export interface Provider {
 	lastOkAt?: string;
 	schedule?: ProviderSchedule;
 }
+
+/** One named thing in the home, beside the counts per kind that Home Assistant readings start with. */
+export const homeEntityPrefix = "home-assistant:entity:";
+export const isHomeEntity = ({ id }: Pick<ReadingItem, "id">): boolean =>
+	id.startsWith(homeEntityPrefix);

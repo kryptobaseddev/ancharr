@@ -11,6 +11,7 @@ import { lazy, Suspense, useState, useSyncExternalStore } from "react";
 import {
 	type Driver,
 	drivers,
+	isHomeEntity,
 	type Provider,
 	type Reading,
 	type ReadingItem,
@@ -427,7 +428,8 @@ export function ProviderReadings({
 		.flatMap((provider) =>
 			provider.reading?.ok
 				? provider.reading.items
-						.filter((item) => kinds.includes(item.kind))
+						// Named lamps and switches have their own page, Smart home.
+						.filter((item) => kinds.includes(item.kind) && !isHomeEntity(item))
 						.map((item) => ({ item, provider }))
 				: [],
 		);

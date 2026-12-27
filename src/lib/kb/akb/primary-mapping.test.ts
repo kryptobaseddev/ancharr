@@ -159,7 +159,7 @@ it("keeps versioned, dated and oversized archive fields intact behind safe AKB h
 	const archive = parseKnowledgeArchive({
 		...source,
 		facts: [
-			{ ...source.facts[0], title: "SMB3.1.1 share", tags },
+			{ ...source.facts[0], title: "SMB3.1.1 share (old)", tags },
 			{
 				...source.facts[1],
 				title: `${"x".repeat(499)}📦 archive 2026-12-24`,
@@ -171,7 +171,7 @@ it("keeps versioned, dated and oversized archive fields intact behind safe AKB h
 	const [share, long, dated] = bundle.entries.filter(
 		(entry) => entry.kind === "article",
 	);
-	expect(share.title).toBe("SMB share");
+	expect(share.title).toBe("SMB share old");
 	expect(share.tags).toHaveLength(100);
 	expect(long.title).toBe("x".repeat(499));
 	expect(dated.title).toBe("article");

@@ -2,6 +2,7 @@ import type { Actor } from "@cleocode/akb-core";
 import {
 	type Driver,
 	driverLabels,
+	isHomeEntity,
 	type Provider,
 	type Reading,
 } from "#/lib/adapters/providers";
@@ -17,7 +18,7 @@ import {
 	sha,
 	submitOnce,
 } from "./changes.server";
-import { recordKey } from "./primary-mapping.server";
+import { header, recordKey } from "./primary-mapping.server";
 import { withPrimary } from "./runtime.server";
 
 /**
@@ -70,15 +71,6 @@ function cleanText(raw: string, max: number): string {
 		.replace(/\0/g, "")
 		.trim()
 		.slice(0, max);
-}
-
-/** AKB rejects dates and digits in entry titles; keep numbers in structured data. */
-function safeTitle(raw: string, fallback: string): string {
-	const label = cleanText(raw, 500)
-		.replace(/(?:\bv)?\p{N}+(?:[._:/-]\p{N}+)*/giu, " ")
-		.replace(/\s+/g, " ")
-		.trim();
-	return /\p{L}/u.test(label) ? label : fallback;
 }
 
 function isSafeText(value: string): boolean {
@@ -147,7 +139,10 @@ function buildDesiredReadings(
 		const itemId = safeField(rawId, 160, `${provider.driver}:item`);
 		const { key } = recordKey("provider_reading", [provider.id, itemId]);
 		desired.set(key, {
-			title: safeTitle(`${provider.name} ${name}`, `${label} reading`),
+			title: header(
+				cleanText(`${provider.name} ${name}`, 500),
+				`${label} reading`,
+			),
 			data: {
 				provider_id: provider.id,
 				item_id: itemId,
@@ -211,6 +206,26 @@ function statusItem(provider: Source): string {
 	return `${provider.driver}:status`;
 }
 
+/** What to look up when nothing was asked: storage, playback and counts, not every lamp. */
+export function readingTitles(limit: number): string[] {
+	const order = (driver: string) =>
+		KB_SYNC_DRIVERS.findIndex((synced) => synced === driver);
+	const connections = listPublicProviders().sort(
+		(a, b) => order(a.driver) - order(b.driver),
+	);
+	const titles = connections.flatMap((provider) =>
+		provider.reading && isKbSyncedDriver(provider.driver)
+			? [
+					...buildDesiredReadings(provider, {
+						...provider.reading,
+						items: provider.reading.items.filter((item) => !isHomeEntity(item)),
+					}).values(),
+				].map(({ title }) => title)
+			: [],
+	);
+	return titles.slice(0, limit);
+}
+
 /**
  * What the saved checks say about kept entries. After a check that failed, the entries it left in
  * place are as old as the last one that worked.
@@ -244,13 +259,17 @@ export function datedReadings(): (entry: string) => string {
 			/("checked_at":\s*)"[^"]*"/,
 			(_, field) => field + JSON.stringify(desired.data.checked_at),
 		);
+		const told = dated.replace(
+			/("summary":\s*)"(?:[^"\\]|\\.)*"/,
+			(_, field) => field + JSON.stringify(desired.live),
+		);
 		const { liveStatus } = desired;
 		return liveStatus
-			? dated.replace(
+			? told.replace(
 					/("status":\s*)"[^"]*"/,
 					(_, field) => field + JSON.stringify(liveStatus),
 				)
-			: dated;
+			: told;
 	};
 }
 
@@ -460,6 +479,9 @@ export async function listSyncedProviderReadings(options?: {
 		return rows
 			.sort(
 				(a, b) =>
+					// Named lamps come last, so a cut list never loses the storage.
+					Number(isHomeEntity({ id: a.itemId })) -
+						Number(isHomeEntity({ id: b.itemId })) ||
 					b.checkedAt.localeCompare(a.checkedAt) ||
 					a.providerId.localeCompare(b.providerId) ||
 					a.itemId.localeCompare(b.itemId),

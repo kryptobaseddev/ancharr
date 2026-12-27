@@ -702,3 +702,72 @@ it("keeps the readings of a connection by name whose certificate has an end date
 		await t.listSyncedProviderReadings({ providerId: nas.id }),
 	).toHaveLength(1);
 });
+
+it("keeps the switchable things of a large home by name, without states, noise or lost storage", async () => {
+	const t = await setup();
+	const nas = saveNas(t);
+	await t.pollProvider(nas.id, { fetchImpl: nasExport(1, 100) });
+	const { provider: ha } = t.saveProvider({
+		action: "save",
+		driver: "home-assistant",
+		name: "Home Assistant",
+		baseUrl: "http://192.168.1.50:8123",
+		token: "synthetic-ha-secret",
+	});
+	const home = (lamps: number, state: (index: number) => string) => async () =>
+		Response.json([
+			...Array.from({ length: lamps }, (_, index) => ({
+				entity_id: `light.lamp_${String(index).padStart(3, "0")}`,
+				state: state(index),
+				attributes: { friendly_name: index ? `Lamp ${index}` : "Desk (old)" },
+			})),
+			...["climate", "cover", "fan", "sensor", "sun", "update"].map(
+				(domain) => ({ entity_id: `${domain}.one`, state: "on" }),
+			),
+			{
+				entity_id: "lock.front_door",
+				state: "unlocked",
+				attributes: { friendly_name: "Front door" },
+			},
+			{ entity_id: "person.sam", state: "home" },
+		]);
+	const kept = async () =>
+		t.listSyncedProviderReadings({ providerId: ha.id, limit: 1000 });
+
+	const { reading } = await t.pollProvider(ha.id, {
+		fetchImpl: home(250, () => "on"),
+	});
+	expect(reading.items).toHaveLength(200);
+	expect(reading.items[0]?.detail).toBe("250 active · 63 not listed by name");
+	expect(await kept()).toHaveLength(200);
+	// With nothing asked, the assistant still hears about the storage, and a cut list keeps it.
+	expect(await t.compileAgentContextPack()).toContain("Volume 1");
+	expect(
+		(await t.listSyncedProviderReadings({ limit: 10 })).map(
+			({ providerId }) => providerId,
+		),
+	).toContain(nas.id);
+
+	// Removed lamps go, and what is switched is no new knowledge.
+	await t.pollProvider(ha.id, { fetchImpl: home(3, () => "on") });
+	const lamp = "home-assistant:entity:light.lamp_001";
+	const before = await historyOf(ha.id, lamp);
+	const { reading: later } = await t.pollProvider(ha.id, {
+		fetchImpl: home(3, (index) => (index === 1 ? "unavailable" : "off")),
+	});
+	expect(await historyOf(ha.id, lamp)).toHaveLength(before.length);
+	const rows = await kept();
+	expect(rows).toHaveLength(16);
+	expect(rows.find(({ itemId }) => itemId === lamp)).toMatchObject({
+		status: "Light",
+		summary: expect.stringContaining("Not reachable"),
+		checkedAt: later.checkedAt,
+	});
+	expect(rows.map(({ summary }) => summary).join()).toContain("Desk (old)");
+	expect(
+		await t.compileAgentContextPack(undefined, "Lamp Not reachable"),
+	).toContain("Not reachable");
+	const door = await historyOf(ha.id, "home-assistant:entity:lock.front_door");
+	expect(door.length).toBeGreaterThan(0);
+	expect(JSON.stringify([rows, door])).not.toMatch(/unlocked|"home"|sam/i);
+});
