@@ -672,6 +672,47 @@ export function coversName(pattern: string, fqdn: string): boolean {
 	return certificateCovers(pattern, fqdn);
 }
 
+/**
+ * The certificates that fit a name, and the certificate and access list to use without asking.
+ * Those are picked only when every existing private route in this zone uses the same one;
+ * otherwise an admin page could inherit a permissive list unnoticed.
+ */
+export function npmDefaults(
+	npm: NpmChoices,
+	{ zone, fqdn }: { zone: string; fqdn: string },
+	now = Date.now(),
+): {
+	certificates: NpmChoices["certificates"];
+	certificateId?: number;
+	accessListId?: number;
+} {
+	const certificates = npm.certificates.filter(
+		(c) =>
+			Date.parse(c.expiresOn) > now &&
+			c.domains.some((d) => coversName(d, fqdn)),
+	);
+	const inZone = npm.hosts.filter((h) =>
+		h.domains.some((d) => d === zone || d.endsWith(`.${zone}`)),
+	);
+	const shared = (values: number[], offered: { id: number }[]) =>
+		values.length > 0 &&
+		values.every((v) => v === values[0]) &&
+		offered.some(({ id }) => id === values[0])
+			? values[0]
+			: undefined;
+	return {
+		certificates,
+		certificateId: shared(
+			inZone.map((h) => h.certificateId),
+			certificates,
+		),
+		accessListId: shared(
+			inZone.map((h) => h.accessListId),
+			npm.accessLists,
+		),
+	};
+}
+
 // ------------------------------------------------------------------- Apply
 
 /** A definite refusal means the provider answered "no"; anything else may have landed. */

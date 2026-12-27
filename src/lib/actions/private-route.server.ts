@@ -606,6 +606,84 @@ export async function privateRouteChoices(
 	return choices;
 }
 
+/** A route that needs no choice from the owner, and in plain words what stands in the way. */
+export interface RouteSuggestion {
+	dns?: { id: string; name: string };
+	https?: {
+		providerId: string;
+		name: string;
+		/** The proxy's own address, which the private name then points to. */
+		address: string;
+		certificate: { id: number; name: string };
+		accessList: { id: number; name: string };
+	};
+	/** Why there is no name, or no HTTPS, to offer. */
+	problem?: string;
+}
+
+/**
+ * What one confirmation can set up for a new name. Reads only. It proposes nothing: the review
+ * shows it, and every step is previewed, planned and approved by its own rules afterwards.
+ */
+export async function suggestPrivateRoute(
+	raw: unknown,
+	deps?: PrivateRouteDeps,
+): Promise<RouteSuggestion> {
+	requireSignedIn();
+	const { label } = parse(
+		z.strictObject({ label: routePreviewInputSchema.shape.label }),
+		raw,
+	);
+	await ensureKnowledgeBaseLoaded();
+	const found = await privateRouteChoices(label, deps?.fetchImpl);
+	const hosting = found.dns.filter((d) => d.authoritative);
+	if (hosting.length !== 1)
+		return {
+			problem: hosting.length
+				? `More than one saved Technitium connection hosts ${found.zone}. Choose one in route setup.`
+				: `No saved Technitium connection that answers hosts ${found.zone}.`,
+		};
+	const dns = { id: hosting[0].id, name: hosting[0].name };
+	const ingress = readKnowledgeSnapshotFromDb().network?.wildcardTarget;
+	if (!ingress || !isPrivateIpv4(ingress))
+		return { dns, problem: "No private address of your proxy is recorded." };
+	const atIngress = found.proxies.filter(
+		({ id }) => new URL(loadConnection(id, "npm").origin).hostname === ingress,
+	);
+	if (atIngress.length !== 1)
+		return {
+			dns,
+			problem: atIngress.length
+				? `More than one saved NGINX Proxy Manager connection uses ${ingress}. Choose one in route setup.`
+				: `No saved NGINX Proxy Manager connection answers at ${ingress}.`,
+		};
+	const [proxy] = atIngress;
+	const { npmDefaults } = await driver();
+	const { certificates, certificateId, accessListId } = npmDefaults(
+		proxy.choices,
+		found,
+	);
+	const certificate = certificates.find(({ id }) => id === certificateId);
+	const accessList = proxy.choices.accessLists.find(
+		({ id }) => id === accessListId,
+	);
+	if (!certificate || !accessList)
+		return {
+			dns,
+			problem: `Your private routes do not share one ${certificate ? "access list" : "valid certificate"}, so choose it in route setup.`,
+		};
+	return {
+		dns,
+		https: {
+			providerId: proxy.id,
+			name: proxy.name,
+			address: ingress,
+			certificate: { id: certificate.id, name: certificate.name },
+			accessList,
+		},
+	};
+}
+
 /** Store a pending plan bound to the exact preview revision. For the owner's own session only. */
 export async function proposePrivateRoute(
 	raw: unknown,

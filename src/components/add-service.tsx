@@ -1,6 +1,13 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { CheckCircle2, Server } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+	type Dispatch,
+	type ReactNode,
+	type SetStateAction,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import type { Provider } from "#/lib/adapters/providers";
 import { type Infer, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
@@ -16,7 +23,11 @@ import {
 	portSummary,
 	type ServiceSuggestion,
 } from "./container-inventory-model";
-import type { ReceiptLine, ServiceReceipt } from "./device-receipt";
+import {
+	type ReceiptLine,
+	routeParts,
+	type ServiceReceipt,
+} from "./device-receipt";
 import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubService } from "./hub-data";
 import type { DesktopPage } from "./hub-navigation";
@@ -25,6 +36,15 @@ import { receipt } from "./kind-choice";
 import { appPages } from "./network-tables";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
+import {
+	needsCheck,
+	type ReviewedRoute,
+	type RouteSuggestion,
+	RouteWishes,
+	reviewedRoute,
+	runReviewedRoute,
+	suggestRoute,
+} from "./reviewed-route";
 import { appConnections, serviceReceiptLines } from "./service-receipt";
 import type { ServiceSuggestionDraft } from "./source-suggestions-model";
 import { Button } from "./ui/button";
@@ -75,13 +95,16 @@ const stepTitles = {
 	review: "Review",
 };
 
-/** What approval saves and what stays a preview; nothing here is applied to the network. */
+/** What approval saves, and what follows it: the wanted parts, or a preview only. */
 export function ServiceReview({
 	preview,
 	sample,
+	children,
 }: {
 	preview: ServicePreview;
 	sample: boolean;
+	/** What the same button sets up afterwards, instead of a preview that stays unapplied. */
+	children?: ReactNode;
 }) {
 	const { kb, dns, proxy, hostname, hostName } = preview;
 	return (
@@ -102,36 +125,38 @@ export function ServiceReview({
 					]}
 				/>
 			</section>
-			<section aria-labelledby="service-preview">
-				<h4 id="service-preview" className="font-medium">
-					Preview only · Not applied
-				</h4>
-				<Details
-					fields={[
-						[
-							"DNS",
-							dns
-								? `Pending · ${dns.record} · ${dns.provider}`
-								: "Skipped · Endpoint only",
-						],
-						[
-							"HTTPS proxy",
-							proxy
-								? `Pending · ${proxy.route} · ${proxy.provider}`
-								: "Skipped",
-						],
-						["Health check", "Not set up"],
-						["Credential", "None requested or stored"],
-					]}
-				/>
-				<p className="hub-caption">
-					{hostname.state === "available"
-						? `${hostname.fqdn} is only a proposed name. `
-						: ""}
-					Ancharr records the service without contacting {kb.ip}. The container,
-					DNS, proxy and network stay as they are.
-				</p>
-			</section>
+			{children ?? (
+				<section aria-labelledby="service-preview">
+					<h4 id="service-preview" className="font-medium">
+						Preview only · Not applied
+					</h4>
+					<Details
+						fields={[
+							[
+								"DNS",
+								dns
+									? `Pending · ${dns.record} · ${dns.provider}`
+									: "Skipped · Endpoint only",
+							],
+							[
+								"HTTPS proxy",
+								proxy
+									? `Pending · ${proxy.route} · ${proxy.provider}`
+									: "Skipped",
+							],
+							["Health check", "Not set up"],
+							["Credential", "None requested or stored"],
+						]}
+					/>
+					<p className="hub-caption">
+						{hostname.state === "available"
+							? `${hostname.fqdn} is only a proposed name. `
+							: ""}
+						Ancharr records the service without contacting {kb.ip}. The
+						container, DNS, proxy and network stay as they are.
+					</p>
+				</section>
+			)}
 		</div>
 	);
 }
@@ -151,6 +176,7 @@ export function AddService({
 	onConnections,
 	receipt: keptReceipt,
 	onReceipt,
+	onCheck,
 }: {
 	inventory: KnowledgeArchive["inventory"];
 	sample: boolean;
@@ -170,7 +196,9 @@ export function AddService({
 	onConnections?: () => void;
 	/** The receipt when the workspace keeps it, so it outlives this dialog. */
 	receipt?: ServiceReceipt;
-	onReceipt?: (receipt?: ServiceReceipt) => void;
+	onReceipt?: Dispatch<SetStateAction<ServiceReceipt | undefined>>;
+	/** Checks one saved connection now; omitted for members and in the sample. */
+	onCheck?: (providerId: string) => Promise<unknown>;
 	onUnauthorized: () => void;
 }) {
 	const { domain } = inventory;
@@ -187,6 +215,8 @@ export function AddService({
 	const saved = keptReceipt ?? ownReceipt;
 	const setSaved = onReceipt ?? setOwnReceipt;
 	const step: Step = saved ? "done" : formStep;
+	const [suggestedRoute, setSuggestedRoute] = useState<RouteSuggestion>();
+	const [wish, setWish] = useState({ name: true, https: true });
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
@@ -231,6 +261,29 @@ export function AddService({
 	const busy = submitting || offlineBlocked;
 	const preview = previewService(inventory, values);
 	const { hostname } = preview;
+	const named = hostname.state === "available" && !sample;
+	const route =
+		named && step === "review"
+			? reviewedRoute(
+					{ targetType: "service", targetId: preview.kb.id },
+					{
+						label: values.label,
+						fqdn: hostname.fqdn,
+						ip: preview.kb.ip,
+						upstream: preview.kb.url,
+					},
+					suggestedRoute,
+					wish,
+				)
+			: undefined;
+	const connected = onCheck
+		? appConnections(
+				preview.kb,
+				hosts.find(({ id }) => id === preview.kb.host),
+				providers,
+			)
+		: [];
+	const checks = needsCheck(connected);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
@@ -285,18 +338,23 @@ export function AddService({
 		if (step !== "review") {
 			if (!sample) {
 				const { kb } = current;
-				const pending = await send({
-					action: "kb_add_service",
-					input: {
-						serviceName: kb.name,
-						serviceId: kb.id,
-						hostId: kb.host,
-						port: kb.port,
-						scheme: values.scheme,
-						category: kb.category,
-						...(kb.container && { container: kb.container }),
-					},
-				});
+				const [pending, offered] = await Promise.all([
+					send({
+						action: "kb_add_service",
+						input: {
+							serviceName: kb.name,
+							serviceId: kb.id,
+							hostId: kb.host,
+							port: kb.port,
+							scheme: values.scheme,
+							category: kb.category,
+							...(kb.container && { container: kb.container }),
+						},
+					}),
+					current.hostname.state === "available"
+						? suggestRoute(values.label)
+						: undefined,
+				]);
 				if (!pending) return;
 				if (pending.status !== "pending") {
 					setMessage(
@@ -305,6 +363,8 @@ export function AddService({
 					return;
 				}
 				setJob(pending);
+				setSuggestedRoute(offered);
+				setWish({ name: true, https: true });
 			}
 			return setStep("review");
 		}
@@ -333,13 +393,37 @@ export function AddService({
 				current.hostname.state === "available"
 					? values.label.toLowerCase()
 					: "",
+			...(route && routeParts(Boolean(route.input.proxy))),
 		});
 		setJob(undefined);
+		await refreshed(service);
+		// Not awaited: the receipt shows each part, and the form is free for the next service.
+		if (!sample) void setUp(service, route);
+	}
+
+	async function refreshed(service: HubService) {
 		try {
 			await onSaved(service);
 		} catch {
 			setMessage("Saved. Refresh the knowledge base to update the inventory.");
 		}
+	}
+
+	/** The rest of the approved review, in order. A route that stops never stops the checks. */
+	async function setUp(service: HubService, route?: ReviewedRoute) {
+		if (
+			route &&
+			(await runReviewedRoute<ServiceReceipt>(
+				route,
+				(update) =>
+					setSaved((was) =>
+						was?.service.id === service.id ? update(was) : was,
+					),
+				onUnauthorized,
+			))
+		)
+			await refreshed(service);
+		for (const { id } of checks) await onCheck?.(id);
 	}
 
 	const listed =
@@ -422,7 +506,9 @@ export function AddService({
 		step === "review"
 			? sample
 				? "Add to sample"
-				: "Approve and save"
+				: route
+					? "Approve and set up"
+					: "Approve and save"
 			: step === "hostname" || (step === "service" && !domain)
 				? "Review changes"
 				: "Continue";
@@ -724,7 +810,7 @@ export function AddService({
 								{hostname.state === "none" &&
 									"Leave blank to record the endpoint only."}
 								{hostname.state === "available" &&
-									`${hostname.fqdn} is not used in the inventory. It is only proposed; no DNS record is created.`}
+									`${hostname.fqdn} is not used in the inventory. The review shows what can be set up for it.`}
 								{hostname.state === "taken" &&
 									`${hostname.fqdn} is used by ${hostname.owner} (${hostname.existing}).`}
 							</p>
@@ -750,7 +836,26 @@ export function AddService({
 					{!sample && (
 						<OfflineReadOnlyNotice message="Saving services is disabled while offline." />
 					)}
-					<ServiceReview preview={preview} sample={sample} />
+					<ServiceReview preview={preview} sample={sample}>
+						{named && suggestedRoute && (
+							<RouteWishes
+								fqdn={hostname.fqdn}
+								ip={preview.kb.ip}
+								upstream={preview.kb.url}
+								suggestion={suggestedRoute}
+								wish={wish}
+								onChange={setWish}
+							>
+								<p className="hub-caption">
+									{checks.length
+										? `Monitoring: checks ${checks.map(({ name }) => name).join(", ")} once.`
+										: connected.length
+											? `Monitoring: ${connected.map(({ name }) => name).join(", ")} already reports this app.`
+											: "Monitoring: needs a saved connection to this app. You can add it after saving."}
+								</p>
+							</RouteWishes>
+						)}
+					</ServiceReview>
 				</>
 			)}
 

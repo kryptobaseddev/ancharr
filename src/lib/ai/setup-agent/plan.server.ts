@@ -15,7 +15,7 @@ import {
 	tailscaleTaggingEnabled,
 } from "#/lib/actions/tailscale-tag.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
-import { coversName } from "#/lib/adapters/route-providers.server";
+import { npmDefaults } from "#/lib/adapters/route-providers.server";
 import { readKnowledgeSnapshotFromDb } from "#/lib/kb/engine.server";
 import { assertSafeKnowledge } from "#/lib/kb/knowledge-safety";
 import { approveAs } from "#/lib/mcp/tools";
@@ -351,40 +351,25 @@ function routeOptions(
 				: undefined;
 		const npm = found.proxies.find((x) => x.id === chosen.proxyProviderId);
 		if (npm) {
-			const certificates = npm.choices.certificates.filter(
-				(c) =>
-					Date.parse(c.expiresOn) > now &&
-					c.domains.some((d) => coversName(d, found.fqdn)),
+			const { certificates, certificateId, accessListId } = npmDefaults(
+				npm.choices,
+				found,
+				now,
 			);
 			options.certificates = choices(certificates);
 			options.accessLists = choices(npm.choices.accessLists);
-			// Only when every existing private route in this zone uses the same certificate and
-			// access list; otherwise an admin page could inherit a permissive list unnoticed.
-			const inZone = npm.choices.hosts.filter((h) =>
-				h.domains.some((d) => d === found.zone || d.endsWith(`.${found.zone}`)),
-			);
-			const one = <T>(values: T[]): T | undefined =>
-				values.length && values.every((v) => v === values[0])
-					? values[0]
-					: undefined;
-			const cert = one(inZone.map((h) => h.certificateId));
-			const acl = one(inZone.map((h) => h.accessListId));
 			chosen.certificateId = owner.has("certificateId")
 				? keep(
 						"certificateId",
 						certificates.map((c) => c.id),
 					)
-				: cert && certificates.some((c) => c.id === cert)
-					? cert
-					: undefined;
+				: certificateId;
 			chosen.accessListId = owner.has("accessListId")
 				? keep(
 						"accessListId",
 						npm.choices.accessLists.map((a) => a.id),
 					)
-				: acl && npm.choices.accessLists.some((a) => a.id === acl)
-					? acl
-					: undefined;
+				: accessListId;
 		} else {
 			owner.delete("certificateId");
 			owner.delete("accessListId");

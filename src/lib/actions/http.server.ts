@@ -29,6 +29,7 @@ import {
 	PRIVATE_ROUTE_ACTION,
 	previewPrivateRoute,
 	proposePrivateRoute,
+	suggestPrivateRoute,
 } from "./private-route.server";
 import {
 	previewTailscaleTag,
@@ -75,6 +76,7 @@ const command = z.union([
 		}),
 	}),
 	z.strictObject({ routePreview: z.unknown() }),
+	z.strictObject({ routeSuggestion: z.unknown() }),
 	z.strictObject({ tailscaleTagPreview: z.unknown() }),
 ]);
 const headers = { "Cache-Control": "no-store" };
@@ -251,6 +253,11 @@ async function respond(
 			return Response.json(await previewPrivateRoute(data.routePreview, deps), {
 				headers,
 			});
+		if ("routeSuggestion" in data)
+			return Response.json(
+				{ suggestion: await suggestPrivateRoute(data.routeSuggestion, deps) },
+				{ headers },
+			);
 		if ("tailscaleTagPreview" in data)
 			return Response.json(
 				await previewTailscaleTag(data.tailscaleTagPreview, deps),

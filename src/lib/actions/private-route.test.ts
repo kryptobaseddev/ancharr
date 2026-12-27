@@ -524,6 +524,17 @@ function lab() {
 		if (key === "GET 192.168.1.8:81/api/nginx/redirection-hosts")
 			return json([]);
 		if (key === "GET 192.168.1.8:81/api/nginx/dead-hosts") return json([]);
+		if (key === "GET 192.168.1.8:81/api/nginx/certificates")
+			return json([
+				{
+					id: 3,
+					nice_name: "Home wildcard",
+					domain_names: [`*.${ZONE}`],
+					expires_on: "2099-01-01T00:00:00.000Z",
+				},
+			]);
+		if (key === "GET 192.168.1.8:81/api/nginx/access-lists")
+			return json([{ id: 2, name: "Home only" }]);
 		if (key === "GET 192.168.1.8:81/api/nginx/certificates/3")
 			return json({
 				id: 3,
@@ -851,4 +862,64 @@ it("sends a DNS key over a pinned connection only to what it was confirmed for",
 	const refused = await t.call({ routePreview: input });
 	expect(refused.status).toBe(409);
 	expect((await refused.json()).error).toMatch(/approved ranges/);
+});
+
+it("suggests a route only where nothing is left to choose, and changes nothing", async () => {
+	const fake = lab();
+	const t = await setup({ deps: () => ({ fetchImpl: fake.fetchImpl }) });
+	const suggest = async (session?: string) =>
+		t.call({ routeSuggestion: { label: "tv" } }, session);
+	const first = await (await suggest()).json();
+	// No private route exists yet, so no certificate or access list is taken for granted.
+	expect(first.suggestion).toEqual({
+		dns: { id: "dns-1", name: "DNS" },
+		problem: expect.stringContaining("choose it in route setup"),
+	});
+	fake.proxyHosts.push({
+		id: 1,
+		domain_names: [`old.${ZONE}`],
+		certificate_id: 3,
+		access_list_id: 2,
+	});
+	expect((await (await suggest()).json()).suggestion).toEqual({
+		dns: { id: "dns-1", name: "DNS" },
+		https: {
+			providerId: "npm-1",
+			name: "Proxy",
+			address: "192.168.1.8",
+			certificate: { id: 3, name: "Home wildcard" },
+			accessList: { id: 2, name: "Home only" },
+		},
+	});
+	// Two routes with different lists: the owner chooses.
+	fake.proxyHosts.push({
+		id: 2,
+		domain_names: [`open.${ZONE}`],
+		certificate_id: 3,
+		access_list_id: 0,
+	});
+	const mixed = (await (await suggest()).json()).suggestion;
+	expect(mixed.https).toBeUndefined();
+	expect(mixed.problem).toContain("access list");
+	expect((await suggest("member")).status).toBe(403);
+	expect((await t.call({ routeSuggestion: { label: "a.b" } })).status).toBe(
+		400,
+	);
+	expect(fake.writes()).toEqual([]);
+	expect(t.jobs()).toEqual([]);
+});
+
+it("offers no name without a DNS server that hosts the zone", async () => {
+	const t = await setup({
+		deps: () => ({
+			fetchImpl: (async () =>
+				new Response("down", { status: 503 })) as typeof fetch,
+		}),
+	});
+	const { suggestion } = await (
+		await t.call({ routeSuggestion: { label: "tv" } })
+	).json();
+	expect(suggestion).toEqual({
+		problem: `No saved Technitium connection that answers hosts ${ZONE}.`,
+	});
 });

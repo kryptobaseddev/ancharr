@@ -2295,6 +2295,10 @@ export function Workspace({
 					: [...items, item],
 			),
 	};
+	const checkConnection =
+		!sample && isAdmin
+			? (id: string) => connections.change({ action: "poll", id })
+			: undefined;
 	async function saveDevice(host: HubHost) {
 		if (sample)
 			setSampleData({
@@ -4072,9 +4076,11 @@ export function Workspace({
 									}
 									receipt={shownReceipt}
 									onReceipt={(next) => {
-										forgetForm();
+										// A later step of a saved device leaves a newer form alone.
+										if (typeof next !== "function") forgetForm();
 										setDeviceReceipt(next);
 									}}
+									onCheck={checkConnection}
 									resume={
 										returnTo?.form?.key === formKey ? returnTo.form : undefined
 									}
@@ -4125,6 +4131,7 @@ export function Workspace({
 									}
 									receipt={shownServiceReceipt}
 									onReceipt={setServiceReceipt}
+									onCheck={checkConnection}
 								/>
 							) : panel && "routeSetup" in panel ? (
 								<RouteSetup

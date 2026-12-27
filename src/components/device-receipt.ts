@@ -110,6 +110,27 @@ export function recordRoute<R extends DeviceReceipt | ServiceReceipt>(
 	};
 }
 
+/** A reviewed route that has not reached its own approval: under way, or why it stopped. */
+export const routeParts = (
+	https: boolean,
+	problem?: string,
+): Pick<SavedReceipt, "address" | "https"> => {
+	const part = (detail: string): PartResult => ({
+		state: problem === undefined ? "open" : "failed",
+		detail,
+	});
+	return {
+		address: part(problem ?? "Being set up now."),
+		...(https && {
+			https: part(
+				problem === undefined
+					? "Follows with the private address."
+					: "Not started, because the private address stopped.",
+			),
+		}),
+	};
+};
+
 /** Add the end of an approved Tailscale tag. */
 export function recordTag(
 	receipt: DeviceReceipt,

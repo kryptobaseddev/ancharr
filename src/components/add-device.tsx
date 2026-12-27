@@ -1,6 +1,13 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 import { AlertCircle, CheckCircle2, Server } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+	type Dispatch,
+	type ReactNode,
+	type SetStateAction,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import type { Provider } from "#/lib/adapters/providers";
 import { type Infer, ipv4Pattern, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
@@ -25,6 +32,7 @@ import {
 	type ReceiptLine,
 	receiptLines,
 	receiptSettled,
+	routeParts,
 } from "./device-receipt";
 import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubHost } from "./hub-data";
@@ -32,6 +40,15 @@ import { Details } from "./hub-panels";
 import { KindChoice, receipt } from "./kind-choice";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
+import {
+	needsCheck,
+	type ReviewedRoute,
+	type RouteSuggestion,
+	RouteWishes,
+	reviewedRoute,
+	runReviewedRoute,
+	suggestRoute,
+} from "./reviewed-route";
 import type { SetupRunView } from "./setup-agent-client";
 import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
@@ -165,13 +182,16 @@ export function NasConnection({
 	);
 }
 
-/** Review of the one saved change and the infrastructure previews that stay unapplied. */
+/** Review of the saved entry, and of what follows it: the wanted parts, or a preview only. */
 export function OnboardingReview({
 	preview,
 	sample,
+	children,
 }: {
 	preview: OnboardingPreview;
 	sample: boolean;
+	/** What the same button sets up afterwards, instead of a preview that stays unapplied. */
+	children?: ReactNode;
 }) {
 	const { kb, dns, proxy, probe, hostname } = preview;
 	const ipOnly = hostname.state !== "available";
@@ -191,35 +211,37 @@ export function OnboardingReview({
 					]}
 				/>
 			</section>
-			<section aria-labelledby="onboard-preview">
-				<h4 id="onboard-preview" className="font-medium">
-					Preview only · Not applied
-				</h4>
-				<Details
-					fields={[
-						[
-							"DNS",
-							dns
-								? `Pending · ${dns.record} · ${dns.provider} ${dns.server}`
-								: "Skipped · IP only",
-						],
-						[
-							"HTTPS proxy",
-							proxy
-								? `Pending · ${proxy.route} · ${proxy.provider}`
-								: "Skipped",
-						],
-						["Health check", `Pending · ${probe} · Not run`],
-						["Tailscale", "No change"],
-					]}
-				/>
-				<p className="hub-caption">
-					{ipOnly ? "Ancharr will reach this device by IP address. " : ""}
-					DNS, proxy and health checks stay pending until a provider is
-					connected and you approve a separate plan. Ancharr does not contact{" "}
-					{kb.ip} or change network, Tailscale or disk settings.
-				</p>
-			</section>
+			{children ?? (
+				<section aria-labelledby="onboard-preview">
+					<h4 id="onboard-preview" className="font-medium">
+						Preview only · Not applied
+					</h4>
+					<Details
+						fields={[
+							[
+								"DNS",
+								dns
+									? `Pending · ${dns.record} · ${dns.provider} ${dns.server}`
+									: "Skipped · IP only",
+							],
+							[
+								"HTTPS proxy",
+								proxy
+									? `Pending · ${proxy.route} · ${proxy.provider}`
+									: "Skipped",
+							],
+							["Health check", `Pending · ${probe} · Not run`],
+							["Tailscale", "No change"],
+						]}
+					/>
+					<p className="hub-caption">
+						{ipOnly ? "Ancharr will reach this device by IP address. " : ""}
+						DNS, proxy and health checks stay pending until a provider is
+						connected and you approve a separate plan. Ancharr does not contact{" "}
+						{kb.ip} or change network, Tailscale or disk settings.
+					</p>
+				</section>
+			)}
 		</div>
 	);
 }
@@ -241,6 +263,7 @@ export function AddDevice({
 	onConnections,
 	receipt: keptReceipt,
 	onReceipt,
+	onCheck,
 	resume,
 }: {
 	inventory: KnowledgeArchive["inventory"];
@@ -258,7 +281,9 @@ export function AddDevice({
 	onConnections?: (form?: DeviceFormState) => void;
 	/** The receipt when the workspace keeps it, so it outlives this dialog. */
 	receipt?: DeviceReceipt;
-	onReceipt?: (receipt?: DeviceReceipt) => void;
+	onReceipt?: Dispatch<SetStateAction<DeviceReceipt | undefined>>;
+	/** Checks one saved connection now; omitted for members and in the sample. */
+	onCheck?: (providerId: string) => Promise<unknown>;
 	/** The form as it was before Connections was opened. */
 	resume?: DeviceFormState;
 	/** Refresh or update the inventory after the reviewed entry is saved. */
@@ -284,6 +309,8 @@ export function AddDevice({
 	const saved = keptReceipt ?? ownReceipt;
 	const setSaved = onReceipt ?? setOwnReceipt;
 	const step: Step = saved ? "done" : formStep;
+	const [suggestion, setSuggestion] = useState<RouteSuggestion>();
+	const [wish, setWish] = useState({ name: true, https: true });
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
@@ -323,6 +350,24 @@ export function AddDevice({
 	const lines =
 		saved && receiptLines({ receipt: saved, host: listed, providers, sample });
 	const ready = lines && receiptSettled(lines);
+	const named = hostname.state === "available" && !sample;
+	const route =
+		named && step === "review"
+			? reviewedRoute(
+					{ targetType: "host", targetId: preview.hostId },
+					{
+						label: values.label,
+						fqdn: hostname.fqdn,
+						ip: values.ip,
+						upstream: preview.adminTarget,
+					},
+					suggestion,
+					wish,
+				)
+			: undefined;
+	const nasConnections =
+		providers && onCheck ? matchNasProviders(preview.kb, providers) : [];
+	const checks = needsCheck(nasConnections);
 	const formKey = draft?.key ?? "blank";
 	const openConnections =
 		onConnections &&
@@ -446,17 +491,22 @@ export function AddDevice({
 		if (step !== "review") {
 			if (!sample) {
 				const { kb } = current;
-				const pending = await send({
-					action: "kb_add_device",
-					input: {
-						deviceName: kb.name,
-						hostId: kb.id,
-						ip: kb.ip,
-						adminPort: Number(values.port),
-						adminScheme: values.scheme,
-						role: kb.role,
-					},
-				});
+				const [pending, offered] = await Promise.all([
+					send({
+						action: "kb_add_device",
+						input: {
+							deviceName: kb.name,
+							hostId: kb.id,
+							ip: kb.ip,
+							adminPort: Number(values.port),
+							adminScheme: values.scheme,
+							role: kb.role,
+						},
+					}),
+					current.hostname.state === "available"
+						? suggestRoute(values.label)
+						: undefined,
+				]);
 				if (!pending) return;
 				if (pending.status !== "pending") {
 					setMessage(
@@ -465,6 +515,8 @@ export function AddDevice({
 					return;
 				}
 				setJob(pending);
+				setSuggestion(offered);
+				setWish({ name: true, https: true });
 			}
 			return setStep("review");
 		}
@@ -500,13 +552,35 @@ export function AddDevice({
 				current.hostname.state === "available"
 					? values.label.toLowerCase()
 					: "",
+			...(route && routeParts(Boolean(route.input.proxy))),
 		});
 		setJob(undefined);
+		await refreshed(host);
+		// Not awaited: the receipt shows each part, and the form is free for the next device.
+		if (!sample) void setUp(host, route);
+	}
+
+	async function refreshed(host: HubHost) {
 		try {
 			await onSaved(host);
 		} catch {
 			setMessage("Saved. Refresh the knowledge base to update the inventory.");
 		}
+	}
+
+	/** The rest of the approved review, in order. A route that stops never stops the checks. */
+	async function setUp(host: HubHost, route?: ReviewedRoute) {
+		if (
+			route &&
+			(await runReviewedRoute<DeviceReceipt>(
+				route,
+				(update) =>
+					setSaved((was) => (was?.host.id === host.id ? update(was) : was)),
+				onUnauthorized,
+			))
+		)
+			await refreshed(host);
+		for (const { id } of checks) await onCheck?.(id);
 	}
 
 	/** Each part's own next step. Every one ends in a separate approval. */
@@ -1059,7 +1133,26 @@ export function AddDevice({
 					{!sample && (
 						<OfflineReadOnlyNotice message="Saving devices is disabled while offline." />
 					)}
-					<OnboardingReview preview={preview} sample={sample} />
+					<OnboardingReview preview={preview} sample={sample}>
+						{named && suggestion && (
+							<RouteWishes
+								fqdn={hostname.fqdn}
+								ip={values.ip}
+								upstream={preview.adminTarget}
+								suggestion={suggestion}
+								wish={wish}
+								onChange={setWish}
+							>
+								<p className="hub-caption">
+									{checks.length
+										? `Monitoring: checks ${checks.map(({ name }) => name).join(", ")} once.`
+										: nasConnections.length
+											? `Monitoring: ${nasConnections.map(({ name }) => name).join(", ")} already reports this address.`
+											: "Monitoring: a NAS needs a saved connection with its own sign-in. You can add it after saving."}
+								</p>
+							</RouteWishes>
+						)}
+					</OnboardingReview>
 					{profile === "synology" && (
 						<NasConnection
 							ip={values.ip}
@@ -1073,7 +1166,9 @@ export function AddDevice({
 							? "Saving…"
 							: sample
 								? "Add to sample"
-								: "Approve and save device"}
+								: route
+									? "Approve and set up"
+									: "Approve and save device"}
 					</Button>
 					<Button
 						type="button"
