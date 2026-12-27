@@ -112,6 +112,34 @@ it("opens, updates, resolves and reopens findings by fingerprint", async () => {
 	expect(engine.listFindings({ status: "all" })).toHaveLength(1);
 });
 
+it("says that storage is degraded before any run and with the check turned off", async () => {
+	const { engine, saveReading } = await setup();
+	const degraded = volume(40);
+	degraded.items[0].status = "Degraded";
+	saveReading("nas", "ugreen", degraded);
+	const said = {
+		status: "attention",
+		headline: expect.stringContaining("storage is degraded"),
+		storage: [expect.stringMatching(/^Media: degraded · the UGREEN/)],
+	};
+	const read = () => {
+		const { headline, ...rest } = engine.readBriefing();
+		return { ...rest, headline: headline.toLowerCase() };
+	};
+	expect(read()).toMatchObject({ ...said, lastRunAt: null });
+
+	engine.configureRoutine("connection-health", { enabled: false });
+	await engine.runRoutines("due", "manual");
+	expect(engine.listFindings().some(({ subject }) => subject.id === "v1")).toBe(
+		false,
+	);
+	expect(read()).toMatchObject(said);
+
+	saveReading("nas", "ugreen", volume(40));
+	expect(read()).toMatchObject({ storage: [] });
+	expect(read().headline).not.toContain("degraded");
+});
+
 it("schedules due routines, records only meaningful scheduled runs and resolves when disabled", async () => {
 	const { engine, saveReading } = await setup();
 	const t0 = new Date("2026-06-01T00:00:00.000Z");

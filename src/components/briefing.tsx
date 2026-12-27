@@ -79,7 +79,7 @@ export function emptyBriefingText(
 ): string {
 	if (briefing.storage?.length)
 		return briefing.lastRunAt
-			? "The last run found nothing else that needs you."
+			? "Nothing else needs you in what the routines have checked so far."
 			: "No routine has run yet, so nothing else is known. Run checks, or wait for the next scheduled run.";
 	if (briefing.status !== "unchecked")
 		return "Nothing needs you right now. The last run found no problems in your connections, storage or inventory.";
@@ -364,7 +364,7 @@ export function Briefing({
 			{storage.length > 0 && (
 				<ul className="space-y-1 px-1 text-sm text-(--ancharr-warning) wrap-anywhere">
 					{storage.map((text) => (
-						<li key={text}>{text}</li>
+						<li key={text}>{friendlySource(text)}</li>
 					))}
 				</ul>
 			)}

@@ -833,13 +833,20 @@ export function sortFindings<T extends Pick<Finding, "severity" | "title">>(
 
 /** One pool or volume that a saved NAS reading or the inventory calls unhealthy. */
 export interface StorageProblem {
-	/** The reading's item, or undefined when only the inventory says so. */
-	id?: string;
 	text: string;
+	/** Its redundancy is reduced, not merely something to look at. */
+	degraded: boolean;
+	/** Only the inventory says so, and it may be behind. */
+	recorded: boolean;
+	/** Whether this finding already tells of it. */
+	toldBy?: (finding: Finding) => boolean;
 }
 
+const lessRedundant = /degraded|repair|rebuild|recover/i;
 const brokenStorage =
-	/degraded|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
+	/degraded|repair|rebuild|recover|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
+/** "no failed disks" and "not degraded" are good news. */
+const negated = /\b(?:no|not|without|never|0)\s+[\w-]+/gi;
 
 /** Storage that is not whole, from saved state alone, whatever ran or was turned off. */
 export function storageProblems(
@@ -847,8 +854,9 @@ export function storageProblems(
 	{ inventory }: KnowledgeArchive,
 ): StorageProblem[] {
 	return [
-		...providers.flatMap((provider) =>
-			(provider.reading?.ok ? provider.reading.items : [])
+		...providers.flatMap((provider) => {
+			const { reading } = provider;
+			return (reading?.ok ? reading.items : [])
 				.filter(
 					({ kind, status, labels }) =>
 						kind === "drive" &&
@@ -856,17 +864,30 @@ export function storageProblems(
 						brokenStorage.test(status),
 				)
 				.map(({ id, name, status }) => ({
-					id,
-					text: `${name} is ${status.toLowerCase()}, reported by ${connectionAt(provider)}.`,
-				})),
-		),
-		...(inventory.hosts ?? [])
-			.filter(({ volumes }) =>
-				volumes?.some(({ state }) => state && brokenStorage.test(state)),
-			)
-			.map((host) => ({
-				text: `Storage on ${isUnconfirmed(host) ? host.id : host.name} is recorded as degraded. If it is repaired, update the device.`,
-			})),
+					text: `${name}: ${status.toLowerCase()} · ${connectionAt(provider)}, check at ${reading?.checkedAt}`,
+					degraded: lessRedundant.test(status),
+					recorded: false,
+					toldBy: ({ fingerprint, source }: Finding) =>
+						fingerprint === `connection-health:item:${id}:item-status` &&
+						source.startsWith(`${provider.name} check at `),
+				}));
+		}),
+		...(inventory.hosts ?? []).flatMap((host) => {
+			const states = (host.volumes ?? []).flatMap(({ state }) => {
+				const said = state?.replace(negated, "") ?? "";
+				return brokenStorage.test(said) ? [{ state, said }] : [];
+			});
+			if (!states.length) return [];
+			// Nobody confirmed the wording of an unconfirmed record, so it is not repeated.
+			const as = isUnconfirmed(host)
+				? "with a problem"
+				: `as “${[...new Set(states.map(({ state }) => state))].join("”, “")}”`;
+			return {
+				text: `Storage on ${isUnconfirmed(host) ? host.id : host.name} is recorded ${as}. If that is solved, update the device.`,
+				degraded: states.some(({ said }) => lessRedundant.test(said)),
+				recorded: true,
+			};
+		}),
 	];
 }
 
@@ -875,22 +896,25 @@ export function composeBriefing(
 	findings: Finding[],
 	storage: readonly StorageProblem[] = [],
 ): Briefing {
-	const degraded =
+	const reduced = storage.filter(({ degraded }) => degraded);
+	const trouble =
 		storage.length > 0 &&
-		(storage.some(({ id }) => id)
-			? "storage is degraded"
-			: "storage is recorded as degraded");
+		(!reduced.length
+			? "storage needs attention"
+			: reduced.every(({ recorded }) => recorded)
+				? "storage is recorded as degraded"
+				: "storage is degraded");
 	const counts = { critical: 0, warning: 0, info: 0 };
 	for (const item of findings) counts[item.severity]++;
 	const status = counts.critical
 		? "critical"
-		: counts.warning || degraded
+		: counts.warning || trouble
 			? "attention"
 			: "clear";
 	const found = !!(counts.critical || counts.warning);
 	const headline = !found
-		? degraded
-			? `S${degraded.slice(1)}`
+		? trouble
+			? `S${trouble.slice(1)}`
 			: counts.info
 				? `All clear · ${plural(counts.info, "note")}`
 				: "All clear"
@@ -899,7 +923,7 @@ export function composeBriefing(
 				counts.warning && plural(counts.warning, "warning"),
 			]
 				.filter(Boolean)
-				.join(" · ")} need attention${degraded ? ` · ${degraded}` : ""}`;
+				.join(" · ")} need attention${trouble ? ` · ${trouble}` : ""}`;
 	return {
 		status,
 		headline,
@@ -907,7 +931,7 @@ export function composeBriefing(
 		findings: sortFindings(findings),
 		// A finding about the same pool already says it.
 		storage: storage
-			.filter(({ id }) => !findings.some(({ subject }) => subject.id === id))
+			.filter(({ toldBy }) => !toldBy || !findings.some(toldBy))
 			.map(({ text }) => text),
 	};
 }

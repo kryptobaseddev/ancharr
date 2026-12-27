@@ -510,16 +510,28 @@ describe("briefing", () => {
 			expect(composeBriefing(found, read)).toMatchObject({
 				status: "attention",
 				headline: "Storage is degraded",
-				storage: [expect.stringContaining("Pool 1 is degraded, reported by")],
+				storage: [expect.stringContaining("Pool 1: degraded · the UGREEN")],
 			});
-		const told = {
-			...f("critical", "p"),
-			title: "Pool 1 is degraded",
-		};
+		const [told] = run(
+			"connection-health",
+			state({ providers: pool("Degraded") }),
+		);
+		if (!told) throw new Error("no finding");
 		expect(composeBriefing([told], read)).toMatchObject({
 			headline: "1 critical need attention · storage is degraded",
 			storage: [],
 		});
+		// Another finding on the pool, or one from another NAS, does not name this problem.
+		for (const other of [
+			{ ...told, fingerprint: "storage-capacity:item:p:usage" },
+			{ ...told, source: "other check" },
+		])
+			expect(composeBriefing([other], read).storage).toHaveLength(1);
+		// A pool that is only reshaping is not called degraded.
+		expect(
+			composeBriefing([], storageProblems(pool("Warning"), emptyArchive))
+				.headline,
+		).toBe("Storage needs attention");
 		// The inventory may be behind, so it is said as a record, with what to do.
 		expect(
 			composeBriefing(
@@ -529,9 +541,15 @@ describe("briefing", () => {
 		).toMatchObject({
 			status: "attention",
 			headline: "Storage is recorded as degraded",
-			storage: [expect.stringContaining("Attic box is recorded as degraded")],
+			storage: [expect.stringContaining("Attic box is recorded as “degraded”")],
 		});
-		for (const state of ["Degraded", "FAULTED", "Removed", "Crashed"]) {
+		for (const state of [
+			"Degraded",
+			"Repairing",
+			"FAULTED",
+			"Removed",
+			"Crashed",
+		]) {
 			expect(storageProblems(pool(state, "volume"), emptyArchive)).toHaveLength(
 				1,
 			);
@@ -541,6 +559,11 @@ describe("briefing", () => {
 			expect(storageProblems(pool(state), emptyArchive)).toEqual([]);
 			expect(storageProblems([], recorded(state))).toEqual([]);
 		}
+		for (const good of ["no failed disks", "not degraded"])
+			expect(storageProblems([], recorded(good))).toEqual([]);
+		expect(
+			storageProblems([], recorded("degraded, not rebuilt yet")),
+		).toHaveLength(1);
 		expect(storageProblems(pool("Degraded", "drive"), emptyArchive)).toEqual(
 			[],
 		);

@@ -894,12 +894,12 @@ type Panel =
 			route?: RouteTarget;
 			tagNasHost?: HubHost;
 	  }
-	// "receipt": started from an added device's receipt, and returns to it.
-	| { title: string; tagNas: HubHost; receipt?: true }
+	// "receipt": started from an added device's receipt, on the panel to return to.
+	| { title: string; tagNas: HubHost; receipt?: Panel }
 	| {
 			title: string;
 			routeSetup: RouteTarget | undefined;
-			receipt?: true;
+			receipt?: Panel;
 			label?: string;
 	  }
 	| { title: string; containerLogs: ContainerLogTarget };
@@ -3314,13 +3314,14 @@ export function Workspace({
 			? deviceReceipt
 			: undefined;
 	function connectionsFrom(from: Panel, form?: DeviceFormState) {
-		setReturnTo({ panel: from, form });
+		// A receipt's own way to Connections never replaces a typed form that waits.
+		setReturnTo((was) => (!form && was?.form ? was : { panel: from, form }));
 		go("connections");
 	}
 	/** Forget where to return to, unless that is another device's form. */
 	const forgetForm = () =>
 		setReturnTo((was) =>
-			was && (was.form?.key ?? "blank") !== formKey ? was : undefined,
+			was?.form && was.form.key !== formKey ? was : undefined,
 		);
 	function closePanel() {
 		setPanel(undefined);
@@ -3822,7 +3823,7 @@ export function Workspace({
 															targetType: "host",
 															targetId: host.id,
 														},
-														receipt: true,
+														receipt: panel,
 														label,
 													})
 											: undefined
@@ -3833,7 +3834,7 @@ export function Workspace({
 													setPanel({
 														title: "Tailscale tag:nas",
 														tagNas: host,
-														receipt: true,
+														receipt: panel,
 													})
 											: undefined
 									}
@@ -3851,8 +3852,7 @@ export function Workspace({
 									onConnections={
 										sample || !isAdmin
 											? undefined
-											: (form) =>
-													connectionsFrom(form && panel ? panel : "add", form)
+											: (form) => connectionsFrom(panel ?? "add", form)
 									}
 									receipt={shownReceipt}
 									onReceipt={(next) => {
@@ -3917,7 +3917,9 @@ export function Workspace({
 									isAdmin={isAdmin}
 									onReloadConnections={connections.load}
 									onManageConnections={() =>
-										panel.receipt ? connectionsFrom("add") : go("connections")
+										panel.receipt
+											? connectionsFrom(panel.receipt)
+											: go("connections")
 									}
 									onCompleted={refreshArchive}
 									onOutcome={(preview, outcome) =>
@@ -3933,11 +3935,11 @@ export function Workspace({
 											setDeviceReceipt((was) =>
 												was?.address ? was : was && { ...was, label: "" },
 											);
-											setPanel("add");
+											setPanel(panel.receipt);
 										})
 									}
 									onUnauthorized={onUnauthorized}
-									onClose={() => setPanel(panel.receipt && "add")}
+									onClose={() => setPanel(panel.receipt)}
 								/>
 							) : panel && "tagNas" in panel ? (
 								<TailscaleTagging
@@ -3950,7 +3952,9 @@ export function Workspace({
 									isAdmin={isAdmin}
 									onReloadConnections={connections.load}
 									onManageConnections={() =>
-										panel.receipt ? connectionsFrom("add") : go("connections")
+										panel.receipt
+											? connectionsFrom(panel.receipt)
+											: go("connections")
 									}
 									onOutcome={(preview, outcome) =>
 										setDeviceReceipt(
@@ -3959,7 +3963,7 @@ export function Workspace({
 									}
 									closeLabel={panel.receipt && "Back to device setup"}
 									onUnauthorized={onUnauthorized}
-									onClose={() => setPanel(panel.receipt && "add")}
+									onClose={() => setPanel(panel.receipt)}
 								/>
 							) : panel && "containerLogs" in panel ? (
 								<ContainerLogsPanel
