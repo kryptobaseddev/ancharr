@@ -597,7 +597,7 @@ it("serializes separate approvals for one full container ID", async () => {
 	const lab = syntheticDocker();
 	const deps = { dockerFetch: lab.dockerFetch, restartFetch: lab.restartFetch };
 	const first = await proposedJob(t.propose(deps));
-	let release = () => undefined;
+	let release: () => void = () => undefined;
 	lab.state.holdPost = () =>
 		new Promise<void>((resolve) => {
 			release = resolve;
