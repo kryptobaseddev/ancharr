@@ -1,14 +1,14 @@
 import type { Actor } from "@cleocode/akb-core";
-import { eq } from "drizzle-orm";
-import { db } from "#/db";
-import { providers as providersTable } from "#/db/schema";
 import {
 	type Driver,
 	driverLabels,
 	type Provider,
 	type Reading,
 } from "#/lib/adapters/providers";
-import { listPublicProviders } from "#/lib/adapters/registry.server";
+import {
+	lastGoodReading,
+	listPublicProviders,
+} from "#/lib/adapters/registry.server";
 import { assertSafeKnowledge } from "../knowledge-safety";
 import {
 	type ArchiveOp,
@@ -23,8 +23,9 @@ import { withPrimary } from "./runtime.server";
 /**
  * Drivers whose readings are kept in AKB as `provider_reading` entries. An entry holds only what
  * stays true between checks, because AKB keeps every revision for good: a new revision means that
- * a status changed, never that a check ran. Values that move and the time of the check come from
- * the saved reading when an entry is read. What people watch is never written.
+ * durable knowledge changed, never that a check ran. Playback starts and stops keep one stable
+ * entry; their current status, moving values and check time come from the saved reading when an
+ * entry is read. What people watch is never written.
  */
 export const KB_SYNC_DRIVERS = [
 	"plex",
@@ -95,7 +96,10 @@ function safeField(raw: string, max: number, fallback: string): string {
 	return value;
 }
 
-type Source = Pick<Provider, "id" | "name" | "driver">;
+type Source = Pick<
+	Provider,
+	"id" | "name" | "driver" | "baseUrl" | "updatedAt"
+>;
 
 function summarize(
 	provider: Source,
@@ -122,6 +126,7 @@ interface DesiredReading {
 	};
 	/** The same with the values of this check, for readers. Never written. */
 	live: string;
+	liveStatus?: string;
 }
 
 function buildDesiredReadings(
@@ -136,6 +141,7 @@ function buildDesiredReadings(
 		status: string,
 		kept: readonly (string | undefined)[],
 		live: readonly (string | undefined)[] = [],
+		storedStatus = status,
 		measuredAt = reading.checkedAt,
 	) => {
 		const itemId = safeField(rawId, 160, `${provider.driver}:item`);
@@ -145,16 +151,16 @@ function buildDesiredReadings(
 			data: {
 				provider_id: provider.id,
 				item_id: itemId,
-				checked_at: cleanText(
-					Date.parse(measuredAt) < Date.parse(reading.checkedAt)
-						? measuredAt
-						: reading.checkedAt,
-					64,
-				),
-				status: safeField(status, 80, "Reported"),
+				checked_at: new Date(
+					Math.min(Date.parse(measuredAt), Date.parse(reading.checkedAt)),
+				).toISOString(),
+				status: safeField(storedStatus, 80, "Reported"),
 				summary: summarize(provider, kept),
 			},
 			live: summarize(provider, [...kept, ...live]),
+			...(storedStatus !== status && {
+				liveStatus: safeField(status, 80, "Reported"),
+			}),
 		});
 	};
 
@@ -176,6 +182,7 @@ function buildDesiredReadings(
 			streams.length ? "Playing" : "Nothing playing",
 			["Playback"],
 			[`${streams.length} ${streams.length === 1 ? "stream" : "streams"}`],
+			"Playback",
 		);
 	else if (reading.items.length === 0)
 		add(statusItem(provider), `${label} status`, "Ready", []);
@@ -193,6 +200,7 @@ function buildDesiredReadings(
 				item.labels?.freshness,
 			],
 			// A NAS export can be older than the check that read it.
+			undefined,
 			item.labels?.exported,
 		);
 	}
@@ -209,14 +217,16 @@ function statusItem(provider: Source): string {
  */
 function savedChecks() {
 	const latest = new Map<string, DesiredReading>();
-	const lastGood = new Map<string, string | undefined>();
 	for (const provider of listPublicProviders()) {
 		if (!provider.reading || !isKbSyncedDriver(provider.driver)) continue;
-		if (!provider.reading.ok) lastGood.set(provider.id, provider.lastOkAt);
-		for (const [key, next] of buildDesiredReadings(provider, provider.reading))
-			latest.set(key, next);
+		// During an outage the last good values stay, as old as they are, beside "Check failed".
+		const kept = provider.reading.ok ? undefined : lastGoodReading(provider);
+		for (const reading of [kept, provider.reading])
+			if (reading)
+				for (const [key, next] of buildDesiredReadings(provider, reading))
+					latest.set(key, next);
 	}
-	return { latest, lastGood };
+	return latest;
 }
 
 /**
@@ -224,20 +234,23 @@ function savedChecks() {
  * only the time its status last changed.
  */
 export function datedReadings(): (entry: string) => string {
-	const { latest, lastGood } = savedChecks();
+	const latest = savedChecks();
 	return (entry) => {
 		const key = /^\[([^\]@]+)@\d+\]/.exec(entry)?.[1] ?? "";
-		const now = latest.get(key)?.data;
-		const provider = /"provider_id":\s*"([^"]*)"/.exec(entry)?.[1] ?? "";
-		const at = now
-			? entry.includes(JSON.stringify(now.status)) && now.checked_at
-			: key.startsWith("provider_reading.") && lastGood.get(provider);
-		return at
-			? entry.replace(
-					/("checked_at":\s*)"[^"]*"/,
-					(_, field) => field + JSON.stringify(at),
+		const desired = latest.get(key);
+		if (!desired || !entry.includes(JSON.stringify(desired.data.status)))
+			return entry;
+		const dated = entry.replace(
+			/("checked_at":\s*)"[^"]*"/,
+			(_, field) => field + JSON.stringify(desired.data.checked_at),
+		);
+		const { liveStatus } = desired;
+		return liveStatus
+			? dated.replace(
+					/("status":\s*)"[^"]*"/,
+					(_, field) => field + JSON.stringify(liveStatus),
 				)
-			: entry;
+			: dated;
 	};
 }
 
@@ -254,18 +267,30 @@ export async function syncProviderReadingToKb(
 	}
 	const desired = buildDesiredReadings(provider, reading);
 	return withPrimary(async ({ kb }) => {
-		// Removed while this check ran. Its entries are being retired and must not come back.
-		const exists = db
-			.select({ id: providersTable.id })
-			.from(providersTable)
-			.where(eq(providersTable.id, provider.id))
-			.get();
-		if (!exists) return { synced: 0, retired: 0, unchanged: true };
+		// A removed or edited connection must not regain a reading from its old target.
+		const connections = listPublicProviders();
+		const current = connections.find(({ id }) => id === provider.id);
+		if (
+			!current ||
+			current.updatedAt !== provider.updatedAt ||
+			current.driver !== provider.driver ||
+			current.name !== provider.name ||
+			current.baseUrl !== provider.baseUrl ||
+			JSON.stringify(current.reading) !== JSON.stringify(reading)
+		)
+			return { synced: 0, retired: 0, unchanged: true };
+		const reporting = new Set(
+			connections.flatMap(({ id, driver }) =>
+				isKbSyncedDriver(driver) ? [id] : [],
+			),
+		);
 		const listed = await kb.list(providerSyncActor, {
 			spaces: ["main"],
 			kind: "provider_reading",
 			limit: 10_000,
 		});
+		const ops: ArchiveOp[] = [];
+		let retired = 0;
 		const liveByKey = new Map<
 			string,
 			{ rev: number; title: string; data: Record<string, unknown> }
@@ -277,6 +302,11 @@ export async function syncProviderReadingToKb(
 			});
 			if (!entry || entry.kind !== "provider_reading") continue;
 			const data = entry.data as Record<string, unknown>;
+			// Left behind by a connection that is gone, because its own cleanup failed.
+			if (!reporting.has(String(data.provider_id))) {
+				ops.push({ op: "retire", key: item.key, base: entry.rev });
+				retired += 1;
+			}
 			if (data.provider_id !== provider.id) continue;
 			liveByKey.set(item.key, {
 				rev: entry.rev,
@@ -284,9 +314,6 @@ export async function syncProviderReadingToKb(
 				data,
 			});
 		}
-
-		const ops: ArchiveOp[] = [];
-		let retired = 0;
 
 		for (const [key, live] of liveByKey) {
 			if (reading.ok && !desired.has(key)) {
@@ -401,7 +428,7 @@ export async function listSyncedProviderReadings(options?: {
 }): Promise<SyncedProviderReading[]> {
 	const limit = Math.min(Math.max(options?.limit ?? 200, 1), 1000);
 	return withPrimary(async ({ kb }) => {
-		const { latest, lastGood } = savedChecks();
+		const latest = savedChecks();
 		const listed = await kb.list(providerSyncActor, {
 			spaces: ["main"],
 			kind: "provider_reading",
@@ -424,11 +451,8 @@ export async function listSyncedProviderReadings(options?: {
 				citation: entry.citation,
 				providerId,
 				itemId: typeof data.item_id === "string" ? data.item_id : "",
-				checkedAt:
-					now?.data.checked_at ??
-					lastGood.get(providerId) ??
-					text(data.checked_at),
-				status: now?.data.status ?? text(data.status),
+				checkedAt: now?.data.checked_at ?? text(data.checked_at),
+				status: now?.liveStatus ?? now?.data.status ?? text(data.status),
 				summary: now?.live ?? text(data.summary),
 			});
 		}

@@ -61,8 +61,13 @@ const queueSchema = z.object({
 				sizeleft: z.number().optional(),
 				errorMessage: z.string().optional(),
 				statusMessages: z
-					.array(z.object({ messages: z.array(z.string()).optional() }))
-					.optional(),
+					.array(
+						z.object({
+							title: z.string().nullish(),
+							messages: z.array(z.string()).nullish(),
+						}),
+					)
+					.nullish(),
 			}),
 		)
 		.default([]),
@@ -169,9 +174,12 @@ async function readArr(
 			status: human(item.trackedDownloadState ?? item.status, "Queued"),
 			detail:
 				item.errorMessage ||
-				item.statusMessages
+				(item.statusMessages
 					?.flatMap(({ messages }) => messages ?? [])
-					.find(Boolean),
+					.find(Boolean) ??
+					// Some reasons come as a title without messages.
+					item.statusMessages?.find(({ title }) => title)?.title ??
+					undefined),
 			progress: percentage(item.size, item.sizeleft),
 		}),
 	);

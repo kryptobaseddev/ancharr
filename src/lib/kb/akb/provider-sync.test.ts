@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { asc, eq } from "drizzle-orm";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
 	seedAccounts,
@@ -13,6 +14,7 @@ import {
 const TEST_MASTER_KEY = "0123456789abcdef".repeat(4);
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 });
 
@@ -349,20 +351,20 @@ async function historyOf(providerId: string, itemId: string) {
 	return withPrimary(({ kb }) => kb.history(system, key));
 }
 
-const nasExport = (status: number, usedBytes: number) => async () =>
-	Response.json({
-		format: "ancharr.nas-export.v1",
-		source: "synology-snmp",
-		generatedAt: new Date().toISOString(),
-		raids: [
-			{
-				raidName: "Volume 1",
+const nasExport =
+	(status: number, usedBytes: number, volumes = ["Volume 1"]) =>
+	async () =>
+		Response.json({
+			format: "ancharr.nas-export.v1",
+			source: "synology-snmp",
+			generatedAt: new Date().toISOString(),
+			raids: volumes.map((raidName) => ({
+				raidName,
 				raidStatus: status,
 				raidTotalSize: 1000,
 				raidFreeSize: 1000 - usedBytes,
-			},
-		],
-	});
+			})),
+		});
 
 function saveNas(t: Awaited<ReturnType<typeof setup>>) {
 	return t.saveProvider({
@@ -402,7 +404,7 @@ it("writes nothing for a check that found the same, and still shows when it was 
 	expect(await historyOf(nas.id, item)).toHaveLength(2);
 });
 
-it("never keeps what was watched, not in its history either", async () => {
+it("keeps playback current with one permanent revision, however often it starts and stops", async () => {
 	const t = await setup();
 	const { provider: plex } = t.saveProvider({
 		action: "save",
@@ -411,8 +413,9 @@ it("never keeps what was watched, not in its history either", async () => {
 		baseUrl: "http://192.168.1.22:32400",
 		token: "synthetic-plex-key",
 	});
-	for (const title of ["Andor", "Severance"])
-		await t.pollProvider(plex.id, {
+	let checkedAt = "";
+	for (const title of ["Andor", "Severance"]) {
+		const playing = await t.pollProvider(plex.id, {
 			fetchImpl: async () =>
 				Response.json({
 					MediaContainer: {
@@ -427,22 +430,62 @@ it("never keeps what was watched, not in its history either", async () => {
 					},
 				}),
 		});
-	await t.pollProvider(plex.id, {
-		fetchImpl: async () => Response.json({ MediaContainer: {} }),
-	});
+		expect(await t.listSyncedProviderReadings({ providerId: plex.id })).toEqual(
+			[
+				expect.objectContaining({
+					itemId: "plex:streams",
+					status: "Playing",
+					checkedAt: playing.reading.checkedAt,
+				}),
+			],
+		);
+		await t.pollProvider(plex.id, {
+			fetchImpl: async () => Response.json({ MediaContainer: {} }),
+		});
+		const unchanged = await t.pollProvider(plex.id, {
+			fetchImpl: async () => Response.json({ MediaContainer: {} }),
+		});
+		checkedAt = unchanged.reading.checkedAt;
+	}
 	expect(await t.listSyncedProviderReadings({ providerId: plex.id })).toEqual([
 		expect.objectContaining({
 			itemId: "plex:streams",
 			status: "Nothing playing",
+			checkedAt,
 		}),
 	]);
+	const { datedReadings } = await import("./provider-sync.server");
+	const { recordKey } = await import("./primary-mapping.server");
+	const { key } = recordKey("provider_reading", [plex.id, "plex:streams"]);
+	const projected = datedReadings()(
+		`[${key}@1]\nBedroom Plex playback\n{"provider_id":"${plex.id}","checked_at":"2025-01-01T00:00:00.000Z","status":"Playback"}`,
+	);
+	expect(projected).toContain('"status":"Nothing playing"');
+	expect(projected).toContain(`"checked_at":"${checkedAt}"`);
 	const history = await historyOf(plex.id, "plex:streams");
-	expect(history).toHaveLength(2);
+	expect(history).toHaveLength(1);
 	expect(JSON.stringify(history)).not.toMatch(/Andor|Severance|session-/);
 	for (const title of ["Andor", "Severance"])
 		expect(
 			await historyOf(plex.id, `plex:stream:session-${title}`),
 		).toHaveLength(0);
+
+	await t.pollProvider(plex.id, {
+		fetchImpl: async () => new Response("upstream error", { status: 503 }),
+	});
+	const afterFailure = await t.listSyncedProviderReadings({
+		providerId: plex.id,
+	});
+	expect(afterFailure.find(({ itemId }) => itemId === "plex:streams")).toEqual(
+		expect.objectContaining({ status: "Nothing playing", checkedAt }),
+	);
+	const failure = recordKey("provider_reading", [plex.id, "plex:status"]).key;
+	expect(
+		datedReadings()(
+			`[${failure}@1]\nBedroom Plex status\n{"provider_id":"${plex.id}","checked_at":"2025-01-01T00:00:00.000Z","status":"Check failed"}`,
+		),
+	).toContain('"status":"Check failed"');
+	expect(await historyOf(plex.id, "plex:streams")).toHaveLength(1);
 });
 
 it("keeps the last good entries when a check fails, and drops the failure when one works", async () => {
@@ -455,8 +498,17 @@ it("keeps the last good entries when a check fails, and drops the failure when o
 	await t.pollProvider(nas.id, { fetchImpl: nasExport(11, 100) });
 	const good = await items();
 	await new Promise((resolve) => setTimeout(resolve, 5));
-	const second = await t.pollProvider(nas.id, {
-		fetchImpl: nasExport(11, 100),
+	const exportedAt = "2025-01-01T00:00:00.000Z";
+	await t.pollProvider(nas.id, {
+		fetchImpl: async () =>
+			Response.json({
+				...(await (await nasExport(11, 100)()).json()),
+				generatedAt: exportedAt,
+			}),
+	});
+	// A second failure must not push the last good values out.
+	await t.pollProvider(nas.id, {
+		fetchImpl: async () => new Response("upstream error", { status: 503 }),
 	});
 	const { reading } = await t.pollProvider(nas.id, {
 		fetchImpl: async () => new Response("upstream error", { status: 503 }),
@@ -465,14 +517,15 @@ it("keeps the last good entries when a check fails, and drops the failure when o
 	expect(await items()).toEqual(
 		[...good, "synology:status Check failed"].sort(),
 	);
-	// As old as the last check that worked, not as the last change and not as the failure.
+	// As old as the last export that was read, and still marked as stale.
 	const kept = (
 		await t.listSyncedProviderReadings({ providerId: nas.id })
 	).find(({ status }) => status === "Degraded");
-	expect(kept?.checkedAt).toBe(second.reading.checkedAt);
+	expect(kept?.checkedAt).toBe(exportedAt);
+	expect(kept?.summary).toContain("Stale export");
 	expect(
 		await t.compileAgentContextPack(undefined, "Degraded Volume"),
-	).toContain(second.reading.checkedAt);
+	).toContain(exportedAt);
 	await t.pollProvider(nas.id, { fetchImpl: nasExport(11, 100) });
 	expect(await items()).toEqual(good);
 	expect(await historyOf(nas.id, "synology:storage:Volume 1")).toHaveLength(1);
@@ -498,4 +551,117 @@ it("retires everything of a removed connection, and a late check brings nothing 
 	expect(await t.listSyncedProviderReadings({ providerId: nas.id })).toEqual(
 		[],
 	);
+});
+
+it("retires every reading on edit and refuses a late sync from the old target", async () => {
+	const t = await setup();
+	const nas = saveNas(t);
+	const previous = await t.pollProvider(nas.id, {
+		fetchImpl: nasExport(1, 100, ["Volume 1", "Volume 2"]),
+	});
+	expect(
+		await t.listSyncedProviderReadings({ providerId: nas.id }),
+	).toHaveLength(2);
+	const { provider: edited } = t.saveProvider({
+		action: "save",
+		id: nas.id,
+		driver: "ugreen",
+		name: "Edited UGREEN NAS",
+		baseUrl: "http://192.168.1.41:9100",
+	});
+	await vi.waitFor(async () =>
+		expect(await t.listSyncedProviderReadings({ providerId: nas.id })).toEqual(
+			[],
+		),
+	);
+
+	const { syncProviderReadingToKb } = await import("./provider-sync.server");
+	await syncProviderReadingToKb(previous.provider, previous.reading);
+	expect(await t.listSyncedProviderReadings({ providerId: nas.id })).toEqual(
+		[],
+	);
+
+	await t.pollProvider(edited.id, {
+		fetchImpl: async () =>
+			Response.json({
+				format: "ancharr.nas-export.v1",
+				source: "ugreen-openapi",
+				generatedAt: new Date().toISOString(),
+				volumes: [
+					{
+						name: "volume1",
+						label: "MediaPool",
+						total_bytes: 2000,
+						used_bytes: 1000,
+					},
+				],
+			}),
+	});
+	expect(await t.listSyncedProviderReadings({ providerId: nas.id })).toEqual([
+		expect.objectContaining({
+			itemId: "ugreen:volume:volume1",
+			status: "Ready volume",
+		}),
+	]);
+});
+
+it("surfaces failed delete cleanup and retries it without recreating the provider", async () => {
+	const t = await setup();
+	const nas = saveNas(t);
+	await t.pollProvider(nas.id, {
+		fetchImpl: nasExport(1, 100, ["Volume 1", "Volume 2"]),
+	});
+	const sync = await import("./provider-sync.server");
+	const cleanup = vi
+		.spyOn(sync, "retireProviderReadingsFromKb")
+		.mockRejectedValueOnce(new Error("synthetic cleanup failure"));
+	const { db } = await import("#/db");
+	const { auditLog } = await import("#/db/schema");
+	const outcomes = () =>
+		db
+			.select({ outcome: auditLog.outcome })
+			.from(auditLog)
+			.where(eq(auditLog.action, "provider.readings.cleanup"))
+			.orderBy(asc(auditLog.id))
+			.all()
+			.map(({ outcome }) => outcome);
+
+	expect(t.removeProvider(nas.id)).toBe(true);
+	await vi.waitFor(() => expect(outcomes()).toEqual(["error", "error"]));
+	expect(
+		await t.listSyncedProviderReadings({ providerId: nas.id }),
+	).toHaveLength(2);
+
+	expect(t.removeProvider(nas.id)).toBe(false);
+	await vi.waitFor(async () =>
+		expect(await t.listSyncedProviderReadings({ providerId: nas.id })).toEqual(
+			[],
+		),
+	);
+	expect(outcomes().at(-1)).toBe("ok");
+	expect(t.removeProvider(nas.id)).toBe(false);
+	expect(cleanup).toHaveBeenCalledTimes(2);
+});
+
+it("clears what a failed cleanup left behind at the next check of another connection", async () => {
+	const t = await setup();
+	const gone = saveNas(t);
+	await t.pollProvider(gone.id, { fetchImpl: nasExport(1, 100) });
+	const sync = await import("./provider-sync.server");
+	vi.spyOn(sync, "retireProviderReadingsFromKb").mockRejectedValue(
+		new Error("synthetic cleanup failure"),
+	);
+	expect(t.removeProvider(gone.id)).toBe(true);
+	expect(
+		await t.listSyncedProviderReadings({ providerId: gone.id }),
+	).toHaveLength(1);
+
+	const other = saveNas(t);
+	await t.pollProvider(other.id, { fetchImpl: nasExport(1, 100) });
+	expect(await t.listSyncedProviderReadings({ providerId: gone.id })).toEqual(
+		[],
+	);
+	expect(
+		await t.listSyncedProviderReadings({ providerId: other.id }),
+	).toHaveLength(1);
 });

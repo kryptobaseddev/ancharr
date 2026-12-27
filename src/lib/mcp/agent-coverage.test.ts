@@ -182,7 +182,15 @@ it("maps every connection driver to exactly one hub area and reports unknown are
 									checkedAt,
 									detail: "ok",
 									items: [
-										{ id: "a", name: "A", kind: "service", status: "running" },
+										{
+											id: "a",
+											name: "A",
+											kind: "service",
+											status: "running",
+											...(driver === "synology" && {
+												labels: { exported: "2025-01-01T00:00:00.000Z" },
+											}),
+										},
 										{ id: "b", name: "B", kind: "service", status: "stopped" },
 									],
 								},
@@ -217,6 +225,13 @@ it("maps every connection driver to exactly one hub area and reports unknown are
 		byStatus: { running: 1, stopped: 1 },
 	});
 	expect(media[0].connections[0].ageMinutes).toBeGreaterThanOrEqual(29);
+	expect(media[0].connections[0].ageMinutes).toBeLessThan(60);
+	// A NAS is as old as its export, not as the check that read it.
+	const nas = all
+		.flatMap((area: { connections: { driver: string }[] }) => area.connections)
+		.find((entry: { driver: string }) => entry.driver === "synology");
+	expect(nas.exportedAt).toBe("2025-01-01T00:00:00.000Z");
+	expect(nas.ageMinutes).toBeGreaterThan(60 * 24 * 300);
 	expect(JSON.stringify(all)).not.toMatch(/credential|password|token|apiKey/i);
 	expect(fetch).not.toHaveBeenCalled();
 });

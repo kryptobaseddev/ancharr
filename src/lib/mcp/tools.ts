@@ -417,13 +417,20 @@ async function readDomainStatus(
 					byStatus[item.status || "unknown"] =
 						(byStatus[item.status || "unknown"] ?? 0) + 1;
 				const checkedAt = provider.reading?.checkedAt ?? null;
-				const checked = checkedAt ? Date.parse(checkedAt) : Number.NaN;
+				// A NAS export can be older than the check that read it.
+				const exportedAt = items.find((item) => item.labels?.exported)?.labels
+					?.exported;
+				const checked = Math.min(
+					checkedAt ? Date.parse(checkedAt) : Number.NaN,
+					exportedAt ? Date.parse(exportedAt) : Number.POSITIVE_INFINITY,
+				);
 				return {
 					providerId: provider.id,
 					name: provider.name,
 					driver: provider.driver,
 					ok: provider.reading?.ok ?? null,
 					checkedAt,
+					...(exportedAt && { exportedAt }),
 					ageMinutes: Number.isFinite(checked)
 						? Math.max(0, Math.round((now - checked) / 60_000))
 						: null,
@@ -803,6 +810,7 @@ const routineActions: Action[] = [
 				connections: z.array(
 					z.looseObject({
 						providerId: z.string(),
+						exportedAt: z.string().optional(),
 						ageMinutes: z.number().nullable(),
 					}),
 				),

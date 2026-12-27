@@ -70,6 +70,7 @@ it.each(
 								size: 200,
 								sizeleft: 50,
 								statusMessages: [
+									{ title: null, messages: null },
 									{ title: "Synthetic download", messages: [] },
 									{ title: "File", messages: ["Not an upgrade"] },
 								],

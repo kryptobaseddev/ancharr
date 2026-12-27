@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "#/db";
 import { auditLog, providers as providersTable } from "#/db/schema";
@@ -178,6 +178,7 @@ export const CHECK_BUSY = "Check already in progress";
 export const CHECK_CHANGED = "Provider changed during check; run Check again";
 export const SCHEDULE_OFF = "Automatic checks are off for this provider";
 export const PROVIDER_DISABLED = "Provider is disabled";
+const PROVIDER_READING_CLEANUP = "provider.readings.cleanup";
 
 const commandSchema = z.discriminatedUnion("action", [
 	z.strictObject({
@@ -281,6 +282,8 @@ interface StoredProviderConfig {
 	 */
 	devices?: SeenDevice[];
 	lastOkAt?: string;
+	/** Kept only while checks fail: what the last one that worked said, and when. */
+	lastGood?: Reading;
 	schedule?: ProviderSchedule;
 	/** The one address, and for HTTPS the certificate key, this connection may use. */
 	pin?: OriginPin;
@@ -345,6 +348,20 @@ export function listPublicProviders(): Provider[] {
 		.filter((entry): entry is Provider => entry !== null);
 }
 
+/** Server-only: what the last check that worked said, while the ones after it fail. */
+export function lastGoodReading({
+	id,
+	driver,
+}: Pick<Provider, "id" | "driver">): Reading | undefined {
+	const row = db
+		.select({ configJson: providersTable.configJson })
+		.from(providersTable)
+		.where(eq(providersTable.id, id))
+		.get();
+	const reading = row && parseStoredConfig(row.configJson).lastGood;
+	return reading && normalizeStoredNasReading(driver, reading);
+}
+
 /** Server-only: decode the stored provider config without its credentials opened. */
 export function parseStoredConfig(raw: string): StoredProviderConfig {
 	try {
@@ -359,6 +376,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 		const devicesParsed = seenDevicesSchema.safeParse(record.devices);
 		const scheduleParsed = scheduleSchema.safeParse(record.schedule);
 		const lastOkParsed = z.iso.datetime().safeParse(record.lastOkAt);
+		const lastGoodParsed = readingSchema.safeParse(record.lastGood);
 		// A damaged pin is dropped, and a name without a pin is refused.
 		const pinParsed = pinSchema.safeParse(record.pin);
 		return {
@@ -366,6 +384,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 			...(readingParsed.success && { reading: readingParsed.data }),
 			...(devicesParsed.success && { devices: devicesParsed.data }),
 			...(lastOkParsed.success && { lastOkAt: lastOkParsed.data }),
+			...(lastGoodParsed.success && { lastGood: lastGoodParsed.data }),
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
 			...(pinParsed.success && { pin: pinParsed.data }),
 		};
@@ -771,12 +790,18 @@ export function saveProvider(
 			if (!provider) {
 				throw new ProviderError(500, "Could not serialize provider");
 			}
-			return { id, provider, created: !existing };
+			const retireReadings =
+				existing !== undefined &&
+				(isKbSyncedDriver(existing.driver) || isKbSyncedDriver(input.driver));
+			if (retireReadings)
+				auditAction(actor, PROVIDER_READING_CLEANUP, "error", id);
+			return { id, provider, created: !existing, retireReadings };
 		},
 		{ behavior: "immediate" },
 	);
 
 	auditAction(actor, "provider.save", "ok", result.id);
+	if (result.retireReadings) reconcileProviderReadings(result.id, actor);
 	return { provider: result.provider, created: result.created };
 }
 
@@ -1088,6 +1113,8 @@ export async function pollProvider(
 				}
 				// A check that failed says nothing new about devices. They stay, as old as `lastOkAt`.
 				const known = reading.ok ? devices : currentConfig.devices;
+				const before = currentConfig.reading;
+				const lastGood = before?.ok ? before : currentConfig.lastGood;
 				const nextConfig: StoredProviderConfig = {
 					...(currentConfig.credentialsEnc && {
 						credentialsEnc: currentConfig.credentialsEnc,
@@ -1097,6 +1124,7 @@ export async function pollProvider(
 					...((reading.ok || lastOkAt(currentConfig)) && {
 						lastOkAt: reading.ok ? reading.checkedAt : lastOkAt(currentConfig),
 					}),
+					...(!reading.ok && lastGood && { lastGood }),
 					...(currentConfig.schedule && { schedule: currentConfig.schedule }),
 					...(currentConfig.pin && { pin: currentConfig.pin }),
 				};
@@ -1336,6 +1364,29 @@ export function recordScheduledResult(
 	);
 }
 
+function providerReadingCleanupRequired(id: string): boolean {
+	const latest = db
+		.select({ outcome: auditLog.outcome })
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.action, PROVIDER_READING_CLEANUP),
+				eq(auditLog.target, id),
+			),
+		)
+		.orderBy(desc(auditLog.id))
+		.limit(1)
+		.get();
+	return latest?.outcome === "error";
+}
+
+function reconcileProviderReadings(id: string, actor: "ui" | "hub-ai"): void {
+	void retireProviderReadingsFromKb(id).then(
+		() => auditAction(actor, PROVIDER_READING_CLEANUP, "ok", id),
+		() => auditAction(actor, PROVIDER_READING_CLEANUP, "error", id),
+	);
+}
+
 /** Server-only delete; false when no such provider exists. */
 export function removeProvider(
 	id: string,
@@ -1344,20 +1395,22 @@ export function removeProvider(
 	const deleted = db.transaction(
 		(tx) => {
 			rememberUpstreams(tx);
-			return tx
+			const deleted = tx
 				.delete(providersTable)
 				.where(eq(providersTable.id, id))
 				.returning({ id: providersTable.id, driver: providersTable.driver })
 				.get();
+			// Commit the retry request with the delete, so interruption cannot orphan readings.
+			if (deleted && isKbSyncedDriver(deleted.driver))
+				auditAction(actor, PROVIDER_READING_CLEANUP, "error", id);
+			return deleted;
 		},
 		{ behavior: "immediate" },
 	);
-	if (deleted) {
-		auditAction(actor, "provider.delete", "ok", id);
-		if (isKbSyncedDriver(deleted.driver)) {
-			void retireProviderReadingsFromKb(id).catch(() => undefined);
-		}
-	}
+	const cleanupRequired = providerReadingCleanupRequired(id);
+	if (deleted) auditAction(actor, "provider.delete", "ok", id);
+	if ((deleted && isKbSyncedDriver(deleted.driver)) || cleanupRequired)
+		reconcileProviderReadings(id, actor);
 	return deleted !== undefined;
 }
 
