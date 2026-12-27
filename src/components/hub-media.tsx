@@ -2083,8 +2083,8 @@ export function QueueSummary({
 							<span
 								className={
 									entry.transferState === "warning"
-										? "text-(--ancharr-warning)"
-										: ""
+										? "text-(--ancharr-warning) max-md:text-right"
+										: "max-md:text-right"
 								}
 							>
 								{status}
@@ -2092,7 +2092,7 @@ export function QueueSummary({
 							<button
 								type="button"
 								onClick={open}
-								className="hub-link"
+								className="hub-link max-md:justify-self-end"
 								aria-label={`View queue for ${name}`}
 							>
 								View queue

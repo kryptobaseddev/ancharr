@@ -470,6 +470,7 @@
   .queue-line .hub-row:hover { color: var(--primary); }
   .queue-line .hub-link, .queue-line > button:last-child { grid-row: 1; grid-column: 2; }
   .queue-head { display: none; }
+  .queue-head + .queue-line { border-top: none; }
   .queue-progress { display: flex; align-items: center; gap: 10px; color: var(--foreground); }
   .queue-progress .hub-meter { min-width: 36px; height: 6px; }
   .queue-line[data-selected="true"] {
@@ -758,7 +759,6 @@
     .queue-line .hub-row { font-size: 14px; }
     .queue-line:last-child { border-bottom: 1px solid var(--border); }
     .queue-head { min-height: 47px; border-radius: 10px; background: var(--secondary); color: var(--muted-foreground); font-size: 13px; }
-    .queue-head + .queue-line { border-top: none; }
     .queue-progress { padding-right: 10%; }
     .media-stream-line {
       grid-template-columns: minmax(0, 1.55fr) minmax(0, .9fr) minmax(0, .85fr) minmax(0, 1.25fr);
