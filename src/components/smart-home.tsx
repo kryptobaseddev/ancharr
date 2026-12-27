@@ -161,7 +161,8 @@ function readingFields(provider: Provider, item: ReadingItem): Fields {
 		["Details", item.detail],
 		["Progress", item.progress === undefined ? undefined : `${item.progress}%`],
 		["Checked", provider.reading?.checkedAt],
-		...Object.entries(item.labels ?? {}),
+		// A checksum of a scene's members says nothing to a person.
+		...Object.entries(item.labels ?? {}).filter(([key]) => key !== "members"),
 	];
 }
 

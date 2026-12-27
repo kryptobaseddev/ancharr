@@ -92,6 +92,21 @@ async function setup() {
 	const { readMedia } = await import("./media.server");
 	const { home, fetchImpl } = fakeHome();
 	const config = { driver: "home-assistant" as const, baseUrl: ORIGIN };
+	const credentialsEnc = sealSecret(
+		JSON.stringify({ token: TOKEN }),
+		`provider:${ID}`,
+	);
+	/** The real reader: what it saves is what the page shows and the approval compares. */
+	const saved = async (ok = true) =>
+		JSON.stringify({
+			credentialsEnc,
+			reading: {
+				ok,
+				checkedAt: new Date().toISOString(),
+				detail: "",
+				items: ok ? await readMedia(config, async () => [home.scene]) : [],
+			},
+		});
 	db.insert(providers)
 		.values({
 			id: ID,
@@ -99,19 +114,7 @@ async function setup() {
 			name: "Home",
 			enabled: true,
 			...config,
-			configJson: JSON.stringify({
-				credentialsEnc: sealSecret(
-					JSON.stringify({ token: TOKEN }),
-					`provider:${ID}`,
-				),
-				reading: {
-					ok: true,
-					checkedAt: new Date().toISOString(),
-					detail: "",
-					// The real reader: what it saves is what the approval compares.
-					items: await readMedia(config, async () => [home.scene]),
-				},
-			}),
+			configJson: await saved(),
 		})
 		.run();
 	const call = (body: unknown, session = "admin") =>
@@ -157,6 +160,11 @@ async function setup() {
 		db,
 		providers,
 		home,
+		check: async (ok?: boolean) => {
+			db.update(providers)
+				.set({ configJson: await saved(ok) })
+				.run();
+		},
 		call,
 		access,
 		propose,
@@ -185,7 +193,9 @@ it("is off until an administrator allows it, and an agent can only propose", asy
 				sceneId,
 				name: "Movie night",
 				// What opens the home comes first.
-				changes: "cover.shades, lock.front_door, light.lamps",
+				changes: "lock.front_door, cover.shades, light.lamps",
+				kinds: "lock, cover",
+				known: true,
 				reachable: true,
 			},
 		],
@@ -279,4 +289,53 @@ it("sends nothing when the scene, its connection or the permission changed", asy
 	t.db.update(t.providers).set({ baseUrl: "http://192.168.1.51:8123" }).run();
 	expect((await t.approve(waiting)).status).toBe(409);
 	expect(t.home.writes).toEqual([]);
+});
+
+it("notices a member that the page only counts, and names the kind of every hidden lock", async () => {
+	const t = await setup();
+	await t.access(true);
+	const attributes = t.home.scene?.attributes as Record<string, unknown>;
+	const covers = Array.from(
+		{ length: 5 },
+		(_, index) => `cover.living_room_window_shade_${index}`,
+	);
+	const now = (entity_id: string[]) => {
+		t.home.scene = {
+			...t.home.scene,
+			attributes: { ...attributes, entity_id },
+		};
+	};
+	const listed = async (entity_id: string[]) => {
+		now(entity_id);
+		await t.check();
+		const answer = await t.call({ action: "home_list_scenes", input: {} });
+		return (await answer.json()).result.scenes[0];
+	};
+	await listed([...covers, "light.hall"]);
+	const job = await t.propose();
+	now([...covers, "light.attic"]);
+	expect((await t.approve(job)).status).toBe(409);
+
+	expect(await listed([...covers, "lock.front_door"])).toMatchObject({
+		changes: expect.stringMatching(/^lock\.front_door, .*, \+\d more$/),
+		kinds: "lock, cover",
+	});
+	// A name too long to show still counts, and its kind is told.
+	expect(
+		await listed([`lock.${"a".repeat(120)}`, "script.unlock"]),
+	).toMatchObject({ changes: "script.unlock, +1 more", kinds: "lock, script" });
+	expect(t.home.writes).toEqual([]);
+});
+
+it("sends nothing while no check says what the scene switches", async () => {
+	const t = await setup();
+	await t.access(true);
+	const job = await t.propose();
+	await t.check(false);
+	expect((await t.approve(job)).status).toBe(409);
+	expect(t.home.writes).toEqual([]);
+	// The plan waits for a check that says it again.
+	await t.check();
+	expect((await t.approve(job)).status).toBe(200);
+	expect(t.home.writes).toHaveLength(1);
 });

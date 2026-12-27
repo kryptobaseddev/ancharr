@@ -182,7 +182,5 @@ export const requesterLabel = "requestedBy";
 
 /** One named thing in the home, beside the counts per kind that Home Assistant readings start with. */
 export const homeEntityPrefix = "home-assistant:entity:";
-/** Things that let somebody in, or leave the home open. */
-export const opensHome = /\b(lock|cover|valve|alarm_control_panel)\./;
 export const isHomeEntity = ({ id }: Pick<ReadingItem, "id">): boolean =>
 	id.startsWith(homeEntityPrefix);

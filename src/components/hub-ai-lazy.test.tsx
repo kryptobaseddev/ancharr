@@ -107,8 +107,12 @@ it("prepares only the intended and accessible lazy surfaces", () => {
 	}
 	expect(pageScreens("settings", sample)).toEqual([]);
 	expect(pageScreens("settings", member)).toHaveLength(1);
-	for (const page of ["knowledge", "routines", "containers", "smart"])
+	for (const page of ["knowledge", "routines", "containers"])
 		expect(pageScreens(page, admin)).toHaveLength(1);
+	// The scene controls are for administrators of a real home only.
+	expect(pageScreens("smart", admin)).toHaveLength(2);
+	expect(pageScreens("smart", member)).toHaveLength(1);
+	expect(pageScreens("smart", sample)).toHaveLength(1);
 });
 
 it("announces the requested destination before showing a slow-load indicator", () => {

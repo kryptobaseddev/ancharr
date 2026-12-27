@@ -15,7 +15,11 @@ import {
 	type DownloadControlDeps,
 	fingerprint,
 } from "./download-control.server";
-import { homeEntityName, homeEntitySchema, sceneChanges } from "./media.server";
+import {
+	homeEntityName,
+	homeEntitySchema,
+	sceneContents,
+} from "./media.server";
 import { connectionOrigin } from "./pinned-fetch.server";
 import { createProviderRequest, ProviderError } from "./provider-fetch.server";
 import { homeEntityPrefix } from "./providers";
@@ -95,16 +99,35 @@ function requireControls(connection: Connection): void {
 		throw new ActionFailure(409, "Scenes are off for this connection");
 }
 
-/** What the owner confirms: the scene's name and the things it switches. */
+/** What the owner confirms: the scene's name and every thing it switches, shown or counted. */
 interface SceneIdentity {
 	name: string;
-	changes: string | null;
+	members: string;
+}
+
+/**
+ * The scene as the last check saved it, which is what every screen shows. Asked again at approval:
+ * without it the page could not have said what the scene switches.
+ */
+function savedScene({ stored }: Connection, sceneId: string): SceneIdentity {
+	const { reading } = stored;
+	const listed = reading?.ok
+		? reading.items.find(({ id }) => id === `${homeEntityPrefix}${sceneId}`)
+		: undefined;
+	if (!listed?.labels?.members)
+		throw new ActionFailure(
+			409,
+			"The last check does not say what this scene switches; select Check and try again",
+		);
+	if (listed.detail === "Not reachable")
+		throw new ActionFailure(409, "Home Assistant could not reach this scene");
+	return { name: listed.name, members: listed.labels.members };
 }
 
 function plan(
 	input: SceneInput,
 	connection: Connection,
-	{ name, changes }: SceneIdentity,
+	{ name, members }: SceneIdentity,
 ): Pick<WritePlan, "current" | "execute" | "target"> {
 	return {
 		target: `home-assistant:${input.providerId}:${input.sceneId}`,
@@ -113,7 +136,7 @@ function plan(
 			fingerprint: connection.fingerprint,
 			sceneId: input.sceneId,
 			name,
-			changes,
+			members,
 		},
 		execute() {
 			// Remote effects never run inside the SQLite approval transaction.
@@ -129,23 +152,7 @@ export function prepareSceneControl(
 ): Pick<WritePlan, "current" | "execute" | "target"> {
 	const connection = loadConnection(input.providerId);
 	requireControls(connection);
-	const { reading } = connection.stored;
-	const listed = reading?.ok
-		? reading.items.find(
-				({ id }) => id === `${homeEntityPrefix}${input.sceneId}`,
-			)
-		: undefined;
-	if (!listed)
-		throw new ActionFailure(
-			409,
-			"This scene is not in the last check; select Check and try again",
-		);
-	if (listed.detail === "Not reachable")
-		throw new ActionFailure(409, "Home Assistant could not reach this scene");
-	return plan(input, connection, {
-		name: listed.name,
-		changes: listed.labels?.changes ?? null,
-	});
+	return plan(input, connection, savedScene(connection, input.sceneId));
 }
 
 export const sceneRows = z.object({
@@ -162,7 +169,11 @@ export const sceneRows = z.object({
 			providerId: z.string(),
 			sceneId: z.string(),
 			name: z.string(),
+			/** Null when the last check does not tell. */
 			changes: z.string().nullable(),
+			kinds: z.string().nullable(),
+			/** False for a reading from before scenes were told: one check is needed first. */
+			known: z.boolean(),
 			reachable: z.boolean(),
 		}),
 	),
@@ -203,6 +214,8 @@ export async function listScenes(): Promise<z.output<typeof sceneRows>> {
 								sceneId,
 								name,
 								changes: labels?.changes ?? null,
+								kinds: labels?.kinds ?? null,
+								known: labels?.members !== undefined,
 								reachable: detail !== "Not reachable",
 							},
 						]
@@ -292,7 +305,7 @@ async function readScene(
 			found: true,
 			scene: {
 				name: homeEntityName(parsed.data),
-				changes: sceneChanges(parsed.data) ?? null,
+				members: sceneContents(parsed.data).members,
 			},
 			state: parsed.data.state,
 		};
@@ -355,6 +368,7 @@ export async function approveSceneControl(
 	const input = parsed.data;
 	const connection = loadConnection(input.providerId);
 	requireControls(connection);
+	savedScene(connection, input.sceneId);
 
 	let saved: ReturnType<typeof openSavedConnection>;
 	try {
@@ -384,6 +398,7 @@ export async function approveSceneControl(
 		if (name !== SCENE_CONTROL_ACTION) refuse("Approval does not match");
 		const current = loadConnection(input.providerId);
 		requireControls(current);
+		savedScene(current, input.sceneId);
 		if (
 			current.fingerprint !== connection.fingerprint ||
 			!before.found ||

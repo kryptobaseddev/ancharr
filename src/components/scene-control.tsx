@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Check, CircleHelp, Lightbulb, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { opensHome } from "#/lib/adapters/providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
@@ -22,6 +21,8 @@ export interface SceneList {
 		sceneId: string;
 		name: string;
 		changes: string | null;
+		kinds: string | null;
+		known: boolean;
 		reachable: boolean;
 	}[];
 }
@@ -61,6 +62,27 @@ export const changesText = (changes: string) =>
 			return `${name.charAt(0).toUpperCase()}${name.slice(1)} (${domain.replaceAll("_", " ")})`;
 		})
 		.join(", ");
+
+/** Said for every scene that opens the home or switches things it does not name. */
+export function sceneWarning(kinds: string | null): string | undefined {
+	const has = new Set(kinds?.split(", "));
+	const opens = [
+		["lock", "a lock"],
+		["alarm_control_panel", "an alarm"],
+		["cover", "a door, shade or other cover"],
+		["valve", "a valve"],
+	].flatMap(([kind, text]) => (has.has(kind) ? [text] : []));
+	const hidden = has.has("group") || has.has("script");
+	if (!opens.length && !hidden) return;
+	return [
+		opens.length && `This scene operates ${opens.join(", ")}.`,
+		hidden &&
+			"It runs a group or a script, which can switch more than is named here, locks included.",
+		"Confirm it only when you know what it does there.",
+	]
+		.filter(Boolean)
+		.join(" ");
+}
 
 /** What is known after a confirmation, and never more than Home Assistant reported. */
 export function sceneOutcome({ status, result, steps }: SceneJob): {
@@ -302,6 +324,9 @@ export function SceneControlView({
 	if (plan) {
 		const scene = sceneOf(plan);
 		const changes = scene?.changes;
+		const warning = sceneWarning(scene?.kinds ?? null);
+		// Never a confirmation without what is confirmed: a failed check leaves no scene to show.
+		const ready = scene?.known && scene.reachable;
 		return (
 			<section className="hub-card space-y-4" aria-label="Confirm scene">
 				<h3 ref={heading} tabIndex={-1} className="hub-heading outline-hidden">
@@ -314,7 +339,9 @@ export function SceneControlView({
 							"Switches",
 							changes
 								? changesText(changes)
-								: "Home Assistant does not say what this scene switches",
+								: ready
+									? "Home Assistant does not say what this scene switches"
+									: "Not known now",
 						],
 						["Proposed by", actors[plan.actor] ?? plan.actor],
 						["Expires", new Date(plan.expiresAt).toLocaleTimeString()],
@@ -325,10 +352,15 @@ export function SceneControlView({
 						</div>
 					))}
 				</dl>
-				{changes && opensHome.test(changes) && (
+				{warning && (
 					<p role="note" className="text-sm text-(--ancharr-warning)">
-						This scene operates a lock, a door or cover, a valve or an alarm.
-						Confirm it only when you know what it does there.
+						{warning}
+					</p>
+				)}
+				{!ready && (
+					<p role="note" className="text-sm text-(--ancharr-warning)">
+						The last check of this connection does not say what the scene
+						switches. Check the connection first, then review it again.
 					</p>
 				)}
 				<p className="hub-caption">
@@ -339,7 +371,7 @@ export function SceneControlView({
 				<OfflineReadOnlyNotice message="Scenes cannot be turned on while offline." />
 				<Button
 					className="h-12 w-full"
-					disabled={busy}
+					disabled={busy || !ready}
 					onClick={() => onConfirm(plan)}
 				>
 					<Lightbulb aria-hidden />
@@ -454,16 +486,18 @@ export function SceneControlView({
 												<span className="hub-caption block wrap-anywhere">
 													{!scene.reachable
 														? "Not reachable in the last check"
-														: scene.changes
-															? changesText(scene.changes)
-															: "Home Assistant does not say what it switches"}
+														: !scene.known
+															? "Check the connection once to see what it switches"
+															: scene.changes
+																? changesText(scene.changes)
+																: "Home Assistant does not say what it switches"}
 												</span>
 											</span>
 											<Button
 												variant="outline"
 												className="h-11 shrink-0"
 												aria-label={`Turn on ${scene.name}`}
-												disabled={busy || !scene.reachable}
+												disabled={busy || !scene.reachable || !scene.known}
 												onClick={() =>
 													onPropose(scene.providerId, scene.sceneId)
 												}

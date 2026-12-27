@@ -1,10 +1,10 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { untrusted } from "#/lib/discovery/text";
 import { ProviderError, type ProviderReader } from "./provider-fetch.server";
 import {
 	type Driver,
 	homeEntityPrefix,
-	opensHome,
 	type ReadingItem,
 	requesterLabel,
 } from "./providers";
@@ -817,23 +817,45 @@ export const homeEntityName = ({ entity_id, attributes }: HomeEntity) =>
 		.slice(0, 160)
 		.trim();
 
-/** What a scene switches, as one label: locks and doors first, so a long list never hides them. */
-export function sceneChanges({ attributes }: HomeEntity): string | undefined {
-	const ids = [...new Set(attributes?.entity_id)]
-		.filter((id) => /^[a-z_]+\.[a-z0-9_]+$/.test(id))
-		.sort(
-			(a, b) =>
-				Number(opensHome.test(b)) - Number(opensHome.test(a)) ||
-				(a < b ? -1 : 1),
-		);
-	let text = "";
-	for (const [index, id] of ids.entries()) {
-		const next = text ? `${text}, ${id}` : id;
+/** Kinds in the order a person needs them: what lets somebody in, then what is not told exactly. */
+const sceneKinds = [
+	"lock",
+	"alarm_control_panel",
+	"cover",
+	"valve",
+	"group",
+	"script",
+];
+const kindRank = (id: string) => {
+	const rank = sceneKinds.indexOf(id.slice(0, id.indexOf(".")));
+	return rank < 0 ? sceneKinds.length : rank;
+};
+
+/**
+ * What a scene switches, for a person and for the comparison before it is turned on.
+ * `changes` names as many things as fit; `kinds` has every kind that opens the home or stands for
+ * other things, also when its name did not fit; `members` changes with any member, shown or not.
+ */
+export function sceneContents({ attributes }: HomeEntity) {
+	const ids = [...new Set(attributes?.entity_id)].sort(
+		(a, b) => kindRank(a) - kindRank(b) || (a < b ? -1 : 1),
+	);
+	const shown: string[] = [];
+	for (const id of ids) {
+		if (!/^[a-z_]+\.[a-z0-9_]+$/.test(id)) continue;
 		// Room for the count of what is left out.
-		if (next.length > 105) return `${text}, +${ids.length - index} more`;
-		text = next;
+		if ([...shown, id].join(", ").length <= 105) shown.push(id);
 	}
-	return text || undefined;
+	const more = ids.length - shown.length;
+	const changes = [...shown, ...(more ? [`+${more} more`] : [])].join(", ");
+	const kinds = sceneKinds
+		.filter((kind) => ids.some((id) => id.startsWith(`${kind}.`)))
+		.join(", ");
+	return {
+		...(changes && { changes }),
+		...(kinds && { kinds }),
+		members: createHash("sha256").update(JSON.stringify(ids)).digest("hex"),
+	};
 }
 /**
  * Entities listed by name: things in the home that can be switched. People, trackers and
@@ -865,11 +887,6 @@ const activeStates = new Set([
 	"true",
 	"unlocked",
 ]);
-
-const sceneLabel = (entity: HomeEntity) => {
-	const changes = sceneChanges(entity);
-	return changes ? { changes } : undefined;
-};
 
 async function readHomeAssistant(
 	config: Config,
@@ -926,7 +943,7 @@ async function readHomeAssistant(
 				labels: {
 					domain,
 					...(domain === "scene" &&
-						sceneLabel({ entity_id, state, attributes })),
+						sceneContents({ entity_id, state, attributes })),
 				},
 			})),
 	];

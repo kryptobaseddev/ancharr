@@ -539,6 +539,7 @@ export const readOnlyTools = [
 	"arr_overview",
 	"overseerr_list_requests",
 	"downloads_list_transfers",
+	"home_list_scenes",
 ];
 
 /** Counts for the report. */

@@ -203,6 +203,8 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 							sceneId: "scene.movie_night",
 							name: "Movie night",
 							changes: "lock.front_door, light.lamps, +2 more",
+							kinds: "lock, group",
+							known: true,
 							reachable: true,
 						},
 					],
@@ -224,7 +226,12 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 	expect(view({})).toContain('aria-label="Turn on Movie night"');
 	const plan = view({ plan: job });
 	expect(plan).toContain("Front door (lock), Lamps (light), +2 more");
-	expect(plan).toContain("This scene operates a lock");
+	expect(plan).toContain("This scene operates a lock.");
+	expect(plan).toContain("It runs a group or a script");
+	// A failed check leaves nothing to confirm.
+	expect(view({ plan: job, list: { connections: [], scenes: [] } })).toMatch(
+		/Not known now.*Check the connection first.*disabled=""/s,
+	);
 	expect(plan).toContain("Hub AI");
 
 	const outcome = (change: Partial<SceneJob>) =>

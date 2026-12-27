@@ -559,7 +559,10 @@ it("summarizes Home Assistant entities without exposing attributes", async () =>
 			name: "Movie",
 			kind: "scene",
 			status: "Scene",
-			labels: { domain: "scene" },
+			labels: {
+				domain: "scene",
+				members: expect.stringMatching(/^[0-9a-f]{64}$/),
+			},
 		},
 	]);
 	expect(JSON.stringify(items)).not.toMatch(/Private|21\.5|brightness/);

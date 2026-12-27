@@ -218,3 +218,28 @@ it("offers rejection alone for server-marked interrupted agent submissions", () 
 	expect(html.match(/Outcome unknown/g)).toHaveLength(1);
 	expect(html).not.toMatch(/<button|synthetic-input-value/);
 });
+
+it("leads a proposed scene to the page that says what it switches", () => {
+	const html = renderToStaticMarkup(
+		<ProposalActions
+			job={
+				{
+					id: "scene",
+					action: "home_turn_on_scene",
+					actor: "hub-ai",
+					status: "pending",
+					target: "home-assistant:home:scene.movie_night",
+					planHash: "0".repeat(64),
+					expiresAt: "2026-01-10T12:00:00.000Z",
+					canReject: true,
+					input: {},
+				} as Parameters<typeof ProposalActions>[0]["job"]
+			}
+			busy={false}
+			decide={() => undefined}
+		/>,
+	);
+	expect(html).toContain('href="#smart"');
+	expect(html).toContain("Reject");
+	expect(html).not.toContain("Approve");
+});

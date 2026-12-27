@@ -177,6 +177,7 @@ export function ProviderChangedNotice({
 
 const removal = "kb_delete_propose";
 const preference = "preference_propose";
+const scene = "home_turn_on_scene";
 
 export function ProposalActions({
 	job,
@@ -217,7 +218,16 @@ export function ProposalActions({
 				</p>
 			)}
 			<div className="flex flex-wrap gap-2">
-				{job.status === "pending" && (
+				{job.status === "pending" && job.action === scene && (
+					// Only that page says what the scene switches, locks included.
+					<a
+						href="#smart"
+						className="flex min-h-11 flex-1 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground"
+					>
+						Review in Smart home
+					</a>
+				)}
+				{job.status === "pending" && job.action !== scene && (
 					<Button
 						type={job.needs ? "submit" : "button"}
 						className="min-h-11 flex-1"
