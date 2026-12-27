@@ -678,6 +678,12 @@ const downloadActors: Record<string, string> = {
 	mcp: "an agent key",
 };
 
+/** Every signed-in administrator is "ui" in the journal, so it never says it was you. */
+const activityActor = (actor: string): string =>
+	actor === "ui"
+		? "an administrator"
+		: (downloadActors[actor] ?? "another actor");
+
 function downloadNeverSent(job: DownloadControlJob): boolean {
 	if (["pending", "stale", "expired"].includes(job.status)) return true;
 	return (
@@ -1691,8 +1697,8 @@ function DownloadsViewBody({
 						selectedActivity?.status === "succeeded" &&
 						selectedActivity.input.operation === "pause" && (
 							<p className="text-sm text-(--ancharr-secondary)">
-								Paused by{" "}
-								{downloadActors[selectedActivity.actor] ?? "another actor"}.
+								Last paused in Ancharr by{" "}
+								{activityActor(selectedActivity.actor)}.
 							</p>
 						)}
 					{!selectedActionReady && (
@@ -1746,8 +1752,7 @@ function DownloadsViewBody({
 											{downloadActivityTitle(job)}
 										</strong>
 										<p className="hub-caption wrap-anywhere">
-											{jobLabel(job)} · by{" "}
-											{downloadActors[job.actor] ?? "another actor"}
+											{`${jobLabel(job)} · by ${activityActor(job.actor)}`}
 										</p>
 										<time className="hub-caption block" dateTime={at}>
 											{relativeTime(at, now)}

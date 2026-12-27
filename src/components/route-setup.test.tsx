@@ -1,9 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+	act,
+	create,
+	type ReactTestInstance,
+	type ReactTestRenderer,
+} from "react-test-renderer";
 import { expect, it } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
-import { dxp8800Inventory as inventory } from "./add-device.fixture";
+import {
+	dxp8800Inventory as inventory,
+	syntheticDnsProvider,
+} from "./add-device.fixture";
 import {
 	RouteOutcome,
 	RoutePlanReview,
@@ -25,6 +34,14 @@ import {
 	routeProxyProviders,
 	routeTargets,
 } from "./route-setup-plan";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function nodeText(node: ReactTestInstance): string {
+	return node.children
+		.map((child) => (typeof child === "string" ? child : nodeText(child)))
+		.join(" ");
+}
 
 const providers: Provider[] = [
 	{
@@ -181,6 +198,66 @@ it("renders native admin controls with saved connection names and no provider ad
 	expect(html).not.toContain('type="url"');
 	expect(html).not.toContain("API token value");
 	expect(html).toContain("Preview private route");
+});
+
+it("reports saved DNS conflicts and applies a free alternative with one tap", async () => {
+	const dns = syntheticDnsProvider({
+		items: [
+			{
+				id: "record:A:backup.lab.example:192.0.2.99",
+				name: "backup.lab.example",
+				kind: "dns",
+				status: "active",
+				detail: "192.0.2.99",
+				labels: { type: "A" },
+			},
+		],
+	});
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<QueryClientProvider client={new QueryClient()}>
+				<RouteSetup
+					{...setupProps}
+					providers={[dns]}
+					target={{ targetType: "service", targetId: "plex" }}
+					label="backup"
+				/>
+			</QueryClientProvider>,
+		);
+	});
+	if (!tree) throw new Error("Route Setup did not mount");
+	const mounted = tree;
+	const conflict = mounted.root.findAll(
+		(node) => node.type === "p" && nodeText(node).includes("already in use by"),
+	)[0];
+	expect(nodeText(conflict)).toContain("Saved DNS reading · Private DNS · A");
+	// A record may belong to the route being repaired, so the server's preview decides.
+	const submit = mounted.root.findAll(
+		(node) => node.type === "button" && node.props.type === "submit",
+	)[0];
+	expect(submit.props.disabled).toBeFalsy();
+	const useSuggestion = mounted.root
+		.findAll((node) => node.type === "button")
+		.find((node) => nodeText(node).startsWith("Use plex.lab.example"));
+	expect(useSuggestion).toBeDefined();
+	act(() => useSuggestion?.props.onClick());
+	const label = mounted.root.findAll(
+		(node) => node.type === "input" && node.props.id === "route-label",
+	)[0];
+	expect(label.props.value).toBe("plex");
+	expect(
+		nodeText(
+			mounted.root.findAll((node) => node.props.id === "route-label-status")[0],
+		),
+	).toContain("not in the KB or fresh saved DNS readings");
+});
+
+it("says when DNS availability is unknown instead of calling a name available", () => {
+	const html = render(<RouteSetup {...setupProps} label="backup" />);
+	expect(html).toContain("has no saved DNS reading");
+	expect(html).toContain("Availability is unknown");
+	expect(html).not.toContain("backup.lab.example is not in the KB");
 });
 
 it("keeps sample and member views behind the private admin guard", () => {

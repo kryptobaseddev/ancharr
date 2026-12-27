@@ -237,6 +237,8 @@ export interface SetupRecord {
 /** A device that answered the scans, with its name and what it says it is. All of it may be text from the network. */
 export interface SetupDevice {
 	ip: string;
+	/** When the saved scan heard this address, or when that scan started. */
+	seenAt?: string;
 	asked?: true;
 	knownAs?: string;
 	ownName?: true;

@@ -1,4 +1,4 @@
-import { useForm } from "@tanstack/react-form";
+import { useForm, useSelector } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Lock, Network } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -6,6 +6,7 @@ import { driverLabels, type Provider } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { checkHostname } from "./add-device-plan";
 import { Details, type Fields } from "./hub-panels";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
@@ -499,6 +500,19 @@ export function RouteSetup({
 			}
 		},
 	});
+	const formValues = useSelector(form.store, (state) => state.values);
+	const formTarget = targets.find((item) => item.key === formValues.target);
+	const hostname = checkHostname(
+		inventory,
+		formValues.label,
+		formTarget?.name ?? formValues.label,
+		formTarget?.targetType === "host" ? formTarget.targetId : undefined,
+		{
+			skipService:
+				formTarget?.targetType === "service" ? formTarget.targetId : undefined,
+			dns: { providers },
+		},
+	);
 
 	const busy =
 		previewMutation.isPending ||
@@ -663,8 +677,10 @@ export function RouteSetup({
 										autoComplete="off"
 										required
 										maxLength={63}
-										aria-invalid={!field.state.meta.isValid}
-										aria-describedby="route-label-hint route-label-error"
+										aria-invalid={
+											!field.state.meta.isValid || hostname.state === "taken"
+										}
+										aria-describedby="route-label-hint route-label-error route-label-status"
 									/>
 									<p id="route-label-hint" className="hub-caption">
 										Only the label is sent. The server derives and validates the
@@ -677,6 +693,62 @@ export function RouteSetup({
 								</>
 							)}
 						</form.Field>
+						{hostname.state !== "none" && (
+							<div
+								id="route-label-status"
+								aria-live="polite"
+								className="space-y-3 text-sm"
+							>
+								{hostname.state === "available" && (
+									<p className="flex gap-2 text-primary">
+										<CheckCircle2 aria-hidden className="size-5 shrink-0" />
+										{hostname.fqdn} is not in the KB or fresh saved DNS
+										readings.
+									</p>
+								)}
+								{hostname.state === "unknown" && (
+									<p className="flex gap-2 text-(--ancharr-warning)">
+										<AlertCircle aria-hidden className="size-5 shrink-0" />
+										{hostname.reason}
+									</p>
+								)}
+								{hostname.state === "taken" && (
+									<>
+										<p
+											role="alert"
+											className="flex gap-2 text-(--ancharr-warning)"
+										>
+											<AlertCircle aria-hidden className="size-5 shrink-0" />
+											{hostname.fqdn} is already in use by {hostname.owner} (
+											{hostname.source}). Choose another name, or preview it if
+											this is the route you are repairing.
+										</p>
+										<Details
+											fields={[
+												["Existing record", hostname.existing],
+												["DNS reading", hostname.dnsNotice],
+												["Suggested name", hostname.suggestion],
+											]}
+										/>
+										{hostname.suggestion && (
+											<Button
+												type="button"
+												variant="outline"
+												className="h-11 w-full"
+												onClick={() =>
+													form.setFieldValue(
+														"label",
+														hostname.suggestion?.split(".")[0] ?? "",
+													)
+												}
+											>
+												Use {hostname.suggestion}
+											</Button>
+										)}
+									</>
+								)}
+							</div>
+						)}
 						<form.Field name="dnsProviderId">
 							{(field) => (
 								<>

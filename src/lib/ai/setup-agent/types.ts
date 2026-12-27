@@ -267,6 +267,8 @@ export interface RecordName {
 /** A device that answered this run's scans, with what is known about it so far. */
 export interface SeenDevice {
 	ip: string;
+	/** When the saved scan heard this address, or when that scan started. */
+	seenAt?: string;
 	/** The scan asked it what it is. Older versions never did. */
 	asked?: true;
 	/** What the home's servers call it, or else the device itself. */

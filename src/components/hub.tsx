@@ -4062,6 +4062,8 @@ export function Workspace({
 										!sample && session ? openNotifications : undefined
 									}
 									providers={savedProviders}
+									scan={setup.data?.view}
+									scanPending={setup.isPending}
 									onConnections={
 										sample || !isAdmin
 											? undefined

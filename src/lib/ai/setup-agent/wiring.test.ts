@@ -2542,16 +2542,17 @@ it("shows what devices say they are, and records none of it as a fact", async ()
 		device: { name: "office", confirmed: false },
 	};
 	expect(view?.devices).toEqual([
-		{ ip: "192.168.1.3", asked: true, ...printer },
+		{ ip: "192.168.1.3", seenAt: expect.any(String), asked: true, ...printer },
 		// No service of it answers, so there is no record of it.
 		{
 			ip: "192.168.1.4",
+			seenAt: expect.any(String),
 			asked: true,
 			knownAs: "attic",
 			ownName: true,
 			says: { kind: "TV", product: "Chromecast" },
 		},
-		{ ip: "192.168.1.5", asked: true },
+		{ ip: "192.168.1.5", seenAt: expect.any(String), asked: true },
 	]);
 	expect(view?.work.find((w) => w.kind === "candidate")?.detail).toMatchObject(
 		printer,

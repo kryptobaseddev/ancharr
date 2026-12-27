@@ -61,6 +61,7 @@ function transferLabels(
 		Number.isFinite(remaining) &&
 		total <= Number.MAX_SAFE_INTEGER &&
 		remaining <= Number.MAX_SAFE_INTEGER &&
+		total > 0 &&
 		total >= remaining &&
 		remaining >= 0
 	) {

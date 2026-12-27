@@ -268,19 +268,23 @@ export function StoragePanel({
 							: matched
 								? diskTemperatureC(matched)
 								: undefined;
-						const bayWarn =
-							d.status !== "healthy" ||
-							(matched ? NAS_ATTENTION.test(matched.status) : false);
+						const reportedWarn = matched
+							? NAS_ATTENTION.test(matched.status)
+							: false;
+						const bayWarn = d.status !== "healthy" || reportedWarn;
+						const status = reportedWarn
+							? matched?.status
+							: (d.status ?? matched?.status);
 						return (
 							<button
 								type="button"
 								key={id}
-								aria-label={`${label}, ${d.status ?? matched?.status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
+								aria-label={`${label}, ${status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
 								className={bayWarn ? "warn" : ""}
 								onClick={() =>
 									inspect(label, [
 										["Device", host.name],
-										["Status", d.status ?? matched?.status ?? "Needs pairing"],
+										["Status", status ?? "Needs pairing"],
 										["Model", d.model],
 										["Capacity", d.size],
 										["Serial", d.serial],

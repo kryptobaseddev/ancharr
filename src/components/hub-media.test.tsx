@@ -962,8 +962,10 @@ it("wires signed-in admin DownloadsView to /api/actions for opt-in, plan-bound p
 	});
 	expect(nodeText(renderer.root)).toContain("Queue activity");
 	expect(nodeText(renderer.root)).toContain("Transfer paused");
-	expect(nodeText(renderer.root)).toContain("by you");
-	expect(nodeText(renderer.root)).toContain("Paused by you.");
+	expect(nodeText(renderer.root)).toContain("by an administrator");
+	expect(nodeText(renderer.root)).toContain(
+		"Last paused in Ancharr by an administrator.",
+	);
 	expect(nodeText(renderer.root)).toContain("15 min ago");
 });
 
@@ -1425,7 +1427,7 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 					result: null,
 					steps: [{ name: "preview", status: "ok", createdAt: savedCheckedAt }],
 				};
-				jobs = [job];
+				jobs = [job, ...jobs];
 				return Response.json({ job });
 			}
 			if (url === "/api/actions" && body?.approve) {
@@ -1458,7 +1460,7 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 						{ name: "verify", status: "succeeded", createdAt: savedCheckedAt },
 					],
 				};
-				jobs = [settled, ...jobs];
+				jobs = [settled, ...jobs.filter(({ id }) => id !== settled.id)];
 				return Response.json({ job: settled });
 			}
 			throw new Error(

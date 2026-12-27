@@ -1,6 +1,8 @@
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { connectionHealth } from "./connection-health";
+import type { SetupDevice, SetupRunView } from "./setup-agent-client";
 
 type Inventory = KnowledgeArchive["inventory"];
 
@@ -80,13 +82,21 @@ export interface OnboardingValues {
 export type HostnameCheck =
 	| { state: "none" }
 	| { state: "available"; fqdn: string }
+	| { state: "unknown"; fqdn: string; reason: string }
 	| {
 			state: "taken";
 			fqdn: string;
 			owner: string;
 			existing: string;
+			source: string;
+			dnsNotice?: string;
 			suggestion?: string;
 	  };
+
+interface HostnameOptions {
+	dns?: { providers?: Provider[]; now?: number };
+	skipService?: string;
+}
 
 /** Read-only plan: only `kb` can be saved today; DNS, proxy and probe stay previews. */
 export interface OnboardingPreview {
@@ -116,22 +126,127 @@ function hostnameOf(url?: string) {
 	}
 }
 
-/** Who already answers for a name in the zone, from the saved inventory only. */
+interface NameOwner {
+	owner: string;
+	existing: string;
+	source: string;
+}
+
+/** Who already answers for a name in the zone, from the saved inventory. */
 function nameOwner(
 	inventory: Inventory,
 	fqdn: string,
 	label: string,
 	planned?: string,
-) {
+	skipService?: string,
+): NameOwner[] {
+	const owners: NameOwner[] = [];
 	for (const s of inventory.services ?? [])
-		if (s.domain?.toLowerCase() === fqdn || hostnameOf(s.url) === fqdn)
-			return { owner: s.name, existing: s.ip };
+		if (
+			s.id !== skipService &&
+			(s.domain?.toLowerCase() === fqdn || hostnameOf(s.url) === fqdn)
+		)
+			owners.push({
+				owner: s.name,
+				existing: s.ip,
+				source: `KB inventory · ${s.name}`,
+			});
 	for (const h of inventory.hosts ?? [])
 		if (
 			h.id !== planned &&
 			(h.id.toLowerCase() === label || hostnameOf(h.url) === fqdn)
 		)
-			return { owner: h.name, existing: h.ip };
+			owners.push({
+				owner: h.name,
+				existing: h.ip,
+				source: `KB inventory · ${h.name}`,
+			});
+	return owners;
+}
+
+function dnsOwners(
+	providers: Provider[] | undefined,
+	domain: string,
+	fqdn: string,
+	now = Date.now(),
+): { owners: NameOwner[]; problem?: string } {
+	if (!providers)
+		return {
+			owners: [],
+			problem:
+				"Saved DNS readings are missing, so this name's availability is unknown.",
+		};
+	const connections = providers.filter(
+		(provider) =>
+			provider.driver === "technitium" || provider.driver === "pihole",
+	);
+	if (!connections.length)
+		return {
+			owners: [],
+			problem:
+				"No saved DNS reading is available, so this name's availability is unknown.",
+		};
+	const owners: NameOwner[] = [];
+	const problems: string[] = [];
+	for (const provider of connections) {
+		const health = connectionHealth(provider, now);
+		if (health.state === "unchecked") {
+			problems.push(`${provider.name} has no saved DNS reading.`);
+			continue;
+		}
+		if (health.state === "failed") {
+			problems.push(`${provider.name}'s last DNS check failed.`);
+			continue;
+		}
+		if (health.state === "stale") {
+			problems.push(
+				health.label === "Check time is unclear"
+					? `${provider.name}'s saved DNS reading has an unclear check time.`
+					: `${provider.name}'s saved DNS reading is out of date.`,
+			);
+			continue;
+		}
+		const reading = provider.reading;
+		if (!reading?.ok) continue;
+		for (const item of reading.items) {
+			if (
+				item.kind === "dns" &&
+				!item.id.startsWith("zone:") &&
+				item.name.trim().toLowerCase() === fqdn
+			) {
+				const type = item.labels?.type;
+				owners.push({
+					owner: provider.name,
+					existing: item.detail ?? item.status,
+					source: `Saved DNS reading · ${provider.name}${type ? ` · ${type}` : ""}`,
+				});
+			}
+		}
+		if (provider.driver === "technitium") {
+			const zone = reading.items.find(
+				(item) =>
+					item.id.startsWith("zone:") &&
+					item.name.trim().toLowerCase() === domain,
+			);
+			if (!zone) {
+				problems.push(`${provider.name} has no saved reading for ${domain}.`);
+			} else if (zone.labels?.records !== "read") {
+				problems.push(
+					`${provider.name}'s saved DNS records for ${domain} are ${
+						zone.labels?.records === "partial" ? "incomplete" : "unavailable"
+					}.`,
+				);
+			}
+		} else if (reading.items.length >= 200) {
+			problems.push(`${provider.name}'s saved DNS reading may be incomplete.`);
+		}
+	}
+	return {
+		owners,
+		...(problems.length && {
+			problem: `${problems.join(" ")} Availability is unknown until every saved DNS connection has a fresh, complete reading for this zone.`,
+		}),
+	};
 }
 
 /** Build the review for one device without contacting it or any provider. */
@@ -141,9 +256,10 @@ export function previewOnboarding(
 	options: {
 		planned?: { id: string; role: string };
 		profile?: DeviceProfile;
+		dns?: HostnameOptions["dns"];
 	} = {},
 ): OnboardingPreview {
-	const { planned, profile = "generic" } = options;
+	const { planned, profile = "generic", dns } = options;
 	const { name, ip, port, scheme } = values;
 	const hosts = inventory.hosts ?? [];
 	const hostId = planned?.id ?? slug(name);
@@ -161,7 +277,9 @@ export function previewOnboarding(
 			: `${ip} already belongs to ${clash.name}${clash.ip === ip ? "" : " as an alias"}. Choose another address.`
 		: undefined;
 
-	const hostname = checkHostname(inventory, values.label, name, planned?.id);
+	const hostname = checkHostname(inventory, values.label, name, planned?.id, {
+		dns,
+	});
 	const routed = hostname.state === "available" ? hostname.fqdn : undefined;
 	return {
 		hostId,
@@ -174,29 +292,108 @@ export function previewOnboarding(
 	};
 }
 
-/** Check an optional zone name against saved services, host URLs and host IDs; suggest a free one. */
+/** Check an optional zone name against the KB and, when requested, fresh saved DNS readings. */
 export function checkHostname(
 	inventory: Inventory,
 	rawLabel: string,
 	name: string,
 	skipHost?: string,
+	options: HostnameOptions = {},
 ): HostnameCheck {
 	const label = rawLabel.trim().toLowerCase();
 	const domain = inventory.domain?.toLowerCase();
 	if (!domain || !label) return { state: "none" };
 	const fqdn = `${label}.${domain}`;
-	const taken = nameOwner(inventory, fqdn, label, skipHost);
-	if (!taken) return { state: "available", fqdn };
+	const dns = options.dns
+		? dnsOwners(options.dns.providers, domain, fqdn, options.dns.now)
+		: { owners: [], problem: undefined };
+	const inventoryOwners = nameOwner(
+		inventory,
+		fqdn,
+		label,
+		skipHost,
+		options.skipService,
+	);
+	const owners = [...inventoryOwners, ...dns.owners];
+	if (!owners.length && dns.problem) {
+		return { state: "unknown", fqdn, reason: dns.problem };
+	}
+	if (!owners.length) return { state: "available", fqdn };
 	const base = slug(name) || "device";
-	const suggestion = [base, ...[2, 3, 4, 5].map((n) => `${base}-${n}`)]
-		.filter((c) => c !== label && c.length <= 63)
-		.find((c) => !nameOwner(inventory, `${c}.${domain}`, c, skipHost));
+	const suggestion = dns.problem
+		? undefined
+		: [base, ...[2, 3, 4, 5].map((n) => `${base}-${n}`)]
+				.filter((candidate) => candidate !== label && candidate.length <= 63)
+				.find((candidate) => {
+					const candidateFqdn = `${candidate}.${domain}`;
+					return (
+						!nameOwner(
+							inventory,
+							candidateFqdn,
+							candidate,
+							skipHost,
+							options.skipService,
+						).length &&
+						(options.dns
+							? !dnsOwners(
+									options.dns.providers,
+									domain,
+									candidateFqdn,
+									options.dns.now,
+								).owners.length
+							: true)
+					);
+				});
 	return {
 		state: "taken",
 		fqdn,
-		...taken,
+		owner: owners.map((owner) => owner.owner).join(" + "),
+		existing: [...new Set(owners.map((owner) => owner.existing))].join(" + "),
+		source: owners.map((owner) => owner.source).join(" + "),
+		...(dns.problem && { dnsNotice: dns.problem }),
 		...(suggestion && { suggestion: `${suggestion}.${domain}` }),
 	};
+}
+
+/** One unrecorded saved-scan result with display-ready provenance. */
+export interface SavedScanDevice extends SetupDevice {
+	seenAt: string;
+	name: string;
+	nameSource: string;
+	likelyType: string;
+	typeSource: string;
+}
+
+/** Unrecorded devices from the already-saved setup snapshot; this never starts a scan. */
+export function savedScanDevices(
+	view: Pick<SetupRunView, "run" | "devices"> | null | undefined,
+	inventory: Inventory,
+): SavedScanDevice[] {
+	const recorded = new Set(
+		(inventory.hosts ?? []).flatMap((host) => [
+			host.ip,
+			...(host.aliasIps ?? []),
+		]),
+	);
+	return (view?.devices ?? [])
+		.filter((device) => !recorded.has(device.ip))
+		.map((device) => ({
+			...device,
+			seenAt:
+				device.seenAt ?? view?.run.finishedAt ?? view?.run.createdAt ?? "",
+			name: device.knownAs ?? device.says?.product ?? "",
+			nameSource: device.knownAs
+				? device.ownName
+					? "Name reported by the device; not confirmed"
+					: "Name in the saved scan"
+				: device.says?.product
+					? "Product reported by the device; not confirmed"
+					: "No name reported; enter one manually",
+			likelyType: device.says?.kind ?? "Type not reported",
+			typeSource: device.says?.kind
+				? "Likely type reported by the device; not confirmed"
+				: "The saved scan did not report a likely type",
+		}));
 }
 
 /** Exact DNS and proxy changes a provider would need later; never applied here. */

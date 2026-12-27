@@ -294,6 +294,21 @@ async function prepare(
 		throw new ActionFailure(403, "This container is protected from restart");
 	const prepared = await inspect(input, deps);
 	assertAllowed(input, prepared);
+	// A recreated container has a new ID, and the saved one then protects nothing.
+	for (const [name, id] of [
+		["ANCHARR_DOCKER_ANCHARR_CONTAINER_ID", config.ancharrId],
+		["ANCHARR_DOCKER_INGRESS_CONTAINER_ID", config.ingressId],
+	] as const) {
+		if (!id) throw new ActionFailure(409, `${name} is not set`);
+		await inspect({ ...input, containerId: id }, deps).catch((error) => {
+			if (error instanceof ActionFailure && error.status === 404)
+				throw new ActionFailure(
+					409,
+					`The container in ${name} no longer exists. Save its current ID before a restart.`,
+				);
+			throw error;
+		});
+	}
 	return prepared;
 }
 

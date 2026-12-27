@@ -252,6 +252,7 @@ export function runView(runId: string, after = 0): RunView | null {
 		work,
 		devices: asked.map((one) => ({
 			ip: one.ip,
+			...(one.at && { seenAt: one.at }),
 			...(one.asked && { asked: true }),
 			...about(one.ip),
 		})),

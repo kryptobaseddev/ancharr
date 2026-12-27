@@ -14,6 +14,8 @@ import {
 	type OnboardingValues,
 	previewOnboarding,
 	profileDefaults,
+	type SavedScanDevice,
+	savedScanDevices,
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
@@ -30,6 +32,7 @@ import { Details } from "./hub-panels";
 import { KindChoice, receipt } from "./kind-choice";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
+import type { SetupRunView } from "./setup-agent-client";
 import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
@@ -232,6 +235,8 @@ export function AddDevice({
 	onEnableAlerts,
 	onUnauthorized,
 	providers,
+	scan,
+	scanPending = false,
 	onConnections,
 	receipt: keptReceipt,
 	onReceipt,
@@ -243,6 +248,9 @@ export function AddDevice({
 	draft?: DeviceSuggestionDraft;
 	/** Saved provider records (no contact); undefined while loading, failed or in the sample. */
 	providers?: Provider[];
+	/** The latest saved setup view; reading it never starts discovery. */
+	scan?: SetupRunView | null;
+	scanPending?: boolean;
 	/** Opens Connections, with the form as typed; omitted for members and in the sample. */
 	onConnections?: (form?: DeviceFormState) => void;
 	/** The receipt when the workspace keeps it, so it outlives this dialog. */
@@ -262,6 +270,8 @@ export function AddDevice({
 	const initialProfile: DeviceProfile =
 		!sample && draft?.profile ? draft.profile : "generic";
 	const [planned, setPlanned] = useState(resume?.planned);
+	const [selectedScan, setSelectedScan] = useState<SavedScanDevice>();
+	const scanDevices = savedScanDevices(scan, inventory);
 	const [profile, setProfile] = useState(resume?.profile ?? initialProfile);
 	const [formStep, setStep] = useState<Exclude<Step, "done">>(
 		resume?.step ?? "device",
@@ -302,6 +312,7 @@ export function AddDevice({
 	const preview = previewOnboarding(inventory, values, {
 		planned,
 		profile,
+		...(!sample && { dns: { providers } }),
 	});
 	const { hostname } = preview;
 	const listed = saved && hosts.find(({ id }) => id === saved.host.id);
@@ -341,10 +352,35 @@ export function AddDevice({
 		setProfile(next);
 	}
 
+	function chooseScan(device: SavedScanDevice) {
+		setPlanned(undefined);
+		setSelectedScan(device);
+		setProfile("generic");
+		form.setFieldValue("name", device.name);
+		form.setFieldValue("ip", device.ip);
+		form.setFieldValue("port", profileDefaults.generic.port);
+		form.setFieldValue("scheme", profileDefaults.generic.scheme);
+		form.setFieldValue("label", "");
+		setMessage("");
+	}
+
+	function enterManually() {
+		setPlanned(undefined);
+		setSelectedScan(undefined);
+		setProfile("generic");
+		form.setFieldValue("name", "");
+		form.setFieldValue("ip", "");
+		form.setFieldValue("port", profileDefaults.generic.port);
+		form.setFieldValue("scheme", profileDefaults.generic.scheme);
+		form.setFieldValue("label", "");
+		setMessage("");
+	}
+
 	/** A blank form for the next device. */
 	function another() {
 		setSaved(undefined);
 		setPlanned(undefined);
+		setSelectedScan(undefined);
 		setProfile("generic");
 		form.reset({
 			name: "",
@@ -392,7 +428,11 @@ export function AddDevice({
 
 	async function advance(values: OnboardingValues) {
 		setMessage("");
-		const current = previewOnboarding(inventory, values, { planned, profile });
+		const current = previewOnboarding(inventory, values, {
+			planned,
+			profile,
+			...(!sample && { dns: { providers } }),
+		});
 		if (current.addressConflict) {
 			setStep("device");
 			setMessage(current.addressConflict);
@@ -579,215 +619,297 @@ export function AddDevice({
 			</h3>
 
 			{step === "device" && (
-				<>
-					{hosts
-						.filter((h) => h.status === "planned")
-						.map((h) => (
-							<button
-								key={h.id}
-								type="button"
-								aria-pressed={planned?.id === h.id}
-								className="hub-row w-full"
-								onClick={() => {
-									chooseProfile("generic");
-									setPlanned(h);
-									form.setFieldValue("name", h.name);
-									form.setFieldValue("ip", h.ip);
-									setMessage("");
-								}}
-							>
-								<span className="hub-icon text-primary">
-									<Server aria-hidden />
-								</span>
-								<span>
-									{h.name}
-									<span className="hub-caption block">Planned · {h.ip}</span>
-								</span>
-							</button>
-						))}
-					{planned && (
+				<div className="space-y-4 lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
+					<section aria-labelledby="saved-scan-results" className="space-y-3">
+						<h4 id="saved-scan-results" className="font-medium">
+							Saved scan results
+						</h4>
+						<p className="hub-caption">
+							Only saved results are shown. Opening Add Device never starts a
+							scan.
+						</p>
+						{scanPending ? (
+							<output className="block hub-caption" aria-busy="true">
+								Loading saved scan results…
+							</output>
+						) : !scan ? (
+							<p className="hub-caption">
+								No saved scan results yet. Enter the device manually, or
+								complete a scan in Live setup first.
+							</p>
+						) : scanDevices.length === 0 ? (
+							<p className="hub-caption">
+								No unrecorded devices in this saved scan. Enter the device
+								manually or choose a planned device below.
+							</p>
+						) : (
+							scanDevices.map((device) => (
+								<button
+									key={device.ip}
+									type="button"
+									aria-pressed={selectedScan?.ip === device.ip}
+									className="hub-row w-full"
+									onClick={() => chooseScan(device)}
+								>
+									<span className="hub-icon text-primary">
+										<Server aria-hidden />
+									</span>
+									<span>
+										{device.name || "Name not reported"}
+										<span className="hub-caption block">
+											{device.ip} · {device.likelyType}
+										</span>
+										<span className="hub-caption block">
+											Seen {formatAt(device.seenAt)}
+										</span>
+									</span>
+								</button>
+							))
+						)}
+						{hosts
+							.filter((h) => h.status === "planned")
+							.map((h) => (
+								<button
+									key={h.id}
+									type="button"
+									aria-pressed={planned?.id === h.id}
+									className="hub-row w-full"
+									onClick={() => {
+										chooseProfile("generic");
+										setSelectedScan(undefined);
+										setPlanned(h);
+										form.setFieldValue("name", h.name);
+										form.setFieldValue("ip", h.ip);
+										setMessage("");
+									}}
+								>
+									<span className="hub-icon text-primary">
+										<Server aria-hidden />
+									</span>
+									<span>
+										{h.name}
+										<span className="hub-caption block">Planned · {h.ip}</span>
+									</span>
+								</button>
+							))}
+						{planned && (
+							<Button type="button" variant="outline" onClick={enterManually}>
+								Enter another device
+							</Button>
+						)}
 						<Button
 							type="button"
-							variant="outline"
-							onClick={() => {
-								setPlanned(undefined);
-								form.setFieldValue("name", "");
-								form.setFieldValue("ip", "");
-							}}
+							variant="ghost"
+							className="h-11 w-full"
+							onClick={enterManually}
 						>
-							Enter another device
+							Enter address manually
 						</Button>
-					)}
-					{!planned && (
-						<fieldset disabled={busy} className="space-y-2">
-							<legend className="font-medium">Device type</legend>
-							{(
-								[
-									["generic", "Generic device", "Admin port 9443 by default"],
+					</section>
+					<section aria-label="Device details entry" className="space-y-4">
+						{selectedScan && (
+							<div
+								id="device-scan-provenance"
+								className="space-y-2 rounded-lg border px-3 py-2"
+							>
+								<p className="hub-caption">
+									Original values from the selected saved result. Edits below
+									are manual.
+								</p>
+								<Details
+									fields={[
+										[
+											"Name",
+											`${selectedScan.name || "Not reported"} · ${selectedScan.nameSource}`,
+										],
+										["Address", `${selectedScan.ip} · Saved scan result`],
+										[
+											"Likely type",
+											`${selectedScan.likelyType} · ${selectedScan.typeSource}`,
+										],
+										["Seen", formatAt(selectedScan.seenAt)],
+										[
+											"Protocol and admin port",
+											`${profileDefaults.generic.scheme.toUpperCase()} ${profileDefaults.generic.port} · Generic defaults, not reported by the scan`,
+										],
+									]}
+								/>
+							</div>
+						)}
+						{!planned && (
+							<fieldset disabled={busy} className="space-y-2">
+								<legend className="font-medium">Device type</legend>
+								{(
 									[
-										"synology",
-										"Synology DSM",
-										"DSM HTTPS admin port 5001 by default",
-									],
-								] as const
-							).map(([value, title, hint]) => (
-								<label key={value} className="hub-row w-full">
-									<input
-										type="radio"
-										name="device-profile"
-										value={value}
-										checked={profile === value}
-										onChange={() => chooseProfile(value)}
-									/>
-									<span>
-										{title}
-										<span className="hub-caption block">{hint}</span>
-									</span>
-								</label>
-							))}
-							<p className="hub-caption">
-								Changes only defaults you have not edited. Your port and
-								protocol are kept.
-							</p>
-						</fieldset>
-					)}
-					<p className="hub-caption">
-						Enter an initialized device. Ancharr checks the name and address
-						against the saved inventory, including alias addresses, and does not
-						contact the device.
-					</p>
-					<fieldset disabled={busy} className="space-y-3">
-						<form.Field name="name">
-							{(field) => (
-								<>
-									<Label htmlFor="device-name">Device name</Label>
-									<Input
-										id="device-name"
-										name={field.name}
-										className="h-11"
-										value={field.state.value}
-										readOnly={!!planned}
-										onBlur={field.handleBlur}
-										onChange={(event) => field.handleChange(event.target.value)}
-										placeholder="Backup NAS"
-										autoComplete="off"
-										required
-										minLength={2}
-										maxLength={80}
-										aria-invalid={!field.state.meta.isValid}
-										aria-describedby={
-											field.state.meta.errors.length
-												? "device-name-error"
-												: undefined
-										}
-									/>
-									<FieldError
-										id="device-name-error"
-										errors={field.state.meta.errors}
-									/>
-								</>
-							)}
-						</form.Field>
-						<form.Field name="ip">
-							{(field) => (
-								<>
-									<Label htmlFor="device-ip">IP address</Label>
-									<Input
-										id="device-ip"
-										name={field.name}
-										className="h-11"
-										value={field.state.value}
-										readOnly={!!planned}
-										onBlur={field.handleBlur}
-										onChange={(event) =>
-											field.handleChange(event.target.value.trim())
-										}
-										placeholder="192.168.1.53"
-										autoComplete="off"
-										required
-										inputMode="decimal"
-										aria-invalid={!field.state.meta.isValid}
-										aria-describedby={
-											field.state.meta.errors.length
-												? "device-ip-error"
-												: undefined
-										}
-									/>
-									<FieldError
-										id="device-ip-error"
-										errors={field.state.meta.errors}
-									/>
-								</>
-							)}
-						</form.Field>
-						<div className="grid grid-cols-2 gap-3">
-							<form.Field name="scheme">
+										["generic", "Generic device", "Admin port 9443 by default"],
+										[
+											"synology",
+											"Synology DSM",
+											"DSM HTTPS admin port 5001 by default",
+										],
+									] as const
+								).map(([value, title, hint]) => (
+									<label key={value} className="hub-row w-full">
+										<input
+											type="radio"
+											name="device-profile"
+											value={value}
+											checked={profile === value}
+											onChange={() => chooseProfile(value)}
+										/>
+										<span>
+											{title}
+											<span className="hub-caption block">{hint}</span>
+										</span>
+									</label>
+								))}
+								<p className="hub-caption">
+									Changes only defaults you have not edited. Your port and
+									protocol are kept.
+								</p>
+							</fieldset>
+						)}
+						<p className="hub-caption">
+							Enter an initialized device. Ancharr checks the name and address
+							against the saved inventory, including alias addresses, and does
+							not contact the device.
+						</p>
+						<fieldset disabled={busy} className="space-y-3">
+							<form.Field name="name">
 								{(field) => (
-									<div>
-										<Label htmlFor="device-scheme">Protocol</Label>
-										<select
-											id="device-scheme"
-											name={field.name}
-											className="h-11 w-full rounded-md border bg-card px-3"
-											value={field.state.value}
-											onBlur={field.handleBlur}
-											onChange={(event) =>
-												field.handleChange(
-													event.target.value === "http" ? "http" : "https",
-												)
-											}
-										>
-											<option value="https">HTTPS</option>
-											<option value="http">HTTP</option>
-										</select>
-									</div>
-								)}
-							</form.Field>
-							<form.Field name="port">
-								{(field) => (
-									<div>
-										<Label htmlFor="device-port">Admin port</Label>
+									<>
+										<Label htmlFor="device-name">Device name</Label>
 										<Input
-											id="device-port"
+											id="device-name"
 											name={field.name}
 											className="h-11"
-											type="number"
-											min={1}
-											max={65535}
-											autoComplete="off"
-											required
 											value={field.state.value}
+											readOnly={!!planned}
 											onBlur={field.handleBlur}
 											onChange={(event) =>
 												field.handleChange(event.target.value)
 											}
+											placeholder="Backup NAS"
+											autoComplete="off"
+											required
+											minLength={2}
+											maxLength={80}
 											aria-invalid={!field.state.meta.isValid}
 											aria-describedby={
 												field.state.meta.errors.length
-													? "device-port-error"
+													? "device-name-error"
 													: undefined
 											}
 										/>
 										<FieldError
-											id="device-port-error"
+											id="device-name-error"
 											errors={field.state.meta.errors}
 										/>
-									</div>
+									</>
 								)}
 							</form.Field>
-						</div>
-						<Button type="submit" className="mt-2 h-12 w-full">
-							Continue
-						</Button>
-					</fieldset>
-				</>
+							<form.Field name="ip">
+								{(field) => (
+									<>
+										<Label htmlFor="device-ip">IP address</Label>
+										<Input
+											id="device-ip"
+											name={field.name}
+											className="h-11"
+											value={field.state.value}
+											readOnly={!!planned}
+											onBlur={field.handleBlur}
+											onChange={(event) =>
+												field.handleChange(event.target.value.trim())
+											}
+											placeholder="192.168.1.53"
+											autoComplete="off"
+											required
+											inputMode="decimal"
+											aria-invalid={!field.state.meta.isValid}
+											aria-describedby={
+												field.state.meta.errors.length
+													? "device-ip-error"
+													: undefined
+											}
+										/>
+										<FieldError
+											id="device-ip-error"
+											errors={field.state.meta.errors}
+										/>
+									</>
+								)}
+							</form.Field>
+							<div className="grid grid-cols-2 gap-3">
+								<form.Field name="scheme">
+									{(field) => (
+										<div>
+											<Label htmlFor="device-scheme">Protocol</Label>
+											<select
+												id="device-scheme"
+												name={field.name}
+												className="h-11 w-full rounded-md border bg-card px-3"
+												value={field.state.value}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(
+														event.target.value === "http" ? "http" : "https",
+													)
+												}
+											>
+												<option value="https">HTTPS</option>
+												<option value="http">HTTP</option>
+											</select>
+										</div>
+									)}
+								</form.Field>
+								<form.Field name="port">
+									{(field) => (
+										<div>
+											<Label htmlFor="device-port">Admin port</Label>
+											<Input
+												id="device-port"
+												name={field.name}
+												className="h-11"
+												type="number"
+												min={1}
+												max={65535}
+												autoComplete="off"
+												required
+												value={field.state.value}
+												onBlur={field.handleBlur}
+												onChange={(event) =>
+													field.handleChange(event.target.value)
+												}
+												aria-invalid={!field.state.meta.isValid}
+												aria-describedby={
+													field.state.meta.errors.length
+														? "device-port-error"
+														: undefined
+												}
+											/>
+											<FieldError
+												id="device-port-error"
+												errors={field.state.meta.errors}
+											/>
+										</div>
+									)}
+								</form.Field>
+							</div>
+							<Button type="submit" className="mt-2 h-12 w-full">
+								Continue
+							</Button>
+						</fieldset>
+					</section>
+				</div>
 			)}
 
 			{step === "hostname" && domain && (
 				<fieldset disabled={busy} className="space-y-3">
 					<p className="hub-caption">
 						Optional. Pick a name in your private zone. Ancharr checks it
-						against saved services and devices; nothing is created yet.
+						against the KB and saved DNS readings; nothing is created or
+						contacted.
 					</p>
 					<form.Field name="label">
 						{(field) => (
@@ -831,7 +953,15 @@ export function AddDevice({
 						{hostname.state === "available" && (
 							<span className="flex gap-2 text-primary">
 								<CheckCircle2 aria-hidden className="size-5 shrink-0" />
-								{hostname.fqdn} is not in the saved inventory.
+								{hostname.fqdn} is not in the KB
+								{sample ? "." : " or fresh saved DNS readings."}
+							</span>
+						)}
+						{hostname.state === "unknown" && (
+							<span className="flex gap-2 text-(--ancharr-warning)">
+								<AlertCircle aria-hidden className="size-5 shrink-0" />
+								{hostname.reason} You can continue by IP only or refresh the
+								saved readings in Connections.
 							</span>
 						)}
 						{hostname.state === "none" && (
@@ -852,16 +982,19 @@ export function AddDevice({
 							</p>
 							<Details
 								fields={[
+									["Conflict source", hostname.source],
 									["Existing record", hostname.existing],
 									[
 										"Requested target",
 										network?.dns?.wildcardTarget || values.ip,
 									],
 									["Suggested name", hostname.suggestion],
+									["DNS reading", hostname.dnsNotice],
 								]}
 							/>
 							{hostname.suggestion && (
 								<Button
+									id="device-suggestion-button"
 									type="button"
 									className="h-12 w-full"
 									onClick={() =>

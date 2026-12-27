@@ -822,9 +822,14 @@ export function DeviceDetail({
 										const temp = matched
 											? diskTemperatureC(matched)
 											: undefined;
+										const reportedWarn = matched
+											? nasItemNeedsAttention(matched.status)
+											: false;
 										const warn =
-											WARNING_TEXT.test(drive.status ?? "") ||
-											(matched ? nasItemNeedsAttention(matched.status) : false);
+											WARNING_TEXT.test(drive.status ?? "") || reportedWarn;
+										const status = reportedWarn
+											? matched?.status
+											: (drive.status ?? matched?.status);
 										const bayNumber =
 											drive.bay.match(/\d+$/)?.[0].padStart(2, "0") ??
 											drive.bay;
@@ -832,15 +837,12 @@ export function DeviceDetail({
 											<button
 												type="button"
 												key={drive.bay}
-												aria-label={`Bay ${drive.bay}, ${drive.status ?? matched?.status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
+												aria-label={`Bay ${drive.bay}, ${status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
 												className={warn ? "warn" : ""}
 												onClick={() =>
 													inspect(`Bay ${drive.bay}`, [
 														["Device", host.name],
-														[
-															"Status",
-															drive.status ?? matched?.status ?? "Not reported",
-														],
+														["Status", status ?? "Not reported"],
 														["Device path", drive.dev],
 														["Model", drive.model],
 														["Capacity", drive.size],

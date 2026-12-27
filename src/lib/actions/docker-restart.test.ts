@@ -75,6 +75,8 @@ function syntheticDocker() {
 		postThrows: false,
 		applyOnPost: true,
 		readFails: false,
+		/** Protected containers that were recreated, so their saved IDs are gone. */
+		gone: [] as string[],
 		postHangs: false,
 		holdPost: null as (() => Promise<void>) | null,
 		abortedAfterMs: null as number | null,
@@ -94,6 +96,17 @@ function syntheticDocker() {
 		)
 			throw new Error("Unexpected ordinary Docker request");
 		if (state.readFails) return Response.json({}, { status: 500 });
+		const guarded = [ANCHARR_FULL_CONTAINER, INGRESS_FULL_CONTAINER].find(
+			(id) => url.includes(id),
+		);
+		if (guarded)
+			return state.gone.includes(guarded)
+				? Response.json({}, { status: 404 })
+				: Response.json({
+						Id: guarded,
+						Name: "/guarded",
+						State: { Status: "running" },
+					});
 		return Response.json(snapshot());
 	});
 	const restartFetch = vi.fn<typeof fetch>(async (input, init) => {
@@ -313,7 +326,7 @@ it("binds admin approval to the exact ID and observed state, then performs one v
 	});
 	expect(
 		lab.state.calls.map(({ client, method }) => `${client}:${method}`),
-	).toEqual(["read:GET", "restart:POST", "read:GET"]);
+	).toEqual(["read:GET", "read:GET", "read:GET", "restart:POST", "read:GET"]);
 
 	const replay = await t.approve(job, deps);
 	expect(replay.status).toBe(200);
@@ -589,6 +602,22 @@ it.each([
 	const job = await proposedJob(t.propose(deps));
 	vi.stubEnv(name, value);
 	expect((await t.approve(job, deps)).status).toBe(409);
+	expect(lab.restartFetch).not.toHaveBeenCalled();
+});
+
+it.each([
+	["Ancharr", ANCHARR_FULL_CONTAINER],
+	["the proxy", INGRESS_FULL_CONTAINER],
+])("restarts nothing once the saved ID of %s is gone", async (_, id) => {
+	const t = await setup();
+	const lab = syntheticDocker();
+	const deps = { dockerFetch: lab.dockerFetch, restartFetch: lab.restartFetch };
+	const job = await proposedJob(t.propose(deps));
+	lab.state.gone.push(id);
+	const approved = await t.approve(job, deps);
+	expect(approved.status).toBe(409);
+	expect(JSON.stringify(await approved.json())).toContain("no longer exists");
+	expect((await t.propose(deps)).status).toBe(409);
 	expect(lab.restartFetch).not.toHaveBeenCalled();
 });
 

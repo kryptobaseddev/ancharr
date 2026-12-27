@@ -113,6 +113,15 @@ it("shows the way to the NAS itself, never the one to an app on it", () => {
 		"nas.home.example points to 192.168.1.99. Ancharr reaches this proxy at 192.168.1.10.",
 	);
 	expect(route([proxy])).toContain("No DNS server is connected");
+	const failed = { ...dns(""), reading: { ...dns("").reading, ok: false } };
+	expect(route([proxy, failed as Provider])).toMatch(
+		/DNS is unknown until a check succeeds.*Resolver: Last check failed/,
+	);
+	const old = dns("192.168.1.10");
+	if (old.reading) old.reading.checkedAt = "2026-01-01T00:00:00Z";
+	expect(route([proxy, old])).toMatch(
+		/Oldest check.*DNS: 192\.168\.1\.10.*Resolver: Reading is out of date/,
+	);
 });
 
 it("tells a missing, unchecked, failed and unreadable route apart", () => {
@@ -140,8 +149,15 @@ it("counts what each network connection reported, and only that", () => {
 			model={model([
 				proxy,
 				connection("technitium", "Names", "192.168.1.2", [
-					{ ...item("dns", "home.example"), id: "zone:home.example" },
+					{
+						...item("dns", "home.example"),
+						id: "zone:home.example",
+						labels: { records: "read" },
+					},
 					item("dns", "nas.home.example"),
+				]),
+				connection("technitium", "Unread", "192.168.1.3", [
+					{ ...item("dns", "home.example"), id: "zone:home.example" },
 				]),
 				connection("tailscale", "Mesh", "100.64.0.1", [], { ok: false }),
 				connection("caddy", "Edge", "192.168.1.11"),
@@ -151,6 +167,7 @@ it("counts what each network connection reported, and only that", () => {
 	);
 	expect(text).toContain("Proxy HTTPS routes · 3 routes Checked 2 h ago");
 	expect(text).toContain("Names Private DNS · 1 record Checked 2 h ago");
+	expect(text).toContain("Unread Private DNS Checked 2 h ago");
 	expect(text).toContain("Mesh Private mesh Last check failed");
 	expect(text).toContain("Edge HTTPS routes Not checked yet");
 	expect(text).not.toContain("Plex");

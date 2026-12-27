@@ -54,7 +54,12 @@ function heldBy({ driver, reading }: Provider): string | undefined {
 	const count = reading.items.filter(
 		(item) => item.kind === kind && !item.id.startsWith("zone:"),
 	).length;
-	return `${count}${reading.items.length >= containerCap ? "+" : ""} ${one}${count === 1 ? "" : "s"}`;
+	// A zone whose records could not be read may hold more.
+	const unread = reading.items.some(
+		({ id, labels }) => id.startsWith("zone:") && labels?.records !== "read",
+	);
+	if (!count && unread) return undefined;
+	return `${count}${unread || reading.items.length >= containerCap ? "+" : ""} ${one}${count === 1 ? "" : "s"}`;
 }
 
 /** Name servers, proxies and the private mesh (offline screens 1 & 25), from saved readings. */
@@ -151,6 +156,11 @@ export function NasRoute({
 			!state && target === nas.name && ends.some(({ ip }) => ips.includes(ip)),
 	);
 	const sources = summarizeMediaSources(providers, ["npm", "caddy"], now);
+	const names = summarizeMediaSources(providers, ["technitium", "pihole"], now);
+	const used = [
+		...sources.filter(({ provider }) => provider.id === route?.connection.id),
+		...names,
+	];
 	return (
 		<section className="hub-card" aria-labelledby="nas-route">
 			<h2 id="nas-route" className="hub-heading">
@@ -158,11 +168,7 @@ export function NasRoute({
 			</h2>
 			{route ? (
 				<>
-					<CheckedLine
-						sources={sources.filter(
-							({ provider }) => provider.id === route.connection.id,
-						)}
-					/>
+					<CheckedLine sources={used} />
 					<ol>
 						<li className="border-b py-3">
 							<strong className="block font-medium wrap-anywhere">
@@ -178,7 +184,9 @@ export function NasRoute({
 								{route.wrong ??
 									route.dnsLine ??
 									route.dns ??
-									"No DNS server is connected"}
+									(names.length
+										? "DNS is unknown until a check succeeds"
+										: "No DNS server is connected")}
 							</span>
 						</li>
 						<li className="border-b py-3">
@@ -213,13 +221,7 @@ export function NasRoute({
 			) : null}
 			<SummaryState
 				model={model}
-				sources={
-					route
-						? sources.filter(
-								({ provider }) => provider.id === route.connection.id,
-							)
-						: sources
-				}
+				sources={route ? used : sources}
 				manage={manage}
 				empty={route ? undefined : `No route to ${nas.name} in the last check.`}
 				unknown="The route is unknown until a check succeeds."
