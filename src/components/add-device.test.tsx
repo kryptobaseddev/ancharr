@@ -357,6 +357,9 @@ it("shows saved results, manual entry, empty states, and the desktop two-column 
 	const loading = renderToStaticMarkup(<AddDevice {...props} scanPending />);
 	expect(loading).toContain("Loading saved scan results");
 	expect(loading).not.toContain("No saved scan results yet");
+	const failed = renderToStaticMarkup(<AddDevice {...props} scanFailed />);
+	expect(failed).toContain("Saved scan results could not be read");
+	expect(failed).not.toContain("No saved scan results yet");
 	const recorded = renderToStaticMarkup(
 		<AddDevice
 			{...props}

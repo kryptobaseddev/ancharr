@@ -511,6 +511,7 @@ it("reads Tailscale nodes without any device write", async () => {
 });
 
 it("reads Docker container health through the connector with GET only", async () => {
+	let samples = 0;
 	const { calls, result } = read(
 		{ driver: "docker", baseUrl: "http://192.0.2.5:2377" },
 		{
@@ -556,21 +557,22 @@ it("reads Docker container health through the connector with GET only", async ()
 				},
 			],
 			"GET /version": { ApiVersion: "1.57" },
-			"GET /containers/abcdef0123456789/stats?stream=false&one-shot=true": {
-				cpu_stats: {
-					cpu_usage: { total_usage: 300 },
-					system_cpu_usage: 1_000,
-					online_cpus: 2,
-				},
-				precpu_stats: {
-					cpu_usage: { total_usage: 100 },
-					system_cpu_usage: 500,
-				},
-				memory_stats: {
-					usage: 1_000,
-					limit: 2_000,
-					stats: { total_inactive_file: 200 },
-				},
+			// Read twice: a one-shot answer has no previous sample of its own.
+			get "GET /containers/abcdef0123456789/stats?stream=false&one-shot=true"() {
+				samples += 1;
+				return {
+					cpu_stats: {
+						cpu_usage: { total_usage: samples === 1 ? 100 : 300 },
+						system_cpu_usage: samples === 1 ? 500 : 1_000,
+						online_cpus: 2,
+					},
+					precpu_stats: { cpu_usage: { total_usage: 0 } },
+					memory_stats: {
+						usage: 1_000,
+						limit: 2_000,
+						stats: { total_inactive_file: 200 },
+					},
+				};
 			},
 		},
 	);
@@ -605,6 +607,11 @@ it("reads Docker container health through the connector with GET only", async ()
 	expect(calls).toEqual([
 		{ method: "GET", path: "/containers/json?all=1", headers: {} },
 		{ method: "GET", path: "/version", headers: {} },
+		{
+			method: "GET",
+			path: "/containers/abcdef0123456789/stats?stream=false&one-shot=true",
+			headers: {},
+		},
 		{
 			method: "GET",
 			path: "/containers/abcdef0123456789/stats?stream=false&one-shot=true",

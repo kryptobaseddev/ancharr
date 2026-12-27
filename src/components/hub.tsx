@@ -4063,7 +4063,8 @@ export function Workspace({
 									}
 									providers={savedProviders}
 									scan={setup.data?.view}
-									scanPending={setup.isPending}
+									scanPending={setup.isLoading}
+									scanFailed={setup.isError && !setup.data}
 									onConnections={
 										sample || !isAdmin
 											? undefined

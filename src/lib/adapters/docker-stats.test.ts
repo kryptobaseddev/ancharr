@@ -96,7 +96,7 @@ it("caps one-shot reads at 20 running containers with concurrency two", async ()
 		{},
 	);
 	expect(result.size).toBe(dockerStatsContainerCap);
-	expect(calls).toHaveLength(dockerStatsContainerCap + 1);
+	expect(calls).toHaveLength(2 * dockerStatsContainerCap + 1);
 	expect(maximumActive).toBeLessThanOrEqual(2);
 	expect(
 		calls
@@ -106,6 +106,39 @@ it("caps one-shot reads at 20 running containers with concurrency two", async ()
 	expect(calls.some((path) => path.includes(`${"f".repeat(64)}/stats`))).toBe(
 		false,
 	);
+});
+
+it("works CPU out from two samples, because a one-shot answer has no previous one", async () => {
+	const id = "a".repeat(64);
+	let reads = 0;
+	const oneShot = (total: number, system: number) => ({
+		...snapshot(),
+		cpu_stats: {
+			cpu_usage: { total_usage: total },
+			system_cpu_usage: system,
+			online_cpus: 2,
+		},
+		precpu_stats: { cpu_usage: { total_usage: 0 } },
+	});
+	const read = (fail = false) =>
+		readDockerStats(
+			[{ Id: id, State: "running" }],
+			async (path) => {
+				if (path === "/version") return { ApiVersion: "1.57" };
+				reads += 1;
+				if (reads % 2) return oneShot(100, 500);
+				if (fail) throw new Error("refused");
+				return oneShot(300, 1_000);
+			},
+			{},
+		);
+	expect((await read()).get(id)).toEqual({
+		cpu: 80,
+		memory: 40,
+		memoryBytes: 800,
+	});
+	// Without a second sample the memory still stands and CPU stays unread.
+	expect((await read(true)).get(id)).toEqual({ memory: 40, memoryBytes: 800 });
 });
 
 it("does not send stats requests when one-shot is unsupported", async () => {

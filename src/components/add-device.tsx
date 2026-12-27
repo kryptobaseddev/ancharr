@@ -237,6 +237,7 @@ export function AddDevice({
 	providers,
 	scan,
 	scanPending = false,
+	scanFailed = false,
 	onConnections,
 	receipt: keptReceipt,
 	onReceipt,
@@ -251,6 +252,8 @@ export function AddDevice({
 	/** The latest saved setup view; reading it never starts discovery. */
 	scan?: SetupRunView | null;
 	scanPending?: boolean;
+	/** The saved setup view could not be read, so nothing is known about a scan. */
+	scanFailed?: boolean;
 	/** Opens Connections, with the form as typed; omitted for members and in the sample. */
 	onConnections?: (form?: DeviceFormState) => void;
 	/** The receipt when the workspace keeps it, so it outlives this dialog. */
@@ -632,6 +635,11 @@ export function AddDevice({
 							<output className="block hub-caption" aria-busy="true">
 								Loading saved scan results…
 							</output>
+						) : scanFailed ? (
+							<p className="hub-caption">
+								Saved scan results could not be read. Enter the device manually,
+								or reload the page to try again.
+							</p>
 						) : !scan ? (
 							<p className="hub-caption">
 								No saved scan results yet. Enter the device manually, or

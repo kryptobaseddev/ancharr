@@ -673,16 +673,14 @@ export interface DownloadControlSnapshot {
 }
 
 const downloadActors: Record<string, string> = {
-	ui: "you",
+	// Every signed-in administrator is "ui" in the journal, so it never says it was you.
+	ui: "an administrator",
 	"hub-ai": "Hub AI",
 	mcp: "an agent key",
 };
 
-/** Every signed-in administrator is "ui" in the journal, so it never says it was you. */
 const activityActor = (actor: string): string =>
-	actor === "ui"
-		? "an administrator"
-		: (downloadActors[actor] ?? "another actor");
+	downloadActors[actor] ?? "another actor";
 
 function downloadNeverSent(job: DownloadControlJob): boolean {
 	if (["pending", "stale", "expired"].includes(job.status)) return true;
@@ -1260,7 +1258,7 @@ function DownloadsViewBody({
 								"Action",
 								op === "resume" ? "Resume transfer" : "Pause transfer",
 							],
-							["Proposed by", downloadActors[job.actor] ?? job.actor],
+							["Proposed by", activityActor(job.actor)],
 							["Expires", new Date(job.expiresAt).toLocaleTimeString()],
 							["Plan", job.planHash.slice(0, 12)],
 						].map(([term, value]) => (
@@ -1400,8 +1398,8 @@ function DownloadsViewBody({
 					<span>
 						<strong>{jobLabel(job)}</strong>
 						<span className="hub-caption block">
-							{downloadActors[job.actor] ?? job.actor} proposed to{" "}
-							{job.input.operation} · Expires{" "}
+							{job.input.operation === "resume" ? "Resume" : "Pause"} proposed
+							by {activityActor(job.actor)} · Expires{" "}
 							{new Date(job.expiresAt).toLocaleTimeString()}
 						</span>
 					</span>

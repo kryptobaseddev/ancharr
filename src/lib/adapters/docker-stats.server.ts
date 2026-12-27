@@ -3,6 +3,8 @@ import type { ProviderRequest } from "./provider-fetch.server";
 export const dockerStatsContainerCap = 20;
 export const dockerStatsConcurrency = 2;
 export const dockerStatsTimeLimitMs = 8_000;
+/** The shortest time between the two samples that CPU use is worked out from. */
+export const dockerStatsSampleGapMs = 1_000;
 
 export interface DockerStats {
 	cpu?: number;
@@ -84,24 +86,53 @@ const supportsOneShot = (version: string) => {
 	return major > 1 || (major === 1 && minor >= 42);
 };
 
-/** One-shot stats for a bounded set of running containers, never a streaming fallback. */
+/**
+ * One-shot stats for a bounded set of running containers, never a streaming fallback. A one-shot
+ * answer has no previous sample, so each container is read twice and CPU is the change in between.
+ */
 export async function readDockerStats(
 	containers: Record<string, unknown>[],
 	request: ProviderRequest,
 	auth: RequestInit,
 ): Promise<Map<string, DockerStats>> {
-	const readable = containers
+	const ids = containers
 		.filter(
 			(container) =>
 				text(container.State) === "running" &&
 				/^[0-9a-f]{12,64}$/i.test(text(container.Id)),
 		)
-		.slice(0, dockerStatsContainerCap);
+		.slice(0, dockerStatsContainerCap)
+		.map((container) => text(container.Id));
 	const values = new Map<string, DockerStats>();
-	if (!readable.length) return values;
+	if (!ids.length) return values;
 
 	const controller = new AbortController();
 	const signal = controller.signal;
+	const readEach = async (
+		wanted: string[],
+		use: (id: string, body: Record<string, unknown>) => void,
+	) => {
+		let next = 0;
+		await Promise.all(
+			Array.from({ length: dockerStatsConcurrency }, async () => {
+				while (next < wanted.length && !signal.aborted) {
+					const id = wanted[next++];
+					try {
+						const body = record(
+							await request(
+								`/containers/${id}/stats?stream=false&one-shot=true`,
+								{ ...auth, signal },
+							),
+						);
+						// An answer after the deadline is not part of this reading.
+						if (!signal.aborted) use(id, body);
+					} catch {
+						// A missing, refused, timed out or malformed reading stays not read.
+					}
+				}
+			}),
+		);
+	};
 	const readAll = async () => {
 		let version: unknown;
 		try {
@@ -110,26 +141,20 @@ export async function readDockerStats(
 			return;
 		}
 		if (!supportsOneShot(text(record(version).ApiVersion))) return;
-		let next = 0;
-		await Promise.all(
-			Array.from({ length: dockerStatsConcurrency }, async () => {
-				while (next < readable.length && !signal.aborted) {
-					const container = readable[next++];
-					const id = text(container.Id);
-					try {
-						const stats = dockerStatsValues(
-							await request(
-								`/containers/${id}/stats?stream=false&one-shot=true`,
-								{ ...auth, signal },
-							),
-						);
-						values.set(id, stats);
-					} catch {
-						// A missing, refused, timed out or malformed reading stays not read.
-					}
-				}
-			}),
-		);
+		const started = Date.now();
+		const first = new Map<string, unknown>();
+		await readEach(ids, (id, body) => {
+			first.set(id, body.cpu_stats);
+			values.set(id, dockerStatsValues({ ...body, precpu_stats: undefined }));
+		});
+		const wait = dockerStatsSampleGapMs - (Date.now() - started);
+		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+		await readEach([...first.keys()], (id, body) => {
+			values.set(
+				id,
+				dockerStatsValues({ ...body, precpu_stats: first.get(id) }),
+			);
+		});
 	};
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
