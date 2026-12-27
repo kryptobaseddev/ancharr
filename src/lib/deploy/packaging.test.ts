@@ -296,6 +296,17 @@ describe("T011 Docker packaging contract", () => {
 		expect(runnerStage).not.toMatch(/\b(python3|g\+\+|make)\b/);
 	});
 
+	it("T037 the HTTP discovery shortcut only forwards to the configured HTTPS sign-in address", () => {
+		const script = read("scripts/enable-lan-discovery.sh");
+		expect(script).toContain("new URL(process.env.BETTER_AUTH_URL).origin");
+		expect(script).toContain("[[ $origin =~ ^https://");
+		const server = script.match(/<<NGINX\n([\s\S]*?)\nNGINX\n/)?.[1] ?? "";
+		expect(server).toContain("listen 80;");
+		expect(server).toContain("return 302 $origin/;");
+		expect(server).toContain("{ return 403; }");
+		expect(server).not.toMatch(/proxy_pass|listen 443|ssl_/);
+	});
+
 	it("vendors the akb-core tarball package.json names, matching vendor/SHA256SUMS", () => {
 		const [sum, name] = read("vendor/SHA256SUMS").trim().split(/\s+/);
 		const tarball = readFileSync(path.join(root, "vendor", name));

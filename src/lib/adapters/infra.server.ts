@@ -5,7 +5,11 @@ import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { readDockerStats } from "./docker-stats.server";
 import { readOwnHost } from "./host-vitals.server";
 import { readNas } from "./nas.server";
-import type { ProviderReader, ProviderRequest } from "./provider-fetch.server";
+import {
+	ProviderError,
+	type ProviderReader,
+	type ProviderRequest,
+} from "./provider-fetch.server";
 import {
 	maxSeenDevices,
 	type ReadingItem,
@@ -22,6 +26,22 @@ const json = (body: unknown): RequestInit => ({
 });
 const bearer = (token?: string): RequestInit =>
 	token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+const basic = (identity: string, token: string): RequestInit => ({
+	headers: {
+		Authorization: `Basic ${Buffer.from(`${identity}:${token}`).toString("base64")}`,
+	},
+});
+const explained =
+	(reasons: Record<string, string>) =>
+	(error: unknown): never => {
+		if (error instanceof ProviderError) {
+			const match = Object.entries(reasons).find(([needle]) =>
+				error.message.includes(needle),
+			);
+			if (match) throw new ProviderError(error.status, match[1]);
+		}
+		throw error;
+	};
 const record = (value: unknown): Record<string, unknown> =>
 	value && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
@@ -720,6 +740,356 @@ async function docker(
 	]);
 }
 
+/**
+ * AdGuard Home OpenAPI (/control): HTTP Basic Auth on GET /control/status,
+ * GET /control/rewrite/list and, when DHCP is on, GET /control/dhcp/status.
+ */
+async function adguard(
+	identity: string | undefined,
+	token: string | undefined,
+	request: ProviderRequest,
+	onDevices: OnDevices,
+) {
+	const auth = basic(need(identity, "Username"), need(token, "Password"));
+	const adguardAuth =
+		"AdGuard Home refused the username or password. Check the web console credentials and save them here.";
+	const explain = explained({
+		"HTTP 401": adguardAuth,
+		"HTTP 403": adguardAuth,
+		"HTTP 404":
+			"This address does not answer like AdGuard Home. Save the address and port of its web console, without a path.",
+	});
+	const [rawStatus, rawRewrites] = await Promise.all([
+		request("/control/status", auth).catch(explain),
+		request("/control/rewrite/list", auth).catch(explain),
+	]);
+	const status = record(rawStatus);
+	if (
+		typeof status.running !== "boolean" &&
+		typeof status.protection_enabled !== "boolean" &&
+		typeof status.version !== "string"
+	) {
+		throw new Error("Invalid AdGuard Home response");
+	}
+	if (!Array.isArray(rawRewrites)) {
+		throw new Error("Invalid AdGuard Home response");
+	}
+	const rewrites = rawRewrites.map(record).flatMap((entry): ReadingItem[] => {
+		if (entry.enabled === false) return [];
+		const domain = text(entry.domain).trim();
+		const answer = text(entry.answer).trim();
+		if (!domain || !answer || answer === "A" || answer === "AAAA") return [];
+		const ipVersion = isIP(answer);
+		const type = ipVersion === 4 ? "A" : ipVersion === 6 ? "AAAA" : "CNAME";
+		const detail =
+			type === "A"
+				? answer
+				: type === "AAAA"
+					? `AAAA ${answer}`.slice(0, 240)
+					: `CNAME ${answer}`.slice(0, 240);
+		return [
+			{
+				id: boundedId(`rewrite:${domain}:${answer}`),
+				name: domain.slice(0, nameMax),
+				kind: "dns",
+				status: "local",
+				detail,
+				labels: { type },
+			},
+		];
+	});
+	const version = text(status.version).trim();
+	const summary: ReadingItem = {
+		id: "adguard:status",
+		name: "DNS protection",
+		kind: "service",
+		status:
+			status.running === false
+				? "Stopped"
+				: status.protection_enabled === false
+					? "Paused"
+					: "Active",
+		detail: [
+			version ? (version.startsWith("v") ? version : `v${version}`) : "",
+			`${rewrites.length} ${rewrites.length === 1 ? "rewrite" : "rewrites"}`,
+		]
+			.filter(Boolean)
+			.join(" · "),
+	};
+	const lan = (item: ReadingItem) => isPrivateIpv4(item.detail ?? "");
+	const ordered = [
+		...rewrites.filter(lan),
+		...rewrites.filter((item) => !lan(item)),
+	];
+	await handDevices(onDevices, async () => {
+		const dhcp = record(await request("/control/dhcp/status", auth));
+		if (dhcp.enabled !== true) return [];
+		const dynamic = list(dhcp.leases)
+			.map(record)
+			.filter(({ expires }) => {
+				const ends = leaseTime(expires);
+				return !ends || Date.parse(ends) > Date.now();
+			});
+		const combined = [...list(dhcp.static_leases).map(record), ...dynamic];
+		return combined.flatMap((lease) =>
+			seenDevice(lease.mac, [
+				{
+					ip: text(lease.ip),
+					name: text(lease.hostname),
+					leased: true,
+				},
+			]),
+		);
+	});
+	return clip([summary, ...ordered]);
+}
+
+/** Extract hostnames from Traefik Host(...) rules without matching HostRegexp(...). */
+function traefikRuleHosts(rule: string): string[] {
+	const hosts: string[] = [];
+	const matcher = /(?:^|[^A-Za-z0-9_])Host\(/g;
+	for (const match of rule.matchAll(matcher)) {
+		const start = (match.index ?? 0) + match[0].length;
+		const end = rule.indexOf(")", start);
+		if (end < 0) continue;
+		const args = rule.slice(start, end);
+		for (const token of args.matchAll(/`([^`]+)`|"([^"]+)"|'([^']+)'/g)) {
+			const host = (token[1] ?? token[2] ?? token[3] ?? "")
+				.trim()
+				.toLowerCase();
+			if (host && host.length <= 253 && !hosts.includes(host)) hosts.push(host);
+		}
+	}
+	return hosts;
+}
+
+/** Normalize one static Traefik load-balancer server URL, or null when malformed. */
+function traefikUpstream(raw: string): string | null {
+	try {
+		const parsed = new URL(raw.trim());
+		if (
+			(parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+			parsed.username ||
+			parsed.password
+		)
+			return null;
+		const host = parsed.hostname.toLowerCase();
+		if (!host || host.length >= 90) return null;
+		const scheme = parsed.protocol === "https:" ? "https" : "http";
+		const port = Number(parsed.port) || (scheme === "https" ? 443 : 80);
+		return port >= 1 && port <= 65535 ? `${scheme}://${host}:${port}` : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Traefik Operations API (doc.traefik.io/traefik/operations/api/):
+ * GET /api/http/routers and GET /api/http/services, optionally with HTTP Basic Auth middleware.
+ */
+async function traefik(
+	identity: string | undefined,
+	token: string | undefined,
+	request: ProviderRequest,
+) {
+	const auth =
+		identity !== undefined || token !== undefined
+			? basic(need(identity, "Username"), need(token, "Password"))
+			: {};
+	const traefikAuth =
+		"Traefik refused the request. If your Traefik API uses Basic Auth middleware, enter its username and password and save them here.";
+	const explain = explained({
+		"HTTP 401": traefikAuth,
+		"HTTP 403": traefikAuth,
+		"HTTP 404":
+			"This address does not answer like the Traefik API. Enable the read-only API on a private address and save its origin without a path.",
+	});
+	const [rawRouters, rawServices] = await Promise.all([
+		request(`/api/http/routers?per_page=${maxItems}`, auth).catch(explain),
+		request(`/api/http/services?per_page=${maxItems}`, auth).catch(explain),
+	]);
+	if (!Array.isArray(rawRouters) || !Array.isArray(rawServices)) {
+		throw new Error("Invalid Traefik response");
+	}
+	const services = new Map<
+		string,
+		{ upstreams: (string | null)[]; more: boolean }
+	>();
+	for (const svc of rawServices.map(record)) {
+		const name = text(svc.name);
+		if (!name) continue;
+		const servers = list(record(svc.loadBalancer).servers).map(record);
+		const upstreams = [
+			...new Set(servers.map((server) => traefikUpstream(text(server.url)))),
+		];
+		const more = Boolean(svc.weighted || svc.mirroring) || upstreams.length > 1;
+		services.set(name, { upstreams, more });
+	}
+	const items: ReadingItem[] = [];
+	rawRouters.map(record).forEach((router, index) => {
+		const provider = text(router.provider);
+		if (provider === "internal") return;
+		const routerName = text(router.name) || `Traefik route ${index + 1}`;
+		const hosts = traefikRuleHosts(text(router.rule));
+		const shown = joinWithin(hosts, nameMax, ", ");
+		const serviceRef = text(router.service);
+		const serviceKey =
+			serviceRef.includes("@") || !provider
+				? serviceRef
+				: `${serviceRef}@${provider}`;
+		const resolved = services.get(serviceKey) ?? services.get(serviceRef);
+		const upstreams = resolved?.upstreams ?? [];
+		const upstream = upstreams.find((entry) => entry !== null);
+		const entryPoints = list(router.entryPoints).map(text).filter(Boolean);
+		const entryPointsText = joinWithin(entryPoints, labelMax, ", ");
+		const tls =
+			router.tls !== undefined && router.tls !== null && router.tls !== false;
+		const state = text(router.status).toLowerCase();
+		const status =
+			state === "disabled"
+				? "disabled"
+				: state === "warning" || list(router.error).length > 0
+					? "error"
+					: "online";
+		items.push({
+			id: boundedId(`route:${routerName}`),
+			name: shown || routerName.slice(0, nameMax),
+			kind: "route",
+			status,
+			detail: upstream || entryPointsText || undefined,
+			labels: {
+				tls: tls ? "on" : "off",
+				...(upstream && { upstream }),
+				...(provider && { provider: provider.slice(0, labelMax) }),
+				...(entryPointsText && { entryPoints: entryPointsText }),
+				...unreadOf(
+					hosts,
+					shown,
+					Boolean(resolved?.more) || upstreams.includes(null),
+				),
+			},
+		});
+	});
+	return clip(items);
+}
+
+const finiteIn = (
+	value: unknown,
+	min: number,
+	max: number,
+): number | undefined =>
+	typeof value === "number" &&
+	Number.isFinite(value) &&
+	value >= min &&
+	value <= max
+		? Math.round(value)
+		: undefined;
+
+const beszelStatuses: Record<string, string> = {
+	up: "online",
+	down: "offline",
+	paused: "paused",
+	pending: "pending",
+};
+
+/**
+ * Beszel REST API (beszel.dev/guide/rest-api, PocketBase):
+ * POST /api/collections/users/auth-with-password (least-privilege readonly user),
+ * then GET /api/collections/systems/records with Authorization: Bearer <token>.
+ */
+async function beszel(
+	identity: string | undefined,
+	token: string | undefined,
+	request: ProviderRequest,
+) {
+	const email = need(identity, "Email");
+	const password = need(token, "Password");
+	const authFailed =
+		"Beszel refused the sign-in. Check the email and password of your read-only Beszel user, then save them here.";
+	const wrongAddress =
+		"This address does not answer like Beszel. Save the address and port of your Beszel hub, without a path.";
+	const auth = record(
+		await request(
+			"/api/collections/users/auth-with-password",
+			json({ identity: email, password }),
+		).catch(
+			explained({
+				"HTTP 400": authFailed,
+				"HTTP 401": authFailed,
+				"HTTP 403": authFailed,
+				"HTTP 404": wrongAddress,
+			}),
+		),
+	);
+	const authToken = text(auth.token);
+	if (!authToken) {
+		throw new Error(
+			"Beszel did not issue a token. Check the email and password of your read-only Beszel user.",
+		);
+	}
+	const body = record(
+		await request(
+			`/api/collections/systems/records?perPage=${maxItems}&fields=id,name,host,port,status,info`,
+			bearer(authToken),
+		).catch(
+			explained({
+				"HTTP 401": authFailed,
+				"HTTP 403":
+					"Beszel refused access to systems. Share the monitored systems with your read-only Beszel user.",
+				"HTTP 404": wrongAddress,
+			}),
+		),
+	);
+	if (!Array.isArray(body.items)) {
+		throw new Error("Invalid Beszel response");
+	}
+	return clip(
+		body.items.map(record).map((system, index): ReadingItem => {
+			const id = text(system.id);
+			const host = text(system.host).trim();
+			const name = (
+				text(system.name).trim() ||
+				host ||
+				`System ${index + 1}`
+			).slice(0, nameMax);
+			const info = record(system.info);
+			const cpu = finiteIn(info.cpu, 0, 100);
+			const memory = finiteIn(info.mp, 0, 100);
+			const disk = finiteIn(info.dp, 0, 100);
+			const temperature = finiteIn(info.t, -40, 150);
+			const agent = text(info.v).trim();
+			const detail = [
+				host,
+				cpu !== undefined ? `CPU ${cpu}%` : "",
+				memory !== undefined ? `Mem ${memory}%` : "",
+				disk !== undefined ? `Disk ${disk}%` : "",
+				temperature !== undefined ? `${temperature}°C` : "",
+			]
+				.filter(Boolean)
+				.join(" · ")
+				.slice(0, 240);
+			const labels: Record<string, string> = {
+				...(host && { host: host.slice(0, labelMax) }),
+				...(cpu !== undefined && { cpu: `${cpu}%` }),
+				...(memory !== undefined && { memory: `${memory}%` }),
+				...(disk !== undefined && { disk: `${disk}%` }),
+				...(temperature !== undefined && {
+					temperature: `${temperature}°C`,
+				}),
+				...(agent && { agent: agent.slice(0, labelMax) }),
+			};
+			return {
+				id: boundedId(`system:${id || name}`),
+				name,
+				kind: "device",
+				status: beszelStatuses[text(system.status).toLowerCase()] ?? "unknown",
+				...(detail && { detail }),
+				...(Object.keys(labels).length > 0 && { labels }),
+			};
+		}),
+	);
+}
+
 /** Read-only status for the network and compute connections an admin configured. */
 export const readInfra: ProviderReader = async (
 	config,
@@ -732,14 +1102,20 @@ export const readInfra: ProviderReader = async (
 			return technitium(config.token, request, onDevices);
 		case "pihole":
 			return pihole(config.token, request, onDevices);
+		case "adguard":
+			return adguard(config.identity, config.token, request, onDevices);
 		case "npm":
 			return npm(config.identity, config.token, request);
 		case "caddy":
 			return caddy(request);
+		case "traefik":
+			return traefik(config.identity, config.token, request);
 		case "tailscale":
 			return tailscale(config.token, request, Date.now());
 		case "docker":
 			return docker(config.token, request, onVitals);
+		case "beszel":
+			return beszel(config.identity, config.token, request);
 		case "synology":
 		case "ugreen":
 			return readNas(config, request, onDevices, onVitals);

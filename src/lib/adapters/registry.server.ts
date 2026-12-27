@@ -102,27 +102,39 @@ const mediaKinds = new Set<ReadingItem["kind"]>([
 const infraDrivers = new Set<Driver>([
 	"technitium",
 	"pihole",
+	"adguard",
 	"npm",
 	"caddy",
+	"traefik",
 	"docker",
 	"tailscale",
 	"synology",
 	"ugreen",
+	"beszel",
 ]);
 
 const optionalCredentialDrivers = new Set<Driver>([
 	"caddy",
+	"traefik",
 	"docker",
 	"synology",
 	"ugreen",
 ]);
-const identityDrivers = new Set<Driver>(["npm", "nzbget"]);
+const identityDrivers = new Set<Driver>([
+	"npm",
+	"nzbget",
+	"adguard",
+	"traefik",
+	"beszel",
+]);
 
 const driverKinds: Record<Driver, ProviderKind> = {
 	technitium: "dns",
 	pihole: "dns",
+	adguard: "dns",
 	npm: "proxy",
 	caddy: "proxy",
+	traefik: "proxy",
 	docker: "docker",
 	tailscale: "vpn",
 	radarr: "arr",
@@ -140,6 +152,7 @@ const driverKinds: Record<Driver, ProviderKind> = {
 	qbittorrent: "downloader",
 	synology: "nas",
 	ugreen: "nas",
+	beszel: "monitoring",
 };
 
 const driverSchema = z.enum(drivers);

@@ -203,11 +203,18 @@ const genericSlugs = new Set([
 const networkDrivers = new Set<Driver>([
 	"technitium",
 	"pihole",
+	"adguard",
 	"npm",
 	"caddy",
+	"traefik",
 	"tailscale",
 ]);
-const computeDrivers = new Set<Driver>(["docker", "synology", "ugreen"]);
+const computeDrivers = new Set<Driver>([
+	"docker",
+	"beszel",
+	"synology",
+	"ugreen",
+]);
 const mediaDrivers = new Set<Driver>([
 	"radarr",
 	"sonarr",
@@ -950,10 +957,10 @@ export function buildSourceSuggestions(
 					},
 				});
 			}
-		} else if (provider.driver === "pihole") {
+		} else if (provider.driver === "pihole" || provider.driver === "adguard") {
 			for (const item of reading.items) {
 				if (item.kind !== "dns") continue;
-				if (item.id.startsWith("cname:")) {
+				if (item.id.startsWith("cname:") || item.labels?.type === "CNAME") {
 					const target = item.detail?.replace(/^CNAME\s+/i, "").trim();
 					const domainName = item.name.trim().toLowerCase();
 					const firstLabel = domainName.split(".")[0];
@@ -964,7 +971,7 @@ export function buildSourceSuggestions(
 					const uncertaintyReasons = [
 						"CNAME alias only — upstream device, IP, and port are not reported in DNS.",
 					];
-					const id = `pihole:${provider.id}:${item.id}`;
+					const id = `${provider.driver}:${provider.id}:${item.id}`;
 					const strongTokens: TokenEntry[] = [
 						{
 							token: `service:domain:${domainName}`,
@@ -1005,10 +1012,10 @@ export function buildSourceSuggestions(
 								? {
 										key: id,
 										sourceName: provider.name,
-										driverLabel: driverLabels.pihole,
+										driverLabel: driverLabels[provider.driver],
 										name: safeName(firstLabel || item.name),
 										label: zoneLabelFor(domainName, inventory.domain),
-										note: `From saved check of ${provider.name} (Pi-hole): CNAME ${domainName}${target ? ` → ${target}` : ""}.`,
+										note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): CNAME ${domainName}${target ? ` → ${target}` : ""}.`,
 										caveats: uncertaintyReasons,
 									}
 								: undefined,
@@ -1016,7 +1023,7 @@ export function buildSourceSuggestions(
 					});
 					continue;
 				}
-				const rawIp = item.detail?.trim();
+				const rawIp = item.detail?.replace(/^AAAA\s+/i, "").trim();
 				const ip = rawIp && isIpLiteral(rawIp) ? rawIp : undefined;
 				const ipv4 = ip && isIpv4(ip) ? ip : undefined;
 				const fqdn = item.name.trim().toLowerCase();
@@ -1042,7 +1049,7 @@ export function buildSourceSuggestions(
 						"IPv6 DNS record — Add Device requires an IPv4 address, so enter the IPv4 address manually.",
 					);
 				}
-				const id = `pihole:${provider.id}:${item.id}`;
+				const id = `${provider.driver}:${provider.id}:${item.id}`;
 				const strongTokens: TokenEntry[] = [];
 				if (ip) {
 					addToken(strongTokens, `device:ip:${ip}`, `Same reported IP (${ip})`);
@@ -1087,24 +1094,24 @@ export function buildSourceSuggestions(
 							? {
 									key: id,
 									sourceName: provider.name,
-									driverLabel: driverLabels.pihole,
+									driverLabel: driverLabels[provider.driver],
 									name: safeName(firstLabel || item.name),
 									ip: ipv4,
 									label: zoneLabelFor(fqdn, inventory.domain),
-									note: `From saved check of ${provider.name} (Pi-hole): local DNS ${fqdn}${ip ? ` → ${ip}` : ""}.`,
+									note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): local DNS ${fqdn}${ip ? ` → ${ip}` : ""}.`,
 									caveats: uncertaintyReasons,
 								}
 							: undefined,
 					},
 				});
 			}
-		} else if (provider.driver === "npm") {
+		} else if (provider.driver === "npm" || provider.driver === "traefik") {
 			for (const item of reading.items) {
 				if (item.kind !== "route") continue;
 				const domains = parseRouteDomains(item.name);
 				const primaryDomain = domains[0];
 				const firstLabel = primaryDomain?.split(".")[0];
-				const upstream = parseNpmUpstream(item.detail);
+				const upstream = parseNpmUpstream(item.labels?.upstream ?? item.detail);
 				const matchedHosts = upstream.host
 					? matchHosts(inv, {
 							ip: isIpLiteral(upstream.host) ? upstream.host : undefined,
@@ -1144,7 +1151,7 @@ export function buildSourceSuggestions(
 						"Matched by name or host alias only — verify endpoint before treating as identical.",
 					);
 				}
-				const id = `npm:${provider.id}:${item.id}`;
+				const id = `${provider.driver}:${provider.id}:${item.id}`;
 				const strongTokens: TokenEntry[] = [];
 				if (upstream.host && isIpLiteral(upstream.host) && upstream.port) {
 					addToken(
@@ -1170,7 +1177,7 @@ export function buildSourceSuggestions(
 						title: primaryDomain ?? item.name,
 						summary: [
 							`Proxy route (${item.status})`,
-							item.detail,
+							item.labels?.upstream ?? item.detail,
 							item.labels?.tls === "on" ? "TLS on" : undefined,
 						]
 							.filter(Boolean)
@@ -1188,7 +1195,7 @@ export function buildSourceSuggestions(
 							port: upstream.port ? String(upstream.port) : undefined,
 							domain: domains.join(", ") || undefined,
 							state: item.status,
-							detail: item.detail,
+							detail: item.labels?.upstream ?? item.detail,
 						},
 						matchedHosts,
 						matchedServices,
@@ -1202,7 +1209,7 @@ export function buildSourceSuggestions(
 							? {
 									key: id,
 									sourceName: provider.name,
-									driverLabel: driverLabels.npm,
+									driverLabel: driverLabels[provider.driver],
 									name: safeName(firstLabel || item.name),
 									hostId: exactHost?.id,
 									port: upstream.port ? String(upstream.port) : undefined,
@@ -1211,7 +1218,7 @@ export function buildSourceSuggestions(
 										domains.length === 1
 											? zoneLabelFor(primaryDomain, inventory.domain)
 											: undefined,
-									note: `From saved check of ${provider.name} (NGINX Proxy Manager): route ${item.name}${item.detail ? ` → ${item.detail}` : ""}.`,
+									note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): route ${item.name}${item.detail ? ` → ${item.detail}` : ""}.`,
 									caveats: uncertaintyReasons,
 								}
 							: undefined,
@@ -1568,6 +1575,78 @@ export function buildSourceSuggestions(
 						: undefined,
 				},
 			});
+		} else if (provider.driver === "beszel") {
+			for (const item of reading.items) {
+				if (item.kind !== "device") continue;
+				const rawHost = item.labels?.host?.trim();
+				const ip = rawHost && isIpLiteral(rawHost) ? rawHost : undefined;
+				const ipv4 = ip && isIpv4(ip) ? ip : undefined;
+				const hostname = rawHost && !ip ? rawHost.toLowerCase() : undefined;
+				const matchedHosts = matchHosts(inv, {
+					ip,
+					hostname,
+					name: item.name,
+				});
+				const uncertaintyReasons: string[] = [
+					"Beszel agent host address may differ from the device's LAN admin address — verify before saving.",
+				];
+				if (!ipv4) {
+					uncertaintyReasons.push(
+						"No IPv4 address was reported for this monitored system — enter the private LAN IPv4 address in Add Device.",
+					);
+				}
+				const id = `beszel:${provider.id}:${item.id}`;
+				const strongTokens: TokenEntry[] = [];
+				if (ip) {
+					addToken(strongTokens, `device:ip:${ip}`, `Same reported IP (${ip})`);
+				}
+				candidates.push({
+					strongTokens,
+					suggestion: {
+						id,
+						dismissKey: hashDismissKey(id),
+						kind: "device",
+						domain: "compute",
+						title: item.name,
+						summary: [`Beszel system (${item.status})`, item.detail]
+							.filter(Boolean)
+							.join(" · "),
+						providerId: provider.id,
+						sourceName: provider.name,
+						driver: provider.driver,
+						checkedAt: reading.checkedAt,
+						trigger: reading.trigger,
+						freshness,
+						stale,
+						observed: {
+							address: ip ?? hostname,
+							addressLabel: rawHost ? "Beszel agent host" : undefined,
+							state: item.status,
+							detail: item.detail,
+						},
+						matchedHosts,
+						matchedServices: [],
+						exactHost: uniqueExactHost(inv, matchedHosts),
+						inInventory: matchedHosts.length > 0,
+						duplicates: [],
+						duplicateCount: 0,
+						identity: "uncertain",
+						uncertaintyReasons,
+						deviceDraft: !stale
+							? {
+									key: id,
+									sourceName: provider.name,
+									driverLabel: driverLabels.beszel,
+									name: safeName(item.name),
+									ip: ipv4,
+									label: zoneLabelFor(hostname ?? item.name, inventory.domain),
+									note: `From saved check of ${provider.name} (Beszel): system ${item.name}${item.detail ? ` (${item.detail})` : ""}.`,
+									caveats: uncertaintyReasons,
+								}
+							: undefined,
+					},
+				});
+			}
 		} else if (provider.driver === "synology" || provider.driver === "ugreen") {
 			const endpoint = parseUrlEndpoint(provider.baseUrl);
 			const matchedHosts = matchHosts(inv, {

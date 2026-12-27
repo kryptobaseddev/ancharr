@@ -294,6 +294,44 @@ it("shows a key card with fixed copy and the exact address", () => {
 		"Another NGINX Proxy Manager was found at http://192.168.50.22:81.",
 	);
 	expect(moved).toContain('type="email"');
+	const beszelCard = renderToStaticMarkup(
+		<CredentialCard
+			runId="run"
+			question={{
+				...keyQuestion,
+				credential: {
+					driver: "beszel",
+					origin: "http://192.168.50.48:8090",
+					tlsKeySha256: null,
+					previousOrigin: null,
+				},
+			}}
+			send={send}
+			onDone={none}
+		/>,
+	);
+	expect(beszelCard).toContain("Connect Beszel");
+	expect(beszelCard).toContain('type="email"');
+	expect(beszelCard).toContain("role: readonly");
+	const adguardCard = renderToStaticMarkup(
+		<CredentialCard
+			runId="run"
+			question={{
+				...keyQuestion,
+				credential: {
+					driver: "adguard",
+					origin: "http://192.168.50.43:3000",
+					tlsKeySha256: null,
+					previousOrigin: null,
+				},
+			}}
+			send={send}
+			onDone={none}
+		/>,
+	);
+	expect(adguardCard).toContain("Connect AdGuard Home");
+	expect(adguardCard).toContain("Username");
+	expect(adguardCard).toContain("Password");
 	const refused = renderToStaticMarkup(
 		<CredentialCard
 			runId="run"

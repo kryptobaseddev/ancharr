@@ -1060,8 +1060,8 @@ export function AddDevice({
 								className="flex gap-2 text-sm text-(--ancharr-warning)"
 							>
 								<AlertCircle aria-hidden className="size-5 shrink-0" />
-								{hostname.fqdn} already points to {hostname.owner}. No settings
-								have changed.
+								{hostname.fqdn} is already in use ({hostname.owner}). No
+								settings have changed.
 							</p>
 							<Details
 								fields={[

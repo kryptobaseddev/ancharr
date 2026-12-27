@@ -163,8 +163,6 @@ export const ownsInventory = (view: SetupRunView | null | undefined) =>
 
 /** Services the hub recognizes without a driver. Fixed names, never a label from the network. */
 const knownServices: Record<string, string> = {
-	adguard: "AdGuard Home",
-	traefik: "Traefik",
 	emby: "Emby",
 	portainer: "Portainer",
 	proxmox: "Proxmox VE",

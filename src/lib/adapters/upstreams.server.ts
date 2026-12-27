@@ -29,7 +29,7 @@ export function upstreamsOf(
 }
 
 /** The connections that pass names on. */
-const forwards: ReadonlySet<string> = new Set(["npm", "caddy"]);
+const forwards: ReadonlySet<string> = new Set(["npm", "caddy", "traefik"]);
 
 /** The same, and whether the proxies' own readings name every device the name may lead to. */
 export function whereItLeads(

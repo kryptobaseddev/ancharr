@@ -260,7 +260,9 @@ it("gives the whole answer when a route is opened", () => {
 });
 
 it("tells empty, disconnected, unchecked, failed and old readings apart", () => {
-	expect(routesText([])).toContain("Connect NGINX Proxy Manager or Caddy");
+	expect(routesText([])).toContain(
+		"Connect NGINX Proxy Manager, Caddy or Traefik",
+	);
 	expect(routesText([], { isAdmin: false })).toContain(
 		"No reverse proxy is connected yet.",
 	);
@@ -318,4 +320,51 @@ it("opens the page that shows each connected app", () => {
 				isAdmin: false,
 			}),
 		).toBe(true);
+});
+
+it("shows Traefik routes with AdGuard Home DNS resolution and Beszel in ConnectedServices", () => {
+	const traefik = connection("traefik", "Edge Traefik", "192.168.1.10", {
+		items: [
+			route("route:tv@docker", "tv.home.example", {
+				detail: "http://192.168.1.42:8989",
+				labels: { tls: "on", upstream: "http://192.168.1.42:8989" },
+			}),
+		],
+	});
+	const adguard = connection("adguard", "AdGuard", "192.168.1.2", {
+		items: [record("tv.home.example", "192.168.1.10")],
+	});
+	const beszel = connection("beszel", "Beszel", "192.168.1.42", {
+		items: [
+			{
+				id: "system:s1",
+				name: "Media NAS",
+				kind: "device",
+				status: "online",
+				detail: "192.168.1.42 · CPU 14%",
+			},
+		],
+	});
+	const rows = privateRoutes([traefik, adguard], { hosts, services });
+	expect(rows).toMatchObject([
+		{
+			name: "tv.home.example",
+			upstream: "192.168.1.42:8989",
+			certificate: "HTTPS on",
+			target: "Series app",
+			dnsLine: "DNS: 192.168.1.10",
+		},
+	]);
+	const connectedText = words(
+		renderToStaticMarkup(
+			<ConnectedServices
+				{...shared}
+				model={model([traefik, adguard, beszel])}
+				open={vi.fn()}
+			/>,
+		),
+	);
+	expect(connectedText).toContain("Edge Traefik HTTPS routes");
+	expect(connectedText).toContain("AdGuard Private DNS");
+	expect(connectedText).toContain("Beszel Host metrics");
 });

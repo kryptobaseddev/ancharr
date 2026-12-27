@@ -137,6 +137,7 @@ export function buildView(input: TopologyInput) {
 	const routes: ProxyRoute[] = [
 		...items("npm", "route"),
 		...items("caddy", "route"),
+		...items("traefik", "route"),
 	]
 		.filter(({ item }) => item.status !== "disabled")
 		.map(({ connection, item }) => {
@@ -171,7 +172,11 @@ export function buildView(input: TopologyInput) {
 		});
 
 	/** Address and alias records from the DNS servers' own readings. */
-	const records = [...items("technitium", "dns"), ...items("pihole", "dns")]
+	const records = [
+		...items("technitium", "dns"),
+		...items("pihole", "dns"),
+		...items("adguard", "dns"),
+	]
 		.filter(({ item }) => !item.id.startsWith("zone:"))
 		.flatMap(({ connection, item }) => {
 			const wildcard = item.name.startsWith("*.");
@@ -205,6 +210,7 @@ export function buildView(input: TopologyInput) {
 		const elsewhere = [
 			...items("technitium", "dns"),
 			...items("pihole", "dns"),
+			...items("adguard", "dns"),
 		].some(({ item }) => {
 			if (item.id.startsWith("zone:")) return false;
 			const own = item.name.toLowerCase();

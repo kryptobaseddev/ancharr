@@ -127,6 +127,19 @@ it("makes aggregate-only, failed, unchecked and unavailable states explicit", ()
 	);
 	expect(failedReading).toContain("Synthetic check failed");
 
+	const checked = (checkedAt: string) =>
+		renderToStaticMarkup(
+			<SmartHome
+				providers={[{ ...provider, reading: { ...reading, checkedAt } }]}
+				sample={false}
+				{...callbacks}
+			/>,
+		);
+	expect(checked("2026-01-10T12:00:00.000Z")).toContain(
+		"Reading is out of date · States may have changed",
+	);
+	expect(checked(new Date().toISOString())).not.toContain("out of date");
+
 	const unchecked = renderToStaticMarkup(
 		<SmartHome
 			providers={[{ ...provider, reading: undefined }]}

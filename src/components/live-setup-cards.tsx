@@ -210,7 +210,13 @@ export function CredentialCard({
 	const [error, setError] = useState("");
 	const target = keyRequest(question);
 	const name = target ? driverLabels[target.driver] : "";
-	const identity = target?.driver === "npm" || target?.driver === "nzbget";
+	const identity =
+		target?.driver === "npm" ||
+		target?.driver === "nzbget" ||
+		target?.driver === "adguard" ||
+		target?.driver === "traefik" ||
+		target?.driver === "beszel";
+	const emailIdentity = target?.driver === "npm" || target?.driver === "beszel";
 	const secret =
 		identity || target?.driver === "pihole" ? "Password" : "API key or token";
 	const clearText = target?.origin.startsWith("http:");
@@ -366,12 +372,12 @@ export function CredentialCard({
 			{identity && (
 				<div className="space-y-1.5">
 					<Label htmlFor={`${id}-identity`}>
-						{target.driver === "npm" ? "Email" : "Username"}
+						{emailIdentity ? "Email" : "Username"}
 					</Label>
 					<Input
 						id={`${id}-identity`}
 						name="identity"
-						type={target.driver === "npm" ? "email" : "text"}
+						type={emailIdentity ? "email" : "text"}
 						autoComplete="off"
 						required
 						maxLength={256}

@@ -97,8 +97,10 @@ type Model = ReturnType<typeof useConnections>;
 export const networkDrivers: Driver[] = [
 	"technitium",
 	"pihole",
+	"adguard",
 	"npm",
 	"caddy",
+	"traefik",
 	"tailscale",
 ];
 export const nasDrivers: Driver[] = ["synology", "ugreen"];
@@ -288,8 +290,10 @@ export function useConnections({
 const driverIcons: Record<Driver, LucideIcon> = {
 	technitium: Globe,
 	pihole: Globe,
+	adguard: Globe,
 	npm: Lock,
 	caddy: Lock,
+	traefik: Lock,
 	docker: Box,
 	tailscale: Network,
 	radarr: Layers,
@@ -307,6 +311,7 @@ const driverIcons: Record<Driver, LucideIcon> = {
 	qbittorrent: Download,
 	synology: HardDrive,
 	ugreen: HardDrive,
+	beszel: Activity,
 };
 
 export function DriverIcon({ driver }: { driver: Driver }) {
@@ -387,13 +392,13 @@ const views = {
 	devices: {
 		title: "Storage and nodes",
 		kinds: ["drive", "device"],
-		drivers: ["tailscale", ...nasDrivers],
+		drivers: ["tailscale", "beszel", ...nasDrivers],
 	},
 	network: {
 		title: "DNS and mesh readings",
 		// Proxy routes have their own table on Network.
 		kinds: ["dns", "device"],
-		drivers: ["technitium", "pihole", "tailscale"],
+		drivers: ["technitium", "pihole", "adguard", "tailscale"],
 	},
 	containers: {
 		title: "Container status",
@@ -462,6 +467,9 @@ export function ProviderReadings({
 		);
 	const failed = sources.filter((item) => item.reading && !item.reading.ok);
 	const pending = sources.filter((item) => !item.reading);
+	const stale = sources.filter(
+		(item) => connectionHealth(item).state === "stale",
+	);
 	if (view === "overview" && !sources.length && !model.failed) return null;
 
 	return (
@@ -483,9 +491,21 @@ export function ProviderReadings({
 							Last check failed · {failed.map((item) => item.name).join(", ")}
 						</p>
 					)}
+					{stale.length > 0 && (
+						<p className="text-sm text-(--ancharr-warning)">
+							Not current · {stale.map((item) => item.name).join(", ")}
+						</p>
+					)}
 					{pending.length > 0 && (
 						<p className="hub-caption">
 							Not checked yet · {pending.map((item) => item.name).join(", ")}
+						</p>
+					)}
+					{failed.length + stale.length + pending.length > 0 && (
+						<p className="hub-caption">
+							{model.isAdmin
+								? "Open Connections to see why and check again."
+								: "Ask an administrator to check these connections."}
 						</p>
 					)}
 					{!entries.length &&
@@ -515,6 +535,7 @@ export function ProviderReadings({
 											["Type", item.kind],
 											["Status", item.status],
 											["Details", item.detail],
+											["Reading", connectionHealth(provider).label],
 											[
 												"Progress",
 												item.progress === undefined

@@ -565,3 +565,102 @@ it("shortens a long warning or name instead of dropping it, and hides the key fi
 	expect(warning?.detail).not.toContain("synthetic");
 	expect(queued?.name).toHaveLength(160);
 });
+
+it("enforces read-only method allowlists and credential rules for AdGuard Home, Traefik and Beszel", async () => {
+	const { call, allowedMethodsForDriver } = await setup();
+	expect(allowedMethodsForDriver("adguard")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("traefik")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("beszel")).toEqual(["GET", "POST"]);
+
+	// AdGuard Home requires username + password and starts with an hourly schedule.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "adguard",
+				name: "AdGuard",
+				baseUrl: "http://192.168.1.2:3000",
+				token: "only-pass",
+			})
+		).status,
+	).toBe(400);
+	const savedAdguard = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "AdGuard",
+		baseUrl: "http://192.168.1.2:3000",
+		identity: "admin",
+		token: "ag-secret-pass",
+	});
+	expect(savedAdguard.status).toBe(201);
+	expect(await savedAdguard.json()).toMatchObject({
+		provider: {
+			driver: "adguard",
+			schedule: { intervalMinutes: 60 },
+		},
+	});
+
+	// Traefik allows keyless or Basic Auth (both username and password), never partial.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "traefik",
+				name: "Traefik",
+				baseUrl: "http://192.168.1.5:8080",
+				identity: "ops",
+			})
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "traefik",
+				name: "Traefik LAN",
+				baseUrl: "http://192.168.1.5:8080",
+			})
+		).status,
+	).toBe(201);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "traefik",
+				name: "Traefik Auth",
+				baseUrl: "https://192.168.1.6:8443",
+				identity: "ops",
+				token: "tr-secret-pass",
+			})
+		).status,
+	).toBe(201);
+
+	// Beszel requires readonly email + password.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "beszel",
+				name: "Beszel",
+				baseUrl: "http://192.168.1.8:8090",
+			})
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "beszel",
+				name: "Beszel",
+				baseUrl: "http://192.168.1.8:8090",
+				identity: "readonly@home.example",
+				token: "bz-secret-pass",
+			})
+		).status,
+	).toBe(201);
+
+	const listing = await (await call("GET", "admin")).text();
+	expect(listing).not.toContain("ag-secret-pass");
+	expect(listing).not.toContain("tr-secret-pass");
+	expect(listing).not.toContain("bz-secret-pass");
+});

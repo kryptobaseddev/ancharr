@@ -161,8 +161,6 @@ export interface Evidence {
 
 /** Services the hub recognizes but has no driver for. */
 export const unsupportedServices = [
-	"adguard",
-	"traefik",
 	"emby",
 	"portainer",
 	"proxmox",

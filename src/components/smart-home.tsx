@@ -1,6 +1,7 @@
 import { Lightbulb, MonitorPlay, Search } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import { connectionHealth } from "./connection-health";
 import type { Fields, Inspect } from "./hub-panels";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -306,6 +307,11 @@ export function SmartHome({
 										</time>
 									)}
 								</header>
+								{connectionHealth(provider).state === "stale" && (
+									<p className="text-sm text-(--ancharr-warning)">
+										{connectionHealth(provider).label} · States may have changed
+									</p>
+								)}
 								{!provider.reading ? (
 									<p className="hub-caption">
 										Not checked · No device readings are available.

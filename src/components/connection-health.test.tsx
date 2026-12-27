@@ -117,6 +117,59 @@ it("shows provider health on Overview when a successful check returned no items"
 	expect(html).toContain(checkedAt);
 });
 
+it.each([
+	[true, "Open Connections to see why and check again."],
+	[false, "Ask an administrator to check these connections."],
+])("marks old, failed and unchecked sources beside their rows (admin: %s)", (isAdmin, next) => {
+	const source = (id: string, reading?: Provider["reading"]): Provider => ({
+		id,
+		name: id,
+		driver: "pihole",
+		baseUrl: "http://192.0.2.1",
+		updatedAt: at(0),
+		reading,
+	});
+	const read = (ok: boolean, msAgo: number): Provider["reading"] => ({
+		ok,
+		checkedAt: new Date(Date.now() - msAgo).toISOString(),
+		detail: "",
+		items: ok ? [{ id: "a", name: "nas.test", kind: "dns", status: "A" }] : [],
+	});
+	const show = (providers: Provider[]) =>
+		renderToStaticMarkup(
+			<ProviderReadings
+				view="network"
+				inspect={() => undefined}
+				model={{
+					sample: false,
+					failed: false,
+					busy: false,
+					notice: "",
+					isAdmin,
+					canSave: false,
+					signInOrigin: undefined,
+					userId: undefined,
+					load: async () => undefined,
+					change: async () => false,
+					providers,
+				}}
+			/>,
+		);
+	const html = show([
+		source("Fresh", read(true, 0)),
+		source("Old", read(true, 25 * hour)),
+		source("Broken", read(false, 0)),
+		source("New"),
+	]);
+	expect(html).toContain("Not current · Old<");
+	expect(html).toContain("Last check failed · Broken<");
+	expect(html).toContain("Not checked yet · New<");
+	expect(html).toContain(next);
+	const fresh = show([source("Fresh", read(true, 0))]);
+	expect(fresh).not.toContain("Not current");
+	expect(fresh).not.toContain(next);
+});
+
 it("offers hourly checks in one press where Ancharr would forget the device names", () => {
 	const shown = (driver: Provider["driver"], every?: 60 | 360 | 1440) =>
 		renderToStaticMarkup(
@@ -269,13 +322,18 @@ it("shows the configured secure sign-in address and explains the HTTP shortcut",
 	const secure = "https://hub.example.org";
 	expect(signInAccess(secure, secure)).toBe("secure");
 	expect(signInAccess(secure, "http://hub.local")).toBe("http");
-	expect(signInAccess(secure, "https://10.0.0.5:3078")).toBe("other-https");
+	expect(signInAccess(secure, "https://10.0.0.5:3078")).toBe("other");
 
 	const same = renderToStaticMarkup(
 		<SignInAddress configured={secure} current={secure} />,
 	);
 	expect(same).toContain(secure);
 	expect(same).toContain("You are on the secure sign-in address.");
+	// The shortcut forwards at once, so its explanation has to be on the secure page.
+	expect(same).toContain("local HTTP shortcut is optional");
+	expect(same).toContain("only forwards to the secure address");
+	expect(same).toContain("If it does not open, use the address above");
+	expect(same.match(/https?:\/\/[a-z0-9.]+/g)).toEqual([secure]);
 
 	const http = renderToStaticMarkup(
 		<SignInAddress configured={secure} current="http://hub.local" />,
@@ -301,4 +359,15 @@ it("shows the configured secure sign-in address and explains the HTTP shortcut",
 	expect(localHttp).toContain("configured local HTTP loopback address");
 	expect(localHttp).toContain("not HTTPS");
 	expect(localHttp).not.toContain("secure sign-in address");
+	expect(localHttp).not.toContain("shortcut");
+
+	// Without HTTPS there is no secure address that a shortcut could forward to.
+	const mismatch = renderToStaticMarkup(
+		<SignInAddress
+			configured="http://localhost:3077"
+			current="http://127.0.0.1:3077"
+		/>,
+	);
+	expect(mismatch).toContain("not the configured sign-in address");
+	expect(mismatch).not.toMatch(/secure|shortcut/);
 });
