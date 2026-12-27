@@ -116,6 +116,7 @@ function storageKey(userId: string) {
 const mediaDrivers: readonly Driver[] = [
 	"plex",
 	"tautulli",
+	"jellyfin",
 	"radarr",
 	"sonarr",
 	"lidarr",
@@ -123,6 +124,7 @@ const mediaDrivers: readonly Driver[] = [
 	"prowlarr",
 	"sabnzbd",
 	"nzbget",
+	"qbittorrent",
 	"overseerr",
 ];
 

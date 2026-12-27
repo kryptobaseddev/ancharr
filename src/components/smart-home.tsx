@@ -1,5 +1,5 @@
 import { Lightbulb, MonitorPlay, Search } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import type { Fields, Inspect } from "./hub-panels";
 import { Button } from "./ui/button";
@@ -165,7 +165,7 @@ function readingFields(provider: Provider, item: ReadingItem): Fields {
 	];
 }
 
-/** Read-only Home Assistant readings plus a clearly isolated interactive demo. */
+/** Home Assistant readings, scenes for administrators, and a clearly isolated interactive demo. */
 export function SmartHome({
 	providers,
 	sample,
@@ -174,6 +174,7 @@ export function SmartHome({
 	onMedia,
 	busy = false,
 	failed = false,
+	scenes,
 }: {
 	providers: Provider[];
 	sample: boolean;
@@ -182,6 +183,8 @@ export function SmartHome({
 	onMedia?: () => void;
 	busy?: boolean;
 	failed?: boolean;
+	/** The scene controls, for a signed-in administrator only. */
+	scenes?: ReactNode;
 }) {
 	const [query, setQuery] = useState("");
 	const filterId = useId();
@@ -215,7 +218,8 @@ export function SmartHome({
 						Home Assistant readings
 					</h2>
 					<p className="hub-caption mt-2">
-						Latest confirmed Home Assistant readings · Read only
+						Latest confirmed Home Assistant readings
+						{scenes ? "" : " · Read only"}
 					</p>
 				</div>
 				{manage && (
@@ -248,6 +252,7 @@ export function SmartHome({
 				</section>
 			) : (
 				<>
+					{scenes}
 					<div className="flex flex-wrap items-end gap-2">
 						<label className="relative block min-w-0 grow" htmlFor={filterId}>
 							<span className="sr-only">Filter Home Assistant readings</span>

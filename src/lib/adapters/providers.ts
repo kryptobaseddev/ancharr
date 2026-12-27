@@ -14,9 +14,11 @@ export const drivers = [
 	"overseerr",
 	"plex",
 	"tautulli",
+	"jellyfin",
 	"home-assistant",
 	"sabnzbd",
 	"nzbget",
+	"qbittorrent",
 	"synology",
 	"ugreen",
 ] as const;
@@ -46,9 +48,11 @@ export const driverLabels: Record<Driver, string> = {
 	overseerr: "Overseerr",
 	plex: "Plex",
 	tautulli: "Tautulli",
+	jellyfin: "Jellyfin",
 	"home-assistant": "Home Assistant",
 	sabnzbd: "SABnzbd",
 	nzbget: "NZBGet",
+	qbittorrent: "qBittorrent",
 	synology: "Synology NAS",
 	ugreen: "UGREEN NAS",
 };
@@ -69,7 +73,8 @@ export interface ReadingItem {
 		| "scene"
 		| "room"
 		| "missing"
-		| "upcoming";
+		| "upcoming"
+		| "library";
 	status: string;
 	detail?: string;
 	progress?: number;
@@ -103,11 +108,20 @@ export interface SeenAddress {
 	leased?: true;
 }
 
+/** Processor and memory use in percent and the temperature in °C; what nobody reported is missing. */
+export interface Vitals {
+	cpu?: number;
+	memory?: number;
+	temperature?: number;
+}
+
 export interface Reading {
 	ok: boolean;
 	checkedAt: string;
 	detail: string;
 	items: ReadingItem[];
+	/** Beside the items: values of a moment are no status, no alert, no count and no knowledge. */
+	vitals?: Vitals;
 	/** The certificate of a pinned HTTPS connection, as last seen on the connection itself. */
 	certificate?: {
 		expiresAt: string;
@@ -168,5 +182,7 @@ export const requesterLabel = "requestedBy";
 
 /** One named thing in the home, beside the counts per kind that Home Assistant readings start with. */
 export const homeEntityPrefix = "home-assistant:entity:";
+/** Things that let somebody in, or leave the home open. */
+export const opensHome = /\b(lock|cover|valve|alarm_control_panel)\./;
 export const isHomeEntity = ({ id }: Pick<ReadingItem, "id">): boolean =>
 	id.startsWith(homeEntityPrefix);

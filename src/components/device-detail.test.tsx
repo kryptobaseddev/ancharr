@@ -259,6 +259,54 @@ const synologyFailed: Provider = {
 	},
 };
 
+it("shows processor, memory and temperature only from a connection at the device's own address", () => {
+	const host = {
+		id: "box",
+		name: "Box",
+		role: "NAS",
+		ip: "192.0.2.61",
+	} as Parameters<typeof deriveDeviceDetailModel>[0]["host"];
+	const docker = (baseUrl: string, checkedAt: string, ok = true): Provider => ({
+		id: baseUrl,
+		driver: "docker",
+		name: "Docker",
+		baseUrl,
+		updatedAt: at(10),
+		reading: {
+			ok,
+			checkedAt,
+			detail: "",
+			items: [],
+			vitals: { cpu: 21.4, temperature: 41 },
+		},
+	});
+	const vitals = (...providers: Provider[]) =>
+		deriveDeviceDetailModel({
+			host,
+			inventory: {} as Parameters<
+				typeof deriveDeviceDetailModel
+			>[0]["inventory"],
+			providers,
+			sample: false,
+			now: Date.parse(at(0)),
+		}).vitals;
+	expect(vitals(docker("http://192.0.2.61:2380", at(2)))).toEqual({
+		values: [
+			["CPU", "21%"],
+			["Temperature", "41 °C"],
+		],
+		at: at(2),
+		source: "The machine Ancharr runs on, through Docker",
+		old: false,
+	});
+	expect(vitals(docker("http://192.0.2.61:2380", at(60 * 48)))?.old).toBe(true);
+	expect(vitals(docker("http://192.0.2.62:2380", at(2)))).toBeUndefined();
+	expect(
+		vitals(docker("http://192.0.2.61:2380", at(2), false)),
+	).toBeUndefined();
+	expect(vitals(synologyFresh)).toBeUndefined();
+});
+
 describe("device detail hash helpers", () => {
 	it("parses devices list, encoded device IDs, source params, malformed encodings and other routes", () => {
 		expect(parseDevicesHash("#devices")).toEqual({ isDevices: true });

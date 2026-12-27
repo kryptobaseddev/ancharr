@@ -75,6 +75,7 @@ import {
 	type ScheduleInterval,
 	type SeenDevice,
 	scheduleIntervals,
+	type Vitals,
 } from "./providers";
 import type { ProviderKind } from "./types";
 import { upstreamsOf, whereItLeads } from "./upstreams.server";
@@ -132,9 +133,11 @@ const driverKinds: Record<Driver, ProviderKind> = {
 	overseerr: "media",
 	plex: "media",
 	tautulli: "media",
+	jellyfin: "media",
 	"home-assistant": "smarthome",
 	sabnzbd: "downloader",
 	nzbget: "downloader",
+	qbittorrent: "downloader",
 	synology: "nas",
 	ugreen: "nas",
 };
@@ -231,6 +234,7 @@ const readingItemSchema = z.object({
 		"room",
 		"missing",
 		"upcoming",
+		"library",
 	]),
 	status: z.string().trim().min(1).max(80),
 	detail: z.string().trim().max(240).optional(),
@@ -238,11 +242,18 @@ const readingItemSchema = z.object({
 	labels: z.record(z.string().max(40), z.string().max(120)).optional(),
 });
 
+const vitalsSchema = z.object({
+	cpu: z.number().min(0).max(100).optional(),
+	memory: z.number().min(0).max(100).optional(),
+	temperature: z.number().min(-40).max(150).optional(),
+});
+
 const readingSchema = z.object({
 	ok: z.boolean(),
 	checkedAt: z.iso.datetime(),
 	detail: z.string().max(240),
 	items: z.array(readingItemSchema).max(MAX_ITEMS),
+	vitals: vitalsSchema.optional().catch(undefined),
 	certificate: z
 		.object({
 			expiresAt: z.iso.datetime(),
@@ -1056,12 +1067,20 @@ export async function pollProvider(
 
 		let reading: Reading;
 		let devices: SeenDevice[] | undefined;
+		let vitals: Vitals | undefined;
 		let noAnswer = false;
 		try {
 			if (refusal) throw new ProviderError(409, refusal);
-			const rawItems = await reader(config, request, (seen) => {
-				devices = sanitizeDevices(seen, secrets);
-			});
+			const rawItems = await reader(
+				config,
+				request,
+				(seen) => {
+					devices = sanitizeDevices(seen, secrets);
+				},
+				(said) => {
+					vitals = vitalsSchema.safeParse(said).data;
+				},
+			);
 			const items = sanitizeItems(rawItems, secrets);
 			reading = {
 				ok: true,
@@ -1071,6 +1090,7 @@ export async function pollProvider(
 						? "1 item reported."
 						: `${items.length} items reported.`,
 				items,
+				...(vitals && { vitals }),
 				trigger,
 			};
 		} catch (error) {

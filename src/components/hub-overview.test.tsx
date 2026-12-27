@@ -234,7 +234,7 @@ it("tells empty, disconnected, unchecked, failed and old readings apart", async 
 	expect(idle.words(queue)).toContain("No downloads in the last check.");
 
 	const none = await overview([]);
-	expect(none.words(playing)).toContain("Connect Plex or Tautulli");
+	expect(none.words(playing)).toContain("Connect Plex, Jellyfin or Tautulli");
 	await none.press(queue, /Open Connections/);
 	expect(none.location.hash).toBe("#connections");
 	const member = await overview([], { role: "user" });

@@ -404,6 +404,8 @@ const caddyUpstreams: Rule = {
  * home-assistant  /manifest.json names Home Assistant
  * sabnzbd         mode=version and the fixed "API Key Required" refusal of a key-less read
  * nzbget          WWW-Authenticate with realm NZBGet
+ * jellyfin        /System/Info/Public names Jellyfin Server
+ * qbittorrent     the sign-in page with its own icon files
  * synology        query.cgi lists SYNO.API.Auth
  * ugreen          "/" redirects to /desktop/?os=ugospro, which names UGOSLauncher or ugosAppId
  * tailscale       never found by a scan
@@ -652,23 +654,18 @@ export const fingerprints: readonly Fingerprint[] = [
 			title("/dashboard/", /Traefik/i, 0.7),
 		],
 	),
-	unsupported(
-		"jellyfin",
-		"Jellyfin",
-		[8096, 8920],
-		[
-			json(
-				"/System/Info/Public",
-				"public system info names Jellyfin",
-				(j) =>
-					typeof j.ProductName === "string" && /Jellyfin/.test(j.ProductName)
-						? j.ProductName
-						: null,
-				0.9,
-			),
-			title("/", /^Jellyfin$/i, 0.7),
-		],
-	),
+	supported("jellyfin", [8096, 8920], true, [
+		json(
+			"/System/Info/Public",
+			"public system info names Jellyfin",
+			(j) =>
+				typeof j.ProductName === "string" && /Jellyfin/.test(j.ProductName)
+					? j.ProductName
+					: null,
+			0.9,
+		),
+		title("/", /^Jellyfin$/i, 0.7),
+	]),
 	unsupported(
 		"emby",
 		"Emby",
@@ -769,12 +766,11 @@ export const fingerprints: readonly Fingerprint[] = [
 			title("/", /Immich/i, 0.75),
 		],
 	),
-	unsupported(
-		"qbittorrent",
-		"qBittorrent",
-		[8080, 8090],
-		[title("/", /qBittorrent/i, 0.85)],
-	),
+	supported("qbittorrent", [8080, 8090], true, [
+		title("/", /qBittorrent/i, 0.85),
+		// Its own sign-in page (src/webui/www/public/index.html).
+		body("/", /images\/qbittorrent(?:32|-tray)\./, 0.9, true),
+	]),
 	unsupported(
 		"transmission",
 		"Transmission",

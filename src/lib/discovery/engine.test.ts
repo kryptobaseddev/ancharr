@@ -305,7 +305,14 @@ const expected: [ServiceId, number, number, Handler][] = [
 			"/api/server/ping": jsonReply({ res: "pong" }),
 		}),
 	],
-	["qbittorrent", 42, 8080, routes({ "/": page("qBittorrent Web UI") })],
+	[
+		"qbittorrent",
+		42,
+		8080,
+		routes({
+			"/": page("qBittorrent WebUI", '<img src="images/qbittorrent-tray.svg">'),
+		}),
+	],
 	[
 		"transmission",
 		43,
@@ -466,7 +473,9 @@ it("identifies every supported driver but Tailscale and every listed unsupported
 	).toMatchObject({
 		ip: lan(12),
 		port: 443,
-		service: "jellyfin",
+		// Only "/" may be asked there, and a page title alone never asks for a key.
+		service: null,
+		possible: ["jellyfin"],
 		lead: { host: { untrusted: true, text: "media.home.arpa" }, inScope: true },
 	});
 

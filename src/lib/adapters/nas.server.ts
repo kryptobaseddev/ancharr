@@ -20,7 +20,9 @@ import type { Reading, ReadingItem } from "./providers";
  *     "generatedAt": "<ISO 8601>",
  *     "disks": [{ "diskName", "diskModel"?, "diskStatus": 1-6, "diskHealthStatus"?: 1-4,
  *                 "diskTemperature"?: °C }],
- *     "raids": [{ "raidName", "raidStatus": 1-21, "raidFreeSize"?, "raidTotalSize"? }] }
+ *     "raids": [{ "raidName", "raidStatus": 1-21, "raidFreeSize"?, "raidTotalSize"? }],
+ *     "system"?: { "cpuUtilization"?: %, "memUtilization"?: %, "temperature"?: °C } }
+ *     (SYNOLOGY-SYSTEM-MIB .1.3.6.1.4.1.6574.1, objects .7.1, .7.2 and .2)
  *   UGREEN: { "format": "ancharr.nas-export.v1", "source": "ugreen-openapi",
  *     "generatedAt": "<ISO 8601>",
  *     "volumes": [{ "name", "label"?, "total_bytes", "used_bytes", "available_bytes"?,
@@ -110,6 +112,13 @@ const synologySchema = z.object({
 		)
 		.max(MAX_ITEMS)
 		.default([]),
+	system: z
+		.object({
+			cpuUtilization: z.number().min(0).max(100).optional(),
+			memUtilization: z.number().min(0).max(100).optional(),
+			temperature: z.number().min(-40).max(150).optional(),
+		})
+		.optional(),
 });
 const ugreenSchema = z.object({
 	...exportBase,
@@ -221,10 +230,20 @@ export function normalizeStoredNasReading(
 	return changed ? { ...reading, items } : reading;
 }
 
-function synology(value: unknown, now: number): ReadingItem[] {
+function synology(
+	value: unknown,
+	now: number,
+	onVitals: Parameters<ProviderReader>[3],
+): ReadingItem[] {
 	const parsed = synologySchema.safeParse(value);
 	if (!parsed.success) throw new Error("Invalid Synology export");
-	const { disks, raids, generatedAt } = parsed.data;
+	const { disks, raids, system, generatedAt } = parsed.data;
+	if (system)
+		onVitals?.({
+			cpu: system.cpuUtilization,
+			memory: system.memUtilization,
+			temperature: system.temperature,
+		});
 	const labels = freshness(generatedAt, now);
 	return [
 		...disks.map((disk): ReadingItem => {
@@ -493,7 +512,12 @@ function v2(
 }
 
 /** Read the admin's local NAS export with a single GET. */
-export const readNas: ProviderReader = async (config, request) => {
+export const readNas: ProviderReader = async (
+	config,
+	request,
+	_onDevices,
+	onVitals,
+) => {
 	const value = await request(
 		NAS_EXPORT_PATH,
 		config.token
@@ -506,7 +530,9 @@ export const readNas: ProviderReader = async (config, request) => {
 		value !== null &&
 		(value as { format?: unknown }).format === "ancharr.nas-export.v2";
 	if (config.driver === "synology")
-		return v2Export ? v2("synology", value, now) : synology(value, now);
+		return v2Export
+			? v2("synology", value, now)
+			: synology(value, now, onVitals);
 	if (config.driver === "ugreen")
 		return v2Export ? v2("ugreen", value, now) : ugreen(value, now);
 	throw new Error("Unsupported NAS driver");

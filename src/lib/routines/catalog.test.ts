@@ -431,6 +431,22 @@ describe("custom checks", () => {
 		expect(out[0].detail).toBe('status not equals "Running" · docker');
 	});
 
+	it("leaves library totals to checks that name that kind", () => {
+		const plex = provider("plex", "plex", [
+			{ id: "l1", name: "Movies", kind: "library", status: "1428 movies" },
+		]);
+		const count = (kind?: "library") =>
+			evaluateCustomCheck(
+				{
+					...base,
+					match: { driver: "plex", kind },
+					when: { field: "status", op: "above", value: "1000" },
+				},
+				{ providers: [plex] },
+			).length;
+		expect([count(), count("library")]).toEqual([0, 1]);
+	});
+
 	it("supports numeric and label rules and skips disabled checks", () => {
 		const above = {
 			...base,

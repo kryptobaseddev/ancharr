@@ -11,7 +11,7 @@ import {
 	X,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import type { Provider } from "#/lib/adapters/providers";
+import type { Driver, Provider } from "#/lib/adapters/providers";
 import {
 	type DeviceAt,
 	type DeviceObservation,
@@ -22,7 +22,8 @@ import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { useOnlineStatus } from "#/lib/offline-status";
-import { matchNasProviders } from "./device-receipt";
+import { connectionHealth } from "./connection-health";
+import { matchDeviceProviders, matchNasProviders } from "./device-receipt";
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
 import type { DeviceDetailSource } from "./hub-navigation";
 import { Details, type Fields, type Inspect } from "./hub-panels";
@@ -224,6 +225,13 @@ export interface DeviceDetailModel {
 	};
 	/** The one thing worth doing about what is missing. */
 	missing?: "kind" | "connection";
+	/** Processor, memory and temperature, only what a connection at this address reported. */
+	vitals?: {
+		values: [label: string, value: string][];
+		at: string;
+		source: string;
+		old: boolean;
+	};
 	hasStorage: boolean;
 	services: HubService[];
 	links: NonNullable<Inventory["links"]>;
@@ -232,6 +240,41 @@ export interface DeviceDetailModel {
 	failedNasProviders: Provider[];
 	uncheckedNasProviders: Provider[];
 	collectorWarnings: string[];
+}
+
+const vitalsDrivers: readonly Driver[] = ["docker", "synology"];
+
+/** What one connection said last, with the time it was true: an export has its own. */
+function deviceVitals(
+	{ driver, name, reading, ...provider }: Provider,
+	now: number,
+): DeviceDetailModel["vitals"] {
+	if (!reading?.ok || !reading.vitals) return;
+	const { cpu, memory, temperature } = reading.vitals;
+	const values = [
+		["CPU", cpu, "%"],
+		["Memory", memory, "%"],
+		["Temperature", temperature, " °C"],
+	].flatMap(([label, value, unit]): [string, string][] =>
+		typeof value === "number"
+			? [[String(label), `${Math.round(value)}${unit}`]]
+			: [],
+	);
+	if (!values.length) return;
+	const exported = reading.items.find(({ labels }) => labels?.exported)?.labels
+		?.exported;
+	return {
+		values,
+		at: exported ?? reading.checkedAt,
+		// Docker proves which machine it is by Ancharr's own container, not by the address.
+		source:
+			driver === "docker"
+				? `The machine Ancharr runs on, through ${name}`
+				: name,
+		old: exported
+			? nasFreshness(reading.items, now).state !== "fresh"
+			: connectionHealth({ ...provider, reading }, now).state !== "ok",
+	};
 }
 
 /** Pure derivation from authorized KB snapshot and already-loaded saved provider readings. */
@@ -390,6 +433,16 @@ export function deriveDeviceDetailModel({
 				}
 			: undefined;
 
+	const vitals = sample
+		? undefined
+		: matchDeviceProviders(host, providers, vitalsDrivers)
+				.flatMap((provider) => deviceVitals(provider, now) ?? [])
+				.sort(
+					(a, b) =>
+						Number(a.old) - Number(b.old) ||
+						Date.parse(b.at) - Date.parse(a.at),
+				)[0];
+
 	const missing =
 		sample || planned
 			? undefined
@@ -409,6 +462,7 @@ export function deriveDeviceDetailModel({
 		connector,
 		health,
 		missing,
+		vitals,
 		hasStorage,
 		services,
 		links,
@@ -694,6 +748,30 @@ export function DeviceDetail({
 
 			<div className="device-detail-grid">
 				<div className="space-y-4 min-w-0">
+					{model.vitals && (
+						<section className="hub-card" aria-label="Processor and memory">
+							<dl className="grid grid-cols-3 gap-3">
+								{model.vitals.values.map(([label, value]) => (
+									<div key={label} className="min-w-0">
+										<dt className="hub-caption">{label}</dt>
+										<dd className="mt-1 text-xl font-semibold">{value}</dd>
+									</div>
+								))}
+							</dl>
+							<p className="hub-caption mt-3 wrap-anywhere">
+								{model.vitals.source} ·{" "}
+								<time dateTime={model.vitals.at}>
+									{new Date(model.vitals.at).toLocaleString()}
+								</time>
+								{model.vitals.old && (
+									<span className="text-(--ancharr-warning)">
+										{" "}
+										· Out of date
+									</span>
+								)}
+							</p>
+						</section>
+					)}
 					{model.hasStorage ? (
 						<section
 							className="hub-card space-y-4"

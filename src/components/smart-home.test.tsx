@@ -1,5 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import {
+	SceneControlView,
+	type SceneJob,
+	sceneOutcome,
+} from "#/components/scene-control";
 import { demoScene, filterHomeItems, SmartHome } from "#/components/smart-home";
 import type { Provider } from "#/lib/adapters/providers";
 
@@ -165,4 +170,79 @@ it("keeps movie scene values explicitly simulated and local to the demo", () => 
 		shades: "Closed",
 		action: "Restore previous scene",
 	});
+});
+
+it("confirms a scene with what it switches, and claims only what was reported", () => {
+	const job: SceneJob = {
+		id: "job",
+		action: "home_turn_on_scene",
+		actor: "hub-ai",
+		status: "pending",
+		planHash: "0".repeat(64),
+		expiresAt: "2026-01-10T12:00:00.000Z",
+		canReject: true,
+		input: { providerId: "provider-home", sceneId: "scene.movie_night" },
+		result: null,
+		steps: [],
+	};
+	const view = (props: Partial<Parameters<typeof SceneControlView>[0]>) =>
+		renderToStaticMarkup(
+			<SceneControlView
+				list={{
+					connections: [
+						{
+							providerId: "provider-home",
+							providerName: "Home hub",
+							controlsEnabled: true,
+							checkedAt: null,
+						},
+					],
+					scenes: [
+						{
+							providerId: "provider-home",
+							sceneId: "scene.movie_night",
+							name: "Movie night",
+							changes: "lock.front_door, light.lamps, +2 more",
+							reachable: true,
+						},
+					],
+				}}
+				jobs={[]}
+				failed={false}
+				busy={false}
+				working={false}
+				notice=""
+				onAccess={() => undefined}
+				onPropose={() => undefined}
+				onReview={() => undefined}
+				onConfirm={() => undefined}
+				onDismiss={() => undefined}
+				onClose={() => undefined}
+				{...props}
+			/>,
+		);
+	expect(view({})).toContain('aria-label="Turn on Movie night"');
+	const plan = view({ plan: job });
+	expect(plan).toContain("Front door (lock), Lamps (light), +2 more");
+	expect(plan).toContain("This scene operates a lock");
+	expect(plan).toContain("Hub AI");
+
+	const outcome = (change: Partial<SceneJob>) =>
+		sceneOutcome({ ...job, ...change }).title;
+	const sent = [{ name: "apply", status: "accepted" }];
+	expect(outcome({ status: "succeeded", steps: sent })).toBe("Scene turned on");
+	expect(outcome({ status: "failed", steps: sent })).toBe(
+		"Scene not turned on",
+	);
+	expect(outcome({ status: "unverified", steps: sent })).toBe("Not confirmed");
+	expect(outcome({ status: "running", steps: sent })).toBe("Not confirmed");
+	expect(outcome({ status: "stale" })).toBe("Nothing was sent");
+	expect(view({ done: { ...job, status: "succeeded" } })).not.toMatch(
+		/restore/i,
+	);
+	expect(
+		renderToStaticMarkup(
+			<SmartHome providers={[provider]} sample={false} {...callbacks} />,
+		),
+	).not.toContain("Allow scenes");
 });

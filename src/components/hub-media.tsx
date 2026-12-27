@@ -10,6 +10,7 @@ import {
 	Download,
 	Info,
 	Layers,
+	Library,
 	Pause,
 	Play,
 	RefreshCw,
@@ -31,6 +32,7 @@ import { type Inspect, Meter, ServiceTile } from "./hub-panels";
 import {
 	ALL_MEDIA_DRIVERS,
 	collectDownloads,
+	collectLibraries,
 	collectLibraryActivity,
 	collectPendingRequests,
 	collectStreams,
@@ -265,6 +267,7 @@ export function MediaView({
 		model.providers,
 		now,
 	);
+	const libraries = collectLibraries(model.providers, now);
 	const { transfers } = collectDownloads(model.providers, now);
 	const {
 		sources: arrSources,
@@ -322,7 +325,7 @@ export function MediaView({
 						</h2>
 						<p className="hub-caption">
 							{streamSources.length === 0
-								? "Plex or Tautulli is not connected"
+								? "Plex, Jellyfin or Tautulli is not connected"
 								: `${activeStreams.length} ${activeStreams.length === 1 ? "stream" : "streams"} from the last check`}
 						</p>
 					</div>
@@ -335,7 +338,7 @@ export function MediaView({
 					<div className="hub-card mt-2 space-y-2">
 						<p className="hub-caption">
 							{model.isAdmin
-								? "Connect Plex or Tautulli to see what is playing."
+								? "Connect Plex, Jellyfin or Tautulli to see what is playing."
 								: "No media server is connected yet."}
 						</p>
 						{model.isAdmin && manage && (
@@ -348,7 +351,7 @@ export function MediaView({
 					<div className="hub-card mt-2 space-y-2">
 						<p className="hub-caption">
 							{streamProblems.length === streamSources.length
-								? "Playback state is unknown until a Plex or Tautulli check succeeds."
+								? "Playback state is unknown until a Plex, Jellyfin or Tautulli check succeeds."
 								: "Nothing playing in the last check."}
 						</p>
 						{streamProblems.map(({ provider, health }) => (
@@ -393,11 +396,16 @@ export function MediaView({
 											<strong className="block truncate">
 												{entry.item.name}
 											</strong>
-											<span className="hub-caption block truncate">
+											<span className="hub-caption block md:truncate">
 												{[entry.item.detail, entry.provider.name]
 													.filter(Boolean)
 													.join(" · ")}
 											</span>
+											{entry.item.labels?.position && (
+												<span className="hub-caption block md:hidden">
+													{entry.item.labels.position}
+												</span>
+											)}
 											<time
 												className="block text-xs text-muted-foreground"
 												dateTime={entry.checkedAt}
@@ -420,7 +428,14 @@ export function MediaView({
 										{entry.item.progress !== undefined ? (
 											<>
 												<Meter percent={entry.item.progress} color={color} />
-												<span className="shrink-0">{entry.item.progress}%</span>
+												<span className="shrink-0 text-right">
+													{entry.item.progress}%
+													{entry.item.labels?.position && (
+														<span className="hub-caption block max-md:hidden">
+															{entry.item.labels.position}
+														</span>
+													)}
+												</span>
 											</>
 										) : (
 											<span className="hub-caption">Progress not reported</span>
@@ -432,6 +447,48 @@ export function MediaView({
 					</div>
 				)}
 			</section>
+
+			{streamSources.length > 0 && (
+				<section className="hub-card" aria-labelledby="media-library">
+					<h2 id="media-library" className="hub-heading">
+						Library
+					</h2>
+					{libraries.length === 0 && (
+						<p className="hub-caption mt-2">
+							{streamProblems.length === streamSources.length
+								? "Library totals are unknown until a check succeeds."
+								: "The last check holds no library totals."}
+						</p>
+					)}
+					<ul className="mt-2 grid gap-x-6 sm:grid-cols-2">
+						{libraries.map((entry) => (
+							<li key={entry.id} className="flex items-center gap-3 py-2">
+								<span className="hub-icon text-primary">
+									<Library aria-hidden />
+								</span>
+								<span className="min-w-0 wrap-anywhere">
+									<strong className="block font-medium">
+										{entry.item.name}
+									</strong>
+									<span className="hub-caption block">
+										{entry.provider.name} ·{" "}
+										{entry.item.status.replace(/^\d+/, (total) =>
+											Number(total).toLocaleString("en-US"),
+										)}
+									</span>
+									<time
+										className="hub-caption block"
+										dateTime={entry.checkedAt}
+									>
+										Checked {new Date(entry.checkedAt).toLocaleString()}
+										{entry.stale ? " · Out of date" : ""}
+									</time>
+								</span>
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
 
 			<section className="hub-card space-y-3" aria-labelledby="media-activity">
 				<header className="flex flex-wrap items-center justify-between gap-2">
@@ -1403,7 +1460,7 @@ function DownloadsViewBody({
 					<div className="space-y-3 py-2">
 						<p className="hub-caption">
 							{model.isAdmin
-								? "No SABnzbd, NZBGet, Radarr, Sonarr or Lidarr source is connected yet. Open Connections to connect one and run Check."
+								? "No SABnzbd, NZBGet, qBittorrent, Radarr, Sonarr or Lidarr source is connected yet. Open Connections to connect one and run Check."
 								: "No download app is connected yet."}
 						</p>
 						{model.isAdmin && manage && (
@@ -2053,7 +2110,7 @@ export function PlayingSummary({
 						playing.length ? undefined : "Nothing playing in the last check."
 					}
 					unknown="Playback is unknown until a check succeeds."
-					connect="Connect Plex or Tautulli to see what is playing."
+					connect="Connect Plex, Jellyfin or Tautulli to see what is playing."
 					disconnected="No media server is connected yet."
 				/>
 			</div>

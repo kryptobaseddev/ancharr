@@ -117,7 +117,8 @@ function normalizeTransferName(
 type ProviderRow = typeof providersTable.$inferSelect;
 type StoredConfig = ReturnType<typeof parseStoredConfig>;
 
-function fingerprint(row: ProviderRow, stored: StoredConfig): string {
+/** One address, one credential: a grant ends when either changes. */
+export function fingerprint(row: ProviderRow, stored: StoredConfig): string {
 	return createHash("sha256")
 		.update(
 			JSON.stringify([

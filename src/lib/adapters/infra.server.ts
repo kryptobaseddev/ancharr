@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { macAddress } from "#/lib/discovery/identity";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
+import { readOwnHost } from "./host-vitals.server";
 import { readNas } from "./nas.server";
 import type { ProviderReader, ProviderRequest } from "./provider-fetch.server";
 import {
@@ -649,52 +650,67 @@ export function publishedPorts(ports: unknown): string {
 }
 
 /** Docker connector (read-only socket proxy): GET /containers/json?all=1. */
-async function docker(token: string | undefined, request: ProviderRequest) {
-	return clip(
-		list(await request("/containers/json?all=1", bearer(token)))
-			.map(record)
-			.map((container): ReadingItem => {
-				const reported = text(record(container.Health).Status);
-				// Health comes from the engine's healthcheck: the Health field, else the Status suffix.
-				const health = dockerHealth.includes(reported)
-					? reported
-					: (
-							/\((healthy|unhealthy|health: starting)\)/.exec(
-								text(container.Status),
-							)?.[1] ?? ""
-						).replace("health: ", "");
-				const state = text(container.State);
-				const image = text(container.Image);
-				const ports = publishedPorts(container.Ports);
-				// Its own network addresses: a proxy upstream may name one of these.
-				const addresses = joinWithin(
-					Object.values(record(record(container.NetworkSettings).Networks))
-						.map((network) => text(record(network).IPAddress))
-						.filter(isPrivateIpv4),
-					labelMax,
-				);
-				return {
-					id: `container:${text(container.Id).slice(0, 12)}`,
-					name:
-						text(list(container.Names)[0]).replace(/^\//, "") ||
-						text(container.Id).slice(0, 12),
-					kind: "container",
-					status: health || state || "unknown",
-					detail: text(container.Status).slice(0, 120),
-					labels: {
-						...(/^[\w][\w./:@-]{0,119}$/.test(image) && { image }),
-						...(dockerStates.includes(state) && { state }),
-						...(health && { health }),
-						...(ports && { ports }),
-						...(addresses && { addresses }),
-					},
-				};
-			}),
-	);
+async function docker(
+	token: string | undefined,
+	request: ProviderRequest,
+	onVitals: Parameters<ProviderReader>[3],
+) {
+	const [answer, own] = await Promise.all([
+		request("/containers/json?all=1", bearer(token)),
+		readOwnHost(),
+	]);
+	const containers = list(answer).map(record);
+	// Ancharr's own container in this list proves that this is the machine it can read.
+	if (own && containers.some(({ Id }) => text(Id) === own.container))
+		onVitals?.(own.vitals);
+	return clip([
+		...containers.map((container): ReadingItem => {
+			const reported = text(record(container.Health).Status);
+			// Health comes from the engine's healthcheck: the Health field, else the Status suffix.
+			const health = dockerHealth.includes(reported)
+				? reported
+				: (
+						/\((healthy|unhealthy|health: starting)\)/.exec(
+							text(container.Status),
+						)?.[1] ?? ""
+					).replace("health: ", "");
+			const state = text(container.State);
+			const image = text(container.Image);
+			const ports = publishedPorts(container.Ports);
+			// Its own network addresses: a proxy upstream may name one of these.
+			const addresses = joinWithin(
+				Object.values(record(record(container.NetworkSettings).Networks))
+					.map((network) => text(record(network).IPAddress))
+					.filter(isPrivateIpv4),
+				labelMax,
+			);
+			return {
+				id: `container:${text(container.Id).slice(0, 12)}`,
+				name:
+					text(list(container.Names)[0]).replace(/^\//, "") ||
+					text(container.Id).slice(0, 12),
+				kind: "container",
+				status: health || state || "unknown",
+				detail: text(container.Status).slice(0, 120),
+				labels: {
+					...(/^[\w][\w./:@-]{0,119}$/.test(image) && { image }),
+					...(dockerStates.includes(state) && { state }),
+					...(health && { health }),
+					...(ports && { ports }),
+					...(addresses && { addresses }),
+				},
+			};
+		}),
+	]);
 }
 
 /** Read-only status for the network and compute connections an admin configured. */
-export const readInfra: ProviderReader = async (config, request, onDevices) => {
+export const readInfra: ProviderReader = async (
+	config,
+	request,
+	onDevices,
+	onVitals,
+) => {
 	switch (config.driver) {
 		case "technitium":
 			return technitium(config.token, request, onDevices);
@@ -707,10 +723,10 @@ export const readInfra: ProviderReader = async (config, request, onDevices) => {
 		case "tailscale":
 			return tailscale(config.token, request, Date.now());
 		case "docker":
-			return docker(config.token, request);
+			return docker(config.token, request, onVitals);
 		case "synology":
 		case "ugreen":
-			return readNas(config, request);
+			return readNas(config, request, onDevices, onVitals);
 		default:
 			throw new Error("Unsupported infrastructure driver");
 	}

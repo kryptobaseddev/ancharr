@@ -5,6 +5,7 @@ import {
 	caddyAdmin,
 	docker,
 	homeAssistant,
+	jellyfin,
 	nasExport,
 	npmAdmin,
 	nzbget,
@@ -12,6 +13,7 @@ import {
 	pihole,
 	plex,
 	proxyListener,
+	qbittorrent,
 	type SimRoute,
 	sabnzbd,
 	shellyPlug,
@@ -529,16 +531,7 @@ export function buildHomelab(
 			ip: A(27),
 			name: "qbittorrent",
 			state: "up",
-			services: [
-				unsupportedService({
-					id: "qbittorrent",
-					port: 8080,
-					product: "qBittorrent",
-					handler: unsupportedHandlers.qbittorrent,
-					source:
-						"https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-4.1) (403 before login)",
-				}),
-			],
+			services: [qbittorrent({ id: "qbittorrent", port: 8080, key: secret() })],
 		},
 		{
 			ip: A(28),
@@ -586,15 +579,7 @@ export function buildHomelab(
 			ip: A(41),
 			name: "jellyfin",
 			state: "up",
-			services: [
-				unsupportedService({
-					id: "jellyfin",
-					port: 8096,
-					product: "Jellyfin",
-					handler: unsupportedHandlers.jellyfin,
-					source: "https://api.jellyfin.org (GET /System/Info/Public)",
-				}),
-			],
+			services: [jellyfin({ id: "jellyfin", port: 8096, key: secret() })],
 		},
 		{
 			ip: A(42),

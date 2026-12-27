@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { untrusted } from "#/lib/discovery/text";
-import type { ProviderReader } from "./provider-fetch.server";
+import { ProviderError, type ProviderReader } from "./provider-fetch.server";
 import {
+	type Driver,
 	homeEntityPrefix,
+	opensHome,
 	type ReadingItem,
 	requesterLabel,
 } from "./providers";
@@ -388,38 +390,197 @@ const plexSchema = z.object({
 					type: z.string().optional(),
 					viewOffset: z.number().optional(),
 					duration: z.number().optional(),
-					Player: z.object({ state: z.string().optional() }).optional(),
+					Player: z
+						.object({
+							state: z.string().optional(),
+							product: z.string().optional(),
+						})
+						.optional(),
+					TranscodeSession: z
+						.object({ videoDecision: z.string().optional() })
+						.optional(),
 				}),
 			)
 			.optional(),
 	}),
 });
 
+const clock = (ms: number) => {
+	const minutes = Math.max(0, Math.round(ms / 60_000));
+	return minutes < 60
+		? `${minutes}m`
+		: `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+};
+
+/** How far a stream is. The player's app is named, never the person, the device or its address. */
+function playback(
+	{ type, app, method }: Partial<Record<"type" | "app" | "method", string>>,
+	at?: number,
+	total?: number,
+): Pick<ReadingItem, "detail" | "progress" | "labels"> {
+	const known = !!total && at !== undefined;
+	return {
+		detail:
+			[
+				type && human(type, "Media"),
+				untrusted(app, 60).text,
+				method && human(method, ""),
+			]
+				.filter(Boolean)
+				.join(" · ") || undefined,
+		progress: known ? percentage(total, total - at) : undefined,
+		// Shorter than a minute says nothing.
+		...(known &&
+			total >= 60_000 && {
+				labels: {
+					position: `${clock(Math.min(at, total))} of ${clock(total)}`,
+				},
+			}),
+	};
+}
+
+/** Library totals are a courtesy: this many libraries, all within this time. */
+const maxLibraries = 12;
+const librariesMs = 5_000;
+const libraryWords: Record<string, [one: string, many: string]> = {
+	movie: ["movie", "movies"],
+	show: ["series", "series"],
+	artist: ["artist", "artists"],
+	photo: ["photo album", "photo albums"],
+	album: ["album", "albums"],
+};
+/** A whole number, or its digits. Tautulli writes "" for what Plex did not tell: never zero. */
+const wholeNumber = z.union([
+	z.number().int().nonnegative(),
+	z
+		.string()
+		.regex(/^\d{1,15}$/)
+		.transform(Number),
+]);
+type Library = { key: string; name: string; type?: string };
+
+/** Without a total the library is still named, so nothing looks complete that is not. */
+function libraryItem(
+	source: Driver,
+	{ key, name, type }: Library,
+	total?: number,
+): ReadingItem {
+	const [one, many] = libraryWords[type ?? ""] ?? ["item", "items"];
+	return {
+		id: `${source}:library:${key}`,
+		name: untrusted(name, 80).text || "Unnamed library",
+		kind: "library",
+		status:
+			total === undefined
+				? "Total not reported"
+				: `${total} ${total === 1 ? one : many}`,
+	};
+}
+
+/** The libraries of one server; those that are too many or cannot be read become one plain line. */
+async function readLibraries<Row>(
+	source: Driver,
+	list: (signal: AbortSignal) => Promise<Row[]>,
+	read: (row: Row, signal: AbortSignal) => Promise<ReadingItem>,
+): Promise<ReadingItem[]> {
+	const signal = AbortSignal.timeout(librariesMs);
+	const missing = (name: string): ReadingItem => ({
+		id: `${source}:library:more`,
+		name,
+		kind: "library",
+		status: "Could not be read",
+	});
+	let rows: Row[];
+	try {
+		rows = await list(signal);
+	} catch {
+		return [missing("Libraries")];
+	}
+	const items = (
+		await Promise.all(
+			rows
+				.slice(0, maxLibraries)
+				.map((row) => read(row, signal).catch(() => null)),
+		)
+	).filter((item) => item !== null);
+	const left = rows.length - items.length;
+	return left
+		? [
+				...items,
+				missing(`${left} more ${left === 1 ? "library" : "libraries"}`),
+			]
+		: items;
+}
+
+const plexSectionsSchema = z.object({
+	MediaContainer: z.object({ Directory: z.array(z.unknown()).default([]) }),
+});
+const plexSectionSchema = z.object({
+	key: z.string().regex(/^\d{1,9}$/),
+	title: z.string(),
+	type: z.string().optional(),
+});
+const plexTotalSchema = z.object({
+	MediaContainer: z.object({ totalSize: wholeNumber }),
+});
+
+/** Asks each library for a page of nothing, which still names the total. */
+const plexLibraries = (headers: Record<string, string>, request: Request) =>
+	readLibraries(
+		"plex",
+		async (signal) =>
+			plexSectionsSchema.parse(
+				await request("/library/sections", { headers, signal }),
+			).MediaContainer.Directory,
+		async (row, signal) => {
+			const { key, title, type } = plexSectionSchema.parse(row);
+			const total = await request(
+				`/library/sections/${key}/all?X-Plex-Container-Start=0&X-Plex-Container-Size=0`,
+				{ headers, signal },
+			).then(
+				(page) => plexTotalSchema.safeParse(page).data,
+				() => undefined,
+			);
+			return libraryItem(
+				"plex",
+				{ key, name: title, type },
+				total?.MediaContainer.totalSize,
+			);
+		},
+	);
+
 async function readPlex(
 	config: Config,
 	request: Request,
 ): Promise<ReadingItem[]> {
-	const value = await request("/status/sessions", {
-		headers: {
-			Accept: "application/json",
-			...(config.token ? { "X-Plex-Token": config.token } : {}),
-		},
-	});
-	return (parse(plexSchema, value, "Plex").MediaContainer.Metadata ?? []).map(
-		(item, index) => ({
-			id: `plex:stream:${item.sessionId ?? item.ratingKey ?? index}`,
-			name: item.grandparentTitle
-				? `${item.grandparentTitle} — ${item.title || "Unknown episode"}`
-				: item.title || "Unknown media",
-			kind: "stream" as const,
-			status: human(item.Player?.state, "Playing"),
-			detail: item.type ? human(item.type, "Media") : undefined,
-			progress:
-				item.duration && item.viewOffset !== undefined
-					? percentage(item.duration, item.duration - item.viewOffset)
-					: undefined,
-		}),
-	);
+	const headers = {
+		Accept: "application/json",
+		...(config.token ? { "X-Plex-Token": config.token } : {}),
+	};
+	const value = await request("/status/sessions", { headers });
+	const streams = (
+		parse(plexSchema, value, "Plex").MediaContainer.Metadata ?? []
+	).map((item, index) => ({
+		id: `plex:stream:${item.sessionId ?? item.ratingKey ?? index}`,
+		name: item.grandparentTitle
+			? `${item.grandparentTitle} — ${item.title || "Unknown episode"}`
+			: item.title || "Unknown media",
+		kind: "stream" as const,
+		status: human(item.Player?.state, "Playing"),
+		...playback(
+			{
+				type: item.type,
+				app: item.Player?.product,
+				method:
+					item.TranscodeSession?.videoDecision === "copy"
+						? "direct stream"
+						: item.TranscodeSession?.videoDecision,
+			},
+			item.viewOffset,
+			item.duration,
+		),
+	}));
+	return [...streams, ...(await plexLibraries(headers, request))];
 }
 
 const tautulliSchema = z.object({
@@ -436,8 +597,10 @@ const tautulliSchema = z.object({
 							grandparent_title: z.string().optional(),
 							media_type: z.string().optional(),
 							state: z.string().optional(),
-							view_offset: z.coerce.number().optional(),
-							duration: z.coerce.number().optional(),
+							view_offset: wholeNumber.optional().catch(undefined),
+							duration: wholeNumber.optional().catch(undefined),
+							product: z.string().optional(),
+							transcode_decision: z.string().optional(),
 						}),
 					)
 					.optional(),
@@ -445,6 +608,43 @@ const tautulliSchema = z.object({
 			.optional(),
 	}),
 });
+
+const tautulliLibrariesSchema = z.object({
+	response: z.object({
+		result: z.literal("success"),
+		data: z.array(z.unknown()),
+	}),
+});
+const tautulliLibrarySchema = z.object({
+	section_id: wholeNumber,
+	section_name: z.string(),
+	section_type: z.string().optional(),
+	count: z.unknown(),
+});
+
+const tautulliLibraries = (config: Config, request: Request) =>
+	readLibraries(
+		"tautulli",
+		async (signal) =>
+			tautulliLibrariesSchema.parse(
+				await request("/api/v2?cmd=get_libraries", {
+					headers: apiKey(config.token),
+					signal,
+				}),
+			).response.data,
+		async (row) => {
+			const library = tautulliLibrarySchema.parse(row);
+			return libraryItem(
+				"tautulli",
+				{
+					key: String(library.section_id),
+					name: library.section_name,
+					type: library.section_type,
+				},
+				wholeNumber.safeParse(library.count).data,
+			);
+		},
+	);
 
 async function readTautulli(
 	config: Config,
@@ -456,31 +656,185 @@ async function readTautulli(
 	const response = parse(tautulliSchema, value, "Tautulli").response;
 	if (response.result !== "success")
 		throw new Error("Tautulli activity request failed");
-	return (response.data?.sessions ?? []).map((item, index) => ({
+	const streams = (response.data?.sessions ?? []).map((item, index) => ({
 		id: `tautulli:stream:${item.session_key ?? item.rating_key ?? index}`,
 		name: item.grandparent_title
 			? `${item.grandparent_title} — ${item.title || "Unknown episode"}`
 			: item.title || "Unknown media",
 		kind: "stream" as const,
 		status: human(item.state, "Playing"),
-		detail: item.media_type ? human(item.media_type, "Media") : undefined,
-		progress:
-			item.duration && item.view_offset !== undefined
-				? percentage(item.duration, item.duration - item.view_offset)
-				: undefined,
+		...playback(
+			{
+				type: item.media_type,
+				app: item.product,
+				method:
+					item.transcode_decision === "copy"
+						? "direct stream"
+						: item.transcode_decision,
+			},
+			item.view_offset,
+			item.duration,
+		),
 	}));
+	return [...streams, ...(await tautulliLibraries(config, request))];
 }
 
-const homeSchema = z.array(
+/** What to do next, in plain words, by how the answer ended; every other error stays as it was. */
+const explained =
+	(next: Record<string, string>) =>
+	(error: unknown): never => {
+		const known =
+			error instanceof ProviderError &&
+			Object.entries(next).find(([end]) => error.message.endsWith(end));
+		throw known ? new ProviderError(error.status, known[1]) : error;
+	};
+
+const jellyfinKey =
+	"Jellyfin refused the key. Make a new one in its Dashboard under API Keys and save it here.";
+const jellyfinSchema = z.array(
 	z.object({
-		entity_id: z.string(),
-		state: z.string(),
-		attributes: z
-			.object({ friendly_name: z.string().optional().catch(undefined) })
-			.optional()
-			.catch(undefined),
+		Id: z.string().nullish(),
+		Client: z.string().nullish(),
+		NowPlayingItem: z
+			.object({
+				Name: z.string().nullish(),
+				SeriesName: z.string().nullish(),
+				Type: z.string().nullish(),
+				RunTimeTicks: z.number().nullish(),
+			})
+			.nullish(),
+		PlayState: z
+			.object({
+				IsPaused: z.boolean().nullish(),
+				PositionTicks: z.number().nullish(),
+				PlayMethod: z.string().nullish(),
+			})
+			.nullish(),
 	}),
 );
+const jellyfinCountsSchema = z.object({
+	MovieCount: wholeNumber,
+	SeriesCount: wholeNumber,
+	AlbumCount: wholeNumber,
+});
+
+/** api.jellyfin.org: the key goes in the MediaBrowser header; 10,000 ticks are a millisecond. */
+async function readJellyfin(
+	config: Config,
+	request: Request,
+): Promise<ReadingItem[]> {
+	const headers = {
+		Authorization: `MediaBrowser Token="${encodeURIComponent(config.token ?? "")}"`,
+	};
+	const ms = (ticks?: number | null) =>
+		typeof ticks === "number" ? ticks / 10_000 : undefined;
+	const value = await request("/Sessions?activeWithinSeconds=960", {
+		headers,
+	}).catch(
+		explained({
+			"HTTP 401": jellyfinKey,
+			"HTTP 403": jellyfinKey,
+			"HTTP 404":
+				"Jellyfin has nothing at this address. If a Base URL is set in its Networking settings, clear it: Ancharr reads the address without a path.",
+			"too large":
+				"Jellyfin sent more than Ancharr reads at once, usually because of a very long play queue. Check again when that queue is over, or update Jellyfin.",
+		}),
+	);
+	const streams = parse(jellyfinSchema, value, "Jellyfin").flatMap(
+		({ Id, Client, NowPlayingItem: item, PlayState: state }, index) =>
+			item
+				? {
+						id: `jellyfin:stream:${Id ?? index}`,
+						name: item.SeriesName
+							? `${item.SeriesName} — ${item.Name || "Unknown episode"}`
+							: item.Name || "Unknown media",
+						kind: "stream" as const,
+						status: state?.IsPaused ? "Paused" : "Playing",
+						...playback(
+							{
+								type: item.Type ?? undefined,
+								app: Client ?? undefined,
+								method: state?.PlayMethod?.replace(/([a-z])([A-Z])/g, "$1 $2"),
+							},
+							ms(state?.PositionTicks),
+							ms(item.RunTimeTicks),
+						),
+					}
+				: [],
+	);
+	const libraries = await readLibraries(
+		"jellyfin",
+		async (signal) => {
+			const counts = jellyfinCountsSchema.parse(
+				await request("/Items/Counts", { headers, signal }),
+			);
+			return [
+				{
+					key: "movies",
+					name: "Movies",
+					type: "movie",
+					total: counts.MovieCount,
+				},
+				{
+					key: "shows",
+					name: "TV shows",
+					type: "show",
+					total: counts.SeriesCount,
+				},
+				{
+					key: "music",
+					name: "Music",
+					type: "album",
+					total: counts.AlbumCount,
+				},
+			].filter(({ total }) => total > 0);
+		},
+		async ({ total, ...library }) => libraryItem("jellyfin", library, total),
+	);
+	return [...streams, ...libraries];
+}
+
+export const homeEntitySchema = z.object({
+	entity_id: z.string(),
+	state: z.string(),
+	attributes: z
+		.object({
+			friendly_name: z.string().optional().catch(undefined),
+			/** What a scene switches; not every maker's scenes say it. */
+			entity_id: z.array(z.string()).optional().catch(undefined),
+		})
+		.optional()
+		.catch(undefined),
+});
+type HomeEntity = z.output<typeof homeEntitySchema>;
+const homeSchema = z.array(homeEntitySchema);
+
+export const homeEntityName = ({ entity_id, attributes }: HomeEntity) =>
+	(
+		attributes?.friendly_name?.trim() ||
+		human(entity_id.slice(entity_id.indexOf(".") + 1), entity_id)
+	)
+		.slice(0, 160)
+		.trim();
+
+/** What a scene switches, as one label: locks and doors first, so a long list never hides them. */
+export function sceneChanges({ attributes }: HomeEntity): string | undefined {
+	const ids = [...new Set(attributes?.entity_id)]
+		.filter((id) => /^[a-z_]+\.[a-z0-9_]+$/.test(id))
+		.sort(
+			(a, b) =>
+				Number(opensHome.test(b)) - Number(opensHome.test(a)) ||
+				(a < b ? -1 : 1),
+		);
+	let text = "";
+	for (const [index, id] of ids.entries()) {
+		const next = text ? `${text}, ${id}` : id;
+		// Room for the count of what is left out.
+		if (next.length > 105) return `${text}, +${ids.length - index} more`;
+		text = next;
+	}
+	return text || undefined;
+}
 /**
  * Entities listed by name: things in the home that can be switched. People, trackers and
  * calendars never are, sensors are only counted, and what a listed one is doing is not read.
@@ -511,6 +865,11 @@ const activeStates = new Set([
 	"true",
 	"unlocked",
 ]);
+
+const sceneLabel = (entity: HomeEntity) => {
+	const changes = sceneChanges(entity);
+	return changes ? { changes } : undefined;
+};
 
 async function readHomeAssistant(
 	config: Config,
@@ -559,14 +918,16 @@ async function readHomeAssistant(
 			.filter(({ listed }) => listed)
 			.map(({ domain, entity_id, state, attributes }) => ({
 				id: `${homeEntityPrefix}${entity_id}`,
-				name:
-					attributes?.friendly_name?.trim() ||
-					human(entity_id.slice(domain.length + 1), entity_id),
+				name: homeEntityName({ entity_id, state, attributes }),
 				kind: domain === "scene" ? ("scene" as const) : ("service" as const),
 				// Its type, not its state: a lamp that is unplugged is no alert and no new knowledge.
 				status: human(domain, "Entity"),
 				...(state === "unavailable" && { detail: "Not reachable" }),
-				labels: { domain },
+				labels: {
+					domain,
+					...(domain === "scene" &&
+						sceneLabel({ entity_id, state, attributes })),
+				},
 			})),
 	];
 }
@@ -721,6 +1082,94 @@ async function readBazarr(
 	];
 }
 
+/** serialize_torrent.cpp of qBittorrent; versions before 5 say "paused" for "stopped". */
+const torrentStates: Record<string, string> = {
+	error: "Failed",
+	missingFiles: "Failed",
+	downloading: "Downloading",
+	forcedDL: "Downloading",
+	metaDL: "Fetching",
+	forcedMetaDL: "Fetching",
+	stalledDL: "Stalled",
+	queuedDL: "Queued",
+	stoppedDL: "Paused",
+	pausedDL: "Paused",
+	checkingDL: "Verifying",
+	checkingUP: "Verifying",
+	checkingResumeData: "Verifying",
+	moving: "Moving",
+};
+const maxTorrents = 50;
+const qbittorrentKey =
+	"qBittorrent refused the key. It needs version 5.2 or newer: copy the API key from its WebUI options and save it here. After many wrong tries it also blocks an address for a while.";
+/** What is left, never as nothing while something is. */
+const left = (bytes: number) =>
+	bytes < 1024 ** 3
+		? `${Math.ceil(bytes / 1024 ** 2)} MB left`
+		: `${(bytes / 1024 ** 3).toFixed(1)} GB left`;
+const torrentsSchema = z.array(
+	z.object({
+		hash: z.string(),
+		name: z.string(),
+		state: z.string(),
+		progress: z.number(),
+		amount_left: z.number().optional(),
+		priority: z.number().optional(),
+	}),
+);
+
+/** Reads only what is not finished yet: the least complete come first, and never all of them. */
+async function readQbittorrent(
+	config: Config,
+	request: Request,
+): Promise<ReadingItem[]> {
+	const value = await request(
+		`/api/v2/torrents/info?sort=progress&limit=${maxTorrents}`,
+		{ headers: { Authorization: `Bearer ${config.token ?? ""}` } },
+	).catch(
+		explained({
+			"HTTP 401": qbittorrentKey,
+			"HTTP 403": qbittorrentKey,
+			"HTTP 404":
+				"This address does not answer like qBittorrent. Save the address and port of its WebUI, without a path.",
+		}),
+	);
+
+	const torrents = parse(torrentsSchema, value, "qBittorrent");
+	const open = torrents
+		.filter(
+			({ progress, state }) =>
+				progress < 1 || torrentStates[state] === "Failed",
+		)
+		// Without queuing every place is 0 or less, and the order of the answer stays.
+		.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+	const items = open.map(({ hash, name, state, progress, amount_left }) => ({
+		id: `qbittorrent:transfer:${hash}`,
+		name: name || "Unnamed download",
+		kind: "transfer" as const,
+		status: torrentStates[state] ?? "Unknown",
+		detail:
+			state === "missingFiles"
+				? "Its files are missing"
+				: amount_left
+					? left(amount_left)
+					: undefined,
+		progress: clampPercentage(Math.floor(progress * 100)),
+	}));
+	const more = open.length === maxTorrents ? " or more" : "";
+	return [
+		{
+			id: "qbittorrent:queue",
+			name: "Download queue",
+			kind: "service",
+			// Its transfers say what happens; a status that flips with them would notify each time.
+			status: "Ready",
+			detail: `${open.length}${more} unfinished`,
+		},
+		...items,
+	];
+}
+
 export const readMedia: ProviderReader = async (config, request) => {
 	switch (config.driver) {
 		case "radarr":
@@ -743,12 +1192,16 @@ export const readMedia: ProviderReader = async (config, request) => {
 			return readPlex(config, request);
 		case "tautulli":
 			return readTautulli(config, request);
+		case "jellyfin":
+			return readJellyfin(config, request);
 		case "home-assistant":
 			return readHomeAssistant(config, request);
 		case "sabnzbd":
 			return readSabnzbd(config, request);
 		case "nzbget":
 			return readNzbget(config, request);
+		case "qbittorrent":
+			return readQbittorrent(config, request);
 		default:
 			return [];
 	}

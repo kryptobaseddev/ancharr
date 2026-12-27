@@ -1,6 +1,6 @@
 import net from "node:net";
 import { isPrivateIpv4 } from "#/lib/kb/network-profile";
-import type { Driver, ReadingItem, SeenDevice } from "./providers";
+import type { Driver, ReadingItem, SeenDevice, Vitals } from "./providers";
 
 /** Decrypted provider connection parameters passed only to server-side readers. */
 export interface ProviderConfig {
@@ -22,6 +22,8 @@ export type ProviderReader = (
 	request: ProviderRequest,
 	/** Receives the devices the service knows, when it can list them. */
 	onDevices?: (devices: SeenDevice[]) => void,
+	/** Receives the machine's processor, memory and temperature, when the service says them. */
+	onVitals?: (vitals: Vitals) => void,
 ) => Promise<ReadingItem[]>;
 
 /** Optional transport controls for {@link createProviderRequest}. */
@@ -107,9 +109,11 @@ const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	overseerr: ["GET"],
 	plex: ["GET"],
 	tautulli: ["GET"],
+	jellyfin: ["GET"],
 	"home-assistant": ["GET"],
 	sabnzbd: ["GET"],
 	nzbget: ["POST"],
+	qbittorrent: ["GET"],
 	synology: ["GET"],
 	ugreen: ["GET"],
 };

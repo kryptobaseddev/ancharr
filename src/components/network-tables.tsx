@@ -359,6 +359,7 @@ export const appPages: Record<
 	overseerr: { job: "Requests", page: "requests", open: "View requests" },
 	plex: { job: "Playback", page: "media", open: "View media" },
 	tautulli: { job: "Plex activity", page: "media", open: "View media" },
+	jellyfin: { job: "Playback", page: "media", open: "View media" },
 	"home-assistant": {
 		job: "Rooms and scenes",
 		page: "smart",
@@ -366,6 +367,11 @@ export const appPages: Record<
 	},
 	sabnzbd: { job: "Download client", page: "downloads", open: "View queue" },
 	nzbget: { job: "Download client", page: "downloads", open: "View queue" },
+	qbittorrent: {
+		job: "Download client",
+		page: "downloads",
+		open: "View queue",
+	},
 	synology: { job: "Storage", page: "devices", open: "View devices" },
 	ugreen: { job: "Storage", page: "devices", open: "View devices" },
 };

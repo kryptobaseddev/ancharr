@@ -168,11 +168,23 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 		leads: "Docker ports when it runs containers.",
 		next: "Add a storage health check.",
 	},
+	jellyfin: {
+		keyLocation: "Jellyfin, Dashboard, API Keys.",
+		reveals: "Playback and library totals.",
+		leads: "None.",
+		next: "Link it to its request app.",
+	},
+	qbittorrent: {
+		keyLocation:
+			"qBittorrent 5.2 or newer, Options, WebUI, API key. Older versions have none.",
+		reveals: "Unfinished downloads.",
+		leads: "None.",
+		next: "Link it to the *arr apps that use it.",
+	},
 	adguard: unsupported(
 		"DNS filtering; record it and note which clients use it.",
 	),
 	traefik: unsupported("Reverse proxy; record it and its dashboard address."),
-	jellyfin: unsupported("Media server; record it."),
 	emby: unsupported("Media server; record it."),
 	portainer: unsupported(
 		"Container management; the Docker host behind it is a lead.",
@@ -186,7 +198,6 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 	),
 	grafana: unsupported("Dashboards; record it."),
 	immich: unsupported("Photo library; record it."),
-	qbittorrent: unsupported("Download client; record it."),
 	transmission: unsupported("Download client; record it."),
 	jellyseerr: unsupported("Request manager; record it."),
 };

@@ -165,7 +165,6 @@ export const ownsInventory = (view: SetupRunView | null | undefined) =>
 const knownServices: Record<string, string> = {
 	adguard: "AdGuard Home",
 	traefik: "Traefik",
-	jellyfin: "Jellyfin",
 	emby: "Emby",
 	portainer: "Portainer",
 	proxmox: "Proxmox VE",
@@ -175,7 +174,6 @@ const knownServices: Record<string, string> = {
 	opnsense: "OPNsense",
 	grafana: "Grafana",
 	immich: "Immich",
-	qbittorrent: "qBittorrent",
 	transmission: "Transmission",
 	jellyseerr: "Jellyseerr",
 };

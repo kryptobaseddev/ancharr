@@ -9,6 +9,7 @@ import {
 	type OverseerrReviewDeps,
 	setOverseerrReviewAccess,
 } from "#/lib/adapters/overseerr-review.server";
+import { setSceneAccess } from "#/lib/adapters/scene-control.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
@@ -65,6 +66,12 @@ const command = z.union([
 	}),
 	z.strictObject({
 		downloadAccess: z.strictObject({
+			providerId: z.string().trim().min(1).max(128),
+			enabled: z.boolean(),
+		}),
+	}),
+	z.strictObject({
+		sceneAccess: z.strictObject({
 			providerId: z.string().trim().min(1).max(128),
 			enabled: z.boolean(),
 		}),
@@ -230,6 +237,15 @@ async function respond(
 				setDownloadControlAccess(
 					data.downloadAccess.providerId,
 					data.downloadAccess.enabled,
+					viewer.user.id,
+				),
+				{ headers },
+			);
+		if ("sceneAccess" in data)
+			return Response.json(
+				setSceneAccess(
+					data.sceneAccess.providerId,
+					data.sceneAccess.enabled,
 					viewer.user.id,
 				),
 				{ headers },

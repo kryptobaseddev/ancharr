@@ -447,3 +447,23 @@ it.each([
 		"Invalid Synology export",
 	);
 });
+
+it("hands over the Synology system values an export has, and nothing for one without", async () => {
+	const onVitals = vi.fn();
+	const check = (value: unknown) =>
+		readNas(
+			{ driver: "synology", baseUrl: "http://10.255.0.20:9180" },
+			async () => value,
+			undefined,
+			onVitals,
+		);
+	const without = await check(synologyExport);
+	expect(onVitals).not.toHaveBeenCalled();
+	expect(
+		await check({
+			...synologyExport,
+			system: { cpuUtilization: 8, temperature: 38 },
+		}),
+	).toEqual(without);
+	expect(onVitals).toHaveBeenCalledWith({ cpu: 8, temperature: 38 });
+});

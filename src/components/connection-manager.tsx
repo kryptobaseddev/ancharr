@@ -50,9 +50,12 @@ const capabilities: Record<Driver, string> = {
 	overseerr: "Media requests",
 	plex: "Playback sessions",
 	tautulli: "Plex activity",
+	jellyfin: "Playback and library totals",
 	"home-assistant": "Rooms and scenes",
 	sabnzbd: "Download queue",
 	nzbget: "Download queue",
+	qbittorrent:
+		"Download queue. Needs version 5.2 or newer and an API key from its WebUI options",
 	synology: "Drive and storage pool health from your local export",
 	ugreen: "Volume usage from your local export",
 };

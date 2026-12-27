@@ -300,9 +300,11 @@ const driverIcons: Record<Driver, LucideIcon> = {
 	overseerr: Bell,
 	plex: Play,
 	tautulli: Activity,
+	jellyfin: Play,
 	"home-assistant": House,
 	sabnzbd: Download,
 	nzbget: Download,
+	qbittorrent: Download,
 	synology: HardDrive,
 	ugreen: HardDrive,
 };
@@ -405,13 +407,13 @@ const views = {
 	},
 	media: {
 		title: "Media activity",
-		kinds: ["stream", "upcoming", "missing"],
-		drivers: ["plex", "tautulli", "radarr", "sonarr", "lidarr"],
+		kinds: ["stream", "library", "upcoming", "missing"],
+		drivers: ["plex", "tautulli", "jellyfin", "radarr", "sonarr", "lidarr"],
 	},
 	downloads: {
 		title: "Download queue",
 		kinds: ["transfer"],
-		drivers: ["sabnzbd", "nzbget", "radarr", "sonarr", "lidarr"],
+		drivers: ["sabnzbd", "nzbget", "qbittorrent", "radarr", "sonarr", "lidarr"],
 	},
 	requests: {
 		title: "Media requests",

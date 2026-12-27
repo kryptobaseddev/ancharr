@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { readMedia } from "./media.server";
+import { createProviderRequest } from "./provider-fetch.server";
 import type { Driver } from "./providers";
 
 type Call = { path: string; options?: RequestInit };
@@ -408,7 +409,8 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 it("maps Plex sessions to playback without user or device details", async () => {
 	const { items, calls } = await read(
 		"plex",
-		new Map([
+		new Map<string, unknown>([
+			["/library/sections", { MediaContainer: {} }],
 			[
 				"/status/sessions",
 				{
@@ -675,10 +677,325 @@ it("uses read-only NZBGet RPC methods and maps queue status", async () => {
 	]);
 });
 
+it("reads library totals as a courtesy and names the app that plays, not the person", async () => {
+	const all = (key: string) =>
+		`/library/sections/${key}/all?X-Plex-Container-Start=0&X-Plex-Container-Size=0`;
+	const { items, calls } = await read(
+		"plex",
+		new Map<string, unknown>([
+			[
+				"/status/sessions",
+				{
+					MediaContainer: {
+						Metadata: [
+							{
+								sessionId: "s",
+								title: "Film",
+								type: "movie",
+								duration: 9_960_000,
+								viewOffset: 6_120_000,
+								Player: {
+									state: "playing",
+									product: "Plex for Apple TV",
+									title: "Private room",
+								},
+								TranscodeSession: { videoDecision: "copy" },
+							},
+						],
+					},
+				},
+			],
+			[
+				"/library/sections",
+				{
+					MediaContainer: {
+						Directory: [
+							{ key: "1", title: "Movies", type: "movie" },
+							{ key: "2", title: "TV shows", type: "show" },
+							{ key: "3", title: "Broken", type: "artist" },
+							{ key: "../../odd" },
+						],
+					},
+				},
+			],
+			[all("1"), { MediaContainer: { size: 0, totalSize: 1428 } }],
+			[all("2"), { MediaContainer: { size: 0, totalSize: 1 } }],
+			// An older server that names no total: said so, never guessed from the page.
+			[all("3"), { MediaContainer: { size: 0 } }],
+		]),
+	);
+	expect(items).toEqual([
+		{
+			id: "plex:stream:s",
+			name: "Film",
+			kind: "stream",
+			status: "Playing",
+			detail: "Movie · Plex for Apple TV · Direct stream",
+			progress: 61,
+			labels: { position: "1h 42m of 2h 46m" },
+		},
+		{
+			id: "plex:library:1",
+			name: "Movies",
+			kind: "library",
+			status: "1428 movies",
+		},
+		{
+			id: "plex:library:2",
+			name: "TV shows",
+			kind: "library",
+			status: "1 series",
+		},
+		{
+			id: "plex:library:3",
+			name: "Broken",
+			kind: "library",
+			status: "Total not reported",
+		},
+		{
+			id: "plex:library:more",
+			name: "1 more library",
+			kind: "library",
+			status: "Could not be read",
+		},
+	]);
+	expect(JSON.stringify(items)).not.toContain("Private room");
+	expect(calls.slice(1).every(({ options }) => options?.signal)).toBe(true);
+
+	const many = await read(
+		"plex",
+		new Map<string, unknown>([
+			["/status/sessions", { MediaContainer: {} }],
+			[
+				"/library/sections",
+				{
+					MediaContainer: {
+						Directory: Array.from({ length: 40 }, (_, i) => ({
+							key: String(i),
+							title: "L",
+							type: "movie",
+						})),
+					},
+				},
+			],
+		]),
+	);
+	expect(many.items).toHaveLength(13);
+	expect(many.items.at(-1)?.name).toBe("28 more libraries");
+	expect(many.calls).toHaveLength(14);
+
+	const refused = await read(
+		"plex",
+		new Map([["/status/sessions", { MediaContainer: {} }]]),
+	);
+	expect(refused.items.map(({ name, status }) => [name, status])).toEqual([
+		["Libraries", "Could not be read"],
+	]);
+
+	const tautulli = await read(
+		"tautulli",
+		new Map<string, unknown>([
+			[
+				"/api/v2?cmd=get_activity",
+				{ response: { result: "success", data: { sessions: [] } } },
+			],
+			[
+				"/api/v2?cmd=get_libraries",
+				{
+					response: {
+						result: "success",
+						data: [
+							{
+								section_id: 3,
+								section_name: "Music",
+								section_type: "artist",
+								count: "215",
+							},
+							// What Tautulli writes when Plex told no total.
+							{ section_id: 4, section_name: "Films", count: "" },
+						],
+					},
+				},
+			],
+		]),
+	);
+	expect(tautulli.items).toEqual([
+		{
+			id: "tautulli:library:3",
+			name: "Music",
+			kind: "library",
+			status: "215 artists",
+		},
+		{
+			id: "tautulli:library:4",
+			name: "Films",
+			kind: "library",
+			status: "Total not reported",
+		},
+	]);
+});
+
+it("reads Jellyfin playback and totals without the person, device or address", async () => {
+	const { items, calls } = await read(
+		"jellyfin",
+		new Map<string, unknown>([
+			[
+				"/Sessions?activeWithinSeconds=960",
+				[
+					{ Id: "idle", UserName: "Private viewer", Client: "Jellyfin Web" },
+					{
+						Id: "s1",
+						UserName: "Private viewer",
+						DeviceName: "Private device",
+						RemoteEndPoint: "192.0.2.10",
+						Client: "Jellyfin Web",
+						NowPlayingItem: {
+							Name: "Pilot",
+							SeriesName: "Show",
+							Type: "Episode",
+							RunTimeTicks: 36_000_000_000,
+							Path: "/private/path",
+						},
+						PlayState: {
+							IsPaused: true,
+							PositionTicks: 9_000_000_000,
+							PlayMethod: "DirectPlay",
+						},
+					},
+				],
+			],
+			["/Items/Counts", { MovieCount: 12, SeriesCount: 1, AlbumCount: 0 }],
+		]),
+	);
+	expect(calls).toHaveLength(2);
+	expect(calls[0].options?.headers).toEqual({
+		Authorization: 'MediaBrowser Token="synthetic-token"',
+	});
+	expect(items).toEqual([
+		{
+			id: "jellyfin:stream:s1",
+			name: "Show — Pilot",
+			kind: "stream",
+			status: "Paused",
+			detail: "Episode · Jellyfin Web · Direct play",
+			progress: 25,
+			labels: { position: "15m of 1h 0m" },
+		},
+		{
+			id: "jellyfin:library:movies",
+			name: "Movies",
+			kind: "library",
+			status: "12 movies",
+		},
+		{
+			id: "jellyfin:library:shows",
+			name: "TV shows",
+			kind: "library",
+			status: "1 series",
+		},
+	]);
+	expect(JSON.stringify(items)).not.toMatch(/private|192\.0/i);
+});
+
+it("reads what qBittorrent has not finished, in its queue order, and no paths or trackers", async () => {
+	const path = "/api/v2/torrents/info?sort=progress&limit=50";
+	const torrent = (
+		hash: string,
+		state: string,
+		progress: number,
+		more = {},
+	) => ({
+		hash,
+		name: hash,
+		state,
+		progress,
+		save_path: "/private/path",
+		tracker: "https://tracker.example.test/private",
+		...more,
+	});
+	const { items, calls } = await read(
+		"qbittorrent",
+		new Map([
+			[
+				path,
+				[
+					torrent("b", "stoppedDL", 0, { priority: 2 }),
+					torrent("a", "downloading", 0.5, {
+						priority: 1,
+						amount_left: 1024 ** 3,
+					}),
+					torrent("almost", "checkingUP", 0.996, {
+						priority: 4,
+						amount_left: 1,
+					}),
+					torrent("done", "stalledUP", 1),
+					torrent("gone", "missingFiles", 1, { priority: 3 }),
+				],
+			],
+		]),
+	);
+	expect(calls).toEqual([
+		{ path, options: { headers: { Authorization: "Bearer synthetic-token" } } },
+	]);
+	expect(
+		items.map(({ name, status, detail, progress }) => [
+			name,
+			status,
+			detail,
+			progress,
+		]),
+	).toEqual([
+		["Download queue", "Ready", "4 unfinished", undefined],
+		["a", "Downloading", "1.0 GB left", 50],
+		["b", "Paused", undefined, 0],
+		["gone", "Failed", "Its files are missing", 100],
+		["almost", "Verifying", "1 MB left", 99],
+	]);
+	expect(JSON.stringify(items)).not.toContain("private");
+});
+
+it("says what to do when an app refuses the key, and follows no redirect or endless answer", async () => {
+	const answer = (driver: Driver, response: () => Response) =>
+		readMedia(
+			{ driver, baseUrl: "http://192.168.1.20:8080", token: "wrong-key" },
+			createProviderRequest("http://192.168.1.20:8080", {
+				fetchImpl: async () => response(),
+			}),
+		).then(
+			() => "read",
+			(error: Error) => error.message,
+		);
+	for (const status of [401, 403])
+		expect(
+			await answer("qbittorrent", () => new Response("", { status })),
+		).toMatch(/refused the key.*5\.2 or newer.*save it here/);
+	expect(
+		await answer("jellyfin", () => new Response("", { status: 401 })),
+	).toMatch(/refused the key.*API Keys.*save it here/);
+	for (const driver of ["jellyfin", "qbittorrent"] as const) {
+		expect(
+			await answer(driver, () => new Response(null, { status: 302 })),
+		).toBe("Provider redirect rejected");
+		expect(
+			await answer(driver, () => new Response("x".repeat(1024 * 1024 + 1))),
+		).toMatch(
+			driver === "jellyfin"
+				? /long play queue.*Check again/
+				: /^Provider response too large$/,
+		);
+		expect(
+			await answer(driver, () => new Response("", { status: 404 })),
+		).toMatch(/address/);
+	}
+});
+
 it("handles empty and unsupported providers without inventing activity", async () => {
 	const plex = await read(
 		"plex",
-		new Map([["/status/sessions", { MediaContainer: {} }]]),
+		new Map([
+			["/status/sessions", { MediaContainer: {} }],
+			["/library/sections", { MediaContainer: {} }],
+		]),
 	);
 	expect(plex.items).toEqual([]);
 	const unsupported = await read("docker", new Map());

@@ -163,7 +163,6 @@ export interface Evidence {
 export const unsupportedServices = [
 	"adguard",
 	"traefik",
-	"jellyfin",
 	"emby",
 	"portainer",
 	"proxmox",
@@ -173,7 +172,6 @@ export const unsupportedServices = [
 	"opnsense",
 	"grafana",
 	"immich",
-	"qbittorrent",
 	"transmission",
 	"jellyseerr",
 ] as const;

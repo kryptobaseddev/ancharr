@@ -284,6 +284,8 @@ it("actions: every method and command shape is admin-only, cross-site writes are
 		{ reviewAccess: { providerId: "missing", enabled: true } },
 		{ downloadAccess: { providerId: "missing", enabled: true } },
 		{ action: "download_control_transfer", input: {} },
+		{ sceneAccess: { providerId: "missing", enabled: true } },
+		{ action: "home_turn_on_scene", input: {} },
 		{ routePreview: {} },
 		{ tailscaleTagPreview: {} },
 	];

@@ -22,17 +22,26 @@ export const downloadsControlQueryKey = (userId?: string) =>
 	[...downloadsControlQueryRoot, userId ?? "current"] as const;
 
 /** Drivers that report active playback streams. */
-export const MEDIA_STREAM_DRIVERS: readonly Driver[] = ["plex", "tautulli"];
+export const MEDIA_STREAM_DRIVERS: readonly Driver[] = [
+	"plex",
+	"tautulli",
+	"jellyfin",
+];
 
 export { MEDIA_AUTOMATION_DRIVERS };
 
 /** Dedicated download client drivers. */
-export const DOWNLOAD_CLIENT_DRIVERS: readonly Driver[] = ["sabnzbd", "nzbget"];
+export const DOWNLOAD_CLIENT_DRIVERS: readonly Driver[] = [
+	"sabnzbd",
+	"nzbget",
+	"qbittorrent",
+];
 
 /** Drivers that contribute transfer items or queue summaries to Downloads. */
 export const QUEUE_SOURCE_DRIVERS: readonly Driver[] = [
 	"sabnzbd",
 	"nzbget",
+	"qbittorrent",
 	"radarr",
 	"sonarr",
 	"lidarr",
@@ -177,7 +186,7 @@ export function classifyTransferState(status: string): TransferState {
 	if (/pause|stop|hold/.test(text)) return "paused";
 	if (/error|fail|warn|stall|block|importpending/.test(text)) return "warning";
 	if (/queue|wait|delay|pending/.test(text)) return "queued";
-	if (/download|active|grab|fetch|run|import|extract|verify/.test(text))
+	if (/download|active|grab|fetch|run|import|extract|verify|moving/.test(text))
 		return "active";
 	return "unknown";
 }
@@ -229,6 +238,26 @@ export function collectStreams(
 		sources,
 		streams: collectByKind(sources, ["stream"]),
 	};
+}
+
+/** Library totals. Tautulli repeats what its Plex reports, so the same library is listed once. */
+export function collectLibraries(
+	providers: readonly Provider[],
+	now = Date.now(),
+): MediaReadingEntry[] {
+	const all = collectByKind(
+		summarizeMediaSources(providers, MEDIA_STREAM_DRIVERS, now),
+		["library"],
+	);
+	// The same number, name and total: another server's "Movies" stays listed beside it.
+	const same = ({ item }: MediaReadingEntry) =>
+		[item.id.split(":").at(-1), item.name, item.status].join("\n");
+	const inPlex = new Set(
+		all.filter(({ provider }) => provider.driver === "plex").map(same),
+	);
+	return all.filter(
+		(entry) => entry.provider.driver !== "tautulli" || !inPlex.has(same(entry)),
+	);
 }
 
 /** Confirmed transfers and downloader queue summaries for the Downloads screen. */

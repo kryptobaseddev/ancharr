@@ -698,6 +698,7 @@ export const readingKinds = [
 	"room",
 	"missing",
 	"upcoming",
+	"library",
 ] as const satisfies readonly ReadingItem["kind"][];
 
 export interface CustomCheck {
@@ -786,7 +787,9 @@ export function evaluateCustomCheck(
 		if (check.match.driver && provider.driver !== check.match.driver) continue;
 		if (!provider.reading?.ok) continue;
 		for (const item of provider.reading.items) {
-			if (check.match.kind && item.kind !== check.match.kind) continue;
+			// Library totals came later: a check without a kind keeps meaning what it meant.
+			if (item.kind !== (check.match.kind ?? item.kind)) continue;
+			if (item.kind === "library" && !check.match.kind) continue;
 			if (name && !item.name.toLowerCase().includes(name)) continue;
 			if (!matches(fieldValue(item, check), check)) continue;
 			out.push({

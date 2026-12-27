@@ -1,4 +1,4 @@
-import type { Provider } from "#/lib/adapters/providers";
+import type { Driver, Provider } from "#/lib/adapters/providers";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import type { HubHost, HubService } from "./hub-data";
 import {
@@ -132,9 +132,14 @@ export function recordTag(
  * Saved NAS connections at exactly this device's address or an alias; never a network call. One
  * saved by name matches nothing: the address it is pinned to may be the proxy in front of the NAS.
  */
-export function matchNasProviders(
+export const matchNasProviders = (host: HubHost, providers: Provider[]) =>
+	matchDeviceProviders(host, providers, ["synology", "ugreen"]);
+
+/** Saved connections of these kinds at exactly this device's address or an alias. */
+export function matchDeviceProviders(
 	host: HubHost,
 	providers: Provider[],
+	drivers: readonly Driver[],
 ): Provider[] {
 	const ips = new Set(
 		[host.ip, ...(host.aliasIps ?? [])]
@@ -142,7 +147,7 @@ export function matchNasProviders(
 			.filter(Boolean),
 	);
 	return providers.filter(({ driver, baseUrl }) => {
-		if (driver !== "synology" && driver !== "ugreen") return false;
+		if (!drivers.includes(driver)) return false;
 		try {
 			return ips.has(new URL(baseUrl).hostname.toLowerCase());
 		} catch {

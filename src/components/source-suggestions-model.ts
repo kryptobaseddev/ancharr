@@ -217,13 +217,16 @@ const mediaDrivers = new Set<Driver>([
 	"overseerr",
 	"plex",
 	"tautulli",
+	"jellyfin",
 	"sabnzbd",
 	"nzbget",
+	"qbittorrent",
 ]);
 
 const mediaCategoryByDriver: Partial<Record<Driver, string>> = {
 	plex: "Media",
 	tautulli: "Media",
+	jellyfin: "Media",
 	radarr: "Automation",
 	sonarr: "Automation",
 	lidarr: "Automation",
@@ -232,6 +235,7 @@ const mediaCategoryByDriver: Partial<Record<Driver, string>> = {
 	overseerr: "Requests",
 	sabnzbd: "Downloads",
 	nzbget: "Downloads",
+	qbittorrent: "Downloads",
 };
 
 /** A reading counts as stale after two missed automatic intervals, or 24h without a schedule. */
@@ -662,7 +666,11 @@ function summarizeReadingItems(items: ReadingItem[]): string {
 	}
 	const parts = [...byKind.entries()]
 		.slice(0, 3)
-		.map(([kind, count]) => `${count} ${kind}${count === 1 ? "" : "s"}`);
+		.map(([kind, count]) =>
+			count === 1
+				? `1 ${kind}`
+				: `${count} ${kind === "library" ? "libraries" : `${kind}s`}`,
+		);
 	return `Confirmed check · ${parts.join(" · ")}`;
 }
 

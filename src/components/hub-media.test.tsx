@@ -17,6 +17,7 @@ import {
 import {
 	classifyTransferState,
 	collectDownloads,
+	collectLibraries,
 	collectLibraryActivity,
 	collectPendingRequests,
 	collectStreams,
@@ -295,6 +296,68 @@ it("derives streams, transfers, library activity, and pending requests strictly 
 	);
 });
 
+it("lists each library once with its source and age, and none from a failed check", () => {
+	const library = (driver: string, key: string, name: string) => ({
+		id: `${driver}:library:${key}`,
+		name,
+		kind: "library" as const,
+		status: "428 movies",
+	});
+	const reading = (checkedAt: string, items: ReturnType<typeof library>[]) => ({
+		ok: true,
+		checkedAt,
+		detail: "",
+		items,
+	});
+	const plex = {
+		...plexProvider,
+		reading: reading(STALE_AT, [library("plex", "1", "Movies")]),
+	};
+	const tautulli: Provider = {
+		...plexProvider,
+		id: "prov-tautulli",
+		driver: "tautulli",
+		name: "Tautulli",
+		reading: reading(FRESH_AT, [
+			library("tautulli", "1", "Movies"),
+			library("tautulli", "2", "Music"),
+		]),
+	};
+	const listed = (providers: Provider[]) =>
+		collectLibraries(providers, NOW).map(
+			({ provider, item }) => `${provider.driver} ${item.name}`,
+		);
+	expect(listed([plex, tautulli])).toEqual(["plex Movies", "tautulli Music"]);
+	expect(
+		listed([{ ...plex, reading: { ...plex.reading, ok: false } }, tautulli]),
+	).toEqual(["tautulli Movies", "tautulli Music"]);
+	const show = (providers: Provider[]) =>
+		renderToStaticMarkup(
+			<MediaView
+				model={makeModel({ providers })}
+				services={[]}
+				inspect={() => {}}
+				onOpenDownloads={() => {}}
+				onOpenRequests={() => {}}
+				onSelectService={() => {}}
+				now={NOW}
+			/>,
+		);
+	expect(show([plex])).toMatch(/Movies.*Home Plex · 428 movies.*Out of date/s);
+	expect(show([plexProvider])).toContain("holds no library totals");
+	const failed = { ...plex, reading: { ...plex.reading, ok: false } };
+	expect(show([failed])).toContain("unknown until a check succeeds");
+	expect(show([radarrFailedProvider])).not.toContain("media-library");
+	// Another server's library of the same name has another total: both stay.
+	const cabin = {
+		...tautulli,
+		reading: reading(FRESH_AT, [
+			{ ...library("tautulli", "1", "Movies"), status: "96 movies" },
+		]),
+	};
+	expect(listed([plex, cabin])).toEqual(["plex Movies", "tautulli Movies"]);
+});
+
 it("enforces admin opt-in, supported-driver, and driver-specific status boundaries in transferControlCapability", () => {
 	const memberCap = transferControlCapability(sabProvider, false, {
 		controlsEnabled: true,
@@ -477,7 +540,7 @@ it("renders signed-in MediaView with real streams, pipeline activity, stale/fail
 			now={NOW}
 		/>,
 	);
-	expect(emptyAdminHtml).toContain("Connect Plex or Tautulli to see");
+	expect(emptyAdminHtml).toContain("Connect Plex, Jellyfin or Tautulli to see");
 	expect(emptyAdminHtml).toContain("Add them in Connections.");
 	expect(emptyAdminHtml).not.toContain("Pair ");
 	expect(emptyAdminHtml).not.toContain("paired");

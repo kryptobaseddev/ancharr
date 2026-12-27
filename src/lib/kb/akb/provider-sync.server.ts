@@ -31,6 +31,7 @@ import { withPrimary } from "./runtime.server";
 export const KB_SYNC_DRIVERS = [
 	"plex",
 	"tautulli",
+	"jellyfin",
 	"synology",
 	"ugreen",
 	"home-assistant",
@@ -170,7 +171,11 @@ function buildDesiredReadings(
 		return desired;
 	}
 	const streams = reading.items.filter(({ kind }) => kind === "stream");
-	if (provider.driver === "plex" || provider.driver === "tautulli")
+	if (
+		provider.driver === "plex" ||
+		provider.driver === "tautulli" ||
+		provider.driver === "jellyfin"
+	)
 		add(
 			`${provider.driver}:streams`,
 			"playback",
@@ -183,6 +188,8 @@ function buildDesiredReadings(
 		add(statusItem(provider), `${label} status`, "Ready", []);
 	for (const item of reading.items) {
 		if (item.kind === "stream") continue;
+		// A total that was not read is no knowledge.
+		if (item.kind === "library" && !/^\d/.test(item.status)) continue;
 		add(
 			item.id,
 			item.name,

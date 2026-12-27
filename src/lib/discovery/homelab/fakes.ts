@@ -1410,6 +1410,60 @@ export function nasExport(
 	};
 }
 
+/** Jellyfin: the key goes in the MediaBrowser Authorization header; public info needs none. */
+export function jellyfin(base: Base & { key: string }): SimService {
+	return {
+		...base,
+		truth: driver("jellyfin"),
+		source: "https://api.jellyfin.org (Authorization: MediaBrowser Token)",
+		credential: { token: base.key },
+		handler: (request) => {
+			if (request.path === "/System/Info/Public")
+				return json({
+					LocalAddress: "http://10.20.0.41:8096",
+					ServerName: "media",
+					Version: "10.10.3",
+					ProductName: "Jellyfin Server",
+					OperatingSystem: "",
+					Id: "f1e2d3c4b5a6",
+					StartupWizardCompleted: true,
+				});
+			if (request.path === "/")
+				return { status: 302, headers: { location: "web/" } };
+			if (request.path === "/web/")
+				return page("Jellyfin", '<div class="skinHeader"></div>');
+			if (request.headers.authorization !== `MediaBrowser Token="${base.key}"`)
+				return text("", 401);
+			if (request.path === "/Sessions") return json([]);
+			if (request.path === "/Items/Counts")
+				return json({ MovieCount: 12, SeriesCount: 3, AlbumCount: 0 });
+			return notFound();
+		},
+	};
+}
+
+/** qBittorrent 5.2 or newer: an API key as a bearer token; anything else is refused. */
+export function qbittorrent(base: Base & { key: string }): SimService {
+	return {
+		...base,
+		truth: driver("qbittorrent"),
+		source:
+			"https://github.com/qbittorrent/qBittorrent WebAPI_Changelog.md and src/webui/webapplication.cpp",
+		credential: { token: base.key },
+		handler: (request) => {
+			if (request.path === "/")
+				return page(
+					"qBittorrent WebUI",
+					'<img src="images/qbittorrent-tray.svg" alt="qBittorrent logo"><form id="loginform"></form>',
+				);
+			if (request.headers.authorization !== `Bearer ${base.key}`)
+				return text("Forbidden", 403);
+			if (request.path === "/api/v2/torrents/info") return json([]);
+			return notFound();
+		},
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Unsupported products (must be named, never connected as a supported driver)
 
@@ -1434,19 +1488,6 @@ export const unsupportedHandlers = {
 				startDate: "2026-12-20T00:00:00Z",
 			}),
 		"/dashboard/": () => page("Traefik", '<div id="q-app"></div>'),
-	}),
-	jellyfin: routes({
-		"/System/Info/Public": () =>
-			json({
-				LocalAddress: "http://10.20.0.41:8096",
-				ServerName: "media",
-				Version: "10.10.3",
-				ProductName: "Jellyfin Server",
-				OperatingSystem: "",
-				Id: "f1e2d3c4b5a6",
-				StartupWizardCompleted: true,
-			}),
-		"/web/": () => page("Jellyfin", '<div class="skinHeader"></div>'),
 	}),
 	grafana: routes({
 		"/api/health": () =>
@@ -1476,10 +1517,6 @@ export const unsupportedHandlers = {
 			}),
 		"/manage/account/login": () =>
 			page("UniFi Network", '<div id="unifi"></div>'),
-	}),
-	qbittorrent: routes({
-		"/": () => page("qBittorrent Web UI", '<form id="loginform"></form>'),
-		"/api/v2/app/version": () => text("Forbidden", 403),
 	}),
 	transmission: routes({
 		"/transmission/rpc": () => ({

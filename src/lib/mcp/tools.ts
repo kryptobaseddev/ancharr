@@ -38,6 +38,14 @@ import {
 import type { Driver } from "#/lib/adapters/providers";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
 import {
+	approveSceneControl,
+	listScenes,
+	prepareSceneControl,
+	SCENE_CONTROL_ACTION,
+	sceneControlInputSchema,
+	sceneRows,
+} from "#/lib/adapters/scene-control.server";
+import {
 	keepAuditContext,
 	notesRead,
 	runAsAssistant,
@@ -377,10 +385,10 @@ export const assistantGuidance = [
 export const domainDrivers = {
 	network: ["technitium", "pihole", "npm", "caddy", "tailscale"],
 	containers: ["docker"],
-	media: ["plex", "tautulli"],
+	media: ["plex", "tautulli", "jellyfin"],
 	automation: ["radarr", "sonarr", "lidarr", "bazarr", "prowlarr"],
 	requests: ["overseerr"],
-	downloads: ["sabnzbd", "nzbget"],
+	downloads: ["sabnzbd", "nzbget", "qbittorrent"],
 	storage: ["synology", "ugreen"],
 	smarthome: ["home-assistant"],
 } as const satisfies Record<string, readonly Driver[]>;
@@ -390,10 +398,10 @@ export const hubDomains = Object.keys(domainDrivers) as HubDomain[];
 const domainLabels: Record<HubDomain, string> = {
 	network: "DNS, proxy or Tailscale",
 	containers: "Docker",
-	media: "Plex or Tautulli",
+	media: "Plex, Jellyfin or Tautulli",
 	automation: "Radarr, Sonarr or another *arr",
 	requests: "Overseerr",
-	downloads: "SABnzbd or NZBGet",
+	downloads: "SABnzbd, NZBGet or qBittorrent",
 	storage: "Synology or UGREEN",
 	smarthome: "Home Assistant",
 };
@@ -912,7 +920,7 @@ export const actionRegistry: readonly Action[] = [
 	),
 	readAction(
 		"kb_list_readings",
-		"List synchronized Plex/Tautulli, read-only NAS RAID, and Home Assistant observations stored in the knowledge base with AKB citations and freshness timestamps. Reads KB state only; no provider calls.",
+		"List synchronized Plex/Tautulli/Jellyfin, read-only NAS RAID, and Home Assistant observations stored in the knowledge base with AKB citations and freshness timestamps. Reads KB state only; no provider calls.",
 		z.strictObject({
 			providerId: z.string().trim().min(1).max(128).optional(),
 			limit: z.number().int().min(1).max(500).default(200),
@@ -1093,6 +1101,23 @@ export const actionRegistry: readonly Action[] = [
 		capability: "media.propose",
 	},
 	readAction(
+		"home_list_scenes",
+		"List Home Assistant connections with their opt-in state and the scenes of the last check, with what each one switches. Saved data only; Home Assistant is not contacted.",
+		empty,
+		sceneRows,
+		listScenes,
+		"providers.read",
+	),
+	{
+		...writeAction(
+			SCENE_CONTROL_ACTION,
+			"Propose turning on one Home Assistant scene on an opted-in connection. An admin must confirm it in Ancharr.",
+			sceneControlInputSchema,
+			prepareSceneControl,
+		),
+		capability: "home.propose",
+	},
+	readAction(
 		"downloads_list_transfers",
 		"List SABnzbd and NZBGet download connections with opt-in state and transfers from the last confirmed check. Saved data only; no provider calls.",
 		empty,
@@ -1215,6 +1240,8 @@ export async function approveAs(
 	if (approve) return approve(id, planHash, { ...owner, acting }, deps);
 	if (job?.action === OVERSEERR_REVIEW_ACTION)
 		return approveOverseerrReview(id, planHash, job, deps);
+	if (job?.action === SCENE_CONTROL_ACTION)
+		return approveSceneControl(id, planHash, job, deps);
 	if (job?.action === DOWNLOAD_CONTROL_ACTION)
 		return approveDownloadControl(id, planHash, job, deps);
 	if (job?.action === ROUTINES_RUN_ACTION)

@@ -82,6 +82,18 @@ export const capabilityMatrix: CapabilityRow[] = [
 		status: owner("Grants the agent authority over another system."),
 	},
 	{
+		area: "Connections",
+		setting: "Let Ancharr turn on the scenes of a Home Assistant connection",
+		surface: "POST /api/actions sceneAccess",
+		status: owner("Grants the agent authority over another system."),
+	},
+	{
+		area: "Smart home",
+		setting: "Turn on a scene",
+		surface: "POST /api/actions action=home_turn_on_scene",
+		status: tool("home_turn_on_scene"),
+	},
+	{
 		area: "Media",
 		setting: "Pause or resume a download transfer",
 		surface: "POST /api/actions action=download_control_transfer",

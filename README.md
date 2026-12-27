@@ -13,7 +13,7 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.11.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.12.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -85,12 +85,14 @@ Read-only connections cover eight hub areas (every driver maps to one area in `h
 |---|---|
 | **Network** | Technitium DNS, Pi-hole, NGINX Proxy Manager, Caddy, Tailscale |
 | **Containers** | Docker Engine |
-| **Media** | Plex, Tautulli |
+| **Media** | Plex, Jellyfin, Tautulli |
 | **Media automation** | Radarr, Sonarr, Lidarr, Bazarr, Prowlarr |
 | **Requests** | Overseerr |
-| **Downloads** | SABnzbd, NZBGet |
+| **Downloads** | SABnzbd, NZBGet, qBittorrent (5.2 or newer) |
 | **Storage** | Synology NAS, UGREEN NAS (local export reader) |
 | **Smart home** | Home Assistant |
+
+Three of them can also change something, each off until an administrator allows it for that connection and confirmed one at a time: approve or decline an Overseerr request, pause or resume a SABnzbd or NZBGet download, and turn on a Home Assistant scene.
 
 Two kinds of agent work with Ancharr, with different rights. Hub AI, in the chat of a signed-in administrator, applies small changes at once, each with an undo: Ancharr's own settings, and notes nobody has confirmed. What makes Ancharr watch less, and any change to another system, waits for an admin's approval. Outside agents (MCP and the CLI) can only read and propose. Both use one versioned action registry, whose tools fall into four groups:
 
@@ -412,7 +414,7 @@ Success is reported only when the read-back shows the same device with only `tag
 
 Ancharr does not sign in directly to Synology or UGREEN NAS devices. It reads a local export that you run and secure. The repository includes an early read-only Ancharr Agent (see [agent/README.md](agent/README.md)), but it does not yet cover these devices by itself. An admin adds a **Synology NAS** or **UGREEN NAS** connection that points at the exporter. When the admin selects **Check**, Ancharr sends one `GET <address>/ancharr-nas-export.json` (with an optional `Authorization: Bearer <token>`) to a private RFC 1918 address and nothing else.
 
-- **Synology:** copy values unchanged from SNMP, as defined in Synology's *DiskStation MIB Guide*: `diskName`, `diskModel`, `diskStatus`, `diskHealthStatus` (DSM 7.1 and later), `diskTemperature`, `raidName`, `raidStatus`, `raidFreeSize` and `raidTotalSize`. Key rows by name, not by SNMP index.
+- **Synology:** copy values unchanged from SNMP, as defined in Synology's *DiskStation MIB Guide*: `diskName`, `diskModel`, `diskStatus`, `diskHealthStatus` (DSM 7.1 and later), `diskTemperature`, `raidName`, `raidStatus`, `raidFreeSize` and `raidTotalSize`. Key rows by name, not by SNMP index. An optional `system` object with `cpuUtilization`, `memUtilization` (both in percent) and `temperature` (°C), from the *System MIB*, puts these on the page of the device.
 - **UGREEN:** copy `data.volumes` from the UGOS Pro Local Open API (`GET /v1/storage/volumes`). Only a native UGOS app with the `STORAGE.GET_VOLUME` permission can call it, over the NAS's Unix socket. It reports volume usage only, so Ancharr shows no drive or pool health for UGREEN.
 
 The Ancharr Agent is a Rust core that collects generic Linux sysfs and ZFS data and serves it on loopback only. It does not read Synology MIB or UGOS volume data, it is not packaged for any NAS yet, and it has been tested with synthetic data only. A real NAS still needs a vendor-specific collector and a separate HTTPS bridge before the hub can reach it, and neither is included.

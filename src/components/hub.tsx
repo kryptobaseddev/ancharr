@@ -846,6 +846,9 @@ const ContainerLogsPanel = lazyScreen(async () => ({
 const SmartHome = lazyScreen(async () => ({
 	default: (await import("./smart-home")).SmartHome,
 }));
+const SceneControl = lazyScreen(async () => ({
+	default: (await import("./scene-control")).SceneControl,
+}));
 const MediaRequests = lazyScreen(async () => ({
 	default: (await import("./media-requests")).MediaRequests,
 }));
@@ -951,7 +954,9 @@ export function pageScreens(hash: string, access: NavAccess) {
 		case "containers":
 			return [ContainerInventory];
 		case "smart":
-			return [SmartHome];
+			return !sample && signedIn && isAdmin
+				? [SmartHome, SceneControl]
+				: [SmartHome];
 		case "requests":
 			return !sample && signedIn && isAdmin ? [MediaRequests] : [];
 		default:
@@ -3219,6 +3224,14 @@ export function Workspace({
 						onMedia={sample ? () => go("media") : undefined}
 						busy={connections.busy}
 						failed={connections.failed}
+						scenes={
+							!sample && connections.isAdmin ? (
+								<SceneControl
+									userId={session?.user.id}
+									onUnauthorized={onUnauthorized}
+								/>
+							) : undefined
+						}
 					/>
 				);
 			case "media":
