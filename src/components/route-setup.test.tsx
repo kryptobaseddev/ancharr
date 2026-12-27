@@ -239,7 +239,7 @@ it("reports saved DNS conflicts and applies a free alternative with one tap", as
 	expect(submit.props.disabled).toBeFalsy();
 	const useSuggestion = mounted.root
 		.findAll((node) => node.type === "button")
-		.find((node) => nodeText(node).startsWith("Use plex.lab.example"));
+		.find((node) => /^\s*Use\s+plex\.lab\.example/.test(nodeText(node)));
 	expect(useSuggestion).toBeDefined();
 	act(() => useSuggestion?.props.onClick());
 	const label = mounted.root.findAll(

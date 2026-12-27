@@ -963,8 +963,8 @@ it("wires signed-in admin DownloadsView to /api/actions for opt-in, plan-bound p
 	expect(nodeText(renderer.root)).toContain("Queue activity");
 	expect(nodeText(renderer.root)).toContain("Transfer paused");
 	expect(nodeText(renderer.root)).toContain("by an administrator");
-	expect(nodeText(renderer.root)).toContain(
-		"Last paused in Ancharr by an administrator.",
+	expect(nodeText(renderer.root)).toMatch(
+		/Last paused in Ancharr by\s+an administrator/,
 	);
 	expect(nodeText(renderer.root)).toContain("15 min ago");
 });

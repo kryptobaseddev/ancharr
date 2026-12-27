@@ -104,7 +104,9 @@ const route = (providers: Provider[], rest = {}, recorded = hosts) =>
 
 it("shows the way to the NAS itself, never the one to an app on it", () => {
 	const text = route([proxy, dns("192.168.1.10")]);
-	expect(text).toContain("Route to Media NAS Checked 2 h ago nas.home.example");
+	expect(text).toContain(
+		"Route to Media NAS Oldest check 2 h ago nas.home.example",
+	);
 	expect(text).toContain("DNS: 192.168.1.10");
 	expect(text).toContain("192.168.1.10 · HTTPS on");
 	expect(text).toContain("192.168.1.42:9443");

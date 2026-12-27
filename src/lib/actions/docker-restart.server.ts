@@ -301,7 +301,8 @@ async function prepare(
 	] as const) {
 		if (!id) throw new ActionFailure(409, `${name} is not set`);
 		await inspect({ ...input, containerId: id }, deps).catch((error) => {
-			if (error instanceof ActionFailure && error.status === 404)
+			// The JSON transport answers 502 for every refusal; its message has the real status.
+			if (error instanceof ActionFailure && error.message.endsWith("HTTP 404"))
 				throw new ActionFailure(
 					409,
 					`The container in ${name} no longer exists. Save its current ID before a restart.`,
