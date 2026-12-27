@@ -719,7 +719,9 @@ it("keeps the switchable things of a large home by name, without states, noise o
 			...Array.from({ length: lamps }, (_, index) => ({
 				entity_id: `light.lamp_${String(index).padStart(3, "0")}`,
 				state: state(index),
-				attributes: { friendly_name: index ? `Lamp ${index}` : "Desk (old)" },
+				attributes: {
+					friendly_name: index ? `Lamp ${index}` : "Desk - latest (old)",
+				},
 			})),
 			...["climate", "cover", "fan", "sensor", "sun", "update"].map(
 				(domain) => ({ entity_id: `${domain}.one`, state: "on" }),
@@ -763,7 +765,9 @@ it("keeps the switchable things of a large home by name, without states, noise o
 		summary: expect.stringContaining("Not reachable"),
 		checkedAt: later.checkedAt,
 	});
-	expect(rows.map(({ summary }) => summary).join()).toContain("Desk (old)");
+	expect(rows.map(({ summary }) => summary).join()).toContain(
+		"Desk - latest (old)",
+	);
 	expect(
 		await t.compileAgentContextPack(undefined, "Lamp Not reachable"),
 	).toContain("Not reachable");

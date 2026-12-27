@@ -76,12 +76,13 @@ function checkedArchive(input: unknown) {
 	return archive;
 }
 
-// AKB's version/date detector is private. It also refuses marks such as "(old)". Keep digits in
+// AKB's version/date detector is private. It also refuses "(old)" or "-final" but not the bare
+// word, so punctuation becomes a space here. Keep digits in
 // the searchable data, never in headers, and avoid splitting a surrogate pair at the title limit.
 export function header(title: string, kind: string) {
 	const label = title
 		.replace(/(?:\bv)?\p{N}+(?:[._:/-]\p{N}+)*/giu, " ")
-		.replace(/[()[\]]/g, " ")
+		.replace(/[^\p{L}\p{M}\p{N}'’]+/gu, " ")
 		.replace(/\s+/g, " ")
 		.slice(0, 500)
 		.replace(/\p{Surrogate}$/u, "")
