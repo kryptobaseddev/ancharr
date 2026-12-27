@@ -276,6 +276,48 @@ it("distinguishes loading and failed activity", () => {
 	expect(failed).not.toContain("Loading notification activity");
 });
 
+it("says when the shown activity could not be refreshed", () => {
+	const html = renderToStaticMarkup(
+		view({ model: { data: data(), failed: true } }),
+	);
+	expect(html).toContain("Could not refresh");
+	expect(html).toContain("Synthetic connection failed");
+	expect(renderToStaticMarkup(view())).not.toContain("Could not refresh");
+});
+
+it("says that checks are not running, with and without open findings", () => {
+	const down = "Automatic checks are not running. Restart Ancharr.";
+	const html = (findings: BriefingFinding[]) => {
+		const model = data({ findings });
+		model.briefing.headline = down;
+		if (!findings.length) model.briefing.status = "unchecked";
+		return renderToStaticMarkup(
+			view({ model: { data: model, failed: false } }),
+		);
+	};
+	expect(html(defaultFindings)).toContain(down);
+	expect(html([])).toContain(down);
+	expect(html([])).not.toContain("nothing to check yet");
+	expect(html([])).not.toContain("Nothing needs you");
+});
+
+it("marks what was acknowledged and links a check that could not run to Routines", () => {
+	const stopped = {
+		...finding({
+			severity: "warning",
+			title: "The routines could not run",
+			routine: "stalled-downloads",
+		}),
+		subject: { type: "host" as const, id: "ancharr-checks", name: "Ancharr" },
+		acknowledged: true,
+	};
+	const html = renderToStaticMarkup(
+		view({ model: { data: data({ findings: [stopped] }), failed: false } }),
+	);
+	expect(html).toContain("Acknowledged");
+	expect(html).toContain("Open Routines: The routines could not run");
+});
+
 it("distinguishes offline cached activity from an offline empty state", () => {
 	setOnlineStatusForTests(false);
 	const cached = renderToStaticMarkup(view());

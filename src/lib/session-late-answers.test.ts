@@ -78,19 +78,19 @@ it("Better Auth: only a 401 for the current session removes the copy", async () 
 		location: { origin: "http://localhost" },
 	});
 	const key = "ancharr.privateOfflineSnapshot.v1";
-	const ask = () =>
+	// The client keeps the fetch it was made with, so the answer is given per call.
+	const ask = (customFetchImpl: () => Promise<Response>) =>
 		authClient.$fetch("http://localhost/api/auth/list-sessions", {
 			method: "GET",
+			customFetchImpl,
 		});
-	vi.stubGlobal("fetch", async () => {
+	await ask(async () => {
 		signIn("synthetic-b");
 		// The next person's own copy, saved before the late answer arrives.
 		stored.set(key, "copy");
 		return refused();
 	});
-	await ask();
 	expect(stored.get(key)).toBe("copy");
-	answer401();
-	await ask();
+	await ask(async () => refused());
 	expect(stored.has(key)).toBe(false);
 });

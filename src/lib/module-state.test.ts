@@ -58,6 +58,12 @@ const allowed: Record<string, string> = {
 		"the open file; checked on every refresh",
 	"lib/kb/akb/runtime.server.ts store":
 		"the open file; checked on every refresh",
+	"lib/auth-client.ts sentFor":
+		"browser-only; ties an answer to the session its request was sent for",
+	"lib/offline-snapshot.ts knownSession":
+		"browser-only; the last session this page was told about",
+	"lib/offline-snapshot.ts sessionEpoch":
+		"browser-only counter of session changes; holds no content",
 	"lib/offline-snapshot.ts activeOwner":
 		"browser-only owner of the saved offline page; set in an effect, which a server render never runs",
 	"lib/offline-snapshot.ts boundStorage":

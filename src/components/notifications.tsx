@@ -34,9 +34,13 @@ type Activity = {
 	detail: string;
 	firstSeen?: string;
 	page: DesktopPage;
+	acknowledged?: boolean;
 };
 
 function handlingPage(finding: BriefingFinding): DesktopPage {
+	// A check that could not run is about the routines, whichever one it was.
+	if (finding.subject.id === "ancharr-checks") return "routines";
+	if (finding.routine === "inventory-drift") return "containers";
 	if (finding.routine === "stalled-downloads") return "downloads";
 	if (finding.routine === "pending-approvals") return "ai";
 	if (
@@ -93,6 +97,7 @@ export function NotificationCenter({
 				detail: item.detail,
 				firstSeen: item.firstSeen,
 				page: handlingPage(item),
+				acknowledged: item.acknowledged,
 			}),
 		),
 	);
@@ -114,6 +119,11 @@ export function NotificationCenter({
 						: "Notification activity will load when you reconnect."}
 				</output>
 			)}
+			{!sample && online && data && model.failed && (
+				<p role="alert" className="notification-state">
+					Could not refresh · Showing the last loaded activity.
+				</p>
+			)}
 			{!sample && data && !data.canManage && (
 				<output className="notification-state">
 					Member access · Findings and rule settings are read-only. An
@@ -127,6 +137,8 @@ export function NotificationCenter({
 				<h2 id="notification-activity" className="hub-heading">
 					Open findings
 				</h2>
+				{/* Says when checks are not running, whatever is still open below. */}
+				{data && <p className="hub-caption">{data.briefing.headline}</p>}
 				{!data ? (
 					<p
 						className="notification-empty"
@@ -155,6 +167,7 @@ export function NotificationCenter({
 													className={`notification-severity notification-severity-${item.severity}`}
 												>
 													{severityLabel[item.severity]}
+													{item.acknowledged && " · Acknowledged"}
 												</p>
 												<strong>{item.title}</strong>
 												{item.detail && (
@@ -178,7 +191,8 @@ export function NotificationCenter({
 								})}
 							</ul>
 						) : (
-							!storage.length && (
+							!storage.length &&
+							data.briefing.status !== "unchecked" && (
 								<p className="notification-empty">
 									<CheckCircle2 aria-hidden className="size-5 shrink-0" />
 									{emptyBriefingText(data.briefing)}
