@@ -58,6 +58,23 @@ const allowed: Record<string, string> = {
 		"the open file; checked on every refresh",
 	"lib/kb/akb/runtime.server.ts store":
 		"the open file; checked on every refresh",
+	"lib/offline-snapshot.ts activeOwner":
+		"browser-only owner of the saved offline page; set in an effect, which a server render never runs",
+	"lib/offline-snapshot.ts boundStorage":
+		"browser-only; set once a window can tell of another tab",
+	"lib/offline-snapshot.ts cachedParsed":
+		"browser-only copy of this browser's saved offline page; without browser storage it stays empty",
+	"lib/offline-snapshot.ts cachedRaw":
+		"browser-only copy of this browser's saved offline page; without browser storage it stays empty",
+	"lib/offline-snapshot.ts listeners":
+		"browser-only store subscriptions; a server render never subscribes",
+	"lib/offline-snapshot.ts snapshotEpoch":
+		"browser-only counter that ends reads begun before a sign-out; holds no content",
+	"lib/offline-status.ts boundWindow":
+		"browser-only; set once the window listeners are on",
+	"lib/offline-status.ts forcedOnline": "set by tests only",
+	"lib/offline-status.ts listeners":
+		"browser-only store subscriptions; a server render never subscribes",
 	"lib/owner-proof.server.ts issued":
 		"proof within one request; another copy refuses it",
 	"lib/rate-limit.server.ts failuresPerMinute": "shared through globalThis",
