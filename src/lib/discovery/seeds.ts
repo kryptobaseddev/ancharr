@@ -1,7 +1,6 @@
 import type { Driver, Provider, ReadingItem } from "#/lib/adapters/providers";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
-import { leadHost } from "./engine";
-import { isIpv4, parseRange, slash24 } from "./scope";
+import { isIpv4, leadHost, parseRange, slash24 } from "./scope";
 import { untrusted } from "./text";
 import {
 	type Cidr,

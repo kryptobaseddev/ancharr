@@ -1,11 +1,19 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+	Activity,
+	Bell,
 	Box,
 	ChevronRight,
+	Download,
 	Globe,
 	HardDrive,
+	House,
+	Layers,
 	Lock,
+	type LucideIcon,
 	Network,
+	Play,
+	Search,
 } from "lucide-react";
 import { lazy, Suspense, useState, useSyncExternalStore } from "react";
 import {
@@ -277,17 +285,30 @@ export function useConnections({
 	};
 }
 
+const driverIcons: Record<Driver, LucideIcon> = {
+	technitium: Globe,
+	pihole: Globe,
+	npm: Lock,
+	caddy: Lock,
+	docker: Box,
+	tailscale: Network,
+	radarr: Layers,
+	sonarr: Layers,
+	lidarr: Layers,
+	bazarr: Layers,
+	prowlarr: Search,
+	overseerr: Bell,
+	plex: Play,
+	tautulli: Activity,
+	"home-assistant": House,
+	sabnzbd: Download,
+	nzbget: Download,
+	synology: HardDrive,
+	ugreen: HardDrive,
+};
+
 export function DriverIcon({ driver }: { driver: Driver }) {
-	const Icon =
-		driver === "docker"
-			? Box
-			: driver === "npm" || driver === "caddy"
-				? Lock
-				: driver === "tailscale"
-					? Network
-					: networkDrivers.includes(driver)
-						? Globe
-						: HardDrive;
+	const Icon = driverIcons[driver];
 	return (
 		<span className="hub-icon bg-accent text-primary">
 			<Icon aria-hidden />
@@ -367,9 +388,10 @@ const views = {
 		drivers: ["tailscale", ...nasDrivers],
 	},
 	network: {
-		title: "Network readings",
-		kinds: ["dns", "device", "route"],
-		drivers: networkDrivers,
+		title: "DNS and mesh readings",
+		// Proxy routes have their own table on Network.
+		kinds: ["dns", "device"],
+		drivers: ["technitium", "pihole", "tailscale"],
 	},
 	containers: {
 		title: "Container status",

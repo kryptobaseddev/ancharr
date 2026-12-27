@@ -828,6 +828,12 @@ const OAuthAdmin = lazyScreen(async () => ({
 const NetworkTopology = lazyScreen(async () => ({
 	default: (await import("./network-topology")).NetworkTopology,
 }));
+const PrivateRoutes = lazyScreen(async () => ({
+	default: (await import("./network-tables")).PrivateRoutes,
+}));
+const ConnectedServices = lazyScreen(async () => ({
+	default: (await import("./network-tables")).ConnectedServices,
+}));
 const ContainerInventory = lazyScreen(async () => ({
 	default: (await import("./container-inventory")).ContainerInventory,
 }));
@@ -3064,6 +3070,23 @@ export function Workspace({
 							</section>
 						)}
 						{sample && <Traffic />}
+						{!sample && (
+							<SuspenseBoundary
+								fallback={
+									<section className="hub-card" aria-busy="true">
+										<p className="hub-caption">Loading private routes…</p>
+									</section>
+								}
+							>
+								<PrivateRoutes
+									model={connections}
+									hosts={hosts}
+									services={services}
+									inspect={inspect}
+									manage={manageConnections}
+								/>
+							</SuspenseBoundary>
+						)}
 						<ProviderReadings
 							view="network"
 							model={connections}
@@ -3144,6 +3167,23 @@ export function Workspace({
 			case "services":
 				return (
 					<>
+						{!sample && (
+							<SuspenseBoundary
+								fallback={
+									<section className="hub-card" aria-busy="true">
+										<p className="hub-caption">Loading connected services…</p>
+									</section>
+								}
+							>
+								<ConnectedServices
+									model={connections}
+									hosts={hosts}
+									services={services}
+									open={go}
+									manage={manageConnections}
+								/>
+							</SuspenseBoundary>
+						)}
 						<ProviderReadings
 							view="services"
 							model={connections}

@@ -14,6 +14,7 @@ import {
 	type CheckedScope,
 	inScope,
 	isIpv4,
+	leadHost,
 	rangeHosts,
 	ScopeError,
 	validateScope,
@@ -61,8 +62,6 @@ import {
 const tlsFirst = new Set([443, 2376, 5001, 8006, 8443, 8920, 9443]);
 /** Not HTTP: an open port is recorded, never fetched. */
 const nonHttp = new Set([22, 53, 445]);
-const hostnamePattern =
-	/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 /** Check the canary port this often; two timeouts in a row suggest intrusion prevention. */
 const canaryEvery = 200;
 /** Requests in flight to one host at a time. */
@@ -104,16 +103,6 @@ type Work =
 	| { kind: "identify"; target: Target; only?: Fingerprint }
 	| { kind: "resolve"; hint: Hint }
 	| { kind: "canary" };
-
-/** The host part of a lead or redirect target, if it is a plain hostname or IPv4. */
-export function leadHost(value: string): string | null {
-	const host = value.trim().toLowerCase().replace(/\.$/, "");
-	if (/^[\d.]+$/.test(host)) return isIpv4(host) ? host : null;
-	// A bare word ("synology") or localhost is never looked up: only dotted names are leads.
-	// .local is multicast DNS, which a unicast resolver cannot answer.
-	if (!host.includes(".") || /(^|\.)(localhost|local)$/.test(host)) return null;
-	return hostnamePattern.test(host) ? host : null;
-}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
 	if (ms <= 0) return Promise.resolve();

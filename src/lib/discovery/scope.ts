@@ -135,3 +135,16 @@ export function slash24(ip: string): Cidr | null {
 	if (!isPrivateIpv4(ip)) return null;
 	return `${ip.split(".").slice(0, 3).join(".")}.0/24`;
 }
+
+const hostnamePattern =
+	/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+/** The host part of a lead or redirect target, if it is a plain hostname or IPv4. */
+export function leadHost(value: string): string | null {
+	const host = value.trim().toLowerCase().replace(/\.$/, "");
+	if (/^[\d.]+$/.test(host)) return isIpv4(host) ? host : null;
+	// A bare word ("synology") or localhost is never looked up: only dotted names are leads.
+	// .local is multicast DNS, which a unicast resolver cannot answer.
+	if (!host.includes(".") || /(^|\.)(localhost|local)$/.test(host)) return null;
+	return hostnamePattern.test(host) ? host : null;
+}

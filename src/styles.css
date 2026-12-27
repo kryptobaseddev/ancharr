@@ -760,6 +760,7 @@
     .queue-line:last-child { border-bottom: 1px solid var(--border); }
     .queue-head { min-height: 47px; border-radius: 10px; background: var(--secondary); color: var(--muted-foreground); font-size: 13px; }
     .queue-progress { padding-right: 10%; }
+    .table-line { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, .9fr) minmax(0, .9fr); }
     .media-stream-line {
       grid-template-columns: minmax(0, 1.55fr) minmax(0, .9fr) minmax(0, .85fr) minmax(0, 1.25fr);
       gap: 12px;

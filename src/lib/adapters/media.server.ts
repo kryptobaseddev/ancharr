@@ -1,6 +1,11 @@
 import { z } from "zod";
+import { untrusted } from "#/lib/discovery/text";
 import type { ProviderReader } from "./provider-fetch.server";
-import { homeEntityPrefix, type ReadingItem } from "./providers";
+import {
+	homeEntityPrefix,
+	type ReadingItem,
+	requesterLabel,
+} from "./providers";
 
 type Request = Parameters<ProviderReader>[1];
 type Config = Parameters<ProviderReader>[0];
@@ -242,10 +247,77 @@ const overseerrSchema = z.object({
 					})
 					.optional(),
 				seasons: z.array(z.object({ seasonNumber: z.number() })).optional(),
+				requestedBy: z
+					.object({
+						username: z.string().nullish(),
+						plexUsername: z.string().nullish(),
+					})
+					.nullish()
+					.catch(undefined),
 			}),
 		)
 		.default([]),
 });
+
+const overseerrTitleSchema = z.object({
+	id: z.number(),
+	title: z.string().nullish(),
+	name: z.string().nullish(),
+	releaseDate: z.string().nullish(),
+	firstAirDate: z.string().nullish(),
+});
+/** Titles are a courtesy: at most this many, five at a time, and all within this time. */
+const maxTitles = 25;
+const titlesMs = 6_000;
+
+/** Titles by "movie/603", from the request app itself. One that cannot be read is left out. */
+async function overseerrTitles(
+	paths: readonly string[],
+	config: Config,
+	request: Request,
+): Promise<Map<string, string>> {
+	const titles = new Map<string, string>();
+	const queue = [...new Set(paths)].slice(0, maxTitles);
+	const signal = AbortSignal.timeout(titlesMs);
+	const next = async (): Promise<void> => {
+		const path = queue.shift();
+		if (!path || signal.aborted) return;
+		try {
+			const found = overseerrTitleSchema.parse(
+				await request(`/api/v1/${path}`, {
+					headers: apiKey(config.token),
+					signal,
+				}),
+			);
+			const title = untrusted(found.title || found.name || "", 140).text;
+			const year = /^\d{4}/.exec(
+				found.releaseDate || found.firstAirDate || "",
+			)?.[0];
+			if (title && path.endsWith(`/${found.id}`))
+				titles.set(path, year ? `${title} (${year})` : title);
+		} catch {
+			// The request stays listed under its number.
+		}
+		return next();
+	};
+	await Promise.all(Array.from({ length: 5 }, next));
+	return titles;
+}
+
+function requestedSeasons(seasons: { seasonNumber: number }[] = []): string[] {
+	const numbers = [...new Set(seasons.map((s) => s.seasonNumber))].sort(
+		(a, b) => a - b,
+	);
+	const regular = numbers.filter((n) => n > 0);
+	return [
+		...(regular.length
+			? [
+					`${regular.length === 1 ? "Season" : "Seasons"} ${regular.slice(0, 20).join(", ")}${regular.length > 20 ? " and more" : ""}`,
+				]
+			: []),
+		...(numbers.includes(0) ? ["Specials"] : []),
+	];
+}
 
 async function readOverseerr(
 	config: Config,
@@ -254,30 +326,52 @@ async function readOverseerr(
 	const value = await request("/api/v1/request?filter=pending&take=50", {
 		headers: apiKey(config.token),
 	});
-	return parse(overseerrSchema, value, "Overseerr")
+	const pending = parse(overseerrSchema, value, "Overseerr")
 		.results.filter((item) => item.status === 1)
 		.map((item) => {
-			const type = item.media?.mediaType === "tv" ? "Series" : "Movie";
-			const mediaType = item.media?.mediaType;
-			const tmdbId = item.media?.tmdbId;
-			// Public media identity only, so a review can be bound to the exact title.
+			const { mediaType, tmdbId } = item.media ?? {};
+			// The media identity binds a review to the exact title.
 			const identity =
 				(mediaType === "movie" || mediaType === "tv") &&
 				Number.isSafeInteger(tmdbId) &&
 				(tmdbId ?? 0) > 0
-					? { labels: { mediaType, tmdbId: String(tmdbId) } }
-					: {};
+					? { mediaType, tmdbId: String(tmdbId) }
+					: undefined;
 			return {
-				id: `overseerr:request:${item.id}`,
-				name: `${type} request #${item.id}`,
-				kind: "request" as const,
-				status: "Pending",
-				detail: item.seasons?.length
-					? `${item.seasons.length} requested seasons`
-					: type,
-				...identity,
+				item,
+				identity,
+				path: identity && `${identity.mediaType}/${identity.tmdbId}`,
 			};
 		});
+	const titles = await overseerrTitles(
+		pending.flatMap(({ path }) => path ?? []),
+		config,
+		request,
+	);
+	return pending.map(({ item, identity, path }) => {
+		const type = item.media?.mediaType === "tv" ? "Series" : "Movie";
+		const title = path && titles.get(path);
+		const { username, plexUsername } = item.requestedBy ?? {};
+		const requestedBy = untrusted(username || plexUsername || "", 80).text;
+		const labels = {
+			...identity,
+			// An email address is no name to show.
+			...(requestedBy &&
+				!requestedBy.includes("@") && { [requesterLabel]: requestedBy }),
+		};
+		return {
+			id: `overseerr:request:${item.id}`,
+			name: title ?? `${type} request #${item.id}`,
+			kind: "request" as const,
+			status: "Pending",
+			detail: [
+				type,
+				...requestedSeasons(item.seasons),
+				...(title ? [`Request #${item.id}`] : []),
+			].join(" · "),
+			...(Object.keys(labels).length > 0 && { labels }),
+		};
+	});
 }
 
 const plexSchema = z.object({

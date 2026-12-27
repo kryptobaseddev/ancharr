@@ -1,9 +1,9 @@
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
-import { leadHost } from "#/lib/discovery/engine";
 import {
 	type CheckedScope,
 	inScope,
 	isIpv4,
+	leadHost,
 	validateScope,
 } from "#/lib/discovery/scope";
 import {

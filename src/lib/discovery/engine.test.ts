@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { drivers } from "#/lib/adapters/providers";
-import { leadHost, runDiscovery, runFollowUp } from "./engine";
+import { runDiscovery, runFollowUp } from "./engine";
 import { fingerprints, redactSecrets } from "./fingerprints";
+import { leadHost } from "./scope";
 import {
 	bazarrRoutes,
 	type Handler,

@@ -1,5 +1,9 @@
-import { leadHost } from "#/lib/discovery/engine";
-import { inScope, isIpv4, validateScope } from "#/lib/discovery/scope";
+import {
+	inScope,
+	isIpv4,
+	leadHost,
+	validateScope,
+} from "#/lib/discovery/scope";
 import {
 	connectionAddress,
 	containerPorts,

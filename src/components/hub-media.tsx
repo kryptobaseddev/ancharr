@@ -1741,8 +1741,10 @@ export function MemberRequestsView({
 									<Clapperboard aria-hidden />
 								</span>
 								<span className="min-w-0">
-									<strong className="block truncate">{entry.item.name}</strong>
-									<span className="hub-caption block truncate">
+									<strong className="block wrap-anywhere">
+										{entry.item.name}
+									</strong>
+									<span className="hub-caption block wrap-anywhere">
 										{entry.item.detail || entry.item.status}
 									</span>
 								</span>
@@ -1857,7 +1859,7 @@ export function NowPlaying({
 }
 
 /** What stands in for rows, and which sources cannot vouch for what is shown. */
-function SummaryState({
+export function SummaryState({
 	model,
 	sources,
 	empty,
@@ -1935,7 +1937,11 @@ function SummaryState({
 }
 
 /** When the shown readings were made: the oldest one, so nothing looks newer than it is. */
-function CheckedLine({ sources }: { sources: readonly MediaSourceStatus[] }) {
+export function CheckedLine({
+	sources,
+}: {
+	sources: readonly MediaSourceStatus[];
+}) {
 	const read = sources.flatMap(({ provider: { reading } }) =>
 		reading?.ok ? [reading.checkedAt] : [],
 	);

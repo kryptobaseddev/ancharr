@@ -31,6 +31,8 @@ export type OverseerrRequestRow = {
 	requestId: number;
 	name: string;
 	detail: string;
+	/** Only the admin's own page is told. */
+	requestedBy?: string;
 	tmdbId: number | null;
 	checkedAt: string;
 	reviewsEnabled: boolean;
@@ -700,8 +702,8 @@ export function MediaRequests({
 									<Clapperboard aria-hidden />
 								</span>
 								<span className="min-w-0">
-									<strong className="block truncate">{row.name}</strong>
-									<span className="hub-caption block truncate">
+									<strong className="block wrap-anywhere">{row.name}</strong>
+									<span className="hub-caption block wrap-anywhere">
 										{row.detail}
 									</span>
 								</span>
@@ -709,6 +711,12 @@ export function MediaRequests({
 							{stale && <span className="hub-status warn">Out of date</span>}
 						</div>
 						<dl className="space-y-2 text-sm">
+							{row.requestedBy && (
+								<div className="flex justify-between gap-4">
+									<dt className="hub-caption">Requested by</dt>
+									<dd className="min-w-0 wrap-anywhere">{row.requestedBy}</dd>
+								</div>
+							)}
 							<div className="flex justify-between gap-4">
 								<dt className="hub-caption">Source</dt>
 								<dd>{row.providerName}</dd>

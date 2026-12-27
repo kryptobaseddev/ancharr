@@ -14,6 +14,7 @@ import {
 import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
 import { connectionOrigin } from "./pinned-fetch.server";
 import { createProviderRequest, ProviderError } from "./provider-fetch.server";
+import { requesterLabel } from "./providers";
 import {
 	listPublicProviders,
 	openSavedConnection,
@@ -229,9 +230,13 @@ export function prepareOverseerrReview(
 /**
  * Every saved Overseerr connection with its opt-in state, plus pending requests from saved
  * readings. Connections are listed even when the last check failed or found nothing, so an
- * admin can always revoke reviews. No provider calls are made.
+ * admin can always revoke reviews. No provider calls are made. Only the admin's own page is told
+ * who asked: AI and agent keys are not.
  */
-export async function listOverseerrRequests() {
+export async function listOverseerrRequests(
+	_input?: unknown,
+	actor?: ActionActor,
+) {
 	const rows = db
 		.select()
 		.from(providersTable)
@@ -269,6 +274,10 @@ export async function listOverseerrRequests() {
 					requestId: Number(match[1]),
 					name: item.name,
 					detail: item.detail ?? "",
+					...(actor === "ui" &&
+						item.labels?.[requesterLabel] && {
+							requestedBy: item.labels[requesterLabel],
+						}),
 					tmdbId: readingIdentity(item.labels)?.tmdbId ?? null,
 					checkedAt: reading.checkedAt,
 					reviewsEnabled: enabled,
@@ -296,6 +305,7 @@ export const overseerrRequestRows = z.object({
 			requestId: z.number(),
 			name: z.string(),
 			detail: z.string(),
+			requestedBy: z.string().optional(),
 			tmdbId: z.number().nullable(),
 			checkedAt: z.string(),
 			reviewsEnabled: z.boolean(),

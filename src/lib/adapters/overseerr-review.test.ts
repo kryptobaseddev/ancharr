@@ -88,7 +88,11 @@ async function setup() {
 				kind: "request",
 				status: "Pending",
 				detail: "Movie",
-				labels: { mediaType: "movie", tmdbId: "603" },
+				labels: {
+					mediaType: "movie",
+					tmdbId: "603",
+					requestedBy: "Sam Example",
+				},
 			},
 			{
 				id: "overseerr:request:8",
@@ -171,6 +175,7 @@ it("keeps reviews off by default, admin-only, and lists without provider calls",
 			providerId: PROVIDER,
 			requestId: 7,
 			tmdbId: 603,
+			requestedBy: "Sam Example",
 			reviewsEnabled: false,
 		}),
 		expect.objectContaining({
@@ -209,6 +214,13 @@ it("keeps reviews off by default, admin-only, and lists without provider calls",
 			).status,
 		).toBe(400);
 	expect(t.state.posts).toEqual([]);
+	// What members, routines, AI and agent keys read never says who asked.
+	const { listPublicProviders } = await import("./registry.server");
+	const shared = listPublicProviders()[0];
+	expect(shared.reading?.items[0].labels).toEqual({
+		mediaType: "movie",
+		tmdbId: "603",
+	});
 });
 
 it("proposes from MCP only with proposal scope and approves exactly once after a fresh recheck", async () => {
@@ -426,6 +438,8 @@ it("supports Overseerr view, approve, and decline proposals from Hub AI tools wi
 			expect.objectContaining({ requestId: 7, reviewsEnabled: true }),
 		]),
 	);
+
+	expect(JSON.stringify(listed)).not.toContain("Sam Example");
 
 	// Propose decline from Hub AI -> pending only, zero outbound POSTs until admin approves.
 	const declineProposal = (await reviewTool?.execute?.({

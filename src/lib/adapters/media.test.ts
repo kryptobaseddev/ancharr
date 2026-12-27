@@ -256,7 +256,7 @@ it("reads Prowlarr alerts and Bazarr version status", async () => {
 	]);
 });
 
-it("returns only pending Overseerr requests without requester payloads", async () => {
+it("lists pending Overseerr requests by number when no title is known", async () => {
 	const { items, calls } = await read(
 		"overseerr",
 		new Map([
@@ -284,7 +284,7 @@ it("returns only pending Overseerr requests without requester payloads", async (
 			name: "Series request #7",
 			kind: "request",
 			status: "Pending",
-			detail: "2 requested seasons",
+			detail: "Series · Seasons 1, 2",
 		},
 	]);
 	expect(JSON.stringify(items)).not.toContain("private@example.test");
@@ -311,6 +311,92 @@ it("labels Overseerr requests with their public TMDB identity when reported", as
 		undefined,
 		undefined,
 	]);
+});
+
+it("names Overseerr requests by title, bounded in number, time and text", async () => {
+	const list = "/api/v1/request?filter=pending&take=50";
+	const ask = (id: number, mediaType: string, tmdbId: number, rest = {}) => ({
+		id,
+		status: 1,
+		media: { mediaType, tmdbId },
+		...rest,
+	});
+	const { items, calls } = await read(
+		"overseerr",
+		new Map<string, unknown>([
+			[
+				list,
+				{
+					results: [
+						ask(1, "movie", 603, {
+							requestedBy: { username: "Sam", email: "sam@example.test" },
+						}),
+						ask(2, "tv", 95396, {
+							seasons: [{ seasonNumber: 2 }, { seasonNumber: 0 }],
+							requestedBy: { plexUsername: "sam@example.test" },
+						}),
+						ask(3, "movie", 5),
+						ask(4, "movie", 6),
+						ask(5, "movie", 603),
+					],
+				},
+			],
+			[
+				"/api/v1/movie/603",
+				{ id: 603, title: "Film", releaseDate: "1999-03-31" },
+			],
+			[
+				"/api/v1/tv/95396",
+				{ id: 95396, name: "Bad\u202e\nshow", firstAirDate: "" },
+			],
+			// Another title's answer names nothing, and movie 6 fails.
+			["/api/v1/movie/5", { id: 50, title: "Wrong" }],
+		]),
+	);
+	expect(items.map(({ name, detail }) => [name, detail])).toEqual([
+		["Film (1999)", "Movie · Request #1"],
+		["Bad show", "Series · Season 2 · Specials · Request #2"],
+		["Movie request #3", "Movie"],
+		["Movie request #4", "Movie"],
+		["Film (1999)", "Movie · Request #5"],
+	]);
+	expect(items[0].labels).toEqual({
+		mediaType: "movie",
+		tmdbId: "603",
+		requestedBy: "Sam",
+	});
+	expect(JSON.stringify(items)).not.toContain("example.test");
+	// One title is asked for once, with the key and a time limit.
+	expect(calls).toHaveLength(5);
+	expect(calls[1].options).toMatchObject({
+		headers: { "X-Api-Key": "synthetic-token" },
+		signal: expect.any(AbortSignal),
+	});
+
+	const many = await read(
+		"overseerr",
+		new Map([
+			[
+				list,
+				{
+					results: Array.from({ length: 40 }, (_, i) => ask(i, "movie", i + 1)),
+				},
+			],
+		]),
+	);
+	expect(many.items).toHaveLength(40);
+	expect(many.calls).toHaveLength(26);
+
+	const spent = vi
+		.spyOn(AbortSignal, "timeout")
+		.mockReturnValue(AbortSignal.abort());
+	const late = await read(
+		"overseerr",
+		new Map([[list, { results: [ask(1, "movie", 603)] }]]),
+	);
+	spent.mockRestore();
+	expect(late.calls).toHaveLength(1);
+	expect(late.items[0].name).toBe("Movie request #1");
 });
 
 it("maps Plex sessions to playback without user or device details", async () => {

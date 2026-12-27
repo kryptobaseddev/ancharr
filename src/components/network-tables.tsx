@@ -1,0 +1,451 @@
+import type { Driver, Provider, ReadingItem } from "#/lib/adapters/providers";
+import { isIpv4 } from "#/lib/discovery/scope";
+import {
+	connectionAddress,
+	nameCovers,
+	routeUpstream,
+} from "#/lib/discovery/seeds";
+import { isBehindProxy } from "#/lib/kb/named-service";
+import { buildView, urlHost } from "#/lib/topology/view";
+import { relativeTime } from "./briefing";
+import { DriverIcon } from "./connections";
+import type { HubHost, HubService } from "./hub-data";
+import {
+	CheckedLine,
+	type MediaConnectionsModel,
+	SummaryState,
+} from "./hub-media";
+import type { DesktopPage } from "./hub-navigation";
+import type { Inspect } from "./hub-panels";
+import { summarizeMediaSources } from "./media-model";
+
+interface Recorded {
+	hosts: readonly HubHost[];
+	services: readonly HubService[];
+}
+
+/** The saved readings beside the recorded devices, indexed the way the topology checks read them. */
+const viewOf = (providers: readonly Provider[], recorded: Recorded) =>
+	buildView({
+		snapshot: {
+			network: null,
+			hosts: recorded.hosts.map((host) => ({
+				id: host.id,
+				name: host.name,
+				role: host.role,
+				ip: host.ip,
+				aliasIps: host.aliasIps ?? [],
+				status: host.status ?? "active",
+				volumes: [],
+			})),
+			services: [],
+			links: [],
+		},
+		connections: providers,
+		now: new Date(0),
+	});
+
+const notReported = "Not reported";
+
+type View = ReturnType<typeof viewOf>;
+type Route = View["routes"][number];
+
+/** Loopback and Docker's default bridge: the same address on every device, so it names none. */
+const shared = /^(?:127|172\.17)\./;
+const endpointsOf = (route: Route | undefined) =>
+	route?.endpoints.filter(({ ip }) => !shared.test(ip)) ?? [];
+
+/** What the recorded inventory has at the far end of a route. */
+function leadsTo(
+	view: View,
+	route: Route | undefined,
+	services: readonly HubService[],
+): string | undefined {
+	const ends = endpointsOf(route);
+	const named = services.find(
+		(s) =>
+			s.domain &&
+			route?.names.includes(s.domain.toLowerCase()) &&
+			// The name alone decides nothing once the proxy says where the route goes.
+			(isBehindProxy(s) || ends.length === 0),
+	);
+	return (
+		services.find(
+			(s) =>
+				!isBehindProxy(s) &&
+				ends.some((e) => e.ip === s.ip && e.port === s.port),
+		)?.name ??
+		named?.name ??
+		ends.map((e) => view.hostAt(e.ip)?.name).find(Boolean)
+	);
+}
+
+/** What each DNS server's saved records say about one name, and whether that is this proxy. */
+function dnsAnswers(view: View, name: string, proxyIps: readonly string[]) {
+	const servers = view.readable.filter(({ driver }) =>
+		["technitium", "pihole"].includes(driver),
+	);
+	const answers = servers.flatMap((server) => {
+		const at = server.reading?.checkedAt;
+		const found = view.fromRecords(name, server.id);
+		if (found) {
+			const to = found.addresses.join(", ");
+			const elsewhere =
+				proxyIps.length > 0 &&
+				!found.addresses.some((ip) => proxyIps.includes(ip));
+			return [
+				{
+					to,
+					elsewhere,
+					at,
+					text: `${name} points to ${to}${servers.length > 1 ? ` in ${server.name}` : ""}${elsewhere ? `. Ancharr reaches this proxy at ${proxyIps[0]}.` : ""}`,
+				},
+			];
+		}
+		// An IPv6 record, or an alias to a name that is not in the readings.
+		const other = server.reading?.items.find(
+			(item) =>
+				item.kind === "dns" &&
+				!item.id.startsWith("zone:") &&
+				nameCovers(item.name.toLowerCase(), name),
+		);
+		return other
+			? [
+					{
+						to: undefined,
+						elsewhere: false,
+						at,
+						text: `${name} is saved in ${server.name} as ${other.detail ?? "another record"}`,
+					},
+				]
+			: [];
+	});
+	return answers.length || !servers.length
+		? answers
+		: [
+				{
+					to: undefined,
+					elsewhere: false,
+					at: undefined,
+					text: `${name} has no record in the saved DNS readings`,
+				},
+			];
+}
+
+function certificateOf(driver: Driver, item: ReadingItem): string {
+	const tls = item.labels?.tls;
+	if (tls === "on") return "HTTPS on";
+	// Caddy may serve HTTPS on another port or with a certificate of the owner's own.
+	const plain =
+		driver === "npm" ||
+		item.detail?.split(", ").every((listen) => /:80$/.test(listen));
+	return tls === "off" && plain ? "No HTTPS" : notReported;
+}
+
+/** Every proxy route in the saved readings. Says only what the proxy and DNS servers reported. */
+export function privateRoutes(
+	providers: readonly Provider[],
+	recorded: Recorded,
+) {
+	const view = viewOf(providers, recorded);
+	return (["npm", "caddy"] as const).flatMap((driver) =>
+		view.items(driver, "route").map(({ connection, item }) => {
+			// The view leaves out routes that are turned off; they are listed here as such.
+			const route = view.routes.find(
+				(r) => r.connection === connection && r.item === item,
+			);
+			const labels = item.labels ?? {};
+			const to = routeUpstream(item);
+			const raw = labels.upstream ?? (driver === "npm" ? item.detail : "");
+			const more = labels.unread === "upstreams" ? " and others" : "";
+			const dns = (route?.names ?? []).flatMap((name) =>
+				dnsAnswers(view, name, route?.proxyIps ?? []),
+			);
+			const answers = [...new Set(dns.flatMap((d) => d.to ?? []))];
+			return {
+				id: `${connection.id}:${item.id}`,
+				connection,
+				name: `${item.name}${labels.unread === "names" ? " and more" : ""}`,
+				upstream: to ? `${to.host}:${to.port}${more}` : raw || notReported,
+				/** With its scheme, as the proxy wrote it. */
+				forwards: raw ? `${raw}${more}` : notReported,
+				listens: driver === "caddy" ? item.detail : undefined,
+				certificate: certificateOf(driver, item),
+				access: labels.accessListId
+					? (labels.accessList ?? "Access list")
+					: driver === "npm"
+						? "No access list"
+						: notReported,
+				state:
+					item.status === "disabled"
+						? "Turned off"
+						: item.status === "error"
+							? "The proxy reports an error"
+							: undefined,
+				target: leadsTo(view, route, recorded.services),
+				wrong: dns.find((d) => d.elsewhere)?.text,
+				dnsLine: answers.length ? `DNS: ${answers.join(", ")}` : undefined,
+				dns: dns.map((d) => d.text).join("\n") || undefined,
+				dnsAt: dns.flatMap((d) => d.at ?? []).sort()[0],
+			};
+		}),
+	);
+}
+
+/** The recorded device an app runs on. One saved by a proxied name is behind the proxy, not on it. */
+function deviceOf(view: View, provider: Provider): string | undefined {
+	const address = connectionAddress(provider) ?? "";
+	const name = urlHost(provider.baseUrl)?.host ?? "";
+	const proxies = view.routes.filter((r) => r.proxyIps.includes(address));
+	if (isIpv4(name) || !proxies.length) return view.hostAt(address)?.name;
+	return proxies
+		.filter((r) => r.names.some((pattern) => nameCovers(pattern, name)))
+		.flatMap(endpointsOf)
+		.map(({ ip }) => view.hostAt(ip)?.name)
+		.find(Boolean);
+}
+
+const when = (at: string | undefined) => at && new Date(at).toLocaleString();
+
+interface TableProps extends Recorded {
+	model: MediaConnectionsModel;
+	manage?: () => void;
+	now?: number;
+}
+
+/** Signed-in Network card (offline screens 25 & 39), from saved readings only. */
+export function PrivateRoutes({
+	model,
+	hosts,
+	services,
+	inspect,
+	manage,
+	now,
+}: TableProps & { inspect: Inspect }) {
+	const providers = model.failed ? [] : model.providers;
+	const sources = summarizeMediaSources(providers, ["npm", "caddy"], now);
+	const routes = privateRoutes(providers, { hosts, services });
+	// A reading keeps 200 items at most, so a full one may leave routes out.
+	const cut = sources.some(
+		({ provider }) => (provider.reading?.items.length ?? 0) >= 200,
+	);
+	return (
+		<section className="hub-queue" aria-labelledby="network-routes">
+			<header className="flex items-center justify-between gap-2">
+				<div>
+					<h2 id="network-routes" className="hub-heading">
+						Private routes
+					</h2>
+					<CheckedLine sources={sources} />
+				</div>
+				{routes.length > 0 && (
+					<span className="hub-caption">
+						{`${routes.length}${cut ? "+" : ""} ${routes.length === 1 ? "route" : "routes"}`}
+					</span>
+				)}
+			</header>
+			<div className="hub-list">
+				{routes.length > 0 && (
+					<div className="queue-line queue-head table-line">
+						<span>Hostname</span>
+						<span>Upstream</span>
+						<span>Certificate</span>
+						<span>Access</span>
+					</div>
+				)}
+				{routes.map((route) => (
+					<div className="queue-line table-line" key={route.id}>
+						<button
+							type="button"
+							className="hub-row max-md:col-span-2"
+							onClick={() =>
+								inspect(route.name, [
+									["Proxy", route.connection.name],
+									["Leads to", route.target],
+									["Upstream", route.forwards],
+									["Listens on", route.listens],
+									["Certificate", route.certificate],
+									["Access", route.access],
+									["State", route.state],
+									["Private DNS", route.dns],
+									["DNS checked", when(route.dnsAt)],
+									["Checked", when(route.connection.reading?.checkedAt)],
+								])
+							}
+						>
+							<DriverIcon driver={route.connection.driver} />
+							<span className="min-w-0">
+								<strong className="block">{route.name}</strong>
+								<span className="hub-caption block md:hidden">
+									{route.upstream} · {route.certificate} · {route.access}
+								</span>
+								{(route.target || route.dnsLine) && (
+									<span className="hub-caption block">
+										{[route.target, !route.wrong && route.dnsLine]
+											.filter(Boolean)
+											.join(" · ")}
+									</span>
+								)}
+								{[route.state, route.wrong].map(
+									(text) =>
+										text && (
+											<span
+												key={text}
+												className="block text-sm text-(--ancharr-warning)"
+											>
+												{text}
+											</span>
+										),
+								)}
+							</span>
+						</button>
+						{[route.upstream, route.certificate, route.access].map(
+							(text, column) => (
+								<span
+									// biome-ignore lint/suspicious/noArrayIndexKey: three fixed columns
+									key={column}
+									className="hidden min-w-0 wrap-anywhere md:block"
+								>
+									{text}
+								</span>
+							),
+						)}
+					</div>
+				))}
+				<SummaryState
+					model={model}
+					sources={sources}
+					manage={manage}
+					empty={routes.length ? undefined : "No routes in the last check."}
+					unknown="Routes are unknown until a check succeeds."
+					connect="Connect NGINX Proxy Manager or Caddy to see your routes."
+					disconnected="No reverse proxy is connected yet."
+				/>
+			</div>
+		</section>
+	);
+}
+
+/** What each connected app is for, and the page that shows its readings. Members may open all of them. */
+export const appPages: Record<
+	Driver,
+	{ job: string; page: DesktopPage; open: string }
+> = {
+	technitium: { job: "Private DNS", page: "network", open: "View network" },
+	pihole: { job: "Private DNS", page: "network", open: "View network" },
+	npm: { job: "HTTPS routes", page: "network", open: "View network" },
+	caddy: { job: "HTTPS routes", page: "network", open: "View network" },
+	tailscale: { job: "Private mesh", page: "network", open: "View network" },
+	docker: { job: "Containers", page: "containers", open: "View containers" },
+	radarr: { job: "Movies", page: "downloads", open: "View queue" },
+	sonarr: { job: "Series", page: "downloads", open: "View queue" },
+	lidarr: { job: "Music", page: "downloads", open: "View queue" },
+	bazarr: { job: "Subtitles", page: "media", open: "View media" },
+	prowlarr: { job: "Indexers", page: "media", open: "View media" },
+	overseerr: { job: "Requests", page: "requests", open: "View requests" },
+	plex: { job: "Playback", page: "media", open: "View media" },
+	tautulli: { job: "Plex activity", page: "media", open: "View media" },
+	"home-assistant": {
+		job: "Rooms and scenes",
+		page: "smart",
+		open: "View smart home",
+	},
+	sabnzbd: { job: "Download client", page: "downloads", open: "View queue" },
+	nzbget: { job: "Download client", page: "downloads", open: "View queue" },
+	synology: { job: "Storage", page: "devices", open: "View devices" },
+	ugreen: { job: "Storage", page: "devices", open: "View devices" },
+};
+
+/** Signed-in Services card (offline screens 27 & 41): one row per saved connection. */
+export function ConnectedServices({
+	model,
+	hosts,
+	services,
+	open,
+	manage,
+	now,
+}: TableProps & { open: (page: DesktopPage) => void }) {
+	const providers = model.failed ? [] : model.providers;
+	const view = viewOf(providers, { hosts, services });
+	const apps = summarizeMediaSources(
+		providers,
+		Object.keys(appPages) as Driver[],
+		now,
+	);
+	return (
+		<section className="hub-queue" aria-labelledby="services-connected">
+			<header className="flex items-center justify-between gap-2">
+				<h2 id="services-connected" className="hub-heading">
+					Connected services
+				</h2>
+				{apps.length > 0 && (
+					<span className="hub-caption">
+						{apps.length} {apps.length === 1 ? "item" : "items"}
+					</span>
+				)}
+			</header>
+			<div className="hub-list">
+				{apps.length > 0 && (
+					<div className="queue-line queue-head table-line">
+						<span>Service</span>
+						<span>Function</span>
+						<span>Source</span>
+						<span>Status</span>
+					</div>
+				)}
+				{apps.map(({ provider, health }) => {
+					const app = appPages[provider.driver];
+					const source = deviceOf(view, provider) ?? "Device not recorded";
+					return (
+						<div className="queue-line table-line" key={provider.id}>
+							<div className="flex min-w-0 items-center gap-3">
+								<DriverIcon driver={provider.driver} />
+								<span className="min-w-0 wrap-anywhere">
+									<strong className="block font-medium text-foreground">
+										{provider.name}
+									</strong>
+									<span className="hub-caption block md:hidden">
+										{app.job} · {source}
+									</span>
+									<span
+										className={
+											health.state === "failed"
+												? "block text-sm text-(--ancharr-warning)"
+												: "hub-caption block"
+										}
+									>
+										{health.state === "ok" && provider.reading
+											? `Checked ${relativeTime(provider.reading.checkedAt)}`
+											: health.label}
+									</span>
+								</span>
+							</div>
+							<span className="hidden md:block">{app.job}</span>
+							<span className="hidden min-w-0 wrap-anywhere md:block">
+								{source}
+							</span>
+							<button
+								type="button"
+								className="hub-link"
+								aria-label={`${app.open} for ${provider.name}`}
+								onClick={() => open(app.page)}
+							>
+								{app.open}
+							</button>
+						</div>
+					);
+				})}
+				{!apps.length && (
+					<SummaryState
+						model={model}
+						sources={[]}
+						manage={manage}
+						unknown=""
+						connect="Connect an app to see it here."
+						disconnected="No app is connected yet."
+					/>
+				)}
+			</div>
+		</section>
+	);
+}

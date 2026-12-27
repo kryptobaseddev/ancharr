@@ -71,6 +71,7 @@ import {
 	type ProviderSchedule,
 	type Reading,
 	type ReadingItem,
+	requesterLabel,
 	type ScheduleInterval,
 	type SeenDevice,
 	scheduleIntervals,
@@ -358,7 +359,7 @@ export function lastGoodReading({
 		.where(eq(providersTable.id, id))
 		.get();
 	const reading = row && parseStoredConfig(row.configJson).lastGood;
-	return reading && normalizeStoredNasReading(driver, reading);
+	return reading && publicReading(driver, reading);
 }
 
 /** Server-only: decode the stored provider config without its credentials opened. */
@@ -392,6 +393,19 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 	}
 }
 
+/** Members, routines, AI and agent keys all read this, so it never says who asked for a title. */
+function publicReading(driver: Driver, reading: Reading): Reading {
+	const shown = normalizeStoredNasReading(driver, reading);
+	if (driver !== "overseerr") return shown;
+	return {
+		...shown,
+		items: shown.items.map(({ labels, ...item }) => {
+			const { [requesterLabel]: _, ...rest } = labels ?? {};
+			return Object.keys(rest).length ? { ...item, labels: rest } : item;
+		}),
+	};
+}
+
 function toPublicProvider(
 	row: typeof providersTable.$inferSelect,
 	stored: StoredProviderConfig,
@@ -407,7 +421,7 @@ function toPublicProvider(
 		updatedAt: (row.updatedAt ?? new Date(0)).toISOString(),
 		...(stored.reading && {
 			// Older saved Synology v1 disk rows are rewritten to the current shape for every consumer.
-			reading: normalizeStoredNasReading(driver.data, stored.reading),
+			reading: publicReading(driver.data, stored.reading),
 		}),
 		...(lastOkAt(stored) && { lastOkAt: lastOkAt(stored) }),
 		...(stored.schedule && { schedule: stored.schedule }),

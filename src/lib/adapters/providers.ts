@@ -163,6 +163,9 @@ export interface Provider {
 	schedule?: ProviderSchedule;
 }
 
+/** Who asked for a title. Stored for the admin's review list and never part of a public reading. */
+export const requesterLabel = "requestedBy";
+
 /** One named thing in the home, beside the counts per kind that Home Assistant readings start with. */
 export const homeEntityPrefix = "home-assistant:entity:";
 export const isHomeEntity = ({ id }: Pick<ReadingItem, "id">): boolean =>
