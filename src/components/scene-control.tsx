@@ -364,7 +364,9 @@ export function SceneControlView({
 							: "The last check of this connection does not say what the scene switches. Check the connection first, then review it again."}
 					</p>
 				)}
-				{/(^|, )(switch|button)(,|$)/.test(scene?.kinds ?? "") && (
+				{/(^|, )(switch|button)([.,]|$)/.test(
+					`${scene?.kinds}, ${changes}`,
+				) && (
 					<p className="hub-caption">
 						It also works a switch or button. Ancharr cannot tell whether one of
 						them opens a door or a gate.
