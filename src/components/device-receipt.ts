@@ -70,8 +70,8 @@ const UNCONFIRMED =
 
 /** The last thing the server journaled for each half of a route. */
 const stepsOf = ({ steps }: RouteJob) => ({
-	dns: steps.findLast(({ name }) => name === "route.dns"),
-	proxy: steps.findLast(({ name }) => name === "route.proxy"),
+	dns: steps.filter(({ name }) => name === "route.dns").at(-1),
+	proxy: steps.filter(({ name }) => name === "route.proxy").at(-1),
 });
 
 /** What one approved change ended in. A stopped one shows the server's own account and undo steps. */
