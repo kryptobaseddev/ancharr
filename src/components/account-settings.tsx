@@ -1347,7 +1347,7 @@ export function AccountSettings({
 					disabled={busy}
 					onClick={async () => {
 						if (!online) return;
-						clearPrivateOfflineSnapshot();
+						clearPrivateOfflineSnapshot({ keepOwner: true });
 						setBusy(true);
 						setError("");
 						try {

@@ -28,6 +28,7 @@ type Props = {
 	onSetupComplete: () => void;
 	onComplete?: () => void;
 	onCancel?: () => void;
+	initialNotice?: string;
 };
 
 async function setupError(response: Response) {
@@ -301,6 +302,7 @@ export function AuthScreen({
 	onSetupComplete,
 	onComplete,
 	onCancel,
+	initialNotice,
 }: Props) {
 	const methods = useAuthMethods();
 	const addingAccount = !!onComplete;
@@ -316,7 +318,7 @@ export function AuthScreen({
 		const code = new URLSearchParams(window.location.search).get("error");
 		return code === null ? "" : authErrorText(code);
 	});
-	const [notice, setNotice] = useState("");
+	const [notice, setNotice] = useState(initialNotice ?? "");
 	const [recovery, setRecovery] = useState<{
 		mode:
 			| "request"

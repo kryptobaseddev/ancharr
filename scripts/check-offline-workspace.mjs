@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -20,6 +21,7 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SERVER_ENTRY = path.join(REPO_ROOT, ".output/server/index.mjs");
 const SNAPSHOT_KEY = "ancharr.privateOfflineSnapshot.v1";
+const require = createRequire(import.meta.url);
 
 const CHROME_CANDIDATES = [
 	process.env.ANCHARR_CHROME_PATH,
@@ -630,6 +632,82 @@ async function main() {
 		);
 		assert.equal(savedSnapshot.inventory.hosts[0].name, "Alpha Synthetic NAS");
 		assert.equal(savedSnapshot.facts[0].title, "Alpha Synthetic Runbook");
+		assert.equal(
+			savedSnapshot.facts[0].content,
+			savedSnapshot.facts[0].summary,
+			"Offline storage must keep the KB summary only",
+		);
+
+		// 2b. Expire the authenticated session while this open page is offline and untouched.
+		currentStage = "open-app-session-expiry-no-touch";
+		const browserSession = await cdp.eval(
+			"(async () => (await fetch('/api/auth/get-session', { credentials: 'same-origin' })).json())()",
+			sessionId,
+			{ awaitPromise: true },
+		);
+		assert.ok(browserSession?.session?.id, "Browser session id is unavailable");
+		const Database = require("better-sqlite3");
+		const sessionDb = new Database(dbFile);
+		const expiryType = sessionDb
+			.prepare('SELECT typeof("expiresAt") AS type FROM "session" WHERE "id" = ?')
+			.get(browserSession.session.id).type;
+		const shortExpiryMs = Date.now() + 15_000;
+		const shortExpiry =
+			expiryType === "integer"
+				? shortExpiryMs
+				: new Date(shortExpiryMs).toISOString();
+		const updateSession = sessionDb
+			.prepare('UPDATE "session" SET "expiresAt" = ? WHERE "id" = ?')
+			.run(shortExpiry, browserSession.session.id);
+		sessionDb.close();
+		assert.equal(updateSession.changes, 1, "Synthetic session expiry was not set");
+		await cdp.send("Page.reload", {}, sessionId);
+		await cdp.waitFor(
+			"document.body.innerText.includes('Alpha Synthetic NAS')",
+			"short-lived synthetic session workspace",
+			sessionId,
+			10_000,
+		);
+		await setBrowserOffline(true);
+		await cdp.waitFor(
+			`document.body.innerText.includes('Your session expired. Sign in again') && !document.body.innerText.includes('Alpha Synthetic NAS') && localStorage.getItem(${JSON.stringify(SNAPSHOT_KEY)}) === null`,
+			"untouched open app removes private data on session expiry",
+			sessionId,
+			20_000,
+		);
+		await setBrowserOffline(false);
+		// Sign in on the page itself, after one wrong password and without a reload.
+		await cdp.waitFor(
+			"Boolean(document.querySelector('#sign-in-password'))",
+			"sign-in form after expiry",
+			sessionId,
+		);
+		const signInOnPage = (password) =>
+			cdp.eval(
+				`(() => {
+					const put = (id, value) => {
+						const input = document.querySelector(id);
+						Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+					};
+					put('#sign-in-email', ${JSON.stringify(ownerEmail)});
+					put('#sign-in-password', ${JSON.stringify(password)});
+					document.querySelector('#sign-in-password').form.requestSubmit();
+				})()`,
+				sessionId,
+			);
+		await signInOnPage("not-the-password");
+		await cdp.waitFor(
+			"Boolean(document.querySelector('.auth-error'))",
+			"refusal of a wrong password",
+			sessionId,
+		);
+		await signInOnPage(ownerPassword);
+		await cdp.waitFor(
+			`document.body.innerText.includes('Alpha Synthetic NAS') && localStorage.getItem(${JSON.stringify(SNAPSHOT_KEY)}) !== null`,
+			"owner workspace after signing in again without a reload",
+			sessionId,
+		);
 
 		// Pre-visit Knowledge online so lazy chunk is loaded before going offline in-tab.
 		await cdp.eval("window.location.hash = 'knowledge'", sessionId);
@@ -780,7 +858,7 @@ async function main() {
 		);
 		await cdp.send("Page.reload", {}, sessionId);
 		await cdp.waitFor(
-			`localStorage.getItem(${JSON.stringify(SNAPSHOT_KEY)}) === null && Boolean(document.querySelector('[data-offline-fallback-reason="expired"]'))`,
+			`localStorage.getItem(${JSON.stringify(SNAPSHOT_KEY)}) === null && Boolean(document.querySelector('[data-offline-fallback-reason="session-expired"]'))`,
 			"offline fallback purges snapshot when Better Auth session expires offline",
 			sessionId,
 		);
@@ -801,7 +879,7 @@ async function main() {
 		);
 		await cdp.send("Page.reload", {}, sessionId);
 		await cdp.waitFor(
-			`localStorage.getItem(${JSON.stringify(SNAPSHOT_KEY)}) === null && Boolean(document.querySelector('[data-offline-fallback-reason="expired"]'))`,
+			`localStorage.getItem(${JSON.stringify(SNAPSHOT_KEY)}) === null && Boolean(document.querySelector('[data-offline-fallback-reason="session-expired"]'))`,
 			"cold offline reload rejects already-expired session snapshot",
 			sessionId,
 		);

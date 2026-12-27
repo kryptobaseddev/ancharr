@@ -1,7 +1,9 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useReducer, useSyncExternalStore } from "react";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 
 export const PRIVATE_OFFLINE_SNAPSHOT_KEY = "ancharr.privateOfflineSnapshot.v1";
+export const PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY =
+	"ancharr.privateOfflineSignOut.v1";
 
 /** Maximum lifetime for an offline read-only owner snapshot (always capped by Better Auth session expiry). */
 export const MAX_OFFLINE_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
@@ -9,6 +11,8 @@ export const MAX_OFFLINE_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
 export const MAX_OFFLINE_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 const MAX_SNAPSHOT_BYTES = 1_500_000;
+/** The longest wait a browser timer can hold. */
+export const MAX_TIMER_MS = 2_147_483_647;
 
 export interface PrivateOfflineSnapshot {
 	version: 1;
@@ -27,6 +31,7 @@ export interface PrivateSnapshotReadToken {
 	epoch: number;
 	userId: string;
 	sessionId: string;
+	signOutMarker: string;
 }
 
 export type ActiveSnapshotOwner = {
@@ -70,10 +75,16 @@ function ensureStorageListener() {
 		return;
 	boundStorage = true;
 	window.addEventListener("storage", (event) => {
-		if (event.key === null || event.key === PRIVATE_OFFLINE_SNAPSHOT_KEY) {
-			if (event.newValue === null) clearPrivateOfflineSnapshot();
-			else notifySnapshotListeners();
-		}
+		// Another tab signed out or removed the copy. This tab's own session check decides who is
+		// signed in here, so the owner stays bound and only the copy and pending reads end.
+		if (
+			event.key === null ||
+			event.key === PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY ||
+			(event.key === PRIVATE_OFFLINE_SNAPSHOT_KEY && event.newValue === null)
+		)
+			clearPrivateOfflineSnapshot({ keepOwner: true });
+		else if (event.key === PRIVATE_OFFLINE_SNAPSHOT_KEY)
+			notifySnapshotListeners();
 	});
 }
 
@@ -129,17 +140,6 @@ function sanitizeArchiveForOffline(archive: KnowledgeArchive): {
 									: {}),
 								...(inv.network.gateway.dhcpPool
 									? { dhcpPool: inv.network.gateway.dhcpPool }
-									: {}),
-								...(inv.network.gateway.portForwards
-									? {
-											portForwards: inv.network.gateway.portForwards.map(
-												(pf) => ({
-													external: pf.external,
-													target: pf.target,
-													service: pf.service,
-												}),
-											),
-										}
 									: {}),
 							},
 						}
@@ -228,7 +228,7 @@ function sanitizeArchiveForOffline(archive: KnowledgeArchive): {
 		category: fact.category,
 		title: fact.title,
 		summary: fact.summary,
-		content: fact.content,
+		content: fact.summary,
 		...(fact.tags?.length ? { tags: [...fact.tags] } : {}),
 		...(fact.source ? { source: fact.source } : {}),
 		...(fact.confidence ? { confidence: fact.confidence } : {}),
@@ -321,6 +321,15 @@ function removeStoredSnapshot(storage: Storage) {
 	}
 }
 
+/** Names the last sign-out or account change in this browser, whichever tab made it. */
+function storedSignOutMarker(): string {
+	try {
+		return getStorage()?.getItem(PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY) ?? "";
+	} catch {
+		return "";
+	}
+}
+
 /**
  * Read the persisted private owner snapshot for the current browser origin, if valid and unexpired.
  * Expired or unauthorized snapshots are immediately purged from browser storage.
@@ -355,8 +364,21 @@ export function readPrivateOfflineSnapshot(
 		cachedParsed = null;
 		return null;
 	}
-	cachedRaw = raw;
-	cachedParsed = result.snapshot;
+	const sanitized = sanitizeArchiveForOffline({
+		version: 1,
+		inventory: result.snapshot.inventory,
+		facts: result.snapshot.facts,
+	});
+	cachedParsed = { ...result.snapshot, ...sanitized };
+	cachedRaw = JSON.stringify(cachedParsed);
+	if (cachedRaw !== raw) {
+		try {
+			storage.setItem(PRIVATE_OFFLINE_SNAPSHOT_KEY, cachedRaw);
+		} catch {
+			// Storage still holds the old text: remember that, or every read would parse it anew.
+			cachedRaw = raw;
+		}
+	}
 	return cachedParsed;
 }
 
@@ -380,14 +402,13 @@ export function setActiveSnapshotOwner(
 	}
 
 	const normalizedExpiry = normalizeSessionExpiresAt(owner.sessionExpiresAt);
-	if (
-		!owner.userId.trim() ||
-		!owner.sessionId.trim() ||
-		!normalizedExpiry ||
-		Date.parse(normalizedExpiry) <= now
-	) {
+	if (!owner.userId.trim() || !owner.sessionId.trim() || !normalizedExpiry) {
 		clearPrivateOfflineSnapshot();
 		activeOwner = null;
+		return;
+	}
+	if (Date.parse(normalizedExpiry) <= now) {
+		clearPrivateOfflineSnapshot();
 		return;
 	}
 
@@ -434,7 +455,7 @@ export function getActiveSnapshotOwner(
  * no in-flight read started before this transition can repopulate the cache.
  */
 export function clearPrivateOfflineSnapshot(options?: {
-	/** Keep the authenticated owner binding (used when entering sample preview while still signed in). */
+	/** Keep the authenticated owner binding: the same person is still signed in, so a later read may save again. */
 	keepOwner?: boolean;
 }): void {
 	snapshotEpoch += 1;
@@ -446,6 +467,23 @@ export function clearPrivateOfflineSnapshot(options?: {
 	notifySnapshotListeners();
 }
 
+/**
+ * Before and after this browser's account changes: drop the copy and end pending reads in every tab.
+ * The marker reaches a tab that had nothing stored yet, which a removed copy cannot.
+ * The owner stays bound until the session check says otherwise, because a sign-out can fail.
+ */
+export function markPrivateOfflineSignOut(): void {
+	try {
+		getStorage()?.setItem(
+			PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY,
+			`${Date.now()}-${Math.random()}`,
+		);
+	} catch {
+		// The epoch still ends the reads of this tab.
+	}
+	clearPrivateOfflineSnapshot({ keepOwner: true });
+}
+
 /** Capture an epoch token before starting a private workspace read. */
 export function beginPrivateSnapshotRead(
 	userId: string,
@@ -455,6 +493,7 @@ export function beginPrivateSnapshotRead(
 		userId,
 		sessionId:
 			activeOwner && activeOwner.userId === userId ? activeOwner.sessionId : "",
+		signOutMarker: storedSignOutMarker(),
 	};
 }
 
@@ -462,7 +501,11 @@ export function beginPrivateSnapshotRead(
 export function isPrivateSnapshotReadCurrent(
 	token: PrivateSnapshotReadToken,
 ): boolean {
-	if (token.epoch !== snapshotEpoch) return false;
+	if (
+		token.epoch !== snapshotEpoch ||
+		token.signOutMarker !== storedSignOutMarker()
+	)
+		return false;
 	if (activeOwner && activeOwner.userId !== token.userId) return false;
 	if (
 		token.sessionId &&
@@ -483,7 +526,11 @@ export function savePrivateOfflineSnapshot(
 	capturedAt = new Date().toISOString(),
 	now = Date.now(),
 ): boolean {
-	if (token.epoch !== snapshotEpoch) return false;
+	if (
+		token.epoch !== snapshotEpoch ||
+		token.signOutMarker !== storedSignOutMarker()
+	)
+		return false;
 	if (!activeOwner || activeOwner.userId !== token.userId) return false;
 	if (token.sessionId && token.sessionId !== activeOwner.sessionId)
 		return false;
@@ -493,10 +540,8 @@ export function savePrivateOfflineSnapshot(
 		activeOwner.sessionExpiresAt,
 		now,
 	);
-	if (!expiresAt) {
-		clearPrivateOfflineSnapshot();
-		return false;
-	}
+	// Too old to keep. The next read of the same owner may be saved.
+	if (!expiresAt) return false;
 
 	const storage = getStorage();
 	if (!storage) return false;
@@ -515,20 +560,9 @@ export function savePrivateOfflineSnapshot(
 		facts: sanitized.facts,
 	};
 
-	let serialized = JSON.stringify(payload);
+	const serialized = JSON.stringify(payload);
 	if (serialized.length > MAX_SNAPSHOT_BYTES) {
-		const trimmed: PrivateOfflineSnapshot = {
-			...payload,
-			facts: payload.facts.map((fact) => ({
-				...fact,
-				content:
-					fact.content.length > 1000
-						? `${fact.content.slice(0, 1000)}…`
-						: fact.content,
-			})),
-		};
-		serialized = JSON.stringify(trimmed);
-		if (serialized.length > MAX_SNAPSHOT_BYTES) return false;
+		return false;
 	}
 
 	try {
@@ -551,7 +585,12 @@ export function syncActiveOwnerOfflineSnapshot(
 ): boolean {
 	if (!activeOwner || activeOwner.userId !== userId) return false;
 	return savePrivateOfflineSnapshot(
-		{ epoch: snapshotEpoch, userId, sessionId: activeOwner.sessionId },
+		{
+			epoch: snapshotEpoch,
+			userId,
+			sessionId: activeOwner.sessionId,
+			signOutMarker: storedSignOutMarker(),
+		},
 		archive,
 		capturedAt,
 		now,
@@ -576,6 +615,36 @@ export function usePrivateOfflineSnapshot(): PrivateOfflineSnapshot | null {
 		() => readPrivateOfflineSnapshot(),
 		() => null,
 	);
+}
+
+/**
+ * True once the known end of a session has passed, without waiting for a touch or the network.
+ * A session that was extended or replaced brings a later end, which turns this off again.
+ */
+export function useSessionExpired(expiresAt: unknown): boolean {
+	const [, look] = useReducer((count: number) => count + 1, 0);
+	const endsAt = Date.parse(normalizeSessionExpiresAt(expiresAt) ?? "");
+	useEffect(() => {
+		if (!Number.isFinite(endsAt)) return;
+		let timer: number | undefined;
+		const wait = () => {
+			window.clearTimeout(timer);
+			const left = endsAt - Date.now();
+			if (left > 0)
+				timer = window.setTimeout(wait, Math.min(left, MAX_TIMER_MS));
+			else look();
+		};
+		wait();
+		// A sleeping device stops timers, so look again when it wakes.
+		document.addEventListener("visibilitychange", wait);
+		window.addEventListener("focus", wait);
+		return () => {
+			window.clearTimeout(timer);
+			document.removeEventListener("visibilitychange", wait);
+			window.removeEventListener("focus", wait);
+		};
+	}, [endsAt]);
+	return endsAt <= Date.now();
 }
 
 /** Format a snapshot timestamp with explicit local time and relative age. */
@@ -626,6 +695,15 @@ export function resetOfflineSnapshotStateForTests(): void {
 	activeOwner = null;
 	cachedRaw = undefined;
 	cachedParsed = null;
+	boundStorage = false;
 	const storage = getStorage();
-	if (storage) removeStoredSnapshot(storage);
+	if (storage) {
+		removeStoredSnapshot(storage);
+		try {
+			storage.removeItem(PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY);
+		} catch {
+			// Ignore restricted storage.
+		}
+	}
+	for (const listener of listeners) listener();
 }

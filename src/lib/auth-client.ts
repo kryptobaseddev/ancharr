@@ -19,7 +19,10 @@ import {
 	captchaRequestFinished,
 	captchaRequestHeaders,
 } from "#/lib/captcha-client";
-import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
+import {
+	clearPrivateOfflineSnapshot,
+	markPrivateOfflineSignOut,
+} from "#/lib/offline-snapshot";
 import { assertOnlineForWrite } from "#/lib/offline-status";
 
 const SNAPSHOT_CLEARING_AUTH_PATHS = [
@@ -57,9 +60,7 @@ export const authClient = createAuthClient({
 		cache: "no-store",
 		onRequest: async (context) => {
 			const method = String(context.method ?? "GET").toUpperCase();
-			if (isSnapshotClearingAuthUrl(context.url)) {
-				clearPrivateOfflineSnapshot();
-			}
+			if (isSnapshotClearingAuthUrl(context.url)) markPrivateOfflineSignOut();
 			if (method !== "GET" && method !== "HEAD") {
 				assertOnlineForWrite();
 			}
@@ -68,9 +69,15 @@ export const authClient = createAuthClient({
 				context.headers.set(name, value);
 		},
 		onResponse: (context) => {
-			if (context.response.status === 401) {
-				clearPrivateOfflineSnapshot();
-			}
+			// Again once it is done: another tab may have read while the hub still said yes.
+			if (isSnapshotClearingAuthUrl(context.request.url))
+				markPrivateOfflineSignOut();
+			// A wrong password says nothing about who is signed in.
+			else if (
+				context.response.status === 401 &&
+				!context.request.url.toString().includes("/sign-in/")
+			)
+				clearPrivateOfflineSnapshot({ keepOwner: true });
 			captchaRequestFinished(context.request.url);
 		},
 	},

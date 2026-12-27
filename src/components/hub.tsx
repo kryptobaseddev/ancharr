@@ -53,6 +53,7 @@ import {
 	WorkspaceUnauthorizedError,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
+import { useSessionExpired } from "#/lib/offline-snapshot";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import type { DeviceFormState } from "./add-device";
 import { AuthScreen } from "./auth-screen";
@@ -1049,7 +1050,9 @@ export async function removeWorkspaceQueries(
 /** Private records and sample interactions are discarded when switching workspaces. */
 export function Hub() {
 	const sessionState = authClient.useSession();
-	const { data: session, isPending, refetch } = sessionState;
+	const { data: knownSession, isPending, refetch } = sessionState;
+	const expired = useSessionExpired(knownSession?.session?.expiresAt);
+	const session = expired ? null : knownSession;
 	const signedOutConfirmed = sessionConfirmedSignedOut(sessionState);
 	const queryClient = useQueryClient();
 	const [needsSetup, setNeedsSetup] = useState<boolean>();
@@ -1152,10 +1155,11 @@ export function Hub() {
 			(previous.userId !== userId || (!previous.sample && showSample))
 		)
 			void removeArchive(previous.userId);
-		if (previous.userId && previous.userId !== userId)
+		// An expired session may still be good in another tab; alerts stop once the hub confirms it is over.
+		if (previous.userId && previous.userId !== userId && !expired)
 			void clearBrowserPush().catch(() => undefined);
 		previousWorkspace.current = { userId, sample: showSample };
-	}, [userId, showSample, removeArchive]);
+	}, [userId, expired, showSample, removeArchive]);
 
 	const refreshArchive = useCallback(async () => {
 		if (userId) await archiveQuery.refetch();
@@ -1204,6 +1208,11 @@ export function Hub() {
 			<AuthScreen
 				needsSetup={needsSetup ?? false}
 				localSetup={localSetup}
+				initialNotice={
+					expired
+						? "Your session expired. Sign in again to open your workspace."
+						: undefined
+				}
 				onSample={() => setShowSample(true)}
 				onSetupComplete={() => {
 					window.location.hash = "welcome";

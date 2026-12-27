@@ -99,43 +99,50 @@ export function readWorkspaceArchive(value: unknown): KnowledgeArchive {
 	return value as KnowledgeArchive;
 }
 
+/** One read of the workspace, or nothing when the account may have changed before it ended. */
+async function readWorkspace(userId: string, signal?: AbortSignal) {
+	const readToken = beginPrivateSnapshotRead(userId);
+	const response = await fetch("/api/kb?format=workspace", {
+		credentials: "same-origin",
+		cache: "no-store",
+		redirect: "error",
+		signal,
+	});
+	if (response.status === 401) {
+		clearPrivateOfflineSnapshot();
+		throw new WorkspaceUnauthorizedError();
+	}
+	if (response.status === 503) {
+		const body: unknown = await response.json().catch(() => null);
+		if (
+			record(body) &&
+			body.code === "kb_unavailable" &&
+			typeof body.error === "string"
+		)
+			throw new KnowledgeUnavailableError(body.error);
+	}
+	if (!response.ok) throw new Error("Workspace unavailable");
+	const archive = readWorkspaceArchive(await response.json());
+	if (signal?.aborted || !isPrivateSnapshotReadCurrent(readToken)) return;
+	savePrivateOfflineSnapshot(readToken, archive);
+	return { userId, archive };
+}
+
 export function workspaceSnapshotQuery(userId: string) {
 	return queryOptions({
 		queryKey: ["workspace-archive", userId] as const,
 		queryFn: async ({ signal }) => {
-			const readToken = beginPrivateSnapshotRead(userId);
-			const response = await fetch("/api/kb?format=workspace", {
-				credentials: "same-origin",
-				cache: "no-store",
-				redirect: "error",
-				signal,
-			});
-			if (response.status === 401) {
-				clearPrivateOfflineSnapshot();
-				throw new WorkspaceUnauthorizedError();
-			}
-			if (response.status === 503) {
-				const body: unknown = await response.json().catch(() => null);
-				if (
-					record(body) &&
-					body.code === "kb_unavailable" &&
-					typeof body.error === "string"
-				)
-					throw new KnowledgeUnavailableError(body.error);
-			}
-			if (!response.ok) throw new Error("Workspace unavailable");
-			const archive = readWorkspaceArchive(await response.json());
-			if (signal?.aborted || !isPrivateSnapshotReadCurrent(readToken)) {
+			// Signing in, or another tab, can end a read of someone who is still allowed to read.
+			// So ask the hub once more: it answers for whoever is signed in by then.
+			const read =
+				(await readWorkspace(userId, signal)) ??
+				(signal.aborted ? undefined : await readWorkspace(userId, signal));
+			if (!read)
 				throw new DOMException(
 					"Workspace read cancelled after session change",
 					"AbortError",
 				);
-			}
-			savePrivateOfflineSnapshot(readToken, archive);
-			return {
-				userId,
-				archive,
-			};
+			return read;
 		},
 		staleTime: 30_000,
 		refetchOnWindowFocus: false,

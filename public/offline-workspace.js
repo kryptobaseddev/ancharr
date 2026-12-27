@@ -76,8 +76,11 @@
 		) {
 			return { ok: false, reason: "invalid" };
 		}
-		if (sessionExpiresMs <= now || expiresMs <= now) {
-			return { ok: false, reason: "expired" };
+		if (sessionExpiresMs <= now) {
+			return { ok: false, reason: "session-expired" };
+		}
+		if (expiresMs <= now) {
+			return { ok: false, reason: "snapshot-expired" };
 		}
 		return { ok: true, snapshot: parsed, expiresMs };
 	}
@@ -93,7 +96,31 @@
 		if (!result.ok && raw !== null) {
 			clearSnapshot();
 		}
-		return result;
+		if (!result.ok) return result;
+		const inventory = { ...result.snapshot.inventory };
+		const network = inventory.network;
+		if (network?.gateway) {
+			const gateway = { ...network.gateway };
+			delete gateway.portForwards;
+			inventory.network = { ...network, gateway };
+		}
+		const snapshot = {
+			...result.snapshot,
+			inventory,
+			facts: result.snapshot.facts.map((fact) => ({
+				...fact,
+				content: fact.summary || "",
+			})),
+		};
+		const sanitizedRaw = JSON.stringify(snapshot);
+		if (sanitizedRaw !== raw) {
+			try {
+				window.localStorage.setItem(SNAPSHOT_KEY, sanitizedRaw);
+			} catch {
+				// Render the sanitized copy when storage is unavailable.
+			}
+		}
+		return { ...result, snapshot };
 	}
 
 	function formatTimestamp(iso) {
@@ -224,7 +251,8 @@
 	function renderFallback(root, reason = "missing") {
 		root.className = "fallback-shell";
 		root.textContent = "";
-		const expired = reason === "expired";
+		const sessionExpired = reason === "session-expired";
+		const snapshotExpired = reason === "snapshot-expired";
 		const status = el(
 			"p",
 			{
@@ -233,9 +261,11 @@
 				role: "status",
 				"aria-live": "polite",
 			},
-			expired
+			sessionExpired
 				? "Your session expired while offline. Reconnect and sign in again."
-				: "Reconnect to continue to your hub.",
+				: snapshotExpired
+					? "Your 24-hour offline snapshot expired. Your session may still be active; reconnect to refresh it."
+					: "Reconnect to continue to your hub.",
 		);
 		const retry = el(
 			"button",
@@ -257,9 +287,11 @@
 					className: "description",
 					"data-offline-fallback-reason": reason,
 				},
-				expired
+				sessionExpired
 					? "Your saved offline snapshot expired with your session and has been cleared. Reconnect and sign in again to view your workspace."
-					: "Ancharr cannot reach your hub. No private workspace snapshot is saved on this device. Reconnect to sign in to your hub.",
+					: snapshotExpired
+						? "Your saved offline snapshot reached its 24-hour limit and was cleared. Your session has not been confirmed expired. Reconnect to refresh the workspace."
+						: "Ancharr cannot reach your hub. No private workspace snapshot is saved on this device. Reconnect to sign in to your hub.",
 			),
 			retry,
 			status,
@@ -298,7 +330,11 @@
 			if (Date.now() >= expiresMs) {
 				clearSnapshot();
 				disposed = true;
-				onExpired("expired");
+				onExpired(
+					Date.now() >= Date.parse(snapshot.sessionExpiresAt)
+						? "session-expired"
+						: "snapshot-expired",
+				);
 				return false;
 			}
 			const latest = readAuthorizedSnapshot();
@@ -761,7 +797,6 @@
 						[
 							fact.title,
 							fact.summary,
-							fact.content,
 							fact.category,
 							...(Array.isArray(fact.tags) ? fact.tags : []),
 						]
@@ -782,12 +817,6 @@
 			}
 			const list = el("ul", { className: "list" });
 			for (const fact of filtered) {
-				const details = el(
-					"details",
-					null,
-					el("summary", null, "Read note"),
-					el("p", null, fact.content),
-				);
 				list.append(
 					el(
 						"li",
@@ -806,7 +835,6 @@
 							),
 						),
 						el("p", { className: "muted" }, fact.summary),
-						details,
 					),
 				);
 			}

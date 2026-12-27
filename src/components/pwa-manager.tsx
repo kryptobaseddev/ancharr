@@ -10,6 +10,7 @@ import {
 	setActiveSnapshotOwner,
 	syncActiveOwnerOfflineSnapshot,
 	usePrivateOfflineSnapshot,
+	useSessionExpired,
 } from "#/lib/offline-snapshot";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionConfirmedSignedOut } from "#/lib/push-client";
@@ -17,8 +18,6 @@ import { sessionConfirmedSignedOut } from "#/lib/push-client";
 interface InstallPromptEvent extends Event {
 	prompt: () => Promise<unknown>;
 }
-
-const MAX_TIMER_MS = 2_147_483_647;
 
 /** Every private query root an owner can hold; sign-out, account switch and expiry all purge this list. */
 export function ownerPrivateQueryKeys(ownerId: string) {
@@ -85,7 +84,13 @@ export function PwaManager() {
 	const snapshot = usePrivateOfflineSnapshot();
 	const queryClient = useQueryClient();
 	const sessionState = authClient.useSession();
-	const { data: session, refetch: refetchSession } = sessionState;
+	const { data: knownSession, refetch: refetchSession } = sessionState;
+	const expired = useSessionExpired(knownSession?.session?.expiresAt);
+	const session = expired ? null : knownSession;
+	const expiredUserId =
+		expired && !knownSession?.user.isAnonymous
+			? knownSession?.user.id
+			: undefined;
 	const signedOutConfirmed = sessionConfirmedSignedOut(sessionState);
 	const wasOnline = useRef(online);
 	const previousUserId = useRef<string | undefined>(undefined);
@@ -119,7 +124,7 @@ export function PwaManager() {
 			clearPrivateOfflineSnapshot();
 		}
 
-		if (signedOutConfirmed) {
+		if (signedOutConfirmed || expired) {
 			setActiveSnapshotOwner(null);
 			return;
 		}
@@ -157,6 +162,7 @@ export function PwaManager() {
 			);
 		}
 	}, [
+		expired,
 		ownerId,
 		ownerName,
 		queryClient,
@@ -166,39 +172,20 @@ export function PwaManager() {
 		signedOutConfirmed,
 	]);
 
-	// Enforce the exact same local session expiry rule while the PWA tab stays open (including offline).
+	// The session ended, by its own clock when offline: remove what this browser holds for that
+	// person. Another tab may have extended the session, so ask the hub when it can answer.
 	useEffect(() => {
-		const expiryIso = snapshot?.expiresAt ?? sessionExpiresAt;
-		if (!expiryIso) return;
-		const expiryMs = Date.parse(expiryIso);
-		if (!Number.isFinite(expiryMs)) return;
-
-		const purgeIfExpired = () => {
-			if (Date.now() < expiryMs) return;
-			void purgeExpiredOwnerWorkspace(queryClient, ownerId);
-			setAnnouncement(
-				"Your session expired. Saved offline data has been cleared.",
-			);
-		};
-
-		const remaining = expiryMs - Date.now();
-		if (remaining <= 0) {
-			purgeIfExpired();
-			return;
-		}
-		const timer = window.setTimeout(
-			purgeIfExpired,
-			Math.min(remaining, MAX_TIMER_MS),
+		if (!expiredUserId) return;
+		void purgeExpiredOwnerWorkspace(queryClient, expiredUserId);
+		setAnnouncement(
+			"Your session expired. Saved offline data has been cleared.",
 		);
-		const onWake = () => purgeIfExpired();
-		document.addEventListener("visibilitychange", onWake);
-		window.addEventListener("focus", onWake);
-		return () => {
-			window.clearTimeout(timer);
-			document.removeEventListener("visibilitychange", onWake);
-			window.removeEventListener("focus", onWake);
-		};
-	}, [ownerId, queryClient, sessionExpiresAt, snapshot?.expiresAt]);
+		if (online) void refetchSession();
+	}, [expiredUserId, online, queryClient, refetchSession]);
+
+	// The 24-hour limit ends the saved copy only. Looking again at that time removes it, because
+	// reading a copy that is too old does. The person stays signed in, and what is open stays open.
+	useSessionExpired(snapshot?.expiresAt);
 
 	// Mirror workspace query cache updates and removals (including sample-mode switches).
 	useEffect(() => {

@@ -253,7 +253,8 @@ export function sessionConfirmedSignedOut(state: SessionState): boolean {
 
 /** Drop this browser's subscription, private offline snapshot, and shown alerts when its session ends or changes user. */
 export async function clearBrowserPush(): Promise<void> {
-	clearPrivateOfflineSnapshot();
+	// Who stays bound to the copy follows from the session check, not from this clean-up.
+	clearPrivateOfflineSnapshot({ keepOwner: true });
 	if (typeof navigator === "undefined" || !("serviceWorker" in navigator))
 		return;
 	const registration = await navigator.serviceWorker.getRegistration();

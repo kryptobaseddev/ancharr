@@ -44,7 +44,7 @@ export function AccountSwitch({ session, onAddAccount }: Props) {
 		message: string,
 	) {
 		if (writesDisabled) return;
-		clearPrivateOfflineSnapshot();
+		clearPrivateOfflineSnapshot({ keepOwner: true });
 		setBusy(key);
 		setError("");
 		setNotice("");

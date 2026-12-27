@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	QueryClient,
+	QueryClientProvider,
+	useQuery,
+} from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -44,6 +48,7 @@ import {
 	actionCatalogQueryKey,
 	hubAiSettingsQueryKey,
 } from "#/lib/ai/hub-ai-query";
+import { authClient } from "#/lib/auth-client";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import {
 	knownDevicesQuery,
@@ -54,12 +59,17 @@ import {
 	beginPrivateSnapshotRead,
 	clearPrivateOfflineSnapshot,
 	formatSnapshotTimestamp,
+	getActiveSnapshotOwner,
+	isPrivateSnapshotReadCurrent,
 	MAX_OFFLINE_SNAPSHOT_AGE_MS,
+	markPrivateOfflineSignOut,
+	PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY,
 	PRIVATE_OFFLINE_SNAPSHOT_KEY,
 	readPrivateOfflineSnapshot,
 	resetOfflineSnapshotStateForTests,
 	savePrivateOfflineSnapshot,
 	setActiveSnapshotOwner,
+	useSessionExpired,
 	validatePrivateOfflineSnapshot,
 } from "#/lib/offline-snapshot";
 import {
@@ -100,6 +110,30 @@ vi.mock("#/lib/auth-client", () => ({
 		}),
 	},
 }));
+
+/** Reads the way Hub does: only for a known session that has not ended. */
+function WorkspaceProbe() {
+	const { data } = authClient.useSession();
+	const expired = useSessionExpired(data?.session.expiresAt);
+	const userId = expired ? undefined : data?.user.id;
+	const { data: read, isError } = useQuery({
+		...workspaceSnapshotQuery(userId ?? "signed-out"),
+		enabled: !!userId,
+	});
+	return (
+		<output data-workspace>
+			{!userId
+				? expired
+					? "expired"
+					: "sign-in"
+				: read
+					? "open"
+					: isError
+						? "failed"
+						: "loading"}
+		</output>
+	);
+}
 
 const offlineWorkspaceSource = readFileSync(
 	fileURLToPath(new URL("../../public/offline-workspace.js", import.meta.url)),
@@ -465,6 +499,47 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		expect(serialized).not.toContain("/identity");
 	});
 
+	it("rewrites stored knowledge to summaries and drops port forwards", () => {
+		const now = Date.now();
+		const prior = {
+			version: 1,
+			role: "owner",
+			userId: "owner-a",
+			sessionId: "sess-a",
+			ownerName: "Owner A",
+			capturedAt: new Date(now).toISOString(),
+			sessionExpiresAt: futureSessionExpiry(),
+			expiresAt: new Date(now + 60 * 60_000).toISOString(),
+			inventory: {
+				...syntheticArchiveA.inventory,
+				network: {
+					...syntheticArchiveA.inventory.network,
+					gateway: {
+						...syntheticArchiveA.inventory.network?.gateway,
+						portForwards: [
+							{ external: 443, target: "192.0.2.42:443", service: "Plex" },
+						],
+					},
+				},
+			},
+			facts: syntheticArchiveA.facts,
+		};
+		window.localStorage.setItem(
+			PRIVATE_OFFLINE_SNAPSHOT_KEY,
+			JSON.stringify(prior),
+		);
+
+		const snapshot = readPrivateOfflineSnapshot(now);
+		const stored = JSON.parse(
+			window.localStorage.getItem(PRIVATE_OFFLINE_SNAPSHOT_KEY) ?? "null",
+		) as typeof prior;
+		expect(snapshot?.facts[0]?.content).toBe(
+			syntheticArchiveA.facts[0]?.summary,
+		);
+		expect(stored.facts[0]?.content).toBe(syntheticArchiveA.facts[0]?.summary);
+		expect(stored.inventory.network?.gateway?.portForwards).toBeUndefined();
+	});
+
 	it("enforces local session expiry and 24h cap consistently and purges expired/tampered records", () => {
 		const baseNow = Date.parse("2026-12-27T10:00:00.000Z");
 		const shortSessionExpiry = new Date(baseNow + 30 * 60 * 1000).toISOString();
@@ -702,7 +777,12 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			.fetchQuery(workspaceSnapshotQuery("owner-a"))
 			.catch(() => undefined);
 		await clearBrowserPush();
-		resolveSignOutFetch(
+		const lateAnswer = resolveSignOutFetch;
+		// Asked once more, the hub no longer knows the session.
+		globalThis.fetch = vi.fn(
+			async () => new Response(null, { status: 401 }),
+		) as typeof fetch;
+		lateAnswer(
 			new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
 		);
 		await signOutPending;
@@ -856,18 +936,332 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 		}
 	}
 
-	async function mountManager(client: QueryClient) {
+	it("keeps the owner bound after a foreign storage clear so the next read can be saved", async () => {
+		pwaAuth.current = {
+			user: {
+				id: "owner-a",
+				name: "Owner A",
+				isAnonymous: false,
+				role: "admin",
+			},
+			session: { id: "sess-a", expiresAt: futureSessionExpiry() },
+			access: { canManageUsers: true },
+		};
+		const tree = await mountManager(new QueryClient());
+		try {
+			const pending = beginPrivateSnapshotRead("owner-a");
+			await act(async () => {
+				fireWindow("storage", {
+					key: PRIVATE_OFFLINE_SNAPSHOT_KEY,
+					newValue: null,
+				});
+			});
+
+			expect(getActiveSnapshotOwner()?.sessionId).toBe("sess-a");
+			expect(isPrivateSnapshotReadCurrent(pending)).toBe(false);
+			expect(savePrivateOfflineSnapshot(pending, syntheticArchiveA)).toBe(
+				false,
+			);
+			await act(async () => {
+				expect(
+					savePrivateOfflineSnapshot(
+						beginPrivateSnapshotRead("owner-a"),
+						syntheticArchiveA,
+					),
+				).toBe(true);
+			});
+		} finally {
+			await act(async () => tree.unmount());
+		}
+	});
+
+	it("blocks a late save after another tab signs out before any snapshot exists", async () => {
+		pwaAuth.current = {
+			user: {
+				id: "owner-a",
+				name: "Owner A",
+				isAnonymous: false,
+				role: "admin",
+			},
+			session: { id: "sess-a", expiresAt: futureSessionExpiry() },
+			access: { canManageUsers: true },
+		};
+		const client = new QueryClient();
+		const queryKey = ["providers", "owner-a"] as const;
+		client.setQueryData(queryKey, [{ id: "provider-a" }]);
+		const tree = await mountManager(client);
+		try {
+			const pending = beginPrivateSnapshotRead("owner-a");
+			await act(async () => {
+				window.localStorage.setItem(
+					PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY,
+					"remote-signout",
+				);
+				fireWindow("storage", {
+					key: PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY,
+					newValue: "remote-signout",
+				});
+			});
+
+			expect(
+				window.localStorage.getItem(PRIVATE_OFFLINE_SNAPSHOT_KEY),
+			).toBeNull();
+			// The session check of this tab decides whether its screen closes.
+			expect(getActiveSnapshotOwner()?.sessionId).toBe("sess-a");
+			expect(isPrivateSnapshotReadCurrent(pending)).toBe(false);
+			expect(savePrivateOfflineSnapshot(pending, syntheticArchiveA)).toBe(
+				false,
+			);
+		} finally {
+			await act(async () => tree.unmount());
+		}
+	});
+
+	it("keeps owner binding and allows a new read after a failed local sign-out", () => {
+		setActiveSnapshotOwner({
+			userId: "owner-a",
+			sessionId: "sess-a",
+			ownerName: "Owner A",
+			sessionExpiresAt: futureSessionExpiry(),
+		});
+		const pending = beginPrivateSnapshotRead("owner-a");
+		markPrivateOfflineSignOut();
+
+		expect(getActiveSnapshotOwner()?.sessionId).toBe("sess-a");
+		expect(isPrivateSnapshotReadCurrent(pending)).toBe(false);
+		expect(savePrivateOfflineSnapshot(pending, syntheticArchiveA)).toBe(false);
+		expect(
+			savePrivateOfflineSnapshot(
+				beginPrivateSnapshotRead("owner-a"),
+				syntheticArchiveA,
+			),
+		).toBe(true);
+	});
+
+	const app = (client: QueryClient, withReads = false) => (
+		<QueryClientProvider client={client}>
+			<div>
+				{withReads && <WorkspaceProbe />}
+				<PwaManager />
+			</div>
+		</QueryClientProvider>
+	);
+
+	async function mountManager(client: QueryClient, withReads = false) {
 		let tree: ReactTestRenderer | undefined;
 		await act(async () => {
-			tree = create(
-				<QueryClientProvider client={client}>
-					<PwaManager />
-				</QueryClientProvider>,
-			);
+			tree = create(app(client, withReads));
 		});
 		if (!tree) throw new Error("PwaManager did not mount");
 		return tree;
 	}
+
+	const account = (
+		id: string,
+		admin: boolean,
+		session: string,
+		ms: number,
+	) => ({
+		user: {
+			id,
+			name: id,
+			isAnonymous: false,
+			role: admin ? "admin" : "user",
+		},
+		session: {
+			id: session,
+			expiresAt: new Date(Date.now() + ms).toISOString(),
+		},
+		access: { canManageUsers: admin },
+	});
+
+	describe.each([
+		["admin", true],
+		["member", false],
+	])("%s who is allowed to read", (_role, admin) => {
+		const week = 7 * 24 * 60 * 60_000;
+		let client: QueryClient;
+		let tree: ReactTestRenderer;
+		const screen = () =>
+			tree.root.findByProps({ "data-workspace": true }).children[0];
+		async function become(next: typeof pwaAuth.current) {
+			pwaAuth.current = next;
+			await act(async () => {
+				tree.update(app(client, true));
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+		}
+		beforeEach(async () => {
+			globalThis.fetch = vi.fn(
+				async () =>
+					new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
+			) as typeof fetch;
+			client = new QueryClient();
+		});
+		afterEach(async () => {
+			await act(async () => tree.unmount());
+			client.clear();
+		});
+
+		it("opens the workspace at the first try after an earlier sign-out", async () => {
+			markPrivateOfflineSignOut();
+			tree = await mountManager(client, true);
+			expect(screen()).toBe("sign-in");
+			await become(account("user-a", admin, "s1", week));
+			expect(screen()).toBe("open");
+			expect(readPrivateOfflineSnapshot()?.userId).toBe(
+				admin ? "user-a" : undefined,
+			);
+
+			markPrivateOfflineSignOut();
+			await become(null);
+			expect(screen()).toBe("sign-in");
+			await become(account("user-b", admin, "s2", week));
+			expect(screen()).toBe("open");
+		});
+
+		it("closes the screen at the session's end and opens it after signing in again", async () => {
+			tree = await mountManager(client, true);
+			await become(account("user-a", admin, "s1", 200));
+			expect(screen()).toBe("open");
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 250));
+			});
+			expect(screen()).toBe("expired");
+			expect(
+				client.getQueryData(workspaceSnapshotQuery("user-a").queryKey),
+			).toBeUndefined();
+			expect(readPrivateOfflineSnapshot()).toBeNull();
+			// Another tab may have extended it, so the hub is asked.
+			expect(pwaAuth.refetch).toHaveBeenCalled();
+
+			await become(account("user-a", admin, "s1", week));
+			expect(screen()).toBe("open");
+			await become(account("user-a", admin, "s2", week));
+			expect(screen()).toBe("open");
+		});
+
+		it("stays open when another tab's sign-out failed", async () => {
+			tree = await mountManager(client, true);
+			await become(account("user-a", admin, "s1", week));
+			await act(async () => {
+				window.localStorage.setItem(PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY, "x");
+				fireWindow("storage", {
+					key: PRIVATE_OFFLINE_SIGNOUT_MARKER_KEY,
+					newValue: "x",
+				});
+			});
+			expect(screen()).toBe("open");
+			await act(async () => {
+				await client.invalidateQueries();
+			});
+			expect(screen()).toBe("open");
+			expect(readPrivateOfflineSnapshot()?.userId).toBe(
+				admin ? "user-a" : undefined,
+			);
+		});
+	});
+
+	it("clears only the 24-hour snapshot cap while preserving the live session workspace", async () => {
+		const now = Date.parse("2026-12-27T10:00:00.000Z");
+		vi.useFakeTimers();
+		vi.setSystemTime(now);
+		Object.defineProperty(window, "setTimeout", {
+			value: globalThis.setTimeout,
+		});
+		Object.defineProperty(window, "clearTimeout", {
+			value: globalThis.clearTimeout,
+		});
+		pwaAuth.current = {
+			user: {
+				id: "owner-a",
+				name: "Owner A",
+				isAnonymous: false,
+				role: "admin",
+			},
+			session: {
+				id: "sess-a",
+				expiresAt: new Date(now + 7 * 24 * 60 * 60_000).toISOString(),
+			},
+			access: { canManageUsers: true },
+		};
+		const client = new QueryClient();
+		const query = workspaceSnapshotQuery("owner-a");
+		client.setQueryData(query.queryKey, {
+			userId: "owner-a",
+			archive: syntheticArchiveA,
+		});
+		let tree: ReactTestRenderer | undefined;
+		try {
+			tree = await mountManager(client);
+			expect(readPrivateOfflineSnapshot()).not.toBeNull();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(MAX_OFFLINE_SNAPSHOT_AGE_MS + 1);
+			});
+
+			expect(readPrivateOfflineSnapshot()).toBeNull();
+			expect(client.getQueryData(query.queryKey)).toEqual({
+				userId: "owner-a",
+				archive: syntheticArchiveA,
+			});
+			expect(getActiveSnapshotOwner()?.sessionId).toBe("sess-a");
+			await act(async () => {
+				expect(
+					savePrivateOfflineSnapshot(
+						beginPrivateSnapshotRead("owner-a"),
+						syntheticArchiveA,
+						new Date(Date.now()).toISOString(),
+					),
+				).toBe(true);
+			});
+		} finally {
+			if (tree) await act(async () => tree?.unmount());
+			vi.useRealTimers();
+		}
+	});
+
+	it("expires a member session without a page interaction and removes member queries", async () => {
+		const now = Date.parse("2026-12-27T10:00:00.000Z");
+		vi.useFakeTimers();
+		vi.setSystemTime(now);
+		Object.defineProperty(window, "setTimeout", {
+			value: globalThis.setTimeout,
+		});
+		Object.defineProperty(window, "clearTimeout", {
+			value: globalThis.clearTimeout,
+		});
+		pwaAuth.current = {
+			user: {
+				id: "member-a",
+				name: "Member A",
+				isAnonymous: false,
+				role: "user",
+			},
+			session: {
+				id: "sess-member-a",
+				expiresAt: new Date(now + 1_000).toISOString(),
+			},
+			access: { canManageUsers: false },
+		};
+		const client = new QueryClient();
+		const query = workspaceSnapshotQuery("member-a");
+		client.setQueryData(query.queryKey, {
+			userId: "member-a",
+			archive: syntheticArchiveA,
+		});
+		let tree: ReactTestRenderer | undefined;
+		try {
+			tree = await mountManager(client);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1_001);
+			});
+
+			expect(client.getQueryData(query.queryKey)).toBeUndefined();
+		} finally {
+			if (tree) await act(async () => tree?.unmount());
+			vi.useRealTimers();
+		}
+	});
 
 	it("rejects a delayed workspace response after another tab signs out", async () => {
 		pwaAuth.current = {
@@ -899,6 +1293,9 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 					key: PRIVATE_OFFLINE_SNAPSHOT_KEY,
 					newValue: null,
 				});
+				globalThis.fetch = vi.fn(
+					async () => new Response(null, { status: 401 }),
+				) as typeof fetch;
 				resolveRead(
 					new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
 				);
@@ -1038,6 +1435,91 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 		);
 	});
 
+	it("explains that a 24-hour snapshot cap expired while the session remains active", () => {
+		const now = Date.parse("2026-12-27T10:00:00.000Z");
+		setActiveSnapshotOwner(
+			{
+				userId: "owner-a",
+				sessionId: "sess-a",
+				ownerName: "Owner A",
+				sessionExpiresAt: new Date(now + 7 * 24 * 60 * 60_000).toISOString(),
+			},
+			now,
+		);
+		expect(
+			savePrivateOfflineSnapshot(
+				beginPrivateSnapshotRead("owner-a"),
+				syntheticArchiveA,
+				new Date(now).toISOString(),
+				now,
+			),
+		).toBe(true);
+
+		const fallback = runStaticOfflineFallback({
+			storage: window.localStorage,
+			now: () => now + MAX_OFFLINE_SNAPSHOT_AGE_MS + 1,
+		});
+		expect(fallback.root.textContent).toContain("24-hour");
+		expect(fallback.root.textContent).toContain("snapshot");
+		expect(fallback.root.textContent).not.toContain("session expired");
+		expect(
+			fallback.root.findAll(
+				(node) =>
+					node.getAttribute("data-offline-fallback-reason") ===
+					"snapshot-expired",
+			).length,
+		).toBe(1);
+	});
+
+	it("sanitizes legacy notes and gateway forwards before static offline render", () => {
+		const now = Date.now();
+		const legacy = {
+			version: 1,
+			role: "owner",
+			userId: "owner-a",
+			sessionId: "sess-a",
+			ownerName: "Owner A",
+			capturedAt: new Date(now).toISOString(),
+			sessionExpiresAt: futureSessionExpiry(),
+			expiresAt: new Date(now + 60_000).toISOString(),
+			inventory: {
+				...syntheticArchiveA.inventory,
+				network: {
+					...syntheticArchiveA.inventory.network,
+					gateway: {
+						...syntheticArchiveA.inventory.network?.gateway,
+						portForwards: [
+							{ external: 443, target: "192.0.2.42:443", service: "Plex" },
+						],
+					},
+				},
+			},
+			facts: syntheticArchiveA.facts,
+		};
+		window.localStorage.setItem(
+			PRIVATE_OFFLINE_SNAPSHOT_KEY,
+			JSON.stringify(legacy),
+		);
+
+		const fallback = runStaticOfflineFallback({
+			storage: window.localStorage,
+			now: () => now,
+		});
+		const stored =
+			window.localStorage.getItem(PRIVATE_OFFLINE_SNAPSHOT_KEY) ?? "";
+		expect(fallback.root.textContent).toContain(
+			syntheticArchiveA.facts[0]?.summary,
+		);
+		expect(fallback.root.textContent).not.toContain(
+			syntheticArchiveA.facts[0]?.content,
+		);
+		expect(stored).not.toContain('"portForwards"');
+		expect(stored).toContain(
+			`"content":"${syntheticArchiveA.facts[0]?.summary}"`,
+		);
+		expect(stored).not.toContain(syntheticArchiveA.facts[0]?.content ?? "");
+	});
+
 	it("refuses and purges an already-expired session snapshot on cold offline load", () => {
 		const t0 = Date.parse("2026-12-27T10:00:00.000Z");
 		setActiveSnapshotOwner(
@@ -1070,7 +1552,8 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			"Alpha backup verification",
 		);
 		const desc = fallback.root.findAll(
-			(n) => n.getAttribute("data-offline-fallback-reason") === "expired",
+			(n) =>
+				n.getAttribute("data-offline-fallback-reason") === "session-expired",
 		);
 		expect(desc.length).toBe(1);
 	});
