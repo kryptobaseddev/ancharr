@@ -24,6 +24,7 @@ import {
 	listNotices,
 	noticeFile,
 } from "#/lib/kb/akb/notices.server";
+import { listSyncedProviderReadings } from "#/lib/kb/akb/provider-sync.server";
 import { removeEntry } from "#/lib/kb/akb/removal.server";
 import { retryPrimary } from "#/lib/kb/akb/runtime.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
@@ -176,6 +177,12 @@ async function readKnowledge(url: URL): Promise<Response> {
 			);
 			return Response.json({ devices }, { headers: noStore });
 		}
+		case "readings": {
+			const providerId =
+				url.searchParams.get("providerId")?.trim() || undefined;
+			const readings = await listSyncedProviderReadings({ providerId });
+			return Response.json({ readings }, { headers: noStore });
+		}
 		case "json": {
 			const { query, scope } = params.data;
 			const snapshot =
@@ -284,7 +291,7 @@ export async function handleKbRequest(request: Request): Promise<Response> {
 	const viewer = await authorize(
 		request,
 		request.method === "GET" &&
-			["json", "workspace", "devices"].includes(format)
+			["json", "workspace", "devices", "readings"].includes(format)
 			? "member"
 			: "admin",
 	);

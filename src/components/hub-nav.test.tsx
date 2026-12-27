@@ -1,7 +1,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	HubAccountMenu,
 	HubMobileTabs,
@@ -10,10 +20,14 @@ import {
 	HubSubnav,
 	overviewSubtitle,
 	resolveNavigationPanel,
+	Workspace,
 } from "./hub";
+import { sampleArchive } from "./hub-data";
+import { Queue } from "./hub-media";
 import {
 	type AccountPage,
 	activeMobileTab,
+	canAccessPage,
 	connectionHash,
 	DESKTOP_PAGES,
 	type DesktopPage,
@@ -21,12 +35,51 @@ import {
 	mobileMoreGroups,
 	type NavAccess,
 	PRIMARY_GROUPS,
+	parseDeviceDetailSource,
 	resolveHashRoute,
 	visibleAccountPages,
 	visibleDesktopPages,
 	visibleMobileTabs,
 	visiblePrimaryGroups,
 } from "./hub-navigation";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const mounted: ReactTestRenderer[] = [];
+
+afterEach(() => {
+	for (const tree of mounted.splice(0)) act(() => tree.unmount());
+	vi.unstubAllGlobals();
+});
+
+function mount(node: ReactElement): ReactTestRenderer {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(node);
+	});
+	if (!tree) throw new Error("Test component did not mount");
+	mounted.push(tree);
+	return tree;
+}
+
+function findButton(tree: ReactTestRenderer, label: string) {
+	return tree.root
+		.findAllByType("button")
+		.find(
+			(candidate) =>
+				candidate.props["aria-label"] === label ||
+				candidate.findAll((node) =>
+					node.children.some(
+						(child) => typeof child === "string" && child.trim() === label,
+					),
+				).length > 0,
+		);
+}
+
+function clickButton(tree: ReactTestRenderer, label: string) {
+	const button = findButton(tree, label);
+	if (!button) throw new Error(`Missing ${label} button`);
+	act(() => button.props.onClick());
+}
 
 interface NavigationParityReport {
 	primaryGroupCount: number;
@@ -47,7 +100,7 @@ function evaluateNavigationParity(access: NavAccess): NavigationParityReport {
 	const expectedSet = new Set<DesktopPage>(expectedPages);
 	const primaryGroups = visiblePrimaryGroups(access);
 	const accountPages = visibleAccountPages(access);
-	const mobileTabs = visibleMobileTabs(access);
+	const mobileTabs = visibleMobileTabs();
 	const moreGroups = mobileMoreGroups(access);
 
 	const desktopHops: Record<string, number> = {};
@@ -79,38 +132,27 @@ function evaluateNavigationParity(access: NavAccess): NavigationParityReport {
 		exposed.add(page);
 		tabCoveredPages.add(page);
 		mobileHops[page] = 1;
-		const subnav = localSubnavForPage(page, access);
-		if (subnav) {
-			for (const sibling of subnav.pages) {
-				exposed.add(sibling);
-				tabCoveredPages.add(sibling);
-				const hops = sibling === page ? 1 : 2;
-				mobileHops[sibling] = Math.min(
-					mobileHops[sibling] ?? Number.POSITIVE_INFINITY,
-					hops,
-				);
-			}
-		}
 	}
 
 	const seenMore = new Set<DesktopPage>();
 	const duplicateMorePages: DesktopPage[] = [];
 	const accountSet = new Set<AccountPage>(accountPages);
 	for (const group of moreGroups) {
-		const page = group.defaultPage;
-		exposed.add(page);
-		if (
-			seenMore.has(page) ||
-			tabCoveredPages.has(page) ||
-			accountSet.has(page as AccountPage)
-		) {
-			duplicateMorePages.push(page);
+		for (const page of group.pages) {
+			exposed.add(page);
+			if (
+				seenMore.has(page) ||
+				tabCoveredPages.has(page) ||
+				accountSet.has(page as AccountPage)
+			) {
+				duplicateMorePages.push(page);
+			}
+			seenMore.add(page);
+			mobileHops[page] = Math.min(
+				mobileHops[page] ?? Number.POSITIVE_INFINITY,
+				2,
+			);
 		}
-		seenMore.add(page);
-		mobileHops[page] = Math.min(
-			mobileHops[page] ?? Number.POSITIVE_INFINITY,
-			2,
-		);
 	}
 	for (const accountPage of accountPages) {
 		exposed.add(accountPage);
@@ -119,11 +161,17 @@ function evaluateNavigationParity(access: NavAccess): NavigationParityReport {
 			2,
 		);
 	}
-
 	const missingDesktopPages = expectedPages.filter(
 		(page) => !(page in desktopHops),
 	);
-	const missingMobilePages = expectedPages.filter(
+	const expectedMobilePages = [
+		...mobileTabs
+			.filter((tab) => tab.id !== "more")
+			.map((tab) => tab.id as DesktopPage),
+		...moreGroups.flatMap((group) => group.pages),
+		...accountPages,
+	];
+	const missingMobilePages = expectedMobilePages.filter(
 		(page) => !(page in mobileHops),
 	);
 	const unauthorizedExposedPages = [...exposed].filter(
@@ -191,42 +239,67 @@ describe("centralized navigation model and structured parity", () => {
 		expect(visibleAccountPages(adminAccess)).toEqual(["settings", "admin"]);
 	});
 
-	it("mirrors desktop on mobile with Home/Devices/Media/Hub AI/More for admin and no AI tab for member", () => {
-		expect(visibleMobileTabs(adminAccess)).toEqual([
+	it("uses the Figma Home/Media/Queue/Network/More tabs for every role", () => {
+		const figmaTabs = [
 			{ id: "overview", label: "Home" },
-			{ id: "devices", label: "Devices" },
 			{ id: "media", label: "Media" },
-			{ id: "ai", label: "Hub AI" },
+			{ id: "downloads", label: "Queue" },
+			{ id: "network", label: "Network" },
 			{ id: "more", label: "More" },
-		]);
-		expect(visibleMobileTabs(memberAccess)).toEqual([
-			{ id: "overview", label: "Home" },
-			{ id: "devices", label: "Devices" },
-			{ id: "media", label: "Media" },
-			{ id: "more", label: "More" },
-		]);
-		expect(visibleMobileTabs(sampleAnonAccess)).toEqual([
-			{ id: "overview", label: "Home" },
-			{ id: "devices", label: "Devices" },
-			{ id: "media", label: "Media" },
-			{ id: "ai", label: "Hub AI" },
-			{ id: "more", label: "More" },
-		]);
+		];
+		expect(visibleMobileTabs()).toEqual(figmaTabs);
 
-		// More contains only the remaining distinct primary groups with zero duplicates.
+		// More mirrors the Figma tools and respects workspace access.
 		expect(mobileMoreGroups(adminAccess).map((g) => g.id)).toEqual([
+			"overview",
+			"infrastructure",
 			"smart",
+			"media",
 			"knowledge",
 			"connections",
+			"ai",
 		]);
 		expect(mobileMoreGroups(memberAccess).map((g) => g.id)).toEqual([
+			"overview",
+			"infrastructure",
 			"smart",
+			"media",
 			"knowledge",
 		]);
 		expect(mobileMoreGroups(sampleAnonAccess).map((g) => g.id)).toEqual([
+			"overview",
+			"infrastructure",
 			"smart",
+			"media",
 			"knowledge",
+			"ai",
 		]);
+		expect(mobileMoreGroups(adminAccess)[0]?.pages).toEqual(["routines"]);
+		expect(mobileMoreGroups(adminAccess)[1]?.pages).toEqual([
+			"devices",
+			"containers",
+			"services",
+		]);
+		expect(mobileMoreGroups(adminAccess)[2]?.pages).toEqual(["smart"]);
+		expect(mobileMoreGroups(adminAccess)[3]?.pages).toEqual(["requests"]);
+		expect(mobileMoreGroups(adminAccess)[4]?.pages).toEqual(["knowledge"]);
+		expect(mobileMoreGroups(adminAccess)[5]?.pages).toEqual(["connections"]);
+		expect(mobileMoreGroups(adminAccess)[6]?.pages).toEqual(["ai"]);
+		expect(activeMobileTab("overview", sampleAnonAccess)).toBe("overview");
+		expect(activeMobileTab("downloads", sampleAnonAccess)).toBe("downloads");
+		expect(activeMobileTab("requests", sampleAnonAccess)).toBe("more");
+		expect(activeMobileTab("ai", sampleAnonAccess)).toBe("more");
+		expect(activeMobileTab("ai", memberAccess)).toBeUndefined();
+		expect(activeMobileTab("connections", adminAccess)).toBe("more");
+		expect(activeMobileTab("requests", memberAccess)).toBe("more");
+		expect(canAccessPage("admin", adminAccess)).toBe(true);
+		expect(canAccessPage("admin", memberAccess)).toBe(false);
+		expect(canAccessPage("admin", sampleAnonAccess)).toBe(false);
+		expect(canAccessPage("admin", sampleSignedInAccess)).toBe(false);
+		expect(canAccessPage("requests", adminAccess)).toBe(true);
+		expect(canAccessPage("requests", memberAccess)).toBe(true);
+		expect(canAccessPage("requests", sampleAnonAccess)).toBe(true);
+		expect(canAccessPage("requests", sampleSignedInAccess)).toBe(true);
 	});
 
 	it("verifies <= 2 choice reachability, zero unauthorized exposure, and zero More duplicates across roles", () => {
@@ -250,7 +323,7 @@ describe("centralized navigation model and structured parity", () => {
 				name: "signed-in member",
 				access: memberAccess,
 				expectedGroups: 5,
-				expectedMobileTabs: 4,
+				expectedMobileTabs: 5,
 				expectedPages: 12,
 				forbidden: ["connections", "ai", "admin"],
 			},
@@ -304,21 +377,18 @@ describe("centralized navigation model and structured parity", () => {
 		}
 	});
 
-	it("keeps Routines, Infrastructure (incl Network), and Media (incl Downloads and Requests) reachable via segments in <= 2 choices", () => {
+	it("keeps fixed mobile destinations reachable in <= 2 choices", () => {
 		const parity = evaluateNavigationParity(adminAccess);
 		expect(parity.mobileHops).toMatchObject({
 			overview: 1,
-			routines: 2,
-			devices: 1,
-			network: 2,
+			devices: 2,
+			network: 1,
 			containers: 2,
 			services: 2,
 			media: 1,
-			downloads: 2,
-			requests: 2,
-			ai: 1,
+			downloads: 1,
+			ai: 2,
 			smart: 2,
-			knowledge: 2,
 			connections: 2,
 			settings: 2,
 			admin: 2,
@@ -375,15 +445,15 @@ describe("centralized navigation model and structured parity", () => {
 
 	it("highlights the owning mobile tab for subnav pages and never highlights More for restricted or account pages", () => {
 		expect(activeMobileTab("overview", adminAccess)).toBe("overview");
-		expect(activeMobileTab("routines", adminAccess)).toBe("overview");
-		expect(activeMobileTab("devices", adminAccess)).toBe("devices");
-		expect(activeMobileTab("network", adminAccess)).toBe("devices");
-		expect(activeMobileTab("containers", adminAccess)).toBe("devices");
-		expect(activeMobileTab("services", adminAccess)).toBe("devices");
+		expect(activeMobileTab("routines", adminAccess)).toBe("more");
+		expect(activeMobileTab("devices", adminAccess)).toBe("more");
+		expect(activeMobileTab("network", adminAccess)).toBe("network");
+		expect(activeMobileTab("containers", adminAccess)).toBe("more");
+		expect(activeMobileTab("services", adminAccess)).toBe("more");
 		expect(activeMobileTab("media", adminAccess)).toBe("media");
-		expect(activeMobileTab("downloads", adminAccess)).toBe("media");
-		expect(activeMobileTab("requests", adminAccess)).toBe("media");
-		expect(activeMobileTab("ai", adminAccess)).toBe("ai");
+		expect(activeMobileTab("downloads", adminAccess)).toBe("downloads");
+		expect(activeMobileTab("requests", adminAccess)).toBe("more");
+		expect(activeMobileTab("ai", adminAccess)).toBe("more");
 		expect(activeMobileTab("smart", adminAccess)).toBe("more");
 		expect(activeMobileTab("knowledge", adminAccess)).toBe("more");
 		expect(activeMobileTab("connections", adminAccess)).toBe("more");
@@ -654,10 +724,10 @@ describe("HubNavRail, HubSubnav, HubAccountMenu, HubMobileTabs, and HubMoreView"
 		expect(memberHtml).not.toContain('data-active="true"');
 	});
 
-	it("renders admin mobile tabs with Hub AI and member mobile tabs without Hub AI", () => {
+	it("renders the fixed Figma mobile tabs for admin and member", () => {
 		const adminHtml = renderToStaticMarkup(
 			<HubMobileTabs
-				tabs={visibleMobileTabs(adminAccess)}
+				tabs={visibleMobileTabs()}
 				activeTab={activeMobileTab("network", adminAccess)}
 				onNavigate={noop}
 			/>,
@@ -666,29 +736,30 @@ describe("HubNavRail, HubSubnav, HubAccountMenu, HubMobileTabs, and HubMoreView"
 		expect(adminHtml).toContain('aria-label="Main tabs"');
 		expect(adminHtml).toContain(">Home<");
 		expect(adminHtml).toContain('aria-current="page"');
-		expect(adminHtml).toContain(">Devices<");
 		expect(adminHtml).toContain(">Media<");
-		expect(adminHtml).toContain(">Hub AI<");
+		expect(adminHtml).toContain(">Queue<");
+		expect(adminHtml).toContain(">Network<");
 		expect(adminHtml).toContain(">More<");
 		expect(adminHtml.match(/<button/g)).toHaveLength(5);
 
 		const memberHtml = renderToStaticMarkup(
 			<HubMobileTabs
-				tabs={visibleMobileTabs(memberAccess)}
+				tabs={visibleMobileTabs()}
 				activeTab={activeMobileTab("downloads", memberAccess)}
 				onNavigate={noop}
 			/>,
 		);
 		expect(memberHtml).toContain(">Home<");
-		expect(memberHtml).toContain(">Devices<");
 		expect(memberHtml).toContain(">Media<");
 		expect(memberHtml).toContain(">More<");
+		expect(memberHtml).toContain(">Queue<");
+		expect(memberHtml).toContain(">Network<");
 		expect(memberHtml).not.toContain(">Hub AI<");
-		expect(memberHtml.match(/<button/g)).toHaveLength(4);
+		expect(memberHtml.match(/<button/g)).toHaveLength(5);
 
 		const accountHtml = renderToStaticMarkup(
 			<HubMobileTabs
-				tabs={visibleMobileTabs(adminAccess)}
+				tabs={visibleMobileTabs()}
 				activeTab={activeMobileTab("settings", adminAccess)}
 				onNavigate={noop}
 			/>,
@@ -696,27 +767,150 @@ describe("HubNavRail, HubSubnav, HubAccountMenu, HubMobileTabs, and HubMoreView"
 		expect(accountHtml).not.toContain('aria-current="page"');
 	});
 
-	it("renders only the remaining distinct group links in mobile More with zero duplicates", () => {
+	it("navigates each of the five mobile tabs to its native route", () => {
+		const navigated: string[] = [];
+		const tree = mount(
+			<HubMobileTabs
+				tabs={visibleMobileTabs()}
+				onNavigate={(page) => navigated.push(page)}
+			/>,
+		);
+		const destinations = [
+			["Home", "overview"],
+			["Media", "media"],
+			["Queue", "downloads"],
+			["Network", "network"],
+			["More", "more"],
+		] as const;
+		for (const [label, page] of destinations) {
+			clickButton(tree, label);
+			expect(navigated.at(-1)).toBe(page);
+		}
+		expect(navigated).toEqual(destinations.map(([, page]) => page));
+	});
+
+	it("navigates every accessible More destination to its native route", () => {
+		const navigated: string[] = [];
+		let notifications = 0;
+		const tree = mount(
+			<HubMoreView
+				groups={mobileMoreGroups(adminAccess)}
+				onNavigate={(page) => navigated.push(page)}
+				onNotifications={() => notifications++}
+			/>,
+		);
+		const destinations = [
+			["Routines", "routines"],
+			["Knowledge", "knowledge"],
+			["Requests", "requests"],
+			["Devices", "devices"],
+			["Services", "services"],
+			["Containers", "containers"],
+			["Smart home", "smart"],
+			["Connections", "connections"],
+			["Hub AI and MCP", "ai"],
+		] as const;
+		for (const [label, page] of destinations) {
+			clickButton(tree, label);
+			expect(navigated.at(-1)).toBe(page);
+		}
+		clickButton(tree, "Notifications");
+		expect(navigated).toEqual(destinations.map(([, page]) => page));
+		expect(notifications).toBe(1);
+	});
+
+	it("opens sample More destinations and Notifications without fetching", () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		const navigated: string[] = [];
+		let notifications = 0;
+		const tree = mount(
+			<HubMoreView
+				groups={mobileMoreGroups(sampleAnonAccess)}
+				onNavigate={(page) => navigated.push(page)}
+				onNotifications={() => notifications++}
+			/>,
+		);
+		for (const label of [
+			"Routines",
+			"Knowledge",
+			"Requests",
+			"Devices",
+			"Services",
+			"Containers",
+			"Smart home",
+			"Hub AI and MCP",
+			"Notifications",
+		]) {
+			clickButton(tree, label);
+		}
+		expect(navigated).toEqual([
+			"routines",
+			"knowledge",
+			"requests",
+			"devices",
+			"services",
+			"containers",
+			"smart",
+			"ai",
+		]);
+		expect(notifications).toBe(1);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("renders the Figma More sections and role-gated destinations", () => {
 		const adminHtml = renderToStaticMarkup(
-			<HubMoreView groups={mobileMoreGroups(adminAccess)} onNavigate={noop} />,
+			<HubMoreView
+				groups={mobileMoreGroups(adminAccess)}
+				onNavigate={noop}
+				onNotifications={noop}
+				onRestartSetupDemo={noop}
+				setupActionLabel="Open setup guide"
+				setupBusy
+				setupError
+			/>,
 		);
 		expect(adminHtml).toContain('class="hub-more-groups"');
+		expect(adminHtml).toContain(">Devices<");
+		expect(adminHtml).toContain(">Containers<");
+		expect(adminHtml).toContain(">Services<");
 		expect(adminHtml).toContain(">Smart home<");
-		expect(adminHtml).toContain(">Knowledge<");
+		expect(adminHtml).toContain(">Manage Ancharr<");
+		expect(adminHtml).toContain(">Hub AI and MCP<");
+		expect(adminHtml).toContain(">Notifications<");
 		expect(adminHtml).toContain(">Connections<");
+		expect(adminHtml).toContain(">Routines<");
+		expect(adminHtml).toContain("Checks that run on their own");
+		expect(adminHtml).toContain(">Knowledge<");
+		expect(adminHtml).toContain("What Ancharr knows about your network");
+		expect(adminHtml).toContain(">Requests<");
+		expect(adminHtml).toContain(">Open setup guide<");
+		expect(adminHtml).toContain('disabled=""');
+		expect(adminHtml).toContain('role="alert"');
+		expect(adminHtml).toContain("Could not reopen setup");
+		expect(adminHtml).toContain("Players, managers and clients");
+		expect(adminHtml).toContain("DNS, proxy and telemetry");
 		expect(adminHtml).toContain("break-words");
 		expect(adminHtml).not.toContain("truncate");
-		expect(adminHtml.match(/<button/g)).toHaveLength(3);
+		expect(adminHtml.match(/<button/g)).toHaveLength(11);
+		const figmaOrder = [
+			"Devices",
+			"Services",
+			"Containers",
+			"Smart home",
+			"Manage Ancharr",
+			"Connections",
+			"Hub AI and MCP",
+			"Notifications",
+			"Open setup guide",
+		].map((label) => adminHtml.indexOf(`>${label}<`));
+		expect(figmaOrder.every((index) => index >= 0)).toBe(true);
+		expect(figmaOrder).toEqual([...figmaOrder].sort((a, b) => a - b));
 		for (const excluded of [
 			">Overview<",
-			">Routines<",
-			">Devices<",
 			">Network<",
-			">Containers<",
-			">Services<",
 			">Media<",
 			">Downloads<",
-			">Requests<",
 			">Hub AI<",
 			">Account<",
 			">Admin settings<",
@@ -725,22 +919,362 @@ describe("HubNavRail, HubSubnav, HubAccountMenu, HubMobileTabs, and HubMoreView"
 		}
 
 		const memberHtml = renderToStaticMarkup(
-			<HubMoreView groups={mobileMoreGroups(memberAccess)} onNavigate={noop} />,
+			<HubMoreView
+				groups={mobileMoreGroups(memberAccess)}
+				onNavigate={noop}
+				onNotifications={noop}
+			/>,
 		);
+		expect(memberHtml).toContain(">Devices<");
+		expect(memberHtml).toContain(">Services<");
+		expect(memberHtml).toContain(">Containers<");
 		expect(memberHtml).toContain(">Smart home<");
-		expect(memberHtml).toContain(">Knowledge<");
 		expect(memberHtml).not.toContain(">Connections<");
-		expect(memberHtml).not.toContain(">Hub AI<");
-		expect(memberHtml.match(/<button/g)).toHaveLength(2);
+		expect(memberHtml).not.toContain(">Hub AI and MCP<");
+		expect(memberHtml).toContain(">Notifications<");
+		expect(memberHtml).not.toContain(">Open setup guide<");
+		expect(memberHtml).toContain(">Knowledge<");
+		expect(memberHtml).toContain(">Routines<");
+		expect(memberHtml).toContain(">Requests<");
+		expect(memberHtml.match(/<button/g)).toHaveLength(8);
+
+		const sampleHtml = renderToStaticMarkup(
+			<HubMoreView
+				groups={mobileMoreGroups(sampleAnonAccess)}
+				onNavigate={noop}
+				onNotifications={noop}
+				onRestartSetupDemo={noop}
+				setupActionLabel="Restart setup demo"
+			/>,
+		);
+		expect(sampleHtml).toContain(">Devices<");
+		expect(sampleHtml).toContain(">Services<");
+		expect(sampleHtml).toContain(">Containers<");
+		expect(sampleHtml).toContain(">Smart home<");
+		expect(sampleHtml).toContain(">Routines<");
+		expect(sampleHtml).toContain(">Knowledge<");
+		expect(sampleHtml).toContain(">Requests<");
+		expect(sampleHtml).toContain(">Hub AI and MCP<");
+		expect(sampleHtml).toContain(">Notifications<");
+		expect(sampleHtml).not.toContain(">Connections<");
+		expect(sampleHtml).toContain(">Restart setup demo<");
+
+		const signedInSampleHtml = renderToStaticMarkup(
+			<HubMoreView
+				groups={mobileMoreGroups(sampleSignedInAccess)}
+				onNavigate={noop}
+				onNotifications={noop}
+				onRestartSetupDemo={noop}
+				setupActionLabel="Restart setup demo"
+			/>,
+		);
+		expect(signedInSampleHtml).toContain(">Hub AI and MCP<");
+		expect(signedInSampleHtml).toContain(">Notifications<");
+		expect(signedInSampleHtml).not.toContain(">Connections<");
+		expect(signedInSampleHtml).toContain(">Restart setup demo<");
+
+		const queueHtml = renderToStaticMarkup(
+			<Queue
+				paused={[]}
+				toggle={noop}
+				review={noop}
+				approved={false}
+				inspect={noop}
+			/>,
+		);
+		expect(queueHtml).toContain(">Review requests<");
+	});
+});
+
+describe("sample setup demo restart", () => {
+	type WorkspaceProps = Parameters<typeof Workspace>[0];
+	const now = new Date("2026-01-01T00:00:00Z");
+	const sampleSession: WorkspaceProps["session"] = {
+		session: {
+			id: "sample-session",
+			token: "sample-session-token",
+			userId: "sample-user",
+			expiresAt: new Date("2030-01-01T00:00:00Z"),
+			createdAt: now,
+			updatedAt: now,
+		},
+		user: {
+			id: "sample-user",
+			name: "Sample Owner",
+			email: "owner@example.test",
+			emailVerified: true,
+			image: null,
+			role: "admin",
+			isAnonymous: false,
+			banned: false,
+			banReason: null,
+			banExpires: null,
+			twoFactorEnabled: false,
+			createdAt: now,
+			updatedAt: now,
+		},
+		access: { canManageUsers: true },
+	};
+
+	async function mountSample(session?: WorkspaceProps["session"]) {
+		let hash = "#overview";
+		const location = {
+			get hash() {
+				return hash;
+			},
+			set hash(next: string) {
+				hash = next.startsWith("#") ? next : `#${next}`;
+			},
+		};
+		vi.stubGlobal("window", {
+			location,
+			localStorage: { getItem: () => null, setItem: vi.fn() },
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			scrollTo: vi.fn(),
+			setTimeout: globalThis.setTimeout,
+			clearTimeout: globalThis.clearTimeout,
+		});
+		vi.stubGlobal("document", {
+			activeElement: null,
+			body: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			querySelector: vi.fn(),
+			getElementById: vi.fn(() => null),
+			getRootNode() {
+				return this;
+			},
+		});
+		vi.stubGlobal("self", {});
+		vi.stubGlobal("scrollTo", vi.fn());
+		const refreshArchive = vi.fn(async () => undefined);
+		const onSample = vi.fn();
+		const onArchive = vi.fn();
+		const onUnauthorized = vi.fn();
+		const onSignOut = vi.fn(async () => undefined);
+		const queryClient = new QueryClient();
+		const rootRoute = createRootRoute();
+		const workspaceRoute = createRoute({
+			getParentRoute: () => rootRoute,
+			id: "workspace",
+			component: () => (
+				<QueryClientProvider client={queryClient}>
+					<Workspace
+						session={session}
+						privateArchive={sampleArchive}
+						sample
+						onSample={onSample}
+						onArchive={onArchive}
+						refreshArchive={refreshArchive}
+						onUnauthorized={onUnauthorized}
+						onSignOut={onSignOut}
+						onAddAccount={vi.fn()}
+					/>
+				</QueryClientProvider>
+			),
+		});
+		const indexRoute = createRoute({
+			getParentRoute: () => workspaceRoute,
+			path: "/",
+		});
+		const deviceRoute = createRoute({
+			getParentRoute: () => workspaceRoute,
+			path: "/devices/$deviceId",
+			validateSearch: (search) => ({
+				from: parseDeviceDetailSource(search.from),
+			}),
+		});
+		const router = createRouter({
+			routeTree: rootRoute.addChildren([
+				workspaceRoute.addChildren([indexRoute, deviceRoute]),
+			]),
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+		});
+		await router.load();
+		const tree = mount(<RouterProvider router={router} />);
+		await act(async () => undefined);
+		return {
+			tree,
+			router,
+			location,
+			refreshArchive,
+			onSample,
+			onArchive,
+			onUnauthorized,
+			onSignOut,
+		};
+	}
+
+	async function submitDeviceForm(tree: ReactTestRenderer) {
+		const form = tree.root
+			.findAllByType("form")
+			.find((node) => node.props.className === "mt-5 space-y-4");
+		if (!form) throw new Error("Missing sample device form");
+		await act(async () => {
+			form.props.onSubmit({ preventDefault() {}, stopPropagation() {} });
+		});
+	}
+
+	it.each([
+		["anonymous", undefined],
+		["signed-in", sampleSession],
+	] as const)("keeps %s sample state across typed device detail and Back", async (_role, session) => {
+		await act(async () => {
+			await Promise.all([
+				import("./device-detail"),
+				import("./inventory-table"),
+			]);
+		});
+		const sample = await mountSample(session);
+
+		clickButton(sample.tree, "Queue");
+		clickButton(sample.tree, "Pause Planet Earth III");
+		clickButton(sample.tree, "More");
+		clickButton(sample.tree, "Devices");
+		await act(async () => undefined);
+		clickButton(sample.tree, "Media NAS");
+		await act(async () => undefined);
+
+		expect(sample.router.state.location.pathname).toBe("/devices/nas");
+		expect(sample.router.state.location.search).toEqual({ from: "devices" });
+		expect(
+			sample.tree.root.findAll(
+				(node) => node.props["data-device-state"] === "available",
+			),
+		).not.toHaveLength(0);
+
+		clickButton(sample.tree, "Back to devices");
+		await act(async () => undefined);
+		expect(sample.router.state.location.pathname).toBe("/");
+		expect(sample.router.state.location.hash.replace(/^#/, "")).toBe("devices");
+
+		clickButton(sample.tree, "Queue");
+		expect(findButton(sample.tree, "Resume Planet Earth III")).toBeDefined();
+		expect(sample.location.hash).not.toBe("#welcome");
+	});
+
+	it.each([
+		["anonymous", undefined],
+		["signed-in", sampleSession],
+	] as const)("opens the local Screen 01 demo for %s sample viewers and resets interaction state without API calls", async (_role, session) => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		const sample = await mountSample(session);
+
+		clickButton(sample.tree, "Queue");
+		clickButton(sample.tree, "Pause Planet Earth III");
+		expect(findButton(sample.tree, "Resume Planet Earth III")).toBeDefined();
+		clickButton(sample.tree, "Review requests");
+		expect(sample.location.hash).toBe("#requests");
+		await act(async () => undefined);
+		clickButton(sample.tree, "Approve request");
+		clickButton(sample.tree, "View downloads");
+		expect(
+			sample.tree.root.findAll((node) => node.children.includes("North Shore")),
+		).not.toHaveLength(0);
+
+		clickButton(sample.tree, "More");
+		clickButton(sample.tree, "Restart setup demo");
+
+		expect(sample.location.hash).toBe("#welcome");
+		expect(
+			sample.tree.root.findAll(
+				(node) => node.type === "h1" && node.children.includes("Home lab"),
+			),
+		).toHaveLength(1);
+		expect(
+			sample.tree.root.findAll((node) =>
+				node.children.includes(
+					"This sample shows how devices, services and alerts fit together.",
+				),
+			),
+		).not.toHaveLength(0);
+		expect(findButton(sample.tree, "Add device")).toBeDefined();
+		expect(
+			sample.tree.root.findAll((node) => node.children.includes("North Shore")),
+		).toHaveLength(0);
+		clickButton(sample.tree, "Queue");
+		expect(findButton(sample.tree, "Pause Planet Earth III")).toBeDefined();
+		expect(findButton(sample.tree, "Resume Planet Earth III")).toBeUndefined();
+		expect(
+			sample.tree.root.findAll((node) => node.children.includes("North Shore")),
+		).toHaveLength(0);
+		clickButton(sample.tree, "Review requests");
+		expect(findButton(sample.tree, "Approve request")).toBeDefined();
+		expect(
+			sample.tree.root.findAll((node) =>
+				node.children.includes("Awaiting review"),
+			),
+		).not.toHaveLength(0);
+
+		clickButton(sample.tree, "More");
+		clickButton(sample.tree, "Restart setup demo");
+		await act(async () => {
+			await import("./add-device");
+		});
+		clickButton(sample.tree, "Add device");
+		await act(async () => undefined);
+		expect(
+			sample.tree.root.findAll(
+				(node) =>
+					typeof node.type === "string" && node.props.id === "device-name",
+			),
+		).toHaveLength(1);
+		expect(
+			sample.tree.root.find((node) => node.props.id === "device-name").props
+				.value,
+		).toBe("Backup NAS");
+		await submitDeviceForm(sample.tree);
+		expect(
+			sample.tree.root.find((node) => node.props.id === "device-label"),
+		).toBeDefined();
+		await submitDeviceForm(sample.tree);
+		expect(findButton(sample.tree, "Add to sample")).toBeDefined();
+		await submitDeviceForm(sample.tree);
+		expect(
+			sample.tree.root.findAll((node) =>
+				node.children.includes(" is in your inventory"),
+			),
+		).not.toHaveLength(0);
+		expect(
+			sample.tree.root.findAll((node) =>
+				node.children.includes("Sample · This tab only"),
+			),
+		).not.toHaveLength(0);
+
+		clickButton(sample.tree, "More");
+		clickButton(sample.tree, "Restart setup demo");
+		clickButton(sample.tree, "More");
+		await act(async () => {
+			await import("./inventory-table");
+		});
+		clickButton(sample.tree, "Devices");
+		await act(async () => undefined);
+		expect(
+			sample.tree.root.findAll((node) => node.children.includes("Media NAS")),
+		).not.toHaveLength(0);
+		expect(
+			sample.tree.root.findAll((node) => node.children.includes("Backup NAS")),
+		).toHaveLength(0);
+
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(sample.refreshArchive).not.toHaveBeenCalled();
+		expect(sample.onArchive).not.toHaveBeenCalled();
+		expect(sample.onSample).not.toHaveBeenCalled();
+		expect(sample.onUnauthorized).not.toHaveBeenCalled();
+		expect(sample.onSignOut).not.toHaveBeenCalled();
 	});
 });
 
 describe("adaptive shell CSS contracts", () => {
 	const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
-	it("defines compact rail, local subnav wrapping, avatar menu, auto-column mobile tabs, 540h density, and zero overflow rules", () => {
+	it("defines compact rail, mobile tab routing, local subnav wrapping, avatar menu, density, and zero overflow rules", () => {
 		expect(css).toContain("overflow-x: clip;");
 		expect(css).toContain("grid-template-columns: 72px minmax(0, 1fr)");
+		expect(css).toContain("@media (max-width: 767.98px)");
+		expect(css).toContain(".anchor-hub .hub-subnav { display: none; }");
 		expect(css).toContain(
 			"@media (min-width: 768px) and (max-width: 1023.98px)",
 		);

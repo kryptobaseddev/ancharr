@@ -7,6 +7,7 @@ import {
 	saveWizardGoals,
 	shouldAutoOpenWelcome,
 } from "./getting-started-model";
+import { resolveHubLocation } from "./hub-navigation";
 
 function json(body: unknown) {
 	return new Response(JSON.stringify(body), {
@@ -107,6 +108,22 @@ it("auto-opens welcome only on fresh or overview entry and respects deep links a
 	expect(shouldAutoOpenWelcome(open, "")).toBe(true);
 	expect(shouldAutoOpenWelcome(open, "#")).toBe(true);
 	expect(shouldAutoOpenWelcome(open, "#overview")).toBe(true);
+	expect(
+		shouldAutoOpenWelcome(
+			open,
+			resolveHubLocation({ pathname: "/", hash: "", search: "" }),
+		),
+	).toBe(true);
+	expect(
+		shouldAutoOpenWelcome(
+			open,
+			resolveHubLocation({
+				pathname: "/devices/nas",
+				hash: "",
+				search: "",
+			}),
+		),
+	).toBe(false);
 	for (const hash of [
 		"#welcome",
 		"#network-setup",

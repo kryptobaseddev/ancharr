@@ -1,15 +1,23 @@
+import { linkOptions } from "@tanstack/react-router";
+
 export type DeviceDetailSource =
 	| "devices"
 	| "overview"
 	| "network"
 	| "onboarding";
 
-const VALID_SOURCES = new Set<DeviceDetailSource>([
-	"devices",
-	"overview",
-	"network",
-	"onboarding",
-]);
+/** Normalize an untrusted source parameter to a supported return destination. */
+export function parseDeviceDetailSource(value: unknown): DeviceDetailSource {
+	switch (value) {
+		case "devices":
+		case "overview":
+		case "network":
+		case "onboarding":
+			return value;
+		default:
+			return "devices";
+	}
+}
 
 /** Parse `#devices` and `#devices/<encoded-id>[?from=<source>]` without throwing on malformed hashes. */
 export function parseDevicesHash(hash: string): {
@@ -28,10 +36,7 @@ export function parseDevicesHash(hash: string): {
 		queryIndex === -1
 			? null
 			: new URLSearchParams(rest.slice(queryIndex + 1)).get("from");
-	const from: DeviceDetailSource =
-		rawFrom && VALID_SOURCES.has(rawFrom as DeviceDetailSource)
-			? (rawFrom as DeviceDetailSource)
-			: "devices";
+	const from = parseDeviceDetailSource(rawFrom);
 	try {
 		return { isDevices: true, deviceId: decodeURIComponent(segment), from };
 	} catch {
@@ -48,6 +53,35 @@ export function deviceDetailHash(
 	return from === "devices"
 		? `devices/${encoded}`
 		: `devices/${encoded}?from=${from}`;
+}
+
+/** Typed Router destination for the same device detail surface. */
+export function deviceDetailLinkOptions(
+	hostId: string,
+	from: DeviceDetailSource,
+) {
+	return linkOptions({
+		to: "/devices/$deviceId",
+		params: { deviceId: hostId },
+		search: { from },
+		hash: "",
+	});
+}
+
+/** Map both the canonical device path and legacy hashes to the hub's internal route. */
+export function resolveHubLocation({
+	pathname,
+	hash,
+	search,
+}: {
+	pathname: string;
+	hash: string;
+	search: string;
+}): string {
+	const legacyRoute = hash.replace(/^#/, "");
+	if (legacyRoute) return legacyRoute;
+	const devicePath = /^\/devices\/([^/]+)\/?$/.exec(pathname);
+	return devicePath ? `devices/${devicePath[1]}${search}` : "overview";
 }
 
 /** Every signed-in workspace destination, excluding the mobile More index. */
@@ -97,7 +131,6 @@ export interface PrimaryGroup {
 	label: string;
 	defaultPage: DesktopPage;
 	pages: readonly DesktopPage[];
-	mobileLabel?: string;
 }
 
 /** Mobile bottom tab definition. */
@@ -144,19 +177,17 @@ export const PAGE_LABELS: Readonly<Record<HubPage, string>> = {
 	more: "More",
 };
 
-/** Single source of truth for the seven primary navigation groups and mobile tabs. */
+/** Single source of truth for the seven primary navigation groups. */
 export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
 	{
 		id: "overview",
 		label: "Overview",
-		mobileLabel: "Home",
 		defaultPage: "overview",
 		pages: ["overview", "routines"],
 	},
 	{
 		id: "infrastructure",
 		label: "Infrastructure",
-		mobileLabel: "Devices",
 		defaultPage: "devices",
 		pages: ["devices", "network", "containers", "services"],
 	},
@@ -169,7 +200,6 @@ export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
 	{
 		id: "media",
 		label: "Media",
-		mobileLabel: "Media",
 		defaultPage: "media",
 		pages: ["media", "downloads", "requests"],
 	},
@@ -188,13 +218,29 @@ export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
 	{
 		id: "ai",
 		label: "Hub AI",
-		mobileLabel: "Hub AI",
 		defaultPage: "ai",
 		pages: ["ai"],
 	},
 ];
 
 const ACCOUNT_PAGES: readonly AccountPage[] = ["settings", "admin"];
+const MOBILE_MORE_PAGES = new Set<DesktopPage>([
+	"routines",
+	"devices",
+	"containers",
+	"services",
+	"smart",
+	"requests",
+	"knowledge",
+	"connections",
+	"ai",
+]);
+const MOBILE_TAB_PAGES = new Set<DesktopPage>([
+	"overview",
+	"media",
+	"downloads",
+	"network",
+]);
 
 /** Canonical list of all 15 signed-in desktop routes, derived from groups and account views. */
 export const DESKTOP_PAGES: readonly DesktopPage[] = [
@@ -266,25 +312,36 @@ export function localSubnavForPage(
 }
 
 /**
- * Mobile bottom tabs mirroring desktop groups:
- * Home / Devices / Media / Hub AI (admin or sample) / More.
+ * The fixed mobile destinations from the Figma handoff.
  */
-export function visibleMobileTabs(access: NavAccess): MobileTab[] {
-	const tabs: MobileTab[] = [];
-	for (const group of visiblePrimaryGroups(access)) {
-		if (!group.mobileLabel) continue;
-		tabs.push({ id: group.defaultPage, label: group.mobileLabel });
-	}
-	tabs.push({ id: "more", label: PAGE_LABELS.more });
-	return tabs;
+export function visibleMobileTabs(): MobileTab[] {
+	return [
+		{ id: "overview", label: "Home" },
+		{ id: "media", label: "Media" },
+		{ id: "downloads", label: "Queue" },
+		{ id: "network", label: "Network" },
+		{ id: "more", label: PAGE_LABELS.more },
+	];
 }
 
 /**
- * Remaining distinct primary groups shown inside mobile `More`.
- * Never duplicates bottom-bar groups, subnav segments, or avatar-menu items.
+ * Page shortcuts shown on the Figma More screen, filtered by workspace access.
  */
 export function mobileMoreGroups(access: NavAccess): PrimaryGroup[] {
-	return visiblePrimaryGroups(access).filter((group) => !group.mobileLabel);
+	const groups: PrimaryGroup[] = [];
+	for (const group of visiblePrimaryGroups(access)) {
+		const pages = group.pages.filter((page) => MOBILE_MORE_PAGES.has(page));
+		const firstPage = pages[0];
+		if (!firstPage) continue;
+		groups.push({
+			...group,
+			defaultPage: pages.includes(group.defaultPage)
+				? group.defaultPage
+				: firstPage,
+			pages,
+		});
+	}
+	return groups;
 }
 
 /**
@@ -298,9 +355,8 @@ export function activeMobileTab(
 	if (activePage === "more") return "more";
 	if (activePage === "settings" || activePage === "admin") return undefined;
 	if (!canAccessPage(activePage, access)) return undefined;
-	const group = groupForPage(activePage);
-	if (!group) return undefined;
-	return group.mobileLabel ? group.defaultPage : "more";
+	if (MOBILE_TAB_PAGES.has(activePage as DesktopPage)) return activePage;
+	return "more";
 }
 
 /** Resolve legacy `#hash` routes, wizard deep links, and device detail hashes. */

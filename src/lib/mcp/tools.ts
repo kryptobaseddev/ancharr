@@ -15,6 +15,19 @@ import {
 	settleAction,
 } from "#/lib/actions/journal.server";
 import {
+	arrOverviewInputSchema,
+	arrOverviewOutputSchema,
+	listArrOverview,
+} from "#/lib/adapters/arr-overview.server";
+import {
+	approveDownloadControl,
+	DOWNLOAD_CONTROL_ACTION,
+	downloadControlInputSchema,
+	downloadTransferRows,
+	listDownloadTransfers,
+	prepareDownloadControl,
+} from "#/lib/adapters/download-control.server";
+import {
 	approveOverseerrReview,
 	listOverseerrRequests,
 	OVERSEERR_REVIEW_ACTION,
@@ -38,6 +51,7 @@ import {
 	agentChangeInputSchema,
 	prepareAgentChange,
 } from "#/lib/kb/akb/agent-lane.server";
+import { listSyncedProviderReadings } from "#/lib/kb/akb/provider-sync.server";
 import {
 	decidePrimaryAction,
 	proposePrimaryAction,
@@ -888,6 +902,27 @@ export const actionRegistry: readonly Action[] = [
 		factRows,
 		async (_, actor, issuer) => shown((await inventory(actor, issuer)).facts),
 	),
+	readAction(
+		"kb_list_readings",
+		"List synchronized Plex/Tautulli, read-only NAS RAID, and Home Assistant observations stored in the knowledge base with AKB citations and freshness timestamps. Reads KB state only; no provider calls.",
+		z.strictObject({
+			providerId: z.string().trim().min(1).max(128).optional(),
+			limit: z.number().int().min(1).max(500).default(200),
+		}),
+		z.array(
+			z.strictObject({
+				citation: z.string(),
+				providerId: z.string(),
+				itemId: z.string(),
+				checkedAt: z.string(),
+				status: z.string(),
+				summary: z.string(),
+			}),
+		),
+		async ({ providerId, limit }) =>
+			listSyncedProviderReadings({ providerId, limit }),
+		"kb.read",
+	),
 	writeAction(
 		"kb_record_fact",
 		"Propose a fact or runbook for owner approval.",
@@ -1026,6 +1061,14 @@ export const actionRegistry: readonly Action[] = [
 			),
 	),
 	readAction(
+		"arr_overview",
+		"Aggregate queues, missing media, health warnings, and upcoming calendar releases across all saved *arr connections (Radarr, Sonarr, Lidarr, Bazarr, Prowlarr) from the latest confirmed checks. Saved data only; no provider calls.",
+		arrOverviewInputSchema,
+		arrOverviewOutputSchema,
+		async (input) => listArrOverview(input),
+		"providers.read",
+	),
+	readAction(
 		"overseerr_list_requests",
 		"List pending Overseerr requests from the last confirmed check. No provider calls.",
 		empty,
@@ -1038,6 +1081,23 @@ export const actionRegistry: readonly Action[] = [
 			"Propose approving or declining one pending Overseerr request. An admin must confirm it in Ancharr.",
 			overseerrReviewInputSchema,
 			prepareOverseerrReview,
+		),
+		capability: "media.propose",
+	},
+	readAction(
+		"downloads_list_transfers",
+		"List SABnzbd and NZBGet download connections with opt-in state and transfers from the last confirmed check. Saved data only; no provider calls.",
+		empty,
+		downloadTransferRows,
+		listDownloadTransfers,
+		"providers.read",
+	),
+	{
+		...writeAction(
+			DOWNLOAD_CONTROL_ACTION,
+			"Propose pausing or resuming one transfer on an opted-in SABnzbd or NZBGet connection. An admin must confirm it in Ancharr.",
+			downloadControlInputSchema,
+			prepareDownloadControl,
 		),
 		capability: "media.propose",
 	},
@@ -1147,6 +1207,8 @@ export async function approveAs(
 	if (approve) return approve(id, planHash, { ...owner, acting }, deps);
 	if (job?.action === OVERSEERR_REVIEW_ACTION)
 		return approveOverseerrReview(id, planHash, job, deps);
+	if (job?.action === DOWNLOAD_CONTROL_ACTION)
+		return approveDownloadControl(id, planHash, job, deps);
 	if (job?.action === ROUTINES_RUN_ACTION)
 		return approveRoutinesRun(id, planHash);
 	if (job && isCuratorProposal(job))

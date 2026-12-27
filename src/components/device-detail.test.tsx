@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,13 @@ import {
 import type { Provider } from "#/lib/adapters/providers";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { Route as DeviceDetailRoute } from "#/routes/_hub.devices.$deviceId";
+import { Route as IndexRoute } from "#/routes/_hub.index";
+import {
+	deviceDetailLinkOptions,
+	parseDeviceDetailSource,
+	resolveHubLocation,
+} from "./hub-navigation";
 
 const now = Date.parse("2026-01-10T12:00:00.000Z");
 const at = (minutesAgo: number) =>
@@ -414,6 +422,60 @@ describe("device detail hash helpers", () => {
 		);
 		expect(synoFromDevices).toContain('data-device-return="devices"');
 		expect(synoFromDevices).toContain('aria-label="Back to devices"');
+	});
+});
+
+describe("device detail Router path", () => {
+	it("shares one mounted Hub layout between the normal page and typed detail", () => {
+		const generated = readFileSync(
+			new URL("../routeTree.gen.ts", import.meta.url),
+			"utf8",
+		);
+		expect(generated).toMatch(
+			/const HubIndexRoute = HubIndexRouteImport\.update\(\{[\s\S]*?getParentRoute: \(\) => HubRoute,/,
+		);
+		expect(generated).toMatch(
+			/const HubDevicesDeviceIdRoute = HubDevicesDeviceIdRouteImport\.update\(\{[\s\S]*?getParentRoute: \(\) => HubRoute,/,
+		);
+		expect(IndexRoute.options.component).toBeUndefined();
+		expect(DeviceDetailRoute.options.component).toBeUndefined();
+	});
+
+	it("uses a client-only typed route and preserves source-aware returns", () => {
+		expect(DeviceDetailRoute.options.ssr).toBe(false);
+		expect(DeviceDetailRoute.options.loader).toBeUndefined();
+		expect(deviceDetailLinkOptions("nas 1/a", "network")).toEqual({
+			to: "/devices/$deviceId",
+			params: { deviceId: "nas 1/a" },
+			search: { from: "network" },
+			hash: "",
+		});
+
+		const route = resolveHubLocation({
+			pathname: "/devices/nas%201%2Fa",
+			hash: "",
+			search: "?from=network",
+		});
+		expect(parseDevicesHash(route)).toEqual({
+			isDevices: true,
+			deviceId: "nas 1/a",
+			from: "network",
+		});
+	});
+
+	it("keeps legacy hashes authoritative and defaults other locations safely", () => {
+		expect(
+			resolveHubLocation({
+				pathname: "/devices/ignored",
+				hash: "#devices/media-nas?from=onboarding",
+				search: "?from=network",
+			}),
+		).toBe("devices/media-nas?from=onboarding");
+		expect(resolveHubLocation({ pathname: "/", hash: "", search: "" })).toBe(
+			"overview",
+		);
+		expect(parseDeviceDetailSource("unknown")).toBe("devices");
+		expect(parseDeviceDetailSource(undefined)).toBe("devices");
 	});
 });
 
@@ -844,6 +906,17 @@ describe("a device shows only what fits it", () => {
 		expect(page({ role: "NAS", status: "online", volumes })).toMatch(
 			/ · online<.*>Check storage</s,
 		);
+	});
+
+	it("labels missing drive readings when a recorded volume has no bay data", () => {
+		const html = page({
+			role: "NAS",
+			volumes: [{ name: "Volume 1", capacity: "10 TB", state: "healthy" }],
+		});
+		expect(html).toContain(
+			"No drive details yet. They appear after a storage connection reports them.",
+		);
+		expect(html).not.toContain('aria-label="Bay ');
 	});
 
 	it("offers to connect a NAS nothing reads yet, and stops once it is connected", () => {

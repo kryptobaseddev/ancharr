@@ -730,6 +730,13 @@ export function DeviceDetail({
 								)}
 							</header>
 
+							{drives.length === 0 && (
+								<p className="hub-caption">
+									No drive details yet. They appear after a storage connection
+									reports them.
+								</p>
+							)}
+
 							{drives.length > 0 && (
 								<section
 									className="hub-bays"

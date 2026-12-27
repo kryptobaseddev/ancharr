@@ -9,8 +9,9 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as HubRouteImport } from './routes/_hub'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as HubIndexRouteImport } from './routes/_hub.index'
 import { Route as ApiActionsRouteImport } from './routes/api.actions'
 import { Route as ApiAgentKeysRouteImport } from './routes/api.agent-keys'
 import { Route as ApiHealthRouteImport } from './routes/api.health'
@@ -19,21 +20,26 @@ import { Route as ApiProvidersRouteImport } from './routes/api.providers'
 import { Route as ApiPushRouteImport } from './routes/api.push'
 import { Route as ApiRoutinesRouteImport } from './routes/api.routines'
 import { Route as ApiSetupRouteImport } from './routes/api.setup'
+import { Route as HubDevicesDeviceIdRouteImport } from './routes/_hub.devices.$deviceId'
 import { Route as ApiAdminOauthRouteImport } from './routes/api.admin.oauth'
 import { Route as ApiAiChatRouteImport } from './routes/api.ai.chat'
 import { Route as ApiAiSettingsRouteImport } from './routes/api.ai.settings'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 import { Route as ApiDockerLogsRouteImport } from './routes/api.docker.logs'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const HubRoute = HubRouteImport.update({
+  id: '/_hub',
   getParentRoute: () => rootRouteImport,
 } as any)
 const McpRoute = McpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
   getParentRoute: () => rootRouteImport,
+} as any)
+const HubIndexRoute = HubIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => HubRoute,
 } as any)
 const ApiActionsRoute = ApiActionsRouteImport.update({
   id: '/api/actions',
@@ -75,6 +81,11 @@ const ApiSetupRoute = ApiSetupRouteImport.update({
   path: '/api/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
+const HubDevicesDeviceIdRoute = HubDevicesDeviceIdRouteImport.update({
+  id: '/devices/$deviceId',
+  path: '/devices/$deviceId',
+  getParentRoute: () => HubRoute,
+} as any)
 const ApiAdminOauthRoute = ApiAdminOauthRouteImport.update({
   id: '/api/admin/oauth',
   path: '/api/admin/oauth',
@@ -102,7 +113,7 @@ const ApiDockerLogsRoute = ApiDockerLogsRouteImport.update({
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof HubIndexRoute
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
@@ -112,6 +123,7 @@ export interface FileRoutesByFullPath {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
@@ -119,7 +131,6 @@ export interface FileRoutesByFullPath {
   '/api/docker/logs': typeof ApiDockerLogsRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
@@ -129,6 +140,8 @@ export interface FileRoutesByTo {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/': typeof HubIndexRoute
+  '/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
@@ -137,7 +150,7 @@ export interface FileRoutesByTo {
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_hub': typeof HubRouteWithChildren
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
@@ -147,6 +160,8 @@ export interface FileRoutesById {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/_hub/': typeof HubIndexRoute
+  '/_hub/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
@@ -166,6 +181,7 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/devices/$deviceId'
     | '/api/admin/oauth'
     | '/api/ai/chat'
     | '/api/ai/settings'
@@ -173,7 +189,6 @@ export interface FileRouteTypes {
     | '/api/docker/logs'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
@@ -183,6 +198,8 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/'
+    | '/devices/$deviceId'
     | '/api/admin/oauth'
     | '/api/ai/chat'
     | '/api/ai/settings'
@@ -190,7 +207,7 @@ export interface FileRouteTypes {
     | '/api/docker/logs'
   id:
     | '__root__'
-    | '/'
+    | '/_hub'
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
@@ -200,6 +217,8 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/_hub/'
+    | '/_hub/devices/$deviceId'
     | '/api/admin/oauth'
     | '/api/ai/chat'
     | '/api/ai/settings'
@@ -208,7 +227,7 @@ export interface FileRouteTypes {
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  HubRoute: typeof HubRouteWithChildren
   McpRoute: typeof McpRoute
   ApiActionsRoute: typeof ApiActionsRoute
   ApiAgentKeysRoute: typeof ApiAgentKeysRoute
@@ -227,11 +246,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
+    '/_hub': {
+      id: '/_hub'
+      path: ''
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+      preLoaderRoute: typeof HubRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mcp': {
@@ -240,6 +259,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/mcp'
       preLoaderRoute: typeof McpRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_hub/': {
+      id: '/_hub/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof HubIndexRouteImport
+      parentRoute: typeof HubRoute
     }
     '/api/actions': {
       id: '/api/actions'
@@ -297,6 +323,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_hub/devices/$deviceId': {
+      id: '/_hub/devices/$deviceId'
+      path: '/devices/$deviceId'
+      fullPath: '/devices/$deviceId'
+      preLoaderRoute: typeof HubDevicesDeviceIdRouteImport
+      parentRoute: typeof HubRoute
+    }
     '/api/admin/oauth': {
       id: '/api/admin/oauth'
       path: '/api/admin/oauth'
@@ -335,8 +368,20 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface HubRouteChildren {
+  HubIndexRoute: typeof HubIndexRoute
+  HubDevicesDeviceIdRoute: typeof HubDevicesDeviceIdRoute
+}
+
+const HubRouteChildren: HubRouteChildren = {
+  HubIndexRoute: HubIndexRoute,
+  HubDevicesDeviceIdRoute: HubDevicesDeviceIdRoute,
+}
+
+const HubRouteWithChildren = HubRoute._addFileChildren(HubRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  HubRoute: HubRouteWithChildren,
   McpRoute: McpRoute,
   ApiActionsRoute: ApiActionsRoute,
   ApiAgentKeysRoute: ApiAgentKeysRoute,

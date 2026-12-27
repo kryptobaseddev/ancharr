@@ -23,6 +23,11 @@ import { joinObservations, type KnownDevice } from "#/lib/discovery/identity";
 import { ScopeError } from "#/lib/discovery/scope";
 import { untrusted } from "#/lib/discovery/text";
 import { readJson } from "#/lib/json.server";
+import {
+	isKbSyncedDriver,
+	retireProviderReadingsFromKb,
+	syncProviderReadingToKb,
+} from "#/lib/kb/akb/provider-sync.server";
 import { proveOwner } from "#/lib/owner-proof.server";
 import {
 	broadcastPushEvent,
@@ -1114,6 +1119,10 @@ export async function pollProvider(
 		} else {
 			auditAction(actor, "provider.poll", reading.ok ? "ok" : "error", id);
 		}
+		if (isKbSyncedDriver(driver)) {
+			// The saved reading stands on its own: knowledge that cannot be written now is written later.
+			await syncProviderReadingToKb(provider, reading).catch(() => undefined);
+		}
 		for (const event of changedPushEvents(stored.reading, reading)) {
 			// The curator may find the whole device silent soon. That is the same outage.
 			const ip = provider.address ?? new URL(origin).hostname;
@@ -1332,12 +1341,17 @@ export function removeProvider(
 			return tx
 				.delete(providersTable)
 				.where(eq(providersTable.id, id))
-				.returning({ id: providersTable.id })
+				.returning({ id: providersTable.id, driver: providersTable.driver })
 				.get();
 		},
 		{ behavior: "immediate" },
 	);
-	if (deleted) auditAction(actor, "provider.delete", "ok", id);
+	if (deleted) {
+		auditAction(actor, "provider.delete", "ok", id);
+		if (isKbSyncedDriver(deleted.driver)) {
+			void retireProviderReadingsFromKb(id).catch(() => undefined);
+		}
+	}
 	return deleted !== undefined;
 }
 

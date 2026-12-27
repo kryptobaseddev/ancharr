@@ -282,6 +282,8 @@ it("actions: every method and command shape is admin-only, cross-site writes are
 			planHash: "0".repeat(64),
 		},
 		{ reviewAccess: { providerId: "missing", enabled: true } },
+		{ downloadAccess: { providerId: "missing", enabled: true } },
+		{ action: "download_control_transfer", input: {} },
 		{ routePreview: {} },
 		{ tailscaleTagPreview: {} },
 	];

@@ -2,6 +2,10 @@ import { z } from "zod";
 import { sqlite } from "#/db";
 
 import {
+	type DownloadControlDeps,
+	setDownloadControlAccess,
+} from "#/lib/adapters/download-control.server";
+import {
 	type OverseerrReviewDeps,
 	setOverseerrReviewAccess,
 } from "#/lib/adapters/overseerr-review.server";
@@ -55,6 +59,12 @@ const command = z.union([
 	z.strictObject({ undo: z.uuid() }),
 	z.strictObject({
 		reviewAccess: z.strictObject({
+			providerId: z.string().trim().min(1).max(128),
+			enabled: z.boolean(),
+		}),
+	}),
+	z.strictObject({
+		downloadAccess: z.strictObject({
 			providerId: z.string().trim().min(1).max(128),
 			enabled: z.boolean(),
 		}),
@@ -117,7 +127,10 @@ function rejectionTargets() {
 /** Admin-only discovery, preview and approval surface. */
 export async function handleActionRequest(
 	request: Request,
-	deps?: OverseerrReviewDeps & PrivateRouteDeps & TailscaleTagDeps,
+	deps?: OverseerrReviewDeps &
+		DownloadControlDeps &
+		PrivateRouteDeps &
+		TailscaleTagDeps,
 ): Promise<Response> {
 	const viewer = await authorize(request, "admin");
 	if (viewer instanceof Response) return viewer;
@@ -131,7 +144,10 @@ export async function handleActionRequest(
 async function respond(
 	request: Request,
 	viewer: AuthSession,
-	deps?: OverseerrReviewDeps & PrivateRouteDeps & TailscaleTagDeps,
+	deps?: OverseerrReviewDeps &
+		DownloadControlDeps &
+		PrivateRouteDeps &
+		TailscaleTagDeps,
 ): Promise<Response> {
 	try {
 		if (request.method === "GET") {
@@ -205,6 +221,15 @@ async function respond(
 				setOverseerrReviewAccess(
 					data.reviewAccess.providerId,
 					data.reviewAccess.enabled,
+					viewer.user.id,
+				),
+				{ headers },
+			);
+		if ("downloadAccess" in data)
+			return Response.json(
+				setDownloadControlAccess(
+					data.downloadAccess.providerId,
+					data.downloadAccess.enabled,
 					viewer.user.id,
 				),
 				{ headers },

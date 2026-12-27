@@ -826,7 +826,7 @@ export function AddDevice({
 					/>
 					<p className="hub-caption">
 						{sample
-							? "Reload to reset the sample. "
+							? "Use Restart setup demo in More to reset the sample. "
 							: "Only the inventory entry changed, and it stays Unverified. The journal entry records this change. "}
 						Nothing on the device or your network changed.
 					</p>

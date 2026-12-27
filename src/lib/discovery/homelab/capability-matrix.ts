@@ -75,6 +75,18 @@ export const capabilityMatrix: CapabilityRow[] = [
 		surface: "POST /api/actions action=overseerr_review_request",
 		status: tool("overseerr_review_request"),
 	},
+	{
+		area: "Connections",
+		setting: "Let Ancharr pause or resume downloads on a downloader connection",
+		surface: "POST /api/actions downloadAccess",
+		status: owner("Grants the agent authority over another system."),
+	},
+	{
+		area: "Media",
+		setting: "Pause or resume a download transfer",
+		surface: "POST /api/actions action=download_control_transfer",
+		status: tool("download_control_transfer"),
+	},
 	// Knowledge
 	{
 		area: "Knowledge",
@@ -507,11 +519,14 @@ export const readOnlyTools = [
 	"kb_list_hosts",
 	"kb_list_services",
 	"kb_list_facts",
+	"kb_list_readings",
 	"onboard_device_plan",
 	"dns_list_records",
 	"proxy_list_routes",
 	"arr_list_services",
+	"arr_overview",
 	"overseerr_list_requests",
+	"downloads_list_transfers",
 ];
 
 /** Counts for the report. */

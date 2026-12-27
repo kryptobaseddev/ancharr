@@ -359,3 +359,49 @@ it("records an unanswered write as unverified, a refused one as failed, and neve
 	});
 	expect(t.state.posts).toHaveLength(2);
 });
+
+it("supports Overseerr view, approve, and decline proposals from Hub AI tools with owner plan-bound confirmation", async () => {
+	const t = await setup();
+	await t.enable();
+	const { createAncharrAiTools } = await import("#/lib/mcp/tools");
+	const tools = createAncharrAiTools();
+	const listTool = tools.find(
+		(tool) => tool.name === "overseerr_list_requests",
+	);
+	const reviewTool = tools.find(
+		(tool) => tool.name === "overseerr_review_request",
+	);
+	expect(listTool?.execute).toBeDefined();
+	expect(reviewTool?.execute).toBeDefined();
+
+	const listed = (await listTool?.execute?.({})) as {
+		requests: { requestId: number; reviewsEnabled: boolean }[];
+	};
+	expect(listed.requests).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ requestId: 7, reviewsEnabled: true }),
+		]),
+	);
+
+	// Propose decline from Hub AI -> pending only, zero outbound POSTs until admin approves.
+	const declineProposal = (await reviewTool?.execute?.({
+		providerId: PROVIDER,
+		requestId: 7,
+		decision: "decline",
+	})) as { id: string; status: string };
+	expect(declineProposal.status).toBe("pending");
+	expect(t.state.posts).toEqual([]);
+
+	const job = t.jobs().find((entry) => entry.id === declineProposal.id);
+	expect(job?.actor).toBe("hub-ai");
+	if (!job) throw new Error("Expected hub-ai decline job");
+
+	const settled = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(settled.job).toMatchObject({
+		status: "succeeded",
+		result: { decision: "decline", applied: "accepted", observed: "declined" },
+	});
+	expect(t.state.posts).toEqual(["/api/v1/request/7/decline"]);
+});

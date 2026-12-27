@@ -1016,8 +1016,9 @@ function LiveReadings() {
 				</span>
 			</h2>
 			<p className="py-3 text-sm text-muted-foreground">
-				Read-only results of the latest saved checks. They are not added to
-				hosts, services or facts.
+				Results of the latest checks. A short summary of storage, playback and
+				smart home status is also kept in the knowledge base. Your devices,
+				services and facts are not changed.
 			</p>
 			{providers.map(({ id, name, driver, reading, schedule }) => (
 				<div key={id} className="space-y-1 py-3.5 text-sm">

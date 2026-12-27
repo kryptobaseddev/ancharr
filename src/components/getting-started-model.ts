@@ -82,14 +82,16 @@ export async function resumeWizard(): Promise<WizardSnapshot> {
 /**
  * Redirect to `#welcome` only on fresh/overview entry when the guide is enabled
  * and this admin has not already recorded a skipped or completed outcome.
- * Intentional deep links (`#connections`, `#devices`, etc.) are never hijacked.
+ * Resolved device routes and intentional deep links are never hijacked.
  */
 export function shouldAutoOpenWelcome(
 	snapshot: Pick<WizardSnapshot, "enabled" | "outcome">,
-	hash: string,
+	route: string,
 ): boolean {
 	if (!snapshot.enabled || snapshot.outcome !== null) return false;
-	return !hash || hash === "#" || hash === "#overview";
+	return (
+		!route || route === "#" || route === "#overview" || route === "overview"
+	);
 }
 
 /** Close with a distinct outcome; serverBacked defaults true for current servers. */

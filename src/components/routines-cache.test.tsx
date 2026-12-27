@@ -1,6 +1,10 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+	actionCatalogQueryKey,
+	hubAiSettingsQueryKey,
+} from "#/lib/ai/hub-ai-query";
+import {
 	knownDevicesQuery,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
@@ -28,6 +32,8 @@ it("removes only the outgoing account's settled private queries", async () => {
 		knownDevicesQuery(userId).queryKey,
 		providersQueryKey(userId),
 		routinesQueryKey(userId),
+		hubAiSettingsQueryKey(userId),
+		actionCatalogQueryKey(userId),
 	];
 	for (const userId of ["old-user", "new-user"]) {
 		for (const key of keys(userId)) client.setQueryData(key, { owner: userId });

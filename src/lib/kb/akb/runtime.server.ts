@@ -453,6 +453,8 @@ export async function primarySearch(
 }
 
 export async function primaryContext(actor: Actor = reader(), query = "") {
+	// Loaded here because that module needs this one.
+	const { datedReadings } = await import("./provider-sync.server");
 	return readShared(actor, async (kb) => {
 		const { snapshot } = current();
 		const { network, hosts, services, facts } = snapshot;
@@ -467,14 +469,33 @@ export async function primaryContext(actor: Actor = reader(), query = "") {
 				.join(" ")
 				.trim() || "network";
 		const asked = query.trim();
+		const syncedReadings = !asked
+			? await kb.list(actor, {
+					spaces: ["main"],
+					kind: "provider_reading",
+					limit: 12,
+				})
+			: [];
+		const syncedTerms = syncedReadings
+			.slice(0, 6)
+			.map((entry) => entry.title)
+			.join(" ")
+			.trim();
+		const dated = datedReadings();
 		const entries = new Set<string>();
 		const cited = new Set<string>();
-		for (const [terms, budget] of asked
-			? ([
+		const passes: readonly (readonly [string, number])[] = asked
+			? [
 					[asked, 1300],
 					[overview, 500],
-				] as const)
-			: ([[overview, 1800]] as const)) {
+				]
+			: syncedTerms
+				? [
+						[overview, 1400],
+						[syncedTerms, 400],
+					]
+				: [[overview, 1800]];
+		for (const [terms, budget] of passes) {
 			const { text, citations } = await kb.context(actor, {
 				query: terms.slice(0, 512),
 				budget,
@@ -483,7 +504,8 @@ export async function primaryContext(actor: Actor = reader(), query = "") {
 			if (text && !citations.length)
 				throw new Error("AKB context is no longer current");
 			// One entry per block. Both passes may find the same one.
-			for (const entry of text.split("\n\n")) if (entry) entries.add(entry);
+			for (const entry of text.split("\n\n"))
+				if (entry) entries.add(dated(entry));
 			for (const citation of citations) cited.add(citation);
 		}
 		// AKB writes one entry as its citation, title and a line of JSON. What no person confirmed

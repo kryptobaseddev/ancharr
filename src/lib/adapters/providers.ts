@@ -21,6 +21,16 @@ export const drivers = [
 	"ugreen",
 ] as const;
 export type Driver = (typeof drivers)[number];
+
+/** Drivers that report *arr queues, missing items, calendars, or media health. */
+export const MEDIA_AUTOMATION_DRIVERS = [
+	"radarr",
+	"sonarr",
+	"lidarr",
+	"bazarr",
+	"prowlarr",
+] as const satisfies readonly Driver[];
+
 export const driverLabels: Record<Driver, string> = {
 	technitium: "Technitium DNS",
 	pihole: "Pi-hole",

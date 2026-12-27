@@ -41,6 +41,7 @@ async function setup() {
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	vi.stubEnv("BETTER_AUTH_URL", "http://127.0.0.1:3077");
 	vi.stubEnv("BETTER_AUTH_SECRET", "");
+	vi.stubEnv("ANCHARR_BEARER_AUTH", "true");
 	// Former shared-token settings stay set so every case proves they grant nothing.
 	vi.stubEnv("ANCHARR_MCP_TOKEN", "legacy-mcp-token-synthetic");
 	vi.stubEnv("ANCHARR_MCP_LEGACY_SCOPE", "propose");
@@ -288,6 +289,18 @@ it("restricts key management to same-origin owner admin sessions via shared auth
 		(
 			await apiKeys("GET", {
 				headers: { Authorization: `Bearer ${issued.secret}` },
+			})
+		).status,
+	).toBe(401);
+	const ownerSessionToken = ownerCookie.match(
+		/better-auth\.session_token=([^;]+)/,
+	)?.[1];
+	expect(ownerSessionToken).toBeTruthy();
+	expect(
+		(
+			await apiKeys("GET", {
+				cookie: ownerCookie,
+				headers: { Authorization: `Bearer ${ownerSessionToken}` },
 			})
 		).status,
 	).toBe(401);

@@ -1,0 +1,436 @@
+import type { Actor } from "@cleocode/akb-core";
+import { eq } from "drizzle-orm";
+import { db } from "#/db";
+import { providers as providersTable } from "#/db/schema";
+import {
+	type Driver,
+	driverLabels,
+	type Provider,
+	type Reading,
+} from "#/lib/adapters/providers";
+import { listPublicProviders } from "#/lib/adapters/registry.server";
+import { assertSafeKnowledge } from "../knowledge-safety";
+import {
+	type ArchiveOp,
+	replaceData,
+	requireChange,
+	sha,
+	submitOnce,
+} from "./changes.server";
+import { recordKey } from "./primary-mapping.server";
+import { withPrimary } from "./runtime.server";
+
+/**
+ * Drivers whose readings are kept in AKB as `provider_reading` entries. An entry holds only what
+ * stays true between checks, because AKB keeps every revision for good: a new revision means that
+ * a status changed, never that a check ran. Values that move and the time of the check come from
+ * the saved reading when an entry is read. What people watch is never written.
+ */
+export const KB_SYNC_DRIVERS = [
+	"plex",
+	"tautulli",
+	"synology",
+	"ugreen",
+	"home-assistant",
+] as const satisfies readonly Driver[];
+export type KbSyncedDriver = (typeof KB_SYNC_DRIVERS)[number];
+
+const syncedDriverSet = new Set<string>(KB_SYNC_DRIVERS);
+
+export function isKbSyncedDriver(driver: string): driver is KbSyncedDriver {
+	return syncedDriverSet.has(driver);
+}
+
+const providerSyncActor: Actor = {
+	id: "ancharr-provider-sync",
+	kind: "system",
+	audience: "internal",
+	spaces: ["main"],
+};
+
+export interface SyncedProviderReading {
+	citation: string;
+	providerId: string;
+	itemId: string;
+	checkedAt: string;
+	status: string;
+	summary: string;
+}
+
+export interface ProviderSyncResult {
+	synced: number;
+	retired: number;
+	unchanged: boolean;
+}
+
+function cleanText(raw: string, max: number): string {
+	return raw
+		.replace(/\p{Surrogate}/gu, "")
+		.replace(/\0/g, "")
+		.trim()
+		.slice(0, max);
+}
+
+/** AKB rejects dates and digits in entry titles; keep numbers in structured data. */
+function safeTitle(raw: string, fallback: string): string {
+	const label = cleanText(raw, 500)
+		.replace(/(?:\bv)?\p{N}+(?:[._:/-]\p{N}+)*/giu, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return /\p{L}/u.test(label) ? label : fallback;
+}
+
+function isSafeText(value: string): boolean {
+	try {
+		assertSafeKnowledge(value);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function safeField(raw: string, max: number, fallback: string): string {
+	const value = cleanText(raw, max);
+	if (!value || !isSafeText(value)) return fallback;
+	return value;
+}
+
+type Source = Pick<Provider, "id" | "name" | "driver">;
+
+function summarize(
+	provider: Source,
+	parts: readonly (string | undefined)[],
+): string {
+	return safeField(
+		[provider.name, driverLabels[provider.driver], ...parts]
+			.filter(Boolean)
+			.join(" · "),
+		400,
+		`${driverLabels[provider.driver]} reading`,
+	);
+}
+
+interface DesiredReading {
+	title: string;
+	/** What AKB keeps. */
+	data: {
+		provider_id: string;
+		item_id: string;
+		checked_at: string;
+		status: string;
+		summary: string;
+	};
+	/** The same with the values of this check, for readers. Never written. */
+	live: string;
+}
+
+function buildDesiredReadings(
+	provider: Source,
+	reading: Reading,
+): Map<string, DesiredReading> {
+	const desired = new Map<string, DesiredReading>();
+	const label = driverLabels[provider.driver];
+	const add = (
+		rawId: string,
+		name: string,
+		status: string,
+		kept: readonly (string | undefined)[],
+		live: readonly (string | undefined)[] = [],
+	) => {
+		const itemId = safeField(rawId, 160, `${provider.driver}:item`);
+		const { key } = recordKey("provider_reading", [provider.id, itemId]);
+		desired.set(key, {
+			title: safeTitle(`${provider.name} ${name}`, `${label} reading`),
+			data: {
+				provider_id: provider.id,
+				item_id: itemId,
+				checked_at: cleanText(reading.checkedAt, 64),
+				status: safeField(status, 80, "Reported"),
+				summary: summarize(provider, kept),
+			},
+			live: summarize(provider, [...kept, ...live]),
+		});
+	};
+
+	if (!reading.ok) {
+		add(
+			statusItem(provider),
+			`${label} status`,
+			"Check failed",
+			[],
+			[reading.detail],
+		);
+		return desired;
+	}
+	const streams = reading.items.filter(({ kind }) => kind === "stream");
+	if (provider.driver === "plex" || provider.driver === "tautulli")
+		add(
+			`${provider.driver}:streams`,
+			"playback",
+			streams.length ? "Playing" : "Nothing playing",
+			["Playback"],
+			[`${streams.length} ${streams.length === 1 ? "stream" : "streams"}`],
+		);
+	else if (reading.items.length === 0)
+		add(statusItem(provider), `${label} status`, "Ready", []);
+	for (const item of reading.items) {
+		if (item.kind === "stream") continue;
+		add(
+			item.id,
+			item.name,
+			item.status,
+			[item.kind, item.name],
+			[
+				item.detail,
+				item.progress === undefined ? undefined : `${item.progress}%`,
+				item.labels?.exported ? `exported ${item.labels.exported}` : undefined,
+				item.labels?.freshness,
+			],
+		);
+	}
+	return desired;
+}
+
+function statusItem(provider: Source): string {
+	return `${provider.driver}:status`;
+}
+
+/**
+ * What the saved checks say about kept entries. After a check that failed, the entries it left in
+ * place are as old as the last one that worked.
+ */
+function savedChecks() {
+	const latest = new Map<string, DesiredReading>();
+	const lastGood = new Map<string, string | undefined>();
+	for (const provider of listPublicProviders()) {
+		if (!provider.reading || !isKbSyncedDriver(provider.driver)) continue;
+		if (!provider.reading.ok) lastGood.set(provider.id, provider.lastOkAt);
+		for (const [key, next] of buildDesiredReadings(provider, provider.reading))
+			latest.set(key, next);
+	}
+	return { latest, lastGood };
+}
+
+/**
+ * Puts the time of the latest check that says the same into an entry of a context pack. AKB has
+ * only the time its status last changed.
+ */
+export function datedReadings(): (entry: string) => string {
+	const { latest, lastGood } = savedChecks();
+	return (entry) => {
+		const key = /^\[([^\]@]+)@\d+\]/.exec(entry)?.[1] ?? "";
+		const now = latest.get(key)?.data;
+		const provider = /"provider_id":\s*"([^"]*)"/.exec(entry)?.[1] ?? "";
+		const at = now
+			? entry.includes(JSON.stringify(now.status)) && now.checked_at
+			: key.startsWith("provider_reading.") && lastGood.get(provider);
+		return at
+			? entry.replace(
+					/("checked_at":\s*)"[^"]*"/,
+					(_, field) => field + JSON.stringify(at),
+				)
+			: entry;
+	};
+}
+
+/**
+ * Write what one check changed. A check that worked retires what it no longer reports; one that
+ * failed says nothing about the rest, so the last good entries stay beside "Check failed".
+ */
+export async function syncProviderReadingToKb(
+	provider: Source,
+	reading: Reading,
+): Promise<ProviderSyncResult> {
+	if (!isKbSyncedDriver(provider.driver)) {
+		return { synced: 0, retired: 0, unchanged: true };
+	}
+	const desired = buildDesiredReadings(provider, reading);
+	return withPrimary(async ({ kb }) => {
+		// Removed while this check ran. Its entries are being retired and must not come back.
+		const exists = db
+			.select({ id: providersTable.id })
+			.from(providersTable)
+			.where(eq(providersTable.id, provider.id))
+			.get();
+		if (!exists) return { synced: 0, retired: 0, unchanged: true };
+		const listed = await kb.list(providerSyncActor, {
+			spaces: ["main"],
+			kind: "provider_reading",
+			limit: 10_000,
+		});
+		const liveByKey = new Map<
+			string,
+			{ rev: number; title: string; data: Record<string, unknown> }
+		>();
+		for (const item of listed) {
+			const entry = await kb.get(providerSyncActor, item.key, {
+				spaces: ["main"],
+				raw: true,
+			});
+			if (!entry || entry.kind !== "provider_reading") continue;
+			const data = entry.data as Record<string, unknown>;
+			if (data.provider_id !== provider.id) continue;
+			liveByKey.set(item.key, {
+				rev: entry.rev,
+				title: entry.title,
+				data,
+			});
+		}
+
+		const ops: ArchiveOp[] = [];
+		let retired = 0;
+
+		for (const [key, live] of liveByKey) {
+			if (reading.ok && !desired.has(key)) {
+				ops.push({ op: "retire", key, base: live.rev });
+				retired += 1;
+			}
+		}
+
+		for (const [key, next] of desired) {
+			const live = liveByKey.get(key);
+			if (live) {
+				const same =
+					live.title === next.title &&
+					live.data.status === next.data.status &&
+					live.data.summary === next.data.summary;
+				if (same) continue;
+				ops.push({
+					op: "update",
+					key,
+					base: live.rev,
+					set: {
+						title: next.title,
+						data: replaceData(live.data, next.data),
+					},
+				});
+				continue;
+			}
+			const [last] = await kb.history(providerSyncActor, key);
+			ops.push(
+				last
+					? {
+							op: "update",
+							key,
+							base: last.rev,
+							set: {
+								title: next.title,
+								data: replaceData(last.data, next.data),
+							},
+						}
+					: {
+							op: "create",
+							key,
+							kind: "provider_reading",
+							title: next.title,
+							data: next.data,
+						},
+			);
+		}
+
+		if (ops.length === 0) {
+			return { synced: desired.size, retired: 0, unchanged: true };
+		}
+
+		const result = await submitOnce(kb, providerSyncActor, {
+			ops,
+			reason: `Sync ${driverLabels[provider.driver]} readings for ${provider.id}`,
+			evidence: [
+				{
+					type: "system",
+					ref: `ancharr:provider-sync:${provider.id}`,
+				},
+			],
+			idempotency_key: `provider-sync:${sha(ops)}`,
+		});
+		requireChange(result.status === "published");
+		return { synced: desired.size, retired, unchanged: false };
+	});
+}
+
+/** Retire every KB `provider_reading` entry belonging to a removed provider. */
+export async function retireProviderReadingsFromKb(
+	providerId: string,
+): Promise<number> {
+	return withPrimary(async ({ kb }) => {
+		const listed = await kb.list(providerSyncActor, {
+			spaces: ["main"],
+			kind: "provider_reading",
+			limit: 10_000,
+		});
+		const ops: ArchiveOp[] = [];
+		for (const item of listed) {
+			const entry = await kb.get(providerSyncActor, item.key, {
+				spaces: ["main"],
+				raw: true,
+			});
+			if (!entry || entry.kind !== "provider_reading") continue;
+			const data = entry.data as Record<string, unknown>;
+			if (data.provider_id !== providerId) continue;
+			ops.push({ op: "retire", key: item.key, base: entry.rev });
+		}
+		if (ops.length === 0) return 0;
+		const result = await submitOnce(kb, providerSyncActor, {
+			ops,
+			reason: `Retire readings for removed provider ${providerId}`,
+			evidence: [
+				{
+					type: "system",
+					ref: `ancharr:provider-sync:${providerId}:retire`,
+				},
+			],
+			idempotency_key: `provider-sync-retire:${sha(ops)}`,
+		});
+		requireChange(result.status === "published");
+		return ops.length;
+	});
+}
+
+/** Every kept reading with its citation, and the values and time of the latest check that has it. */
+export async function listSyncedProviderReadings(options?: {
+	providerId?: string;
+	limit?: number;
+}): Promise<SyncedProviderReading[]> {
+	const limit = Math.min(Math.max(options?.limit ?? 200, 1), 1000);
+	return withPrimary(async ({ kb }) => {
+		const { latest, lastGood } = savedChecks();
+		const listed = await kb.list(providerSyncActor, {
+			spaces: ["main"],
+			kind: "provider_reading",
+			limit: 10_000,
+		});
+		const rows: SyncedProviderReading[] = [];
+		for (const item of listed) {
+			const entry = await kb.get(providerSyncActor, item.key, {
+				spaces: ["main"],
+				raw: true,
+			});
+			if (!entry || entry.kind !== "provider_reading") continue;
+			const data = entry.data as Record<string, unknown>;
+			const providerId =
+				typeof data.provider_id === "string" ? data.provider_id : "";
+			if (options?.providerId && providerId !== options.providerId) continue;
+			const now = latest.get(item.key);
+			const text = (value: unknown) => (typeof value === "string" ? value : "");
+			rows.push({
+				citation: entry.citation,
+				providerId,
+				itemId: typeof data.item_id === "string" ? data.item_id : "",
+				checkedAt:
+					now?.data.checked_at ??
+					lastGood.get(providerId) ??
+					text(data.checked_at),
+				status: now?.data.status ?? text(data.status),
+				summary: now?.live ?? text(data.summary),
+			});
+		}
+		return rows
+			.sort(
+				(a, b) =>
+					b.checkedAt.localeCompare(a.checkedAt) ||
+					a.providerId.localeCompare(b.providerId) ||
+					a.itemId.localeCompare(b.itemId),
+			)
+			.slice(0, limit);
+	});
+}

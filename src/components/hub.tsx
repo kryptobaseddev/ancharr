@@ -3,6 +3,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
 	Bell,
 	BookOpen,
@@ -43,6 +44,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { hubAiQueryKey } from "#/lib/ai/hub-ai-query";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
@@ -95,7 +97,14 @@ import {
 	needsAttention,
 	sampleArchive,
 } from "./hub-data";
-import { NowPlaying, Queue, RequestReview } from "./hub-media";
+import {
+	DownloadsView,
+	MediaView,
+	MemberRequestsView,
+	NowPlaying,
+	Queue,
+	RequestReview,
+} from "./hub-media";
 import {
 	type AccountPage,
 	activeMobileTab,
@@ -103,6 +112,7 @@ import {
 	type DesktopPage,
 	type DeviceDetailSource,
 	deviceDetailHash,
+	deviceDetailLinkOptions,
 	groupForPage,
 	type HubPage,
 	localSubnavForPage,
@@ -114,6 +124,7 @@ import {
 	type PrimaryGroup,
 	type PrimaryGroupId,
 	resolveHashRoute,
+	resolveHubLocation,
 	visibleAccountPages,
 	visibleDesktopPages,
 	visibleMobileTabs,
@@ -136,6 +147,12 @@ import {
 	useScreens,
 } from "./lazy-screen";
 import { ownsInventory } from "./live-setup-model";
+import {
+	downloadsControlQueryKey,
+	downloadsHeaderSummary,
+	mediaHeaderSummary,
+	mediaRequestsQueryKey,
+} from "./media-model";
 import { NetworkProfileForm, NetworkProfileSetup } from "./network-profile";
 import { ProxyQuestion } from "./proxy-question";
 import type { RouteTarget } from "./route-setup-plan";
@@ -188,12 +205,6 @@ const GROUP_ICONS: Record<PrimaryGroupId, IconComponent> = {
 const ACCOUNT_DESCRIPTIONS: Record<AccountPage, string> = {
 	settings: "Profile, sign-in and sessions",
 	admin: "Users and scoped agent keys",
-};
-
-const MORE_GROUP_DESCRIPTIONS: Partial<Record<PrimaryGroupId, string>> = {
-	smart: "Home Assistant readings and scenes",
-	knowledge: "Notes, inventory context and export",
-	connections: "Saved providers and network setup",
 };
 
 const DESKTOP_NAV_STORAGE_KEY = "ancharr.desktopNavCollapsed";
@@ -629,48 +640,124 @@ export function HubMoreView({
 	groups,
 	onIntent,
 	onNavigate,
+	onNotifications,
+	onRestartSetupDemo,
+	setupActionLabel = "Open setup guide",
+	setupBusy = false,
+	setupError = false,
 }: {
 	groups: readonly PrimaryGroup[];
 	onIntent?: (page: Page) => void;
 	onNavigate: (page: Page) => void;
+	onNotifications: () => void;
+	onRestartSetupDemo?: () => void;
+	setupActionLabel?: string;
+	setupBusy?: boolean;
+	setupError?: boolean;
 }): ReactElement {
+	const available = new Set<Page>(groups.flatMap((group) => group.pages));
+	const renderPage = (page: Page, label: string, description: string) => {
+		const Icon = PAGE_ICONS[page];
+		return (
+			<button
+				type="button"
+				className="hub-row w-full border-b py-3 last:border-b-0"
+				key={page}
+				{...intent(() => onIntent?.(page))}
+				onClick={() => onNavigate(page)}
+			>
+				<span className="hub-icon text-primary">
+					<Icon aria-hidden="true" />
+				</span>
+				<span className="min-w-0 flex-1">
+					<span className="block break-words font-medium">{label}</span>
+					<span className="hub-caption block break-words">{description}</span>
+				</span>
+				<ChevronRight
+					aria-hidden="true"
+					className="ml-auto size-4 shrink-0 text-muted-foreground"
+				/>
+			</button>
+		);
+	};
 	return (
 		<div className="hub-more-groups">
-			<section className="hub-card hub-more-group" aria-label="More views">
+			<section className="hub-card hub-more-group" aria-label="Home tools">
 				<div className="hub-more-list">
-					{groups.map((group) => {
-						const Icon = GROUP_ICONS[group.id];
-						const description = MORE_GROUP_DESCRIPTIONS[group.id];
-						return (
-							<button
-								type="button"
-								className="hub-row w-full border-b py-3 last:border-b-0"
-								key={group.id}
-								{...intent(() => onIntent?.(group.defaultPage))}
-								onClick={() => onNavigate(group.defaultPage)}
-							>
-								<span className="hub-icon text-primary">
-									<Icon aria-hidden="true" />
-								</span>
-								<span className="min-w-0 flex-1">
-									<span className="block break-words font-medium">
-										{group.label}
-									</span>
-									{description && (
-										<span className="hub-caption block break-words">
-											{description}
-										</span>
-									)}
-								</span>
-								<ChevronRight
-									aria-hidden="true"
-									className="ml-auto size-4 shrink-0 text-muted-foreground"
-								/>
-							</button>
-						);
-					})}
+					{[
+						["devices", "Devices", "Storage and device health"],
+						["services", "Services", "Players, managers and clients"],
+						["containers", "Containers", "Docker on your network"],
+						["smart", "Smart home", "Home Assistant devices and scenes"],
+						["routines", "Routines", "Checks that run on their own"],
+						["knowledge", "Knowledge", "What Ancharr knows about your network"],
+					].map(([page, label, description]) =>
+						available.has(page as Page)
+							? renderPage(page as Page, label, description)
+							: null,
+					)}
 				</div>
 			</section>
+			<section className="space-y-3" aria-labelledby="hub-more-manage-heading">
+				<h2 id="hub-more-manage-heading" className="hub-heading">
+					Manage Ancharr
+				</h2>
+				<div className="hub-card hub-more-group">
+					<div className="hub-more-list">
+						{available.has("connections") &&
+							renderPage(
+								"connections",
+								"Connections",
+								"DNS, proxy and telemetry",
+							)}
+						{available.has("ai") &&
+							renderPage("ai", "Hub AI and MCP", "AI chat and machine access")}
+						{available.has("requests") &&
+							renderPage(
+								"requests",
+								"Requests",
+								"Review incoming media requests",
+							)}
+						<button
+							type="button"
+							className="hub-row w-full py-3"
+							onClick={onNotifications}
+						>
+							<span className="hub-icon text-primary">
+								<Bell aria-hidden="true" />
+							</span>
+							<span className="min-w-0 flex-1">
+								<span className="block break-words font-medium">
+									Notifications
+								</span>
+								<span className="hub-caption block break-words">
+									Health and storage
+								</span>
+							</span>
+							<ChevronRight
+								aria-hidden="true"
+								className="ml-auto size-4 shrink-0 text-muted-foreground"
+							/>
+						</button>
+					</div>
+				</div>
+			</section>
+			{onRestartSetupDemo && (
+				<button
+					type="button"
+					className="hub-link w-full justify-center"
+					disabled={setupBusy}
+					aria-busy={setupBusy || undefined}
+					onClick={onRestartSetupDemo}
+				>
+					{setupActionLabel}
+				</button>
+			)}
+			{setupError && (
+				<p className="hub-caption text-(--ancharr-warning)" role="alert">
+					Could not reopen setup. Check the connection and try again.
+				</p>
+			)}
 		</div>
 	);
 }
@@ -891,7 +978,7 @@ export function overviewSubtitle({
 		: `${countLabel(hosts, "device")}　·　${countLabel(services, "service")}　·　${countLabel(facts, "fact")}`;
 }
 
-/** Preserve an intentional panel handoff only when `hashchange` lands on its target hash. */
+/** Preserve an intentional panel handoff only when navigation lands on its target route. */
 export function resolveNavigationPanel<P>(
 	hash: string,
 	pending: { hash: string; panel: P } | undefined,
@@ -945,16 +1032,25 @@ export async function removeWorkspaceQueries(
 	const providerKey = providersQueryKey(userId);
 	const routineKey = routinesQueryKey(userId);
 	const setupKey = setupQueryKey(userId);
+	const mediaRequestsKey = mediaRequestsQueryKey(userId);
+	const downloadsControlKey = downloadsControlQueryKey(userId);
+	const hubAiKey = hubAiQueryKey(userId);
 	await Promise.all([
+		queryClient.cancelQueries({ queryKey: hubAiKey }),
 		queryClient.cancelQueries({ queryKey: setupKey }),
 		queryClient.cancelQueries({ queryKey: archiveKey }),
 		queryClient.cancelQueries({ queryKey: providerKey }),
 		queryClient.cancelQueries({ queryKey: routineKey, exact: true }),
+		queryClient.cancelQueries({ queryKey: mediaRequestsKey, exact: true }),
+		queryClient.cancelQueries({ queryKey: downloadsControlKey, exact: true }),
 	]);
+	queryClient.removeQueries({ queryKey: hubAiKey });
 	queryClient.removeQueries({ queryKey: archiveKey });
 	queryClient.removeQueries({ queryKey: providerKey });
 	queryClient.removeQueries({ queryKey: routineKey, exact: true });
 	queryClient.removeQueries({ queryKey: setupKey });
+	queryClient.removeQueries({ queryKey: mediaRequestsKey, exact: true });
+	queryClient.removeQueries({ queryKey: downloadsControlKey, exact: true });
 }
 
 /** Private records and sample interactions are discarded when switching workspaces. */
@@ -1172,6 +1268,7 @@ const pagesWithoutKnowledge: Page[] = [
 ];
 
 export function HubAIView({
+	userId,
 	embedded = false,
 	sample,
 	signedIn,
@@ -1189,6 +1286,7 @@ export function HubAIView({
 }: {
 	/** Rendered in place on another page instead of as the Hub AI page. */
 	embedded?: boolean;
+	userId?: string;
 	sample: boolean;
 	draft?: string;
 	handoff?: AssistantHandoff;
@@ -1233,6 +1331,7 @@ export function HubAIView({
 			}
 		>
 			<HubAI
+				userId={userId}
 				embedded={embedded}
 				draft={handoff?.draft ?? draft}
 				draftId={handoff?.id}
@@ -1251,11 +1350,85 @@ export function HubAIView({
 	);
 }
 
-const currentRoute = () =>
-	(typeof window === "undefined" ? "" : window.location.hash.slice(1)) ||
-	"overview";
+function SampleSetupHome({
+	inventory,
+	onSaved,
+	onView,
+	onUnauthorized,
+}: {
+	inventory: KnowledgeArchive["inventory"];
+	onSaved: (host: HubHost) => Promise<void>;
+	onView: (host?: HubHost) => void;
+	onUnauthorized: () => void;
+}) {
+	const [adding, setAdding] = useState(false);
+	if (adding)
+		return (
+			<section className="hub-card" aria-label="Add device demo">
+				<SuspenseBoundary
+					fallback={<p className="hub-caption">Loading device setup…</p>}
+				>
+					<AddDevice
+						inventory={inventory}
+						sample
+						onSaved={onSaved}
+						onView={onView}
+						onUnauthorized={onUnauthorized}
+					/>
+				</SuspenseBoundary>
+			</section>
+		);
+	return (
+		<>
+			<section
+				className="hub-card space-y-4"
+				aria-label="Example network devices"
+			>
+				<header className="flex items-center justify-between gap-3">
+					<Server aria-hidden className="text-primary" />
+					<span className="hub-status">Example</span>
+				</header>
+				<div>
+					<h2 className="hub-heading">Example NAS</h2>
+					<p className="hub-caption">192.0.2.42　·　8 bays</p>
+				</div>
+				<Button className="h-12 w-full" onClick={() => setAdding(true)}>
+					<Plus aria-hidden />
+					{"Add device"}
+				</Button>
+				<p className="hub-caption text-center">
+					Example devices shown for this preview
+				</p>
+			</section>
+			<section
+				className="hub-card space-y-3"
+				aria-label="Sample hub connections"
+			>
+				<h2 className="hub-heading">Hub connections</h2>
+				<Details
+					fields={[
+						["Technitium DNS", "Example zone · example.org"],
+						["Caddy", "Example proxy · 192.0.2.10"],
+						["Tailscale", "Example · one node"],
+						["Health checks", "Example schedule · 30 seconds"],
+					]}
+				/>
+			</section>
+			<p className="hub-caption">
+				Sample discovery is simulated. No devices are contacted and no requests
+				are sent. Only devices you approve are added to this tab.
+			</p>
+		</>
+	);
+}
 
-function Workspace({
+const currentRoute = () =>
+	typeof window === "undefined"
+		? "overview"
+		: resolveHubLocation(window.location);
+
+/** Workspace shell; Hub keys it by account and sample/private mode. */
+export function Workspace({
 	session,
 	privateArchive,
 	knowledgeProblem,
@@ -1278,6 +1451,19 @@ function Workspace({
 	onSignOut: () => Promise<void>;
 	onAddAccount: () => void;
 }) {
+	const routerLocation = useLocation({
+		select: (location) => ({
+			pathname: location.pathname,
+			route: resolveHubLocation({
+				pathname: location.pathname,
+				hash: location.hash,
+				search: location.searchStr,
+			}),
+		}),
+		structuralSharing: true,
+	});
+	const { pathname: routerPathname, route: routerRoute } = routerLocation;
+	const routerNavigate = useNavigate();
 	// Keep navigation feedback urgent. React can discard a suspended route when
 	// a newer click or browser history change supersedes it.
 	const [target, setTarget] = useState(currentRoute);
@@ -1341,10 +1527,11 @@ function Workspace({
 		[],
 	);
 	const overlayCloseFocus = useRef<"toggle" | "main" | null>(null);
-	const pendingPanel = useRef<{ hash: Page; panel: Panel } | undefined>(
-		undefined,
-	);
+	const pendingPanel = useRef<
+		{ hash: Page | "welcome"; panel: Panel } | undefined
+	>(undefined);
 	const pendingHandoff = useRef<AssistantHandoff | undefined>(undefined);
+	const lastSyncedRoute = useRef<string | undefined>(undefined);
 	const { inventory, facts } = sample ? sampleData : privateArchive;
 	const { hosts = [], services = [], network, domain } = inventory;
 	const warnings = hosts.filter(needsAttention);
@@ -1394,6 +1581,7 @@ function Workspace({
 		deviceId: selectedDeviceId,
 		deviceSource,
 	} = resolveHashRoute(route, navAccess);
+	const sampleSetup = sample && route === "welcome";
 	const destination = resolveHashRoute(target, navAccess);
 	const activePage = destination.page;
 	// The conversation opens in place once its code is here, as a page or dialog does.
@@ -1629,13 +1817,15 @@ function Workspace({
 	const searchablePages = visibleDesktopPages(navAccess);
 	const activeGroup = groupForPage(page);
 	const subnav = localSubnavForPage(page, navAccess);
-	const mobileTabs = visibleMobileTabs(navAccess);
+	const mobileTabs = visibleMobileTabs();
 	const currentMobileTab = activeMobileTab(activePage, navAccess);
 	const moreGroups = mobileMoreGroups(navAccess);
-	const title = PAGE_LABELS[page];
+	const title = sampleSetup ? "Home lab" : PAGE_LABELS[page];
 
 	const canAddDevice =
-		(sample || isAdmin) && (page === "overview" || page === "devices");
+		!sampleSetup &&
+		(sample || isAdmin) &&
+		(page === "overview" || page === "devices");
 	useEffect(() => {
 		function onKey(event: KeyboardEvent) {
 			if (event.key === "Escape" && requestedPanel && !panel)
@@ -1656,25 +1846,27 @@ function Workspace({
 	}, [workspaceScope]);
 
 	useEffect(() => {
-		function navigate() {
-			const hash = window.location.hash.slice(1);
-			const nextPanel = resolveNavigationPanel(hash, pendingPanel.current);
+		function syncRoute(next: string) {
+			const nextPanel = resolveNavigationPanel(next, pendingPanel.current);
+			if (lastSyncedRoute.current === next && nextPanel === undefined) return;
+			lastSyncedRoute.current = next;
 			pendingPanel.current = undefined;
-			const resolved = resolveHashRoute(hash, { isAdmin, sample });
+			const resolved = resolveHashRoute(next, { isAdmin, sample });
 			const nextHandoff = resolveAssistantHandoff(
 				resolved.page,
 				pendingHandoff.current,
 			);
 			pendingHandoff.current = undefined;
-			selectRoute(hash);
+			selectRoute(next);
 			if (!askOpen.current) setAssistantHandoff(nextHandoff);
 			setPanel(nextPanel);
 			window.scrollTo(0, 0);
 		}
-		navigate();
-		window.addEventListener("hashchange", navigate);
-		return () => window.removeEventListener("hashchange", navigate);
-	}, [isAdmin, sample, selectRoute]);
+		syncRoute(routerRoute);
+		const onHashChange = () => syncRoute(currentRoute());
+		window.addEventListener("hashchange", onHashChange);
+		return () => window.removeEventListener("hashchange", onHashChange);
+	}, [isAdmin, sample, selectRoute, routerRoute]);
 
 	const [wizard, setWizard] = useState<WizardSnapshot>();
 	const [wizardError, setWizardError] = useState(false);
@@ -1699,7 +1891,7 @@ function Workspace({
 				setWizardError(false);
 				if (!autoOpenedWelcome.current) {
 					autoOpenedWelcome.current = true;
-					if (shouldAutoOpenWelcome(snapshot, window.location.hash))
+					if (shouldAutoOpenWelcome(snapshot, currentRoute()))
 						window.location.hash = "welcome";
 				}
 			} catch (reason: unknown) {
@@ -1775,6 +1967,15 @@ function Workspace({
 		} finally {
 			setSavingWizard(false);
 		}
+	}
+
+	function restartSample() {
+		setSampleData(sampleArchive);
+		setPaused([]);
+		setApproved(false);
+		setQuery("");
+		clearAssistantHandoff();
+		go("welcome");
 	}
 
 	useEffect(() => {
@@ -1882,7 +2083,7 @@ function Workspace({
 	}
 
 	function go(
-		next: Page,
+		next: Page | "welcome",
 		initialPanel?: Panel,
 		options?: { keepHandoff?: boolean },
 	) {
@@ -1896,7 +2097,11 @@ function Workspace({
 				: undefined;
 		setPanel(initialPanel);
 		selectRoute(next);
-		if (window.location.hash !== nextHash) window.location.hash = next;
+		if (routerPathname === "/") {
+			if (window.location.hash !== nextHash) window.location.hash = next;
+		} else {
+			void routerNavigate({ to: "/", hash: next, search: {} });
+		}
 		window.scrollTo(0, 0);
 		if (!closingOverlay) main.current?.focus({ preventScroll: true });
 	}
@@ -1914,7 +2119,7 @@ function Workspace({
 		setPanel(undefined);
 		const hash = deviceDetailHash(h.id, source);
 		selectRoute(hash);
-		window.location.hash = hash;
+		void routerNavigate(deviceDetailLinkOptions(h.id, source));
 		window.scrollTo(0, 0);
 		main.current?.focus({ preventScroll: true });
 	}
@@ -2036,6 +2241,18 @@ function Workspace({
 					: [...items, item],
 			),
 	};
+	async function saveDevice(host: HubHost) {
+		if (sample)
+			setSampleData({
+				...sampleData,
+				inventory: { ...inventory, hosts: [...hosts, host] },
+			});
+		else await refreshArchive();
+	}
+	function viewSavedDevice(host?: HubHost) {
+		if (host) device(host, "onboarding");
+		else go("devices");
+	}
 	const networkCard = (
 		<section className="hub-card">
 			<h2 className="hub-heading">Local network</h2>
@@ -2312,6 +2529,7 @@ function Workspace({
 				return (
 					<HubAIView
 						sample={sample}
+						userId={session?.user.id}
 						signedIn={!!session}
 						isAdmin={isAdmin}
 						handoff={assistantHandoff}
@@ -2392,6 +2610,15 @@ function Workspace({
 					<Routines model={routines} sample={sample} onSample={onSample} />
 				);
 			case "overview": {
+				if (sampleSetup)
+					return (
+						<SampleSetupHome
+							inventory={inventory}
+							onSaved={saveDevice}
+							onView={viewSavedDevice}
+							onUnauthorized={onUnauthorized}
+						/>
+					);
 				const setupGuide =
 					!sample && session && isAdmin ? (
 						<GettingStarted
@@ -2910,55 +3137,87 @@ function Workspace({
 					/>
 				);
 			case "media":
-			case "downloads":
-			case "requests":
 				if (!sample)
 					return (
-						<>
-							{page === "requests" && isAdmin && (
-								<SuspenseBoundary
-									fallback={
-										<section
-											className="hub-card"
-											aria-busy="true"
-											aria-live="polite"
-										>
-											<p className="hub-caption">Loading media requests…</p>
-										</section>
-									}
-								>
-									<MediaRequests
-										onUnauthorized={onUnauthorized}
-										openDownloads={() => go("downloads")}
-									/>
-								</SuspenseBoundary>
-							)}
-							<ProviderReadings
-								view={page}
-								model={connections}
-								manage={manageConnections}
-								inspect={inspect}
-							/>
-							{serviceGrid(mediaServices)}
-						</>
-					);
-				if (page === "requests")
-					return (
-						<RequestReview
-							approved={approved}
-							approve={() => setApproved(true)}
-							open={() => go("downloads")}
+						<MediaView
+							model={connections}
+							services={mediaServices}
+							inspect={inspect}
+							manage={manageConnections}
+							onOpenDownloads={() => go("downloads")}
+							onOpenRequests={() => go("requests")}
+							onSelectService={service}
 						/>
 					);
 				return (
 					<>
-						{page === "media" && <NowPlaying inspect={inspect} />}
-						<Queue
-							{...queueProps}
-							open={page === "media" ? () => go("downloads") : undefined}
-						/>
-						{page === "media" && serviceGrid(mediaServices)}
+						<NowPlaying inspect={inspect} />
+						<Queue {...queueProps} open={() => go("downloads")} />
+						{serviceGrid(mediaServices)}
 					</>
+				);
+			case "downloads":
+				if (!sample)
+					return (
+						<DownloadsView
+							model={connections}
+							userId={session?.user.id}
+							onUnauthorized={onUnauthorized}
+							inspect={inspect}
+							manage={manageConnections}
+							onOpenRequests={() => go("requests")}
+						/>
+					);
+				return (
+					<Queue
+						{...queueProps}
+						review={
+							canAccessPage("requests", navAccess)
+								? () => go("requests")
+								: undefined
+						}
+					/>
+				);
+			case "requests":
+				if (!sample) {
+					if (isAdmin)
+						return (
+							<SuspenseBoundary
+								fallback={
+									<section
+										className="hub-card"
+										aria-busy="true"
+										aria-live="polite"
+									>
+										<p className="hub-caption">Loading media requests…</p>
+									</section>
+								}
+							>
+								<MediaRequests
+									userId={session?.user.id}
+									providers={connections.providers}
+									manageConnections={manageConnections}
+									onUnauthorized={onUnauthorized}
+									openDownloads={() => go("downloads")}
+									openMedia={() => go("media")}
+								/>
+							</SuspenseBoundary>
+						);
+					return (
+						<MemberRequestsView
+							model={connections}
+							inspect={inspect}
+							onOpenDownloads={() => go("downloads")}
+						/>
+					);
+				}
+				return (
+					<RequestReview
+						approved={approved}
+						approve={() => setApproved(true)}
+						open={() => go("downloads")}
+						openMedia={() => go("media")}
+					/>
 				);
 			case "more":
 				return (
@@ -2966,18 +3225,33 @@ function Workspace({
 						groups={moreGroups}
 						onIntent={preloadPage}
 						onNavigate={go}
+						onNotifications={openNotifications}
+						onRestartSetupDemo={
+							sample
+								? restartSample
+								: canAccessPage("admin", navAccess)
+									? resumeSetup
+									: undefined
+						}
+						setupBusy={!sample && (savingWizard || wizardLoading)}
+						setupError={!sample && wizardError}
+						setupActionLabel={
+							sample ? "Restart setup demo" : "Open setup guide"
+						}
 					/>
 				);
 		}
 	}
 
-	const subtitle = overviewSubtitle({
-		sample,
-		hosts: hosts.length,
-		services: services.length,
-		facts: facts.length,
-		containers: containers.length,
-	});
+	const subtitle = sampleSetup
+		? "This sample shows how devices, services and alerts fit together."
+		: overviewSubtitle({
+				sample,
+				hosts: hosts.length,
+				services: services.length,
+				facts: facts.length,
+				containers: containers.length,
+			});
 	const workspaceAction = () => {
 		if (sample) {
 			closeTabletOverlay("main");
@@ -3202,15 +3476,55 @@ function Workspace({
 							<div className="min-w-0">
 								<h1 className="hub-title">{title}</h1>
 								{page === "overview" && (
-									<p className="mt-1 hidden text-[14px] text-(--ancharr-secondary) md:block">
+									<p
+										className={
+											sampleSetup
+												? "mt-1 text-[14px] text-(--ancharr-secondary)"
+												: "mt-1 hidden text-[14px] text-(--ancharr-secondary) md:block"
+										}
+									>
 										{subtitle}
 									</p>
 								)}
+								{page === "media" && !sample && (
+									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
+										{mediaHeaderSummary(
+											connections.providers,
+											connections.failed,
+											connections.busy,
+										)}
+									</p>
+								)}
+								{page === "downloads" && !sample && (
+									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
+										{downloadsHeaderSummary(
+											connections.providers,
+											connections.failed,
+											connections.busy,
+										)}
+									</p>
+								)}
 							</div>
-							{(page === "overview" || page === "devices") &&
-								(sample || isAdmin) &&
-								!knowledgeProblem &&
-								addButton}
+							{canAddDevice && !knowledgeProblem && addButton}
+							{page === "media" && (
+								<Button
+									type="button"
+									className="hub-add"
+									{...intent(() => preloadPage("requests"))}
+									onClick={() => go("requests")}
+								>
+									Requests
+								</Button>
+							)}
+							{page === "downloads" && (
+								<Button
+									type="button"
+									className="hub-add"
+									onClick={() => go("media")}
+								>
+									View media
+								</Button>
+							)}
 							{(page === "services" ||
 								page === "containers" ||
 								page === "network") &&
@@ -3250,20 +3564,24 @@ function Workspace({
 						)}
 					</div>
 				)}
-				{canAsk && page !== "ai" && !welcome && !networkSetup && (
-					<HubAssistantBar
-						context={assistantContext}
-						manualActions={assistantManualActions}
-						setupPaths={assistantSetupPaths}
-						sample={sample}
-						signedIn={!!session}
-						onIntent={intent(...askScreens).onFocus}
-						onDraftHandoff={openInlineAsk}
-						onRunAction={runAssistantAction}
-						onSetupPath={runAssistantSetupPath}
-						onSampleAction={sample ? workspaceAction : undefined}
-					/>
-				)}
+				{canAsk &&
+					page !== "ai" &&
+					!sampleSetup &&
+					!welcome &&
+					!networkSetup && (
+						<HubAssistantBar
+							context={assistantContext}
+							manualActions={assistantManualActions}
+							setupPaths={assistantSetupPaths}
+							sample={sample}
+							signedIn={!!session}
+							onIntent={intent(...askScreens).onFocus}
+							onDraftHandoff={openInlineAsk}
+							onRunAction={runAssistantAction}
+							onSetupPath={runAssistantSetupPath}
+							onSampleAction={sample ? workspaceAction : undefined}
+						/>
+					)}
 				{!welcome && !networkSetup && (
 					<SuspenseBoundary fallback={null}>
 						<WorkspaceHotkeys
@@ -3304,6 +3622,7 @@ function Workspace({
 								<HubAIView
 									embedded={page !== "ai"}
 									sample={sample}
+									userId={session?.user.id}
 									signedIn={!!session}
 									isAdmin={isAdmin}
 									handoff={assistantHandoff}
@@ -3418,14 +3737,7 @@ function Workspace({
 									inventory={inventory}
 									sample={sample}
 									onUnauthorized={onUnauthorized}
-									onSaved={async (host) => {
-										if (sample)
-											setSampleData({
-												...sampleData,
-												inventory: { ...inventory, hosts: [...hosts, host] },
-											});
-										else await refreshArchive();
-									}}
+									onSaved={saveDevice}
 									onSetupRoute={
 										canPreviewRoutes
 											? (host) =>
@@ -3447,9 +3759,7 @@ function Workspace({
 													})
 											: undefined
 									}
-									onView={(host) =>
-										host ? device(host, "onboarding") : go("devices")
-									}
+									onView={viewSavedDevice}
 									onEnableAlerts={
 										!sample && session ? openNotifications : undefined
 									}

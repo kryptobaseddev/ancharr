@@ -2,12 +2,14 @@ import { z } from "zod";
 import type { ActionActor, proposeAction } from "#/lib/actions/journal.server";
 import type { PrivateRouteDeps } from "#/lib/actions/private-route.server";
 import type { TailscaleTagDeps } from "#/lib/actions/tailscale-tag.server";
+import type { DownloadControlDeps } from "#/lib/adapters/download-control.server";
 import type { OverseerrReviewDeps } from "#/lib/adapters/overseerr-review.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import type { RegistryPlan } from "#/lib/kb/akb/review.server";
 import type { ActingOwner } from "#/lib/owner-proof.server";
 
 export type ActionDeps = OverseerrReviewDeps &
+	DownloadControlDeps &
 	PrivateRouteDeps &
 	TailscaleTagDeps;
 

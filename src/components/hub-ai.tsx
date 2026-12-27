@@ -3,6 +3,7 @@ import {
 	generateMessageId,
 	useChat,
 } from "@tanstack/ai-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ArrowUp,
 	ChevronRight,
@@ -17,7 +18,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	ActionJournal,
 	agentTools,
-	type Catalog,
 	canRejectProposal,
 	decisionNotice,
 	type Job,
@@ -49,7 +49,6 @@ import {
 import {
 	ProviderSettings,
 	providerNames,
-	settingsPath,
 } from "#/components/provider-settings";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
@@ -57,6 +56,12 @@ import {
 	CONTAINER_LOGS_FIELD,
 	type SelectedContainerLogsContext,
 } from "#/lib/adapters/docker-logs";
+import {
+	actionCatalogQuery,
+	hubAiQueryKey,
+	hubAiSettingsQuery,
+	hubAiSettingsQueryKey,
+} from "#/lib/ai/hub-ai-query";
 import {
 	type AISettings,
 	chatErrorMessage,
@@ -88,6 +93,8 @@ export function providerSettingsSummary(
 }
 
 type Props = {
+	/** Account that owns the private settings and action caches. */
+	userId?: string;
 	/** A question drafted elsewhere (Ask bar, "Ask about this"); the owner still sends it. */
 	draft?: string;
 	/** Monotonic handoff token so repeated drafts or view requests sync cleanly. */
@@ -250,6 +257,7 @@ export function ProposalActions({
 
 /** Authenticated provider selection, tool access, proposals and chat. */
 export function HubAI({
+	userId,
 	draft,
 	draftId,
 	context,
@@ -267,8 +275,17 @@ export function HubAI({
 	const [view, setView] = useState<"chat" | "settings" | "mcp">(
 		initialView ?? "chat",
 	);
-	const [settings, setSettings] = useState<AISettings>();
-	const [catalog, setCatalog] = useState<Catalog>();
+	const queryClient = useQueryClient();
+	const settingsQuery = useQuery({
+		...hubAiSettingsQuery(userId ?? "signed-out"),
+		enabled: !!userId,
+	});
+	const catalogQuery = useQuery({
+		...actionCatalogQuery(userId ?? "signed-out"),
+		enabled: !!userId,
+	});
+	const settings = userId ? settingsQuery.data : undefined;
+	const catalog = userId ? catalogQuery.data : undefined;
 	const [notice, setNotice] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [skippedSetup, setSkippedSetup] = useState(false);
@@ -308,27 +325,21 @@ export function HubAI({
 		}
 		onClearContext?.();
 	}
-	const refresh = useCallback(async () => {
-		try {
-			const [config, actions] = await Promise.all([
-				sessionRequest<AISettings>(settingsPath),
-				sessionRequest<Catalog>(actionsPath),
-			]);
-			setSettings(config);
-			setCatalog(actions);
-		} catch (error) {
-			if (error instanceof Response && error.status === 401) {
-				onUnauthorized();
-				return;
-			}
-			setNotice(
-				"Could not refresh access. Check the connection and try again.",
-			);
-		}
-	}, [onUnauthorized]);
+	const unauthorized = [settingsQuery.error, catalogQuery.error].some(
+		(error) => error instanceof Response && error.status === 401,
+	);
 	useEffect(() => {
-		void refresh();
-	}, [refresh]);
+		if (unauthorized) onUnauthorized();
+	}, [onUnauthorized, unauthorized]);
+	const refresh = useCallback(async () => {
+		if (userId)
+			await queryClient.invalidateQueries({ queryKey: hubAiQueryKey(userId) });
+	}, [queryClient, userId]);
+	const queryNotice =
+		!unauthorized && (settingsQuery.isError || catalogQuery.isError)
+			? "Could not refresh access. Check the connection and try again."
+			: "";
+	const shownNotice = notice || queryNotice;
 
 	async function decide(
 		job: Job,
@@ -414,9 +425,9 @@ export function HubAI({
 					</Button>
 				)}
 			</header>
-			{notice && (
+			{shownNotice && (
 				<output className="block text-sm text-[var(--ancharr-warning)]">
-					{notice}
+					{shownNotice}
 				</output>
 			)}
 			{activeContext && (
@@ -478,7 +489,8 @@ export function HubAI({
 						settings={settings}
 						onUnauthorized={onUnauthorized}
 						onSave={(next) => {
-							setSettings(next);
+							if (userId)
+								queryClient.setQueryData(hubAiSettingsQueryKey(userId), next);
 							setView("chat");
 							setNotice("Provider saved and tested.");
 						}}
