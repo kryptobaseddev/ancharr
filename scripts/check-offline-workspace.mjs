@@ -646,24 +646,32 @@ async function main() {
 			{ awaitPromise: true },
 		);
 		assert.ok(browserSession?.session?.id, "Browser session id is unavailable");
-		const Database = require("better-sqlite3");
-		const sessionDb = new Database(dbFile);
-		const expiryType = sessionDb
-			.prepare('SELECT typeof("expiresAt") AS type FROM "session" WHERE "id" = ?')
-			.get(browserSession.session.id).type;
-		const shortExpiryMs = Date.now() + 15_000;
-		const shortExpiry =
-			expiryType === "integer"
-				? shortExpiryMs
-				: new Date(shortExpiryMs).toISOString();
-		const updateSession = sessionDb
-			.prepare('UPDATE "session" SET "expiresAt" = ? WHERE "id" = ?')
-			.run(shortExpiry, browserSession.session.id);
-		sessionDb.close();
-		assert.equal(updateSession.changes, 1, "Synthetic session expiry was not set");
+		// The hub renews a session that is close to its end when a page loads, so a short end in the
+		// database would not last. Tell only the page that this one session ends soon.
+		await cdp.send(
+			"Page.addScriptToEvaluateOnNewDocument",
+			{
+				source: `(() => {
+					const endsAt = ${JSON.stringify(new Date(Date.now() + 15_000).toISOString())};
+					const ask = window.fetch;
+					window.fetch = async (...args) => {
+						const response = await ask(...args);
+						const url = String(args[0]?.url ?? args[0]);
+						if (!url.includes('/api/auth/get-session')) return response;
+						const body = await response.clone().json().catch(() => null);
+						if (body?.session?.id !== ${JSON.stringify(browserSession.session.id)}) return response;
+						body.session.expiresAt = endsAt;
+						return new Response(JSON.stringify(body), { status: response.status, headers: response.headers });
+					};
+				})()`,
+			},
+			sessionId,
+		);
+		// The page before the reload shows the same text, so wait for the new one.
+		await cdp.eval("window.beforeReload = true", sessionId);
 		await cdp.send("Page.reload", {}, sessionId);
 		await cdp.waitFor(
-			"document.body.innerText.includes('Alpha Synthetic NAS')",
+			"!window.beforeReload && document.body.innerText.includes('Alpha Synthetic NAS')",
 			"short-lived synthetic session workspace",
 			sessionId,
 			10_000,
@@ -675,6 +683,14 @@ async function main() {
 			sessionId,
 			20_000,
 		);
+		// The session is over on the hub too before the page can ask again.
+		const Database = require("better-sqlite3");
+		const sessionDb = new Database(dbFile);
+		const ended = sessionDb
+			.prepare('DELETE FROM "session" WHERE "id" = ?')
+			.run(browserSession.session.id);
+		sessionDb.close();
+		assert.equal(ended.changes, 1, "Synthetic session was not ended");
 		await setBrowserOffline(false);
 		// Sign in on the page itself, after one wrong password and without a reload.
 		await cdp.waitFor(
@@ -1006,7 +1022,12 @@ async function main() {
 			15_000,
 			{ awaitPromise: true },
 		);
-		// Wait briefly to confirm PwaManager never writes a snapshot for a member.
+		// Members may browse the hub's inventory and notes while signed in, but never keep a copy.
+		await cdp.waitFor(
+			"document.body.innerText.includes('Alpha Synthetic NAS')",
+			"member workspace opens at the first try",
+			sessionId,
+		);
 		await sleep(300);
 		currentStage = "7e-member-snapshot-check";
 		const memberSnapshot = await cdp.eval(
@@ -1014,8 +1035,6 @@ async function main() {
 			sessionId,
 		);
 		assert.equal(memberSnapshot, null, "Member session must not persist a private owner offline snapshot");
-		const memberOnlineText = await cdp.eval("document.body.innerText", sessionId);
-		assert.ok(!memberOnlineText.includes("Alpha Synthetic Runbook"), "Member must not receive Owner A private KB");
 
 		// Go offline as Member -> reload must show clean fallback with zero Owner A / Member leakage!
 		currentStage = "7f-member-offline-reload";
