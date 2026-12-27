@@ -56,7 +56,7 @@ const connection = (
 	driver,
 	name,
 	baseUrl: "https://192.0.2.10",
-	hasCredential: true,
+	updatedAt: new Date().toISOString(),
 	...(reading && {
 		reading: {
 			ok: true,
