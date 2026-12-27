@@ -31,8 +31,13 @@ export type OverseerrRequestRow = {
 	requestId: number;
 	name: string;
 	detail: string;
-	/** Only the admin's own page is told. */
+	/** Only the admin's own page is told these two. */
 	requestedBy?: string;
+	folder?: string;
+	/** What Overseerr reported at the last check; missing when it did not. */
+	manager?: string;
+	profile?: string;
+	freeSpace?: string;
 	tmdbId: number | null;
 	checkedAt: string;
 	reviewsEnabled: boolean;
@@ -58,6 +63,23 @@ export type OverseerrJob = {
 	result: { observed?: string; verifiedAt?: string } | null;
 	steps: Step[];
 };
+
+/** What Overseerr reports about a request after its approval. */
+type Progress = {
+	failed: boolean;
+	added?: { manager?: string };
+	downloads?: { count: number; percent?: number };
+	library?: "some" | "all";
+	checkedAt: string;
+};
+
+const destination = (row?: OverseerrRequestRow): [string, string][] =>
+	[
+		["Quality profile", row?.profile],
+		["Manager", row?.manager],
+		["Folder", row?.folder],
+		["Storage", row?.freeSpace && `${row.freeSpace} available`],
+	].filter((entry): entry is [string, string] => Boolean(entry[1]));
 
 export interface MediaRequestsSnapshot {
 	connections: OverseerrConnection[];
@@ -149,7 +171,11 @@ export function MediaRequests({
 	const queryClient = useQueryClient();
 	const queryKey = mediaRequestsQueryKey(userId);
 	const [plan, setPlan] = useState<OverseerrJob>();
-	const [done, setDone] = useState<{ job: OverseerrJob; name: string }>();
+	const [done, setDone] = useState<{
+		job: OverseerrJob;
+		name: string;
+		row?: OverseerrRequestRow;
+	}>();
 	const [mutating, setMutating] = useState(false);
 	const [notice, setNotice] = useState("");
 	const online = useOnlineStatus();
@@ -290,7 +316,12 @@ export function MediaRequests({
 				}
 			}
 			setPlan(undefined);
-			if (result) setDone({ job: result.job, name: label(result.job) });
+			if (result)
+				setDone({
+					job: result.job,
+					name: label(result.job),
+					row: source(result.job),
+				});
 			// A lost or failed response proves nothing: read the job back before saying what happened.
 			let refetched = await query.refetch();
 			const settledJob =
@@ -387,6 +418,10 @@ export function MediaRequests({
 			<Outcome
 				job={done.job}
 				name={done.name}
+				row={done.row}
+				userId={userId}
+				online={online}
+				onUnauthorized={onUnauthorized}
 				notice={notice}
 				back={() => setDone(undefined)}
 				openDownloads={openDownloads}
@@ -437,14 +472,15 @@ export function MediaRequests({
 								matchedConnection?.providerName ?? "Unknown connection",
 							],
 							["TMDB", String(matchedRow?.tmdbId ?? "Not reported")],
+							...destination(matchedRow),
 							["Decision", decision === "approve" ? "Approve" : "Decline"],
 							["Proposed by", actors[plan.actor] ?? plan.actor],
 							["Expires", new Date(plan.expiresAt).toLocaleTimeString()],
 							["Plan", plan.planHash.slice(0, 12)],
 						].map(([term, value]) => (
 							<div key={term} className="flex justify-between gap-4 py-3">
-								<dt className="hub-caption">{term}</dt>
-								<dd className="text-right">{value}</dd>
+								<dt className="hub-caption shrink-0">{term}</dt>
+								<dd className="min-w-0 text-right wrap-anywhere">{value}</dd>
 							</div>
 						))}
 					</dl>
@@ -717,6 +753,12 @@ export function MediaRequests({
 									<dd className="min-w-0 wrap-anywhere">{row.requestedBy}</dd>
 								</div>
 							)}
+							{destination(row).map(([term, value]) => (
+								<div key={term} className="flex justify-between gap-4">
+									<dt className="hub-caption shrink-0">{term}</dt>
+									<dd className="min-w-0 text-right wrap-anywhere">{value}</dd>
+								</div>
+							))}
 							<div className="flex justify-between gap-4">
 								<dt className="hub-caption">Source</dt>
 								<dd>{row.providerName}</dd>
@@ -735,8 +777,9 @@ export function MediaRequests({
 							</div>
 						</dl>
 						<p className="text-sm text-(--ancharr-secondary)">
-							After approval, Overseerr passes it to Radarr or Sonarr. Follow
-							the download in Downloads after the next Check.
+							After approval, Overseerr passes it to{" "}
+							{row.manager ?? "Radarr or Sonarr"}. Follow the download in
+							Downloads after the next Check.
 						</p>
 						{stale && (
 							<p className="text-sm text-(--ancharr-warning)">
@@ -783,6 +826,10 @@ export function MediaRequests({
 function Outcome({
 	job,
 	name,
+	row,
+	userId,
+	online,
+	onUnauthorized,
 	notice,
 	back,
 	openDownloads,
@@ -790,6 +837,10 @@ function Outcome({
 }: {
 	job: OverseerrJob;
 	name: string;
+	row?: OverseerrRequestRow;
+	userId?: string;
+	online: boolean;
+	onUnauthorized: () => void;
 	notice?: string;
 	back: () => void;
 	openDownloads: () => void;
@@ -797,6 +848,34 @@ function Outcome({
 }) {
 	const declined = job.input.decision === "decline";
 	const verified = job.status === "succeeded";
+	const follow = verified && !declined;
+	const progress = useQuery<Progress, unknown>({
+		queryKey: [...mediaRequestsQueryKey(userId), "progress", job.id],
+		enabled: follow && online,
+		retry: false,
+		refetchOnWindowFocus: false,
+		// Overseerr adds the title a moment after the approval, so the first minute is watched.
+		refetchInterval: ({ state }) =>
+			!state.data?.added &&
+			!state.data?.failed &&
+			state.dataUpdateCount + state.errorUpdateCount < 6
+				? 10_000
+				: false,
+		queryFn: async ({ signal }) => {
+			try {
+				const answer = await sessionRequest<{ progress: Progress }>(
+					path,
+					{ requestProgress: job.id },
+					signal,
+				);
+				return answer.progress;
+			} catch (error) {
+				if (error instanceof Response && error.status === 401) onUnauthorized();
+				throw error;
+			}
+		},
+	});
+	const now = progress.data;
 	const sent = job.steps.find(
 		(step) => step.name === "apply" && step.status !== "running",
 	)?.status;
@@ -828,13 +907,35 @@ function Outcome({
 			verified ? true : null,
 		],
 	];
-	if (verified && !declined) {
+	// Later stages appear only once Overseerr reports them.
+	if (now?.failed)
 		steps.push([
-			"Radarr or Sonarr handoff",
-			"Handled by Overseerr; shown in Downloads after a Check",
-			null,
+			"Not handed over",
+			"Overseerr reports that Radarr or Sonarr did not take it",
+			false,
 		]);
-	}
+	if (now?.added)
+		steps.push([
+			`Added to ${now.added.manager ?? "Radarr or Sonarr"}`,
+			"Reported by Overseerr",
+			true,
+		]);
+	if (now?.downloads)
+		steps.push([
+			now.downloads.percent === undefined
+				? "Downloading"
+				: `Downloading · ${now.downloads.percent}%`,
+			now.downloads.count === 1
+				? "1 download reported by Overseerr"
+				: `${now.downloads.count} downloads reported by Overseerr`,
+			true,
+		]);
+	if (now?.library)
+		steps.push([
+			now.library === "all" ? "In the library" : "Partly in the library",
+			"Reported by Overseerr",
+			true,
+		]);
 	return (
 		<section
 			className="media-review-grid"
@@ -859,6 +960,11 @@ function Outcome({
 				</span>
 				<h2 className="hub-heading">{title}</h2>
 				<p className="hub-caption">{name}</p>
+				{follow && (row?.profile || row?.manager) && (
+					<p className="hub-caption wrap-anywhere">
+						{[row.profile, row.manager].filter(Boolean).join(" · ")}
+					</p>
+				)}
 				{!verified && (
 					<p className="text-sm text-(--ancharr-secondary)">
 						Open Overseerr to confirm the request state before trying again.
@@ -899,6 +1005,30 @@ function Outcome({
 						</li>
 					))}
 				</ol>
+				{follow && (
+					<div className="space-y-2">
+						<output className="hub-caption block">
+							{!online
+								? "You are offline, so the next steps are not known."
+								: progress.isError
+									? "Could not read the next steps from Overseerr. The approval itself is verified."
+									: !now
+										? "Reading the next steps from Overseerr…"
+										: now.library === "all"
+											? `Read ${new Date(now.checkedAt).toLocaleTimeString()}`
+											: `Read ${new Date(now.checkedAt).toLocaleTimeString()}. Later steps appear when Overseerr reports them.`}
+						</output>
+						<Button
+							variant="outline"
+							className="h-11 w-full"
+							disabled={!online || progress.isFetching}
+							onClick={() => void progress.refetch()}
+						>
+							<RefreshCw aria-hidden />
+							{progress.isFetching ? "Checking…" : "Check again"}
+						</Button>
+					</div>
+				)}
 				<Button className="h-11 w-full" onClick={openDownloads}>
 					View downloads
 				</Button>

@@ -374,8 +374,8 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 	});
 	expect(items[4].labels?.requestedBy).toBe("Kim");
 	expect(JSON.stringify(items)).not.toContain("example.test");
-	// One title is asked for once, with the key and a time limit.
-	expect(calls).toHaveLength(5);
+	// One title is asked for once, with the key and a time limit, and each kind of server once.
+	expect(calls).toHaveLength(7);
 	expect(calls[1].options).toMatchObject({
 		headers: { "X-Api-Key": "synthetic-token" },
 		signal: expect.any(AbortSignal),
@@ -393,7 +393,7 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 		]),
 	);
 	expect(many.items).toHaveLength(60);
-	expect(many.calls).toHaveLength(51);
+	expect(many.calls).toHaveLength(52);
 
 	const spent = vi
 		.spyOn(AbortSignal, "timeout")
@@ -405,6 +405,122 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 	spent.mockRestore();
 	expect(late.calls).toHaveLength(1);
 	expect(late.items[0].name).toBe("Movie request #1");
+});
+
+it("says where an Overseerr request goes, only as far as Overseerr reports it", async () => {
+	const server = (id: number, name: string, rest = {}) => ({
+		id,
+		name,
+		is4k: false,
+		isDefault: false,
+		activeDirectory: "/data/movies",
+		activeProfileId: 4,
+		apiKey: "leaked-key",
+		...rest,
+	});
+	const movie = (id: number, rest = {}) => ({
+		id,
+		status: 1,
+		media: { mediaType: "movie" },
+		serverId: null,
+		profileId: null,
+		rootFolder: null,
+		is4k: false,
+		...rest,
+	});
+	const series = (id: number, rest = {}) =>
+		movie(id, { media: { mediaType: "tv" }, ...rest });
+	const profiles = [
+		{ id: 4, name: "HD 1080p" },
+		{ id: 5, name: "Ultra HD" },
+	];
+	const { items, calls } = await read(
+		"overseerr",
+		new Map<string, unknown>([
+			[
+				"/api/v1/request?filter=pending&take=50",
+				{
+					results: [
+						movie(1),
+						movie(2, { serverId: 1, profileId: 5, rootFolder: "/data/kids/" }),
+						movie(3, { is4k: true }),
+						movie(4, { serverId: 9 }),
+						series(5),
+						series(6, { profileId: 4, rootFolder: "/data/tv" }),
+					],
+				},
+			],
+			[
+				"/api/v1/service/radarr",
+				[
+					server(0, "Radarr", { isDefault: true }),
+					server(1, "Radarr Kids"),
+					server(2, "Radarr 4K", { isDefault: true, is4k: true }),
+				],
+			],
+			[
+				"/api/v1/service/radarr/0",
+				{
+					profiles,
+					rootFolders: [{ path: "/data/movies/", freeSpace: 2 * 1024 ** 4 }],
+				},
+			],
+			[
+				"/api/v1/service/radarr/1",
+				{ profiles, rootFolders: [{ path: "/data/kids" }] },
+			],
+			// Radarr 4K does not answer, so only its name and folder are known.
+			[
+				"/api/v1/service/sonarr",
+				[
+					server(0, "Sonarr", {
+						isDefault: true,
+						activeDirectory: "/data/tv",
+						activeAnimeDirectory: "/data/anime",
+						activeAnimeProfileId: 5,
+					}),
+				],
+			],
+			["/api/v1/service/sonarr/0", { profiles, rootFolders: [] }],
+		]),
+	);
+	expect(items.map(({ labels }) => labels)).toEqual([
+		{
+			manager: "Radarr",
+			profile: "HD 1080p",
+			folder: "/data/movies",
+			freeSpace: "2 TB",
+		},
+		{ manager: "Radarr Kids", profile: "Ultra HD", folder: "/data/kids/" },
+		{ manager: "Radarr 4K", folder: "/data/movies" },
+		// A server Overseerr no longer lists, so nothing is known.
+		undefined,
+		// Overseerr picks its anime or its usual defaults only at approval.
+		{ manager: "Sonarr" },
+		{ manager: "Sonarr", profile: "HD 1080p", folder: "/data/tv" },
+	]);
+	expect(JSON.stringify(items)).not.toContain("leaked-key");
+	expect(calls).toHaveLength(7);
+
+	const many = await read(
+		"overseerr",
+		new Map<string, unknown>([
+			[
+				"/api/v1/request?filter=pending&take=50",
+				{
+					results: Array.from({ length: 9 }, (_, i) =>
+						movie(i, { serverId: i }),
+					),
+				},
+			],
+			[
+				"/api/v1/service/radarr",
+				Array.from({ length: 9 }, (_, i) => server(i, `Radarr ${i}`)),
+			],
+		]),
+	);
+	expect(many.items[8].labels?.manager).toBe("Radarr 8");
+	expect(many.calls).toHaveLength(6);
 });
 
 it("maps Plex sessions to playback without user or device details", async () => {

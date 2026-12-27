@@ -65,6 +65,7 @@ import {
 	type Driver,
 	defaultIntervals,
 	drivers,
+	folderLabel,
 	maxSeenDevices,
 	namesBackoffMinutes,
 	type Provider,
@@ -404,14 +405,14 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 	}
 }
 
-/** Members, routines, AI and agent keys all read this, so it never says who asked for a title. */
+/** Members, routines, AI and agent keys all read this, so it never says who asked for a title or where it goes. */
 function publicReading(driver: Driver, reading: Reading): Reading {
 	const shown = normalizeStoredNasReading(driver, reading);
 	if (driver !== "overseerr") return shown;
 	return {
 		...shown,
 		items: shown.items.map(({ labels, ...item }) => {
-			const { [requesterLabel]: _, ...rest } = labels ?? {};
+			const { [requesterLabel]: _, [folderLabel]: __, ...rest } = labels ?? {};
 			return Object.keys(rest).length ? { ...item, labels: rest } : item;
 		}),
 	};

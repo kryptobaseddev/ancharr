@@ -4,6 +4,7 @@ import { untrusted } from "#/lib/discovery/text";
 import { ProviderError, type ProviderReader } from "./provider-fetch.server";
 import {
 	type Driver,
+	folderLabel,
 	homeEntityPrefix,
 	type ReadingItem,
 	requesterLabel,
@@ -307,6 +308,10 @@ const overseerrSchema = z.object({
 				id: z.number(),
 				status: z.number(),
 				createdAt: z.string().optional(),
+				is4k: z.boolean().nullish().catch(undefined),
+				serverId: z.number().nullish().catch(undefined),
+				profileId: z.number().nullish().catch(undefined),
+				rootFolder: z.string().nullish().catch(undefined),
 				media: z
 					.object({
 						mediaType: z.string().optional(),
@@ -372,6 +377,123 @@ async function overseerrTitles(
 	return titles;
 }
 
+/** One entry of GET /service/radarr or /service/sonarr: no address and no key. */
+export const overseerrServersSchema = z.array(
+	z.object({
+		id: z.number(),
+		name: z.string(),
+		is4k: z.boolean().catch(false),
+		isDefault: z.boolean().catch(false),
+		activeDirectory: z.string().nullish().catch(undefined),
+		activeProfileId: z.number().nullish().catch(undefined),
+		activeAnimeDirectory: z.string().nullish().catch(undefined),
+		activeAnimeProfileId: z.number().nullish().catch(undefined),
+	}),
+);
+const overseerrServerSchema = z.object({
+	profiles: z.array(z.object({ id: z.number(), name: z.string() })),
+	rootFolders: z.array(
+		z.object({
+			path: z.string(),
+			freeSpace: z.number().nullish().catch(undefined),
+		}),
+	),
+});
+/** Overseerr asks Radarr or Sonarr for these, so only this many servers are asked about. */
+const maxRequestServers = 4;
+
+type AskedRequest = z.output<typeof overseerrSchema>["results"][number];
+const requestApp = (item: AskedRequest) =>
+	item.media?.mediaType === "tv" ? "sonarr" : "radarr";
+
+/**
+ * Where each request goes once it is approved, by request number. Overseerr takes what the request
+ * names and else the default server (MediaRequestSubscriber.ts). It decides on its own anime defaults
+ * only at approval, so where a server has them, an unnamed profile or folder is left out.
+ */
+async function overseerrDestinations(
+	asked: readonly AskedRequest[],
+	config: Config,
+	request: Request,
+): Promise<Map<number, Record<string, string>>> {
+	const signal = AbortSignal.timeout(titlesMs);
+	const get = async <T>(path: string, schema: z.ZodType<T>) => {
+		if (signal.aborted) return;
+		try {
+			return schema.parse(
+				await request(`/api/v1/service/${path}`, {
+					headers: apiKey(config.token),
+					signal,
+				}),
+			);
+		} catch {
+			// The request stays listed without what could not be read.
+		}
+	};
+	const lists = new Map(
+		await Promise.all(
+			[...new Set(asked.map(requestApp))].map(
+				async (app) => [app, await get(app, overseerrServersSchema)] as const,
+			),
+		),
+	);
+	const chosen = asked.flatMap((item) => {
+		const app = requestApp(item);
+		const { serverId } = item;
+		const named = typeof serverId === "number" && serverId >= 0;
+		const server = lists
+			.get(app)
+			?.find((entry) =>
+				named
+					? entry.id === serverId
+					: entry.isDefault && entry.is4k === (item.is4k ?? false),
+			);
+		return server ? [{ item, server, path: `${app}/${server.id}` }] : [];
+	});
+	const details = new Map(
+		await Promise.all(
+			[...new Set(chosen.map(({ path }) => path))]
+				.slice(0, maxRequestServers)
+				.map(
+					async (path) =>
+						[path, await get(path, overseerrServerSchema)] as const,
+				),
+		),
+	);
+	const bare = (path: string) => path.replace(/[\\/]+$/, "");
+	return new Map(
+		chosen.map(({ item, server, path }) => {
+			const detail = details.get(path);
+			const profileId =
+				item.profileId ||
+				(server.activeAnimeProfileId ? undefined : server.activeProfileId);
+			const folder =
+				item.rootFolder ||
+				(server.activeAnimeDirectory ? undefined : server.activeDirectory);
+			const free =
+				folder &&
+				detail?.rootFolders.find((root) => bare(root.path) === bare(folder))
+					?.freeSpace;
+			const labels = {
+				manager: untrusted(server.name, 80).text,
+				profile: untrusted(
+					detail?.profiles.find(({ id }) => id === profileId)?.name,
+					80,
+				).text,
+				[folderLabel]: untrusted(folder, 120).text,
+				freeSpace:
+					typeof free === "number" && Number.isFinite(free) && free >= 0
+						? byteSize(free)
+						: "",
+			};
+			return [
+				item.id,
+				Object.fromEntries(Object.entries(labels).filter(([, text]) => text)),
+			];
+		}),
+	);
+}
+
 function requestedSeasons(seasons: { seasonNumber: number }[] = []): string[] {
 	const numbers = [...new Set(seasons.map((s) => s.seasonNumber))].sort(
 		(a, b) => a - b,
@@ -411,11 +533,18 @@ async function readOverseerr(
 				path: identity && `${identity.mediaType}/${identity.tmdbId}`,
 			};
 		});
-	const titles = await overseerrTitles(
-		pending.flatMap(({ path }) => path ?? []),
-		config,
-		request,
-	);
+	const [titles, destinations] = await Promise.all([
+		overseerrTitles(
+			pending.flatMap(({ path }) => path ?? []),
+			config,
+			request,
+		),
+		overseerrDestinations(
+			pending.map(({ item }) => item),
+			config,
+			request,
+		),
+	]);
 	return pending.map(({ item, identity, path }) => {
 		const type = item.media?.mediaType === "tv" ? "Series" : "Movie";
 		const title = path && titles.get(path);
@@ -427,6 +556,7 @@ async function readOverseerr(
 		const labels = {
 			...identity,
 			...(requestedBy && { [requesterLabel]: requestedBy }),
+			...destinations.get(item.id),
 		};
 		return {
 			id: `overseerr:request:${item.id}`,

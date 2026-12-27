@@ -2,7 +2,10 @@ import { z } from "zod";
 import { sqlite } from "#/db";
 
 import { setDownloadControlAccess } from "#/lib/adapters/download-control.server";
-import { setOverseerrReviewAccess } from "#/lib/adapters/overseerr-review.server";
+import {
+	readOverseerrProgress,
+	setOverseerrReviewAccess,
+} from "#/lib/adapters/overseerr-review.server";
 import { setSceneAccess } from "#/lib/adapters/scene-control.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
@@ -75,6 +78,7 @@ const command = z.union([
 			enabled: z.boolean(),
 		}),
 	}),
+	z.strictObject({ requestProgress: z.uuid() }),
 	z.strictObject({ routePreview: z.unknown() }),
 	z.strictObject({ routeSuggestion: z.unknown() }),
 	z.strictObject({ tailscaleTagPreview: z.unknown() }),
@@ -247,6 +251,11 @@ async function respond(
 					data.sceneAccess.enabled,
 					viewer.user.id,
 				),
+				{ headers },
+			);
+		if ("requestProgress" in data)
+			return Response.json(
+				{ progress: await readOverseerrProgress(data.requestProgress, deps) },
 				{ headers },
 			);
 		if ("routePreview" in data)

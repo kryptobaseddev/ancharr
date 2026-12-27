@@ -27,6 +27,10 @@ function fakeOverseerr(initial = 1) {
 		tmdbId: 603,
 		posts: [] as string[],
 		postReply: 200 as number | "hang",
+		media: {} as Record<string, unknown>,
+		is4k: false,
+		servers: [{ id: 0, name: "Radarr" }] as unknown,
+		reads: [] as string[],
 	};
 	const fetchImpl = (async (
 		input: string | URL | Request,
@@ -35,6 +39,9 @@ function fakeOverseerr(initial = 1) {
 		const url = new URL(String(input));
 		expect(url.origin).toBe(state.origin);
 		expect(new Headers(init?.headers).get("x-api-key")).toBe(TOKEN);
+		state.reads.push(url.pathname);
+		if (url.pathname === "/api/v1/service/radarr")
+			return Response.json(state.servers);
 		const match = /^\/api\/v1\/request\/(\d+)(?:\/(approve|decline))?$/.exec(
 			url.pathname,
 		);
@@ -50,7 +57,12 @@ function fakeOverseerr(initial = 1) {
 		return Response.json({
 			id: Number(match[1]),
 			status: state.status,
-			media: { mediaType: state.mediaType, tmdbId: state.tmdbId },
+			is4k: state.is4k,
+			media: {
+				mediaType: state.mediaType,
+				tmdbId: state.tmdbId,
+				...state.media,
+			},
 		});
 	}) as typeof fetch;
 	return { state, fetchImpl };
@@ -92,6 +104,9 @@ async function setup() {
 					mediaType: "movie",
 					tmdbId: "603",
 					requestedBy: "Sam Example",
+					folder: "/data/movies",
+					manager: "Radarr",
+					profile: "HD 1080p",
 				},
 			},
 			{
@@ -176,6 +191,9 @@ it("keeps reviews off by default, admin-only, and lists without provider calls",
 			requestId: 7,
 			tmdbId: 603,
 			requestedBy: "Sam Example",
+			folder: "/data/movies",
+			manager: "Radarr",
+			profile: "HD 1080p",
 			reviewsEnabled: false,
 		}),
 		expect.objectContaining({
@@ -214,14 +232,23 @@ it("keeps reviews off by default, admin-only, and lists without provider calls",
 			).status,
 		).toBe(400);
 	expect(t.state.posts).toEqual([]);
-	// What members, routines, AI and agent keys read never says who asked.
+	// What members, routines, AI and agent keys read never says who asked or the folder.
 	const { listPublicProviders } = await import("./registry.server");
 	const shared = listPublicProviders()[0];
-	const identity = { mediaType: "movie", tmdbId: "603" };
+	const identity = {
+		mediaType: "movie",
+		tmdbId: "603",
+		manager: "Radarr",
+		profile: "HD 1080p",
+	};
 	expect(shared.reading?.items[0].labels).toEqual(identity);
 	// Nor does the answer to a check, which the AI may ask for too.
 	const { pollProvider } = await import("./registry.server");
-	const labels = { ...identity, requestedBy: "Sam Example" };
+	const labels = {
+		...identity,
+		requestedBy: "Sam Example",
+		folder: "/data/movies",
+	};
 	const checked = await pollProvider(PROVIDER, {
 		readMedia: async () => [
 			{ id: "r", name: "Film", kind: "request", status: "Pending", labels },
@@ -274,6 +301,82 @@ it("proposes from MCP only with proposal scope and approves exactly once after a
 	]);
 	expect(t.state.posts).toEqual(["/api/v1/request/7/approve"]);
 	expect(JSON.stringify([t.jobs(), t.audit()])).not.toContain(TOKEN);
+});
+
+it("follows an approved request with reads only, and says no more than Overseerr reports", async () => {
+	const t = await setup();
+	await t.enable();
+	const { job } = await t.propose();
+	const follow = async (id = job.id, session = "admin") => {
+		const response = await t.call({ requestProgress: id }, session);
+		return { status: response.status, body: await response.json() };
+	};
+	// Nothing to follow before the approval, and never for a member.
+	expect((await follow()).status).toBe(404);
+	await t.call({ approve: job.id, planHash: job.planHash });
+	expect((await follow(job.id, "member")).status).toBe(403);
+	expect((await follow("99999999-9999-4999-8999-999999999999")).status).toBe(
+		404,
+	);
+
+	const posts = t.state.posts.length;
+	t.state.reads = [];
+	const checkedAt = expect.any(String);
+	expect((await follow()).body.progress).toEqual({ failed: false, checkedAt });
+	expect(t.state.reads).toEqual(["/api/v1/request/7"]);
+
+	// A download of the 4K copy says nothing about this request.
+	t.state.media = {
+		status: 3,
+		serviceId: 0,
+		externalServiceId: 12,
+		downloadStatus: [
+			{ size: 100, sizeLeft: 25 },
+			{ size: 100, sizeLeft: 75 },
+		],
+		downloadStatus4k: [{ size: 100, sizeLeft: 0 }],
+	};
+	expect((await follow()).body.progress).toEqual({
+		failed: false,
+		added: { manager: "Radarr" },
+		downloads: { count: 2, percent: 50 },
+		checkedAt,
+	});
+	t.state.is4k = true;
+	expect((await follow()).body.progress).toEqual({
+		failed: false,
+		downloads: { count: 1, percent: 100 },
+		checkedAt,
+	});
+	t.state.is4k = false;
+
+	// Without the server's name it is still added; sizes that make no sense give no percentage.
+	t.state.servers = "broken";
+	t.state.media = {
+		status: 5,
+		serviceId: 0,
+		externalServiceId: 12,
+		downloadStatus: [{ size: 0, sizeLeft: 0 }],
+	};
+	expect((await follow()).body.progress).toEqual({
+		failed: false,
+		added: {},
+		downloads: { count: 1 },
+		library: "all",
+		checkedAt,
+	});
+	t.state.media = { status: 4 };
+	t.state.status = 4;
+	expect((await follow()).body.progress).toEqual({
+		failed: true,
+		library: "some",
+		checkedAt,
+	});
+
+	// Another title under the same number is not this request.
+	t.state.tmdbId = 604;
+	expect((await follow()).status).toBe(409);
+	expect(t.state.posts).toHaveLength(posts);
 });
 
 it("marks the plan stale when Overseerr no longer reports it pending and sends nothing", async () => {

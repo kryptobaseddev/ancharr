@@ -8,13 +8,16 @@ import {
 	ActionFailure,
 	auditAction,
 	claimAction,
+	readJob,
 	settleAction,
 	type WritePlan,
 } from "#/lib/actions/journal.server";
 import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
+import { untrusted } from "#/lib/discovery/text";
+import { overseerrServersSchema } from "./media.server";
 import { connectionOrigin } from "./pinned-fetch.server";
 import { createProviderRequest, ProviderError } from "./provider-fetch.server";
-import { requesterLabel } from "./providers";
+import { folderLabel, requesterLabel } from "./providers";
 import {
 	listPublicProviders,
 	openSavedConnection,
@@ -231,7 +234,7 @@ export function prepareOverseerrReview(
  * Every saved Overseerr connection with its opt-in state, plus pending requests from saved
  * readings. Connections are listed even when the last check failed or found nothing, so an
  * admin can always revoke reviews. No provider calls are made. Only the admin's own page is told
- * who asked: AI and agent keys are not.
+ * who asked and the folder: AI and agent keys are not.
  */
 export async function listOverseerrRequests(
 	_input?: unknown,
@@ -278,6 +281,11 @@ export async function listOverseerrRequests(
 						item.labels?.[requesterLabel] && {
 							requestedBy: item.labels[requesterLabel],
 						}),
+					...(actor === "ui" &&
+						item.labels?.[folderLabel] && { folder: item.labels[folderLabel] }),
+					...(item.labels?.manager && { manager: item.labels.manager }),
+					...(item.labels?.profile && { profile: item.labels.profile }),
+					...(item.labels?.freeSpace && { freeSpace: item.labels.freeSpace }),
 					tmdbId: readingIdentity(item.labels)?.tmdbId ?? null,
 					checkedAt: reading.checkedAt,
 					reviewsEnabled: enabled,
@@ -306,6 +314,10 @@ export const overseerrRequestRows = z.object({
 			name: z.string(),
 			detail: z.string(),
 			requestedBy: z.string().optional(),
+			folder: z.string().optional(),
+			manager: z.string().optional(),
+			profile: z.string().optional(),
+			freeSpace: z.string().optional(),
 			tmdbId: z.number().nullable(),
 			checkedAt: z.string(),
 			reviewsEnabled: z.boolean(),
@@ -370,6 +382,155 @@ function replayOrReject(claim: ReturnType<typeof claimAction>) {
  * Two-phase approval: fresh GET, one-shot claim in SQLite, one POST, final GET, settle.
  * Never retries the POST; any doubt is recorded as unverified rather than success.
  */
+function openReader(connection: Connection, deps?: OverseerrReviewDeps) {
+	let saved: ReturnType<typeof openSavedConnection>;
+	try {
+		saved = openSavedConnection(connection.row.id, {
+			fetchImpl: deps?.fetchImpl,
+		});
+	} catch {
+		throw new ActionFailure(409, "Saved Overseerr API key is unavailable");
+	}
+	const { token } = saved.credentials;
+	if (!token)
+		throw new ActionFailure(409, "Saved Overseerr API key is unavailable");
+	const fetchImpl = saved.fetchImpl ?? fetch;
+	return {
+		headers: { "X-Api-Key": token },
+		fetchImpl,
+		read: createProviderRequest(connection.origin, {
+			fetchImpl,
+			allowedMethods: ["GET"],
+		}),
+	};
+}
+
+const downloadsSchema = z
+	.array(z.object({ size: z.number(), sizeLeft: z.number() }))
+	.nullish()
+	.catch(undefined);
+const reported = z.number().nullish().catch(undefined);
+/** The request as Overseerr's own page reads it (server/entity/Media.ts); 4K has fields of its own. */
+const progressSchema = z.object({
+	id: z.number(),
+	status: z.number(),
+	is4k: z.boolean().nullish().catch(undefined),
+	media: z.object({
+		mediaType: z.enum(["movie", "tv"]),
+		tmdbId: z.number(),
+		status: reported,
+		status4k: reported,
+		serviceId: reported,
+		serviceId4k: reported,
+		externalServiceId: reported,
+		externalServiceId4k: reported,
+		downloadStatus: downloadsSchema,
+		downloadStatus4k: downloadsSchema,
+	}),
+});
+
+export interface OverseerrProgress {
+	/** Overseerr could not hand the request to Radarr or Sonarr. */
+	failed: boolean;
+	/** The server that has the title; without a name when Overseerr did not tell it. */
+	added?: { manager?: string };
+	downloads?: { count: number; percent?: number };
+	library?: "some" | "all";
+	checkedAt: string;
+}
+
+/**
+ * What Overseerr reports now about a request approved here: at most two reads, no write. Only a
+ * verified approval can be followed, so no other request can be looked up this way.
+ */
+export async function readOverseerrProgress(
+	jobId: string,
+	deps?: OverseerrReviewDeps,
+): Promise<OverseerrProgress> {
+	const job = readJob(jobId);
+	const input = overseerrReviewInputSchema.safeParse(
+		JSON.parse(job?.inputJson ?? "null"),
+	);
+	const approved = z
+		.object({ mediaType: z.string(), tmdbId: z.number() })
+		.safeParse(JSON.parse(job?.resultJson ?? "null"));
+	if (
+		job?.action !== OVERSEERR_REVIEW_ACTION ||
+		job.status !== "succeeded" ||
+		!input.success ||
+		input.data.decision !== "approve" ||
+		!approved.success
+	)
+		throw new ActionFailure(404, "No approved request to follow");
+	const { headers, read } = openReader(
+		loadConnection(input.data.providerId),
+		deps,
+	);
+	let live: z.output<typeof progressSchema>;
+	try {
+		live = progressSchema.parse(
+			await read(`/api/v1/request/${input.data.requestId}`, { headers }),
+		);
+	} catch {
+		throw new ActionFailure(502, "Could not read the request in Overseerr");
+	}
+	const { media } = live;
+	if (
+		live.id !== input.data.requestId ||
+		media.mediaType !== approved.data.mediaType ||
+		media.tmdbId !== approved.data.tmdbId
+	)
+		throw new ActionFailure(409, "Request changed");
+	const [state, serviceId, titleId, downloads] = live.is4k
+		? [
+				media.status4k,
+				media.serviceId4k,
+				media.externalServiceId4k,
+				media.downloadStatus4k,
+			]
+		: [
+				media.status,
+				media.serviceId,
+				media.externalServiceId,
+				media.downloadStatus,
+			];
+	const added = typeof serviceId === "number" && typeof titleId === "number";
+	let manager: string | undefined;
+	if (added)
+		try {
+			const app = media.mediaType === "tv" ? "sonarr" : "radarr";
+			const servers = overseerrServersSchema.parse(
+				await read(`/api/v1/service/${app}`, { headers }),
+			);
+			manager = untrusted(
+				servers.find(({ id }) => id === serviceId)?.name,
+				80,
+			).text;
+		} catch {
+			// It was added all the same; only the server's name is missing.
+		}
+	const size = (downloads ?? []).reduce((sum, one) => sum + one.size, 0);
+	const left = (downloads ?? []).reduce((sum, one) => sum + one.sizeLeft, 0);
+	return {
+		failed: live.status === 4,
+		...(added && { added: manager ? { manager } : {} }),
+		...(downloads?.length && {
+			downloads: {
+				count: downloads.length,
+				...(size > 0 &&
+					left >= 0 &&
+					left <= size && {
+						percent: Math.floor(((size - left) / size) * 100),
+					}),
+			},
+		}),
+		// MediaStatus (server/constants/media.ts): 4 partially available, 5 available.
+		...(state === 4 && { library: "some" as const }),
+		...(state === 5 && { library: "all" as const }),
+		checkedAt: new Date().toISOString(),
+	};
+}
+
 export async function approveOverseerrReview(
 	id: string,
 	planHash: string,
@@ -388,23 +549,7 @@ export async function approveOverseerrReview(
 	// 1. Fresh recheck outside any transaction. A failed read leaves the plan pending.
 	const connection = loadConnection(input.providerId);
 	requireReviews(connection);
-	let saved: ReturnType<typeof openSavedConnection>;
-	try {
-		saved = openSavedConnection(connection.row.id, {
-			fetchImpl: deps?.fetchImpl,
-		});
-	} catch {
-		throw new ActionFailure(409, "Saved Overseerr API key is unavailable");
-	}
-	const { token } = saved.credentials;
-	if (!token)
-		throw new ActionFailure(409, "Saved Overseerr API key is unavailable");
-	const headers = { "X-Api-Key": token };
-	const fetchImpl = saved.fetchImpl ?? fetch;
-	const read = createProviderRequest(connection.origin, {
-		fetchImpl,
-		allowedMethods: ["GET"],
-	});
+	const { headers, fetchImpl, read } = openReader(connection, deps);
 	const path = `/api/v1/request/${input.requestId}`;
 	async function readLive() {
 		try {

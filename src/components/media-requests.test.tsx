@@ -263,7 +263,9 @@ it("completes the policy-guarded propose -> confirm -> verified outcome flow via
 		expect(textContent(mounted)).toContain("Request approved"),
 	);
 	expect(textContent(mounted)).toContain("Verified in Overseerr");
-	expect(textContent(mounted)).toContain("Radarr or Sonarr handoff");
+	// Nothing reported a later stage, so none is claimed.
+	expect(textContent(mounted)).not.toContain("Added to");
+	expect(textContent(mounted)).not.toContain("In the library");
 
 	const viewDownloadsBtn = findButtonByText(mounted, "View downloads");
 	act(() => {
@@ -290,6 +292,98 @@ it("completes the policy-guarded propose -> confirm -> verified outcome flow via
 			},
 		]),
 	);
+});
+
+it("shows where a request goes, then each later stage once Overseerr reports it", async () => {
+	const proposed = makeJob();
+	const verified = makeJob({
+		status: "succeeded",
+		result: { observed: "approved", verifiedAt: FRESH_AT },
+	});
+	let progress: unknown = { failed: false, checkedAt: FRESH_AT };
+	const asked: unknown[] = [];
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+			const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+			if (body?.requestProgress) {
+				asked.push(body);
+				return progress
+					? jsonResponse({ progress })
+					: jsonResponse({ error: "no" }, 502);
+			}
+			if (body?.action === "overseerr_list_requests")
+				return jsonResponse({
+					result: {
+						connections: [makeConnection()],
+						requests: [
+							makeRow({
+								profile: "HD 1080p",
+								manager: "Radarr Main",
+								folder: "/data/movies",
+								freeSpace: "13.6 TB",
+							}),
+						],
+					},
+				});
+			if (body?.action === "overseerr_review_request")
+				return jsonResponse({ job: proposed });
+			if (body?.approve) return jsonResponse({ job: verified });
+			return jsonResponse({ jobs: [] });
+		}),
+	);
+	let renderer: ReactTestRenderer | undefined;
+	await act(async () => {
+		renderer = create(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<MediaRequests
+					userId="admin-1"
+					onUnauthorized={() => undefined}
+					openDownloads={() => undefined}
+					now={NOW}
+				/>
+			</QueryClientProvider>,
+		);
+	});
+	if (!renderer) throw new Error("renderer missing");
+	const mounted = renderer;
+	const shows = (text: string) =>
+		vi.waitFor(() => expect(nodeText(mounted.root)).toContain(text));
+	const press = (text: string) =>
+		act(async () => findButtonByText(mounted, text).props.onClick());
+
+	for (const text of ["HD 1080p", "/data/movies", "13.6 TB available"])
+		await shows(text);
+	await press("Approve request");
+	await shows("Confirm approval");
+	expect(nodeText(mounted.root)).toContain("Radarr Main");
+	await press("Approve request");
+	await shows("Later steps appear when Overseerr reports them.");
+	expect(asked).toEqual([{ requestProgress: verified.id }]);
+	for (const text of ["Added to", "Downloading", "library"])
+		expect(nodeText(mounted.root)).not.toContain(text);
+
+	progress = {
+		failed: false,
+		added: { manager: "Radarr Main" },
+		downloads: { count: 1, percent: 40 },
+		checkedAt: FRESH_AT,
+	};
+	await press("Check again");
+	await shows("Added to Radarr Main");
+	await shows("Downloading · 40%");
+	expect(nodeText(mounted.root)).not.toContain("library");
+
+	// A failed read says so and takes nothing back.
+	progress = undefined;
+	await press("Check again");
+	await shows("Could not read the next steps from Overseerr.");
+	expect(nodeText(mounted.root)).toContain("Request approved");
+	act(() => mounted.unmount());
 });
 
 it("lets an admin dismiss a rejectable pending agent proposal and refuses when reviews are off", async () => {

@@ -179,6 +179,8 @@ export interface Provider {
 
 /** Who asked for a title. Stored for the admin's review list and never part of a public reading. */
 export const requesterLabel = "requestedBy";
+/** Where a request's files would go: a path on the owner's storage, told only to the admin's own page. */
+export const folderLabel = "folder";
 
 /** One named thing in the home, beside the counts per kind that Home Assistant readings start with. */
 export const homeEntityPrefix = "home-assistant:entity:";
