@@ -234,7 +234,10 @@ async fn logs_never_contain_the_token() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    // For the whole process: with a subscriber on this thread only, a test on another thread that logs
+    // first can switch the same log line off for everyone.
+    tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+    tracing::callsite::rebuild_interest_cache();
 
     let (app, _, _) = app();
     let wrong = format!("Bearer {TOKEN}-wrong");

@@ -25,7 +25,10 @@ import { KnowledgeNoticeLine } from "./knowledge-notices";
 import { ProxyQuestion } from "./proxy-question";
 import { Button } from "./ui/button";
 
-export type BriefingFinding = Finding & { acknowledged?: boolean };
+export type BriefingFinding = Finding & {
+	acknowledged?: boolean;
+	firstSeen?: string;
+};
 
 export interface BriefingView extends Omit<BriefingModel, "findings"> {
 	findings: BriefingFinding[];

@@ -2,10 +2,10 @@ import { queryOptions } from "@tanstack/react-query";
 import type { DeviceAt } from "#/lib/discovery/identity";
 import {
 	beginPrivateSnapshotRead,
-	clearPrivateOfflineSnapshot,
 	isPrivateSnapshotReadCurrent,
 	savePrivateOfflineSnapshot,
 } from "#/lib/offline-snapshot";
+import { SessionChangedError, sessionFetch } from "#/lib/owner-request";
 import type { KnowledgeArchive } from "./archive";
 
 export class WorkspaceUnauthorizedError extends Error {
@@ -102,16 +102,17 @@ export function readWorkspaceArchive(value: unknown): KnowledgeArchive {
 /** One read of the workspace, or nothing when the account may have changed before it ended. */
 async function readWorkspace(userId: string, signal?: AbortSignal) {
 	const readToken = beginPrivateSnapshotRead(userId);
-	const response = await fetch("/api/kb?format=workspace", {
+	const response = await sessionFetch("/api/kb?format=workspace", {
 		credentials: "same-origin",
 		cache: "no-store",
 		redirect: "error",
 		signal,
+	}).catch((error: unknown) => {
+		if (error instanceof SessionChangedError) return;
+		throw error;
 	});
-	if (response.status === 401) {
-		clearPrivateOfflineSnapshot();
-		throw new WorkspaceUnauthorizedError();
-	}
+	if (!response) return;
+	if (response.status === 401) throw new WorkspaceUnauthorizedError();
 	if (response.status === 503) {
 		const body: unknown = await response.json().catch(() => null);
 		if (
@@ -155,13 +156,12 @@ export function knownDevicesQuery(userId: string) {
 	return queryOptions({
 		queryKey: ["workspace-archive", userId, "devices"] as const,
 		queryFn: async ({ signal }) => {
-			const response = await fetch("/api/kb?format=devices", {
+			const response = await sessionFetch("/api/kb?format=devices", {
 				credentials: "same-origin",
 				cache: "no-store",
 				redirect: "error",
 				signal,
 			});
-			if (response.status === 401) clearPrivateOfflineSnapshot();
 			const body: unknown = response.ok ? await response.json() : null;
 			if (!record(body) || !record(body.devices))
 				throw new Error("Devices unavailable");

@@ -19,8 +19,8 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
-import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
+import { sessionFetch } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
 type AgentKeyScope = "read" | "propose";
@@ -87,7 +87,7 @@ async function agentKeysRequest<T>(
 	body?: unknown,
 ): Promise<T> {
 	if (method !== "GET") assertOnlineForWrite();
-	const response = await fetch(endpoint, {
+	const response = await sessionFetch(endpoint, {
 		method,
 		credentials: "same-origin",
 		cache: "no-store",
@@ -96,7 +96,6 @@ async function agentKeysRequest<T>(
 			body === undefined ? undefined : { "Content-Type": "application/json" },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
-	if (response.status === 401) clearPrivateOfflineSnapshot();
 	if (!response.ok) throw response;
 	return response.json() as Promise<T>;
 }

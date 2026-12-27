@@ -1,46 +1,367 @@
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, expect, it, vi } from "vitest";
 import { NotificationCenter } from "#/components/notifications";
 import { PushSettings } from "#/components/push-settings";
+import { setOnlineStatusForTests } from "#/lib/offline-status";
+import * as pushClient from "#/lib/push-client";
+import type { BriefingFinding } from "./briefing";
+import type { DesktopPage, NavAccess } from "./hub-navigation";
+import { type RoutineRow, type RoutinesData, sampleRoutines } from "./routines";
 
-const onClose = () => undefined;
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it("shows private snapshot warnings, supported events, and real push controls", () => {
-	const html = renderToStaticMarkup(
+const adminAccess: NavAccess = {
+	sample: false,
+	signedIn: true,
+	isAdmin: true,
+};
+const memberAccess: NavAccess = { ...adminAccess, isAdmin: false };
+const sampleAccess: NavAccess = {
+	sample: true,
+	signedIn: false,
+	isAdmin: false,
+};
+const noop = () => undefined;
+const mounted: ReactTestRenderer[] = [];
+
+afterEach(() => {
+	for (const tree of mounted.splice(0)) act(() => tree.unmount());
+	setOnlineStatusForTests(undefined);
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+
+function finding({
+	severity,
+	title,
+	firstSeen = "2026-12-27T15:00:00.000Z",
+	routine = "connection-health",
+	type = "provider",
+}: Pick<BriefingFinding, "severity" | "title"> & {
+	firstSeen?: string;
+	routine?: BriefingFinding["routine"];
+	type?: BriefingFinding["subject"]["type"];
+}): BriefingFinding {
+	return {
+		fingerprint: `${routine}:${type}:${title}`,
+		routine,
+		severity,
+		title,
+		firstSeen,
+		detail: `${title} detail`,
+		subject: { type, id: `synthetic-${type}`, name: "Synthetic subject" },
+		source: "Synthetic saved reading",
+		ask: "Synthetic question",
+	};
+}
+
+const defaultFindings = [
+	finding({ severity: "info", title: "Synthetic note" }),
+	finding({ severity: "critical", title: "Synthetic connection failed" }),
+	finding({ severity: "warning", title: "Synthetic service degraded" }),
+];
+
+const defaultRules: RoutineRow[] = [
+	{
+		id: "connection-health",
+		title: "Connection health",
+		description: "Synthetic connection rule",
+		category: "health",
+		enabled: true,
+		intervalMinutes: 15,
+		defaultIntervalMinutes: 15,
+		lastRunAt: "2026-12-27T16:00:00.000Z",
+		nextAt: null,
+		open: 1,
+	},
+	{
+		id: "storage-capacity",
+		title: "Storage capacity",
+		description: "Synthetic storage rule",
+		category: "storage",
+		enabled: true,
+		intervalMinutes: 60,
+		defaultIntervalMinutes: 60,
+		lastRunAt: "2026-12-27T16:00:00.000Z",
+		nextAt: null,
+		open: 0,
+	},
+	{
+		id: "device-check",
+		title: "Device check",
+		description: "Synthetic device rule",
+		category: "health",
+		enabled: false,
+		intervalMinutes: 360,
+		defaultIntervalMinutes: 60,
+		lastRunAt: null,
+		nextAt: null,
+		open: 0,
+	},
+];
+
+function data({
+	findings = defaultFindings,
+	storage = [],
+	canManage = true,
+	routines = defaultRules,
+}: Partial<Pick<RoutinesData, "canManage">> & {
+	findings?: BriefingFinding[];
+	storage?: string[];
+	routines?: RoutineRow[];
+} = {}): RoutinesData {
+	return {
+		briefing: {
+			status: findings.length ? "attention" : "clear",
+			headline: "Synthetic briefing",
+			counts: {
+				critical: findings.filter((item) => item.severity === "critical")
+					.length,
+				warning: findings.filter((item) => item.severity === "warning").length,
+				info: findings.filter((item) => item.severity === "info").length,
+			},
+			findings,
+			storage,
+			lastRunAt: "2026-12-27T16:00:00.000Z",
+			approvals: 0,
+			routines: {
+				enabled: routines.filter((routine) => routine.enabled).length,
+				total: routines.length,
+			},
+		},
+		routines,
+		checks: [],
+		runs: [],
+		canManage,
+	};
+}
+
+function view({
+	model = { data: data(), failed: false },
+	sample = false,
+	access = adminAccess,
+	onNavigate = noop,
+	onClose = noop,
+}: {
+	model?: { data: RoutinesData | undefined; failed: boolean };
+	sample?: boolean;
+	access?: NavAccess;
+	onNavigate?: (page: DesktopPage) => void;
+	onClose?: () => void;
+} = {}): ReactElement {
+	return (
 		<NotificationCenter
-			warnings={[
-				{ id: "synthetic-nas", name: "Synthetic NAS" },
-				{ id: "synthetic-gateway", name: "Synthetic gateway" },
-			]}
+			model={model}
+			sample={sample}
+			access={access}
+			onNavigate={onNavigate}
 			onClose={onClose}
-		/>,
+		/>
+	);
+}
+
+function mount(node: ReactElement): ReactTestRenderer {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(node);
+	});
+	if (!tree) throw new Error("Notification center did not mount");
+	mounted.push(tree);
+	return tree;
+}
+
+it("lists real findings by severity and storage as a separate current notice", () => {
+	const html = renderToStaticMarkup(
+		view({
+			model: {
+				data: data({ storage: ["Synthetic pool is degraded"] }),
+				failed: false,
+			},
+		}),
 	);
 
-	expect(html).toContain("Recorded device warnings");
-	expect(html).toContain('aria-label="Recorded warnings"');
-	expect(html).toContain("Synthetic NAS");
-	expect(html).toContain("Synthetic gateway");
-	expect(html).toContain("Service status changes");
-	expect(html).toContain("Media requests and downloads");
-	expect(html).toContain("Action approvals and completion");
-	expect(html).toContain("Enable notifications");
-	expect(html).toContain("Keep in-app alerts only");
-	expect(html).not.toContain("Turn off notifications");
-	expect(html).not.toContain("After 2 min");
-	expect(html).not.toContain("Above 85%");
-	expect(html).not.toContain("14 days before");
-	expect(html).not.toContain("Test alert delivered");
+	expect(html.indexOf("Synthetic connection failed")).toBeLessThan(
+		html.indexOf("Synthetic service degraded"),
+	);
+	expect(html.indexOf("Synthetic service degraded")).toBeLessThan(
+		html.indexOf("Synthetic note"),
+	);
+	expect(html).toContain("Critical");
+	expect(html).toContain("Warning");
+	expect(html).toContain("Note");
+	expect(html).toContain("First seen");
+	expect(html).toContain("2026-12-27T15:00:00.000Z");
+	expect(html.match(/notification-open/g)).toHaveLength(4);
+	const storageHtml = html.slice(
+		html.indexOf("Current storage notices"),
+		html.indexOf("Alert rules"),
+	);
+	expect(storageHtml).toContain("Synthetic pool is degraded");
+	expect(storageHtml).toContain("Open Overview");
+	expect(storageHtml).not.toContain("Warning");
+	expect(storageHtml).not.toContain("Critical");
+	expect(storageHtml).not.toContain("First seen");
 	expect(html).not.toContain("North Shore");
 });
 
-it("renders an empty warning state without sample activity", () => {
+it("derives cadence, disabled state, and storage limits without inventing certificate rules", () => {
+	const html = renderToStaticMarkup(view());
+
+	expect(html).toContain("Connection health");
+	expect(html).toContain("Failed connections and reported service problems");
+	expect(html).toContain("Every 15 minutes");
+	expect(html).toContain("Storage capacity");
+	expect(html).toContain("Warning at 85%");
+	expect(html).toContain("Critical at 95%");
+	expect(html).toContain("Every hour");
+	expect(html).toContain(">Off</p>");
+	expect(html).not.toContain("Certificate expiry");
+	expect(html).not.toContain("14 days before");
+	expect(html).not.toContain("After 2 min");
+});
+
+it("closes the dialog and navigates to the accessible handling page", () => {
+	const onClose = vi.fn();
+	const onNavigate = vi.fn();
+	const tree = mount(view({ onClose, onNavigate }));
+	const link = tree.root
+		.findAllByType("button")
+		.find(
+			(button) =>
+				button.props["aria-label"] ===
+				"Open Connections: Synthetic connection failed",
+		);
+	if (!link) throw new Error("Missing synthetic finding link");
+
+	act(() => link.props.onClick());
+
+	expect(onClose).toHaveBeenCalledOnce();
+	expect(onNavigate).toHaveBeenCalledOnce();
+	expect(onNavigate).toHaveBeenCalledWith("connections");
+	expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(
+		onNavigate.mock.invocationCallOrder[0],
+	);
+});
+
+it("uses Routines for a member's connection finding instead of exposing admin navigation", () => {
 	const html = renderToStaticMarkup(
-		<NotificationCenter warnings={[]} onClose={onClose} />,
+		view({
+			model: { data: data({ canManage: false }), failed: false },
+			access: memberAccess,
+		}),
 	);
 
-	expect(html).toContain("No recorded device warnings");
-	expect(html).not.toContain('aria-label="Recorded warnings"');
+	expect(html).toContain("Member access");
+	expect(html).toContain("read-only");
+	expect(html).toContain("Open Routines: Synthetic connection failed");
+	expect(html).not.toContain("Open Connections: Synthetic connection failed");
+});
+
+it("distinguishes loading and failed activity", () => {
+	const loading = renderToStaticMarkup(
+		view({ model: { data: undefined, failed: false } }),
+	);
+	const failed = renderToStaticMarkup(
+		view({ model: { data: undefined, failed: true } }),
+	);
+
+	expect(loading).toContain("Loading notification activity…");
+	expect(loading).toContain('aria-busy="true"');
+	expect(failed).toContain(
+		"Notification activity could not load. Refresh to try again.",
+	);
+	expect(failed).toContain('role="alert"');
+	expect(failed).not.toContain("Loading notification activity");
+});
+
+it("distinguishes offline cached activity from an offline empty state", () => {
+	setOnlineStatusForTests(false);
+	const cached = renderToStaticMarkup(view());
+	const empty = renderToStaticMarkup(
+		view({ model: { data: undefined, failed: true } }),
+	);
+
+	expect(cached).toContain("Offline · Showing the last loaded activity.");
+	expect(cached).toContain("Synthetic connection failed");
+	expect(empty).toContain(
+		"Offline · Notification activity will load when you reconnect.",
+	);
+	expect(empty).toContain("Reconnect to load notification activity.");
+	expect(empty).not.toContain("Notification activity could not load");
+});
+
+it("marks sample activity and never loads push state or sends finding text to it", () => {
+	const sampleData = sampleRoutines(
+		{ version: 1, inventory: {}, facts: [] },
+		new Date("2026-12-27T16:00:00.000Z"),
+	);
+	expect(sampleData.briefing.findings.length).toBeGreaterThan(0);
+	expect(
+		sampleData.briefing.findings.every((item) => item.firstSeen === undefined),
+	).toBe(true);
+	const fetchMock = vi.fn();
+	vi.stubGlobal("fetch", fetchMock);
+	mount(
+		view({
+			model: { data: sampleData, failed: false },
+			sample: true,
+			access: sampleAccess,
+		}),
+	);
+	const html = renderToStaticMarkup(
+		view({
+			model: { data: sampleData, failed: false },
+			sample: true,
+			access: sampleAccess,
+		}),
+	);
+
+	expect(html).toContain("Sample activity · Example records only");
+	expect(html).toContain("First-seen times are not retained.");
+	expect(html).toContain("First seen time not recorded");
+	expect(html).toContain("In-app activity");
+	expect(html).toContain("Always on");
+	expect(html).toContain("Enable push from your private hub on this device.");
 	expect(html).toContain("Keep in-app alerts only");
+	expect(html).not.toContain("Enable notifications");
+	expect(html).not.toContain("Member access");
+	expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("keeps finding text out of the push controls and preserves an empty activity state", () => {
+	const withFinding = renderToStaticMarkup(view());
+	const push = withFinding.slice(withFinding.indexOf("Push notifications"));
+	expect(push).not.toContain("Synthetic connection failed");
+	expect(push).not.toContain("Synthetic pool");
+
+	const empty = renderToStaticMarkup(
+		view({ model: { data: data({ findings: [] }), failed: false } }),
+	);
+	expect(empty).toContain("Nothing needs you right now");
+	expect(empty).not.toContain('aria-label="Open findings"');
+});
+
+it("shows synthetic enabled push separately from always-on in-app activity", async () => {
+	vi.spyOn(pushClient, "pushAvailability").mockReturnValue({ supported: true });
+	const load = vi.spyOn(pushClient, "loadCurrentPushState").mockResolvedValue({
+		subscription: null,
+		record: {
+			endpoint: "https://push.example.test/synthetic",
+			events: ["service-status"],
+		},
+	});
+	const tree = mount(view());
+	await act(async () => undefined);
+	const html = JSON.stringify(tree.toJSON());
+
+	expect(html).toContain("In-app activity");
+	expect(html).toContain("Always on");
+	expect(html).toContain("Enabled");
+	expect(html).toContain("Send test notification");
+	expect(html).toContain("Turn off notifications");
+	expect(load).toHaveBeenCalledOnce();
 });
 
 it("keeps the existing account push settings independent of the center callback", () => {

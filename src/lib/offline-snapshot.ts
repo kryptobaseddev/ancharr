@@ -46,6 +46,10 @@ export type SnapshotValidationResult =
 	| { ok: false; reason: "missing" | "invalid" | "expired" };
 
 let snapshotEpoch = 0;
+/** Moves only when somebody else, or a new session, takes over; never because a copy was cleared. */
+let sessionEpoch = 0;
+/** The last session this page was told about: null for no owner, undefined before the first answer. */
+let knownSession: string | null | undefined;
 let activeOwner: ActiveSnapshotOwner | null = null;
 let cachedRaw: string | null | undefined;
 let cachedParsed: PrivateOfflineSnapshot | null = null;
@@ -391,6 +395,10 @@ export function setActiveSnapshotOwner(
 	owner: ActiveSnapshotOwner | null,
 	now = Date.now(),
 ): void {
+	const nextSession = owner?.sessionId || null;
+	if (knownSession !== undefined && knownSession !== nextSession)
+		sessionEpoch += 1;
+	knownSession = nextSession;
 	if (!owner) {
 		if (activeOwner !== null || readPrivateOfflineSnapshot(now) !== null) {
 			clearPrivateOfflineSnapshot();
@@ -481,7 +489,30 @@ export function markPrivateOfflineSignOut(): void {
 	} catch {
 		// The epoch still ends the reads of this tab.
 	}
+	sessionEpoch += 1;
 	clearPrivateOfflineSnapshot({ keepOwner: true });
+}
+
+/** Who a request is sent for. */
+export interface SessionToken {
+	sessionEpoch: number;
+	signOutMarker: string;
+}
+
+/** Capture who is signed in when a request starts. */
+export function beginSessionRequest(): SessionToken {
+	return { sessionEpoch, signOutMarker: storedSignOutMarker() };
+}
+
+/**
+ * True while nobody else has signed in or out since the request started. Unlike a snapshot token it
+ * outlives a cleared copy, so the first of several 401s for one session does not hide the others.
+ */
+export function isSessionRequestCurrent(token: SessionToken): boolean {
+	return (
+		token.sessionEpoch === sessionEpoch &&
+		token.signOutMarker === storedSignOutMarker()
+	);
 }
 
 /** Capture an epoch token before starting a private workspace read. */
@@ -514,6 +545,14 @@ export function isPrivateSnapshotReadCurrent(
 		return false;
 	}
 	return true;
+}
+
+/** Like isPrivateSnapshotReadCurrent, and ends a session that ran out while the write was under way. */
+export function isPrivateWriteCurrent(
+	token: PrivateSnapshotReadToken,
+): boolean {
+	getActiveSnapshotOwner();
+	return isPrivateSnapshotReadCurrent(token);
 }
 
 /**
@@ -692,6 +731,8 @@ export function formatSnapshotTimestamp(
 /** Reset module state for deterministic unit tests. */
 export function resetOfflineSnapshotStateForTests(): void {
 	snapshotEpoch = 0;
+	sessionEpoch = 0;
+	knownSession = undefined;
 	activeOwner = null;
 	cachedRaw = undefined;
 	cachedParsed = null;

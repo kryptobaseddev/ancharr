@@ -1,8 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, expect, it, vi } from "vitest";
 import type { AISettings } from "#/lib/ai/settings";
+import {
+	beginPrivateSnapshotRead,
+	clearPrivateOfflineSnapshot,
+	getActiveSnapshotOwner,
+	isPrivateSnapshotReadCurrent,
+	resetOfflineSnapshotStateForTests,
+	setActiveSnapshotOwner,
+} from "#/lib/offline-snapshot";
 import LiveSetup from "./live-setup";
 import {
 	choiceQuestion,
@@ -15,7 +24,13 @@ import { CredentialCard, ExternalPlan, QuestionCard } from "./live-setup-cards";
 import { namesToConfirm } from "./live-setup-model";
 import { undoSummary } from "./live-setup-report";
 import { RunScreen } from "./live-setup-run";
-import { ModelChoice, ProviderGuidance, StartForm } from "./live-setup-start";
+import {
+	ModelChoice,
+	ModelSection,
+	ProviderGuidance,
+	StartForm,
+} from "./live-setup-start";
+import { ProviderSettings } from "./provider-settings";
 import {
 	type SetupPlanItem,
 	type SetupQuestion,
@@ -174,6 +189,7 @@ it("starts without an AI model in every model state", () => {
 	const choice = (value?: AISettings, failed = false) =>
 		renderToStaticMarkup(
 			<ModelChoice
+				userId="owner"
 				settings={value}
 				failed={failed}
 				onSaved={none}
@@ -1672,4 +1688,363 @@ it("confirms no sentence of a device along with other names", () => {
 	).toHaveLength(5);
 	expect(html).toMatch(/aria-describedby="[^"]*-alone"/);
 	expect(html).toContain(`value="${sentence}"`);
+});
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const privateSettings: AISettings = {
+	provider: "ollama",
+	model: "llama3.2",
+	cloudContextAllowed: false,
+	ollamaOrigin: "http://127.0.0.1:11434",
+	keys: { anthropic: "none", openai: "none", gemini: "none" },
+	canSaveKey: true,
+	source: "saved",
+	lastMcpRead: null,
+	recent: [],
+	checked: true,
+};
+const privateSnapshot: SetupSnapshot = {
+	view: null,
+	suggestedRange: "192.168.50.0/24",
+	excludedRanges: [],
+};
+const startCommand = {
+	op: "start" as const,
+	ranges: ["192.168.50.0/24"],
+	pace: "normal" as const,
+	confirmWide: false,
+	confirmTailscale: false,
+};
+const jsonResponse = (value: unknown) =>
+	new Response(JSON.stringify(value), {
+		status: 200,
+		headers: { "Content-Type": "application/json" },
+	});
+const snapshotOwner = (userId: string, sessionId: string) => ({
+	userId,
+	sessionId,
+	ownerName: userId,
+	sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+	resetOfflineSnapshotStateForTests();
+});
+
+async function mountSetup(client: QueryClient, onUnauthorized = none) {
+	let tree: ReactTestRenderer | undefined;
+	await act(async () => {
+		tree = create(
+			<QueryClientProvider client={client}>
+				<LiveSetup
+					userId="owner-a"
+					saving={false}
+					onFinish={none}
+					onUnauthorized={onUnauthorized}
+					exits={<button type="button">Set up by hand</button>}
+				/>
+			</QueryClientProvider>,
+		);
+	});
+	if (!tree) throw new Error("Setup did not mount");
+	return tree;
+}
+
+function mockSetupReads() {
+	let resolveWrite!: (response: Response) => void;
+	const pendingWrite = new Promise<Response>((resolve) => {
+		resolveWrite = resolve;
+	});
+	const fetchMock = vi.fn(
+		async (input: RequestInfo | URL, init?: RequestInit) => {
+			const path = String(input);
+			if (init?.method === "POST") return pendingWrite;
+			if (path === "/api/ai/settings?agent")
+				return jsonResponse(privateSnapshot);
+			if (path === "/api/providers")
+				return jsonResponse({ providers: [], canSave: true });
+			if (path === "/api/ai/settings") return jsonResponse(privateSettings);
+			throw new Error(`Unexpected request: ${path}`);
+		},
+	);
+	vi.stubGlobal("fetch", fetchMock);
+	return {
+		fetchMock,
+		resolveWrite: (response: Response) => resolveWrite(response),
+	};
+}
+
+it.each([
+	"sign-out",
+	"expiry",
+	"account-switch",
+] as const)("discards a delayed setup reply after %s without restoring private cache", async (transition) => {
+	setActiveSnapshotOwner(snapshotOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	client.setQueryData(setupQueryKey("owner-a"), privateSnapshot);
+	const otherSnapshot = { ...privateSnapshot, suggestedRange: "10.0.0.0/24" };
+	client.setQueryData(setupQueryKey("owner-b"), otherSnapshot);
+	const writes = mockSetupReads();
+	const tree = await mountSetup(client);
+	const start = tree.root.findByType(StartForm).props.start as (
+		command: typeof startCommand,
+	) => Promise<unknown>;
+	let pending!: Promise<unknown>;
+	await act(async () => {
+		pending = start(startCommand);
+		await vi.waitFor(() => {
+			expect(
+				writes.fetchMock.mock.calls.some(([, init]) => init?.method === "POST"),
+			).toBe(true);
+		});
+	});
+
+	if (transition === "sign-out") clearPrivateOfflineSnapshot();
+	if (transition === "account-switch")
+		setActiveSnapshotOwner(snapshotOwner("owner-b", "session-b"));
+	if (transition === "expiry") {
+		const now = Date.now();
+		vi.spyOn(Date, "now").mockReturnValue(now + 120_000);
+	}
+	await act(async () => tree.unmount());
+	await act(async () => {
+		client.removeQueries({ queryKey: setupQueryKey("owner-a") });
+	});
+	await act(async () => {
+		writes.resolveWrite(jsonResponse({ view: view() }));
+		await pending;
+	});
+
+	expect(getActiveSnapshotOwner()?.userId).toBe(
+		transition === "account-switch" ? "owner-b" : undefined,
+	);
+	expect(client.getQueryData(setupQueryKey("owner-a"))).toBeUndefined();
+	expect(client.getQueryData(setupQueryKey("owner-b"))).toEqual(otherSnapshot);
+	client.clear();
+});
+
+it("applies a setup reply and leaves another account untouched in the same session", async () => {
+	setActiveSnapshotOwner(snapshotOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	client.setQueryData(setupQueryKey("owner-a"), privateSnapshot);
+	const otherSnapshot = { ...privateSnapshot, suggestedRange: "10.0.0.0/24" };
+	client.setQueryData(setupQueryKey("owner-b"), otherSnapshot);
+	const writes = mockSetupReads();
+	const tree = await mountSetup(client);
+	const start = tree.root.findByType(StartForm).props.start as (
+		command: typeof startCommand,
+	) => Promise<unknown>;
+	let pending!: Promise<unknown>;
+	await act(async () => {
+		pending = start(startCommand);
+		await vi.waitFor(() => {
+			expect(
+				writes.fetchMock.mock.calls.some(([, init]) => init?.method === "POST"),
+			).toBe(true);
+		});
+	});
+	await act(async () => {
+		writes.resolveWrite(jsonResponse({ view: view() }));
+		await pending;
+	});
+
+	expect(
+		client.getQueryData<SetupSnapshot>(setupQueryKey("owner-a"))?.view?.run.id,
+	).toBe(view().run.id);
+	expect(client.getQueryData(setupQueryKey("owner-b"))).toEqual(otherSnapshot);
+	await act(async () => tree.unmount());
+	client.clear();
+});
+
+it("does not restore the setup model cache from a delayed provider save", async () => {
+	setActiveSnapshotOwner(snapshotOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	const queryKey = ["setup-model", "owner-a"];
+	client.setQueryData(queryKey, privateSettings);
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: RequestInfo | URL) =>
+			String(input) === "/api/ai/settings?models"
+				? new Response(null, { status: 503 })
+				: jsonResponse(privateSettings),
+		),
+	);
+	let tree: ReactTestRenderer | undefined;
+	await act(async () => {
+		tree = create(
+			<QueryClientProvider client={client}>
+				<ModelSection userId="owner-a" onUnauthorized={none} />
+			</QueryClientProvider>,
+		);
+	});
+	if (!tree) throw new Error("Model section did not mount");
+	const mounted = tree;
+	const change = mounted.root
+		.findAllByType("button")
+		.find((button) => button.props.children === "Change model");
+	if (!change) throw new Error("Model editor did not render");
+	await act(async () => change.props.onClick());
+	const onSave = mounted.root.findByType(ProviderSettings).props.onSave as (
+		settings: AISettings,
+		startedBy: ReturnType<typeof beginPrivateSnapshotRead>,
+	) => void;
+	const startedBy = beginPrivateSnapshotRead("owner-a");
+	setActiveSnapshotOwner(snapshotOwner("owner-b", "session-b"));
+	client.removeQueries({ queryKey });
+	onSave({ ...privateSettings, model: "late-owner-a-model" }, startedBy);
+
+	expect(client.getQueryData(queryKey)).toBeUndefined();
+	await act(async () => mounted.unmount());
+	client.clear();
+});
+
+it("saves the setup model for the current account after the epoch moved on", async () => {
+	setActiveSnapshotOwner(snapshotOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	const queryKey = ["setup-model", "owner-a"];
+	client.setQueryData(queryKey, privateSettings);
+	const saved = { ...privateSettings, model: "saved-model" };
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: RequestInfo | URL) => {
+			if (String(input) === "/api/ai/settings?models")
+				return new Response(null, { status: 503 });
+			return jsonResponse(
+				String(input) === "/api/ai/settings?test"
+					? { ok: true, settings: saved }
+					: privateSettings,
+			);
+		}),
+	);
+	let tree: ReactTestRenderer | undefined;
+	await act(async () => {
+		tree = create(
+			<QueryClientProvider client={client}>
+				<ModelSection userId="owner-a" onUnauthorized={none} />
+			</QueryClientProvider>,
+		);
+	});
+	if (!tree) throw new Error("Model section did not mount");
+	const { root } = tree;
+	await act(async () =>
+		root
+			.findAllByType("button")
+			.find((button) => button.props.children === "Change model")
+			?.props.onClick(),
+	);
+	// Nothing renders again here, so only a token taken when the save starts is current.
+	clearPrivateOfflineSnapshot({ keepOwner: true });
+	await act(async () => {
+		await root
+			.findByType(ProviderSettings)
+			.findByType("form")
+			.props.onSubmit({
+				preventDefault: none,
+				currentTarget: { querySelector: () => null },
+			});
+	});
+
+	expect(client.getQueryData(queryKey)).toEqual(saved);
+	await act(async () => tree?.unmount());
+	client.clear();
+});
+
+/** Mounts setup and starts one command, whose answer the test gives later. */
+async function startSetupWrite(write: "start" | "send" | "undo") {
+	setActiveSnapshotOwner(snapshotOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	const before =
+		write === "start" ? privateSnapshot : { ...privateSnapshot, view: view() };
+	client.setQueryData(setupQueryKey("owner-a"), before);
+	const writes = mockSetupReads();
+	// Reads never answer, so only the write can change what is on screen.
+	const { fetchMock } = writes;
+	vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+		init?.method === "POST"
+			? fetchMock(input, init)
+			: new Promise<Response>(() => undefined),
+	);
+	const onUnauthorized = vi.fn();
+	const tree = await mountSetup(client, onUnauthorized);
+	let pending!: Promise<unknown>;
+	await act(async () => {
+		if (write === "start")
+			pending = tree.root.findByType(StartForm).props.start(startCommand);
+		else {
+			const { send, undo } = tree.root.findByType(RunScreen).props;
+			pending =
+				write === "undo" ? undo() : send({ op: "pause", runId: view().run.id });
+		}
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+	});
+	return {
+		onUnauthorized,
+		cached: () => client.getQueryData(setupQueryKey("owner-a")),
+		before,
+		answer: async (response: Response) => {
+			let result: unknown;
+			await act(async () => {
+				writes.resolveWrite(response);
+				result = await pending;
+			});
+			return result;
+		},
+		end: async () => {
+			await act(async () => tree.unmount());
+			client.clear();
+		},
+	};
+}
+
+const sessionChanged = expect.stringMatching(
+	/Your sign-in changed before the hub answered/,
+);
+
+for (const [who, userId, sessionId] of [
+	["another account", "owner-b", "session-b"],
+	["the same user signed in again", "owner-a", "session-a2"],
+] as const)
+	for (const status of [401, 200])
+		it.each([
+			"start",
+			"send",
+			"undo",
+		] as const)(`fences a delayed ${status} to %s from ${who}`, async (write) => {
+			const setup = await startSetupWrite(write);
+			setActiveSnapshotOwner(snapshotOwner(userId, sessionId));
+			const later = beginPrivateSnapshotRead(userId);
+			const result = await setup.answer(
+				status === 401
+					? new Response(null, { status })
+					: jsonResponse({ view: view({ events: [] }) }),
+			);
+
+			expect(result).toEqual(
+				write === "start" ? { error: sessionChanged } : sessionChanged,
+			);
+			expect(setup.onUnauthorized).not.toHaveBeenCalled();
+			expect(getActiveSnapshotOwner()?.sessionId).toBe(sessionId);
+			// Clearing the offline copy would have ended this read.
+			expect(isPrivateSnapshotReadCurrent(later)).toBe(true);
+			expect(setup.cached()).toBe(setup.before);
+			await setup.end();
+		});
+
+it.each([
+	"while the session is current",
+	"after it ran out",
+])("ends the session on a 401 to a setup command %s", async (when) => {
+	const setup = await startSetupWrite("start");
+	if (when === "after it ran out") {
+		const now = Date.now();
+		vi.spyOn(Date, "now").mockReturnValue(now + 120_000);
+	}
+	await setup.answer(new Response(null, { status: 401 }));
+
+	expect(setup.onUnauthorized).toHaveBeenCalledTimes(1);
+	expect(getActiveSnapshotOwner()).toBeNull();
+	await setup.end();
 });

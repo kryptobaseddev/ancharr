@@ -203,7 +203,7 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 							sceneId: "scene.movie_night",
 							name: "Movie night",
 							changes: "lock.front_door, light.lamps, +2 more",
-							kinds: "lock, group",
+							kinds: "lock, group, switch",
 							known: true,
 							reachable: true,
 						},
@@ -228,6 +228,12 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 	expect(plan).toContain("Front door (lock), Lamps (light), +2 more");
 	expect(plan).toContain("This scene operates a lock.");
 	expect(plan).toContain("It runs a group or a script");
+	expect(plan).toContain("cannot tell whether one of");
+	expect(plan).not.toContain('disabled=""');
+	// What could not be read again is not confirmed from the older list.
+	expect(view({ plan: job, failed: true })).toMatch(
+		/what is shown may be old.*disabled=""/s,
+	);
 	// A failed check leaves nothing to confirm.
 	expect(view({ plan: job, list: { connections: [], scenes: [] } })).toMatch(
 		/Not known now.*Check the connection first.*disabled=""/s,

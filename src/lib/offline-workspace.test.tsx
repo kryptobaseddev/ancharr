@@ -1866,6 +1866,7 @@ describe("T240 offline write suppression (transport + UI)", () => {
 
 		const providerSettingsHtml = render(
 			<ProviderSettings
+				userId="owner-a"
 				settings={{
 					provider: "ollama",
 					model: "llama3.2",

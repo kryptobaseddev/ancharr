@@ -68,8 +68,13 @@ import {
 	needsConsent,
 } from "#/lib/ai/settings";
 import { NOTES_FIELD, noteRefs } from "#/lib/kb/unconfirmed";
+import {
+	beginPrivateSnapshotRead,
+	isPrivateWriteCurrent,
+	type PrivateSnapshotReadToken,
+} from "#/lib/offline-snapshot";
 import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
-import { sessionRequest } from "#/lib/owner-request";
+import { SessionChangedError, sessionRequest } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
 const actionsPath = "/api/actions";
@@ -345,10 +350,15 @@ export function HubAI({
 	useEffect(() => {
 		if (unauthorized) onUnauthorized();
 	}, [onUnauthorized, unauthorized]);
-	const refresh = useCallback(async () => {
-		if (userId)
-			await queryClient.invalidateQueries({ queryKey: hubAiQueryKey(userId) });
-	}, [queryClient, userId]);
+	const refresh = useCallback(
+		async (writeToken?: PrivateSnapshotReadToken) => {
+			if (userId && (!writeToken || isPrivateWriteCurrent(writeToken)))
+				await queryClient.invalidateQueries({
+					queryKey: hubAiQueryKey(userId),
+				});
+		},
+		[queryClient, userId],
+	);
 	const queryNotice =
 		!unauthorized && (settingsQuery.isError || catalogQuery.isError)
 			? "Could not refresh access. Check the connection and try again."
@@ -361,33 +371,42 @@ export function HubAI({
 		entry?: OwnerEntry,
 	) {
 		if (!online) return;
+		const writeToken = beginPrivateSnapshotRead(userId ?? "signed-out");
 		setBusy(true);
 		setNotice("");
 		try {
-			const result = await sessionRequest<{ job: Job }>(actionsPath, {
-				[decision]: job.id,
-				planHash: job.planHash,
-				...entry,
-			});
+			const result = await sessionRequest<{ job: Job }>(
+				actionsPath,
+				{
+					[decision]: job.id,
+					planHash: job.planHash,
+					...entry,
+				},
+				undefined,
+				writeToken,
+			);
 			setNotice(decisionNotice(result.job, decision));
 			if (decision === "approve" && result.job.status === "succeeded")
-				await onApproved?.().catch(() =>
-					setNotice(
-						"Approved. Refresh the knowledge base to see the latest changes.",
-					),
-				);
+				await onApproved?.().catch(() => {
+					if (isPrivateWriteCurrent(writeToken))
+						setNotice(
+							"Approved. Refresh the knowledge base to see the latest changes.",
+						);
+				});
 		} catch (error) {
 			if (error instanceof Response && error.status === 401) {
 				onUnauthorized();
 				return;
 			}
 			setNotice(
-				decision === "reject"
-					? "Rejection not confirmed. Check the action journal for the latest status."
-					: "Approval not confirmed. Check the latest status and request a fresh plan if needed.",
+				error instanceof SessionChangedError
+					? error.message
+					: decision === "reject"
+						? "Rejection not confirmed. Check the action journal for the latest status."
+						: "Approval not confirmed. Check the latest status and request a fresh plan if needed.",
 			);
 		} finally {
-			await refresh();
+			await refresh(writeToken);
 			setBusy(false);
 		}
 	}
@@ -480,11 +499,17 @@ export function HubAI({
 					jobs={catalog.jobs}
 					busy={writesDisabled}
 					onUndo={async (job) => {
-						if (!online) return;
+						if (!online || !userId) return;
+						const writeToken = beginPrivateSnapshotRead(userId);
 						setBusy(true);
 						setNotice("");
 						try {
-							await sessionRequest(actionsPath, { undo: job.id });
+							await sessionRequest(
+								actionsPath,
+								{ undo: job.id },
+								undefined,
+								writeToken,
+							);
 							setNotice(`${job.target} · Undone.`);
 							await onApproved?.().catch(() => undefined);
 						} catch (error) {
@@ -492,7 +517,7 @@ export function HubAI({
 								return onUnauthorized();
 							throw error;
 						} finally {
-							await refresh();
+							await refresh(writeToken);
 							setBusy(false);
 						}
 					}}
@@ -504,11 +529,12 @@ export function HubAI({
 					<ProviderSettings
 						heading={Heading}
 						key={settings?.provider ?? "loading"}
+						userId={userId ?? "signed-out"}
 						settings={settings}
 						onUnauthorized={onUnauthorized}
-						onSave={(next) => {
-							if (userId)
-								queryClient.setQueryData(hubAiSettingsQueryKey(userId), next);
+						onSave={(next, startedBy) => {
+							if (!userId || !isPrivateWriteCurrent(startedBy)) return;
+							queryClient.setQueryData(hubAiSettingsQueryKey(userId), next);
 							setView("chat");
 							setNotice("Provider saved and tested.");
 						}}
@@ -678,6 +704,7 @@ export function HubAI({
 							settings.checked)) && (
 						<Conversation
 							key={talk.id}
+							userId={userId}
 							current={settings}
 							unsent={talk.unsent}
 							onStarted={() => setTalking(true)}
@@ -745,6 +772,7 @@ export function HubAI({
 }
 
 function Conversation({
+	userId,
 	current,
 	unsent,
 	onStarted,
@@ -760,6 +788,7 @@ function Conversation({
 	onKnowledge,
 }: Pick<
 	Props,
+	| "userId"
 	| "onKnowledge"
 	| "draft"
 	| "draftId"
@@ -774,7 +803,7 @@ function Conversation({
 	unsent: string;
 	onStarted: () => void;
 	onRestart: (unsent: string) => void;
-	refresh: () => void;
+	refresh: (writeToken?: PrivateSnapshotReadToken) => void;
 	clearedContext?: { seq: number; context: AssistantContext };
 }) {
 	const [input, setInput] = useState(unsent || (draft ?? ""));
@@ -789,6 +818,8 @@ function Conversation({
 	const [threadId] = useState(generateMessageId);
 	const startedRef = useRef(started);
 	startedRef.current = started;
+	const writeToken = useRef(beginPrivateSnapshotRead(userId ?? "signed-out"));
+	const refreshWrite = () => refresh(writeToken.current);
 
 	/** Unconfirmed notes this conversation has brought up, for the next question to name again. */
 	const notes = useRef<string[]>([]);
@@ -803,18 +834,20 @@ function Conversation({
 					assertOnlineForWrite();
 					const response = await fetch(url, init);
 					if (await providerChanged(response)) {
+						const token = writeToken.current;
+						if (!isPrivateWriteCurrent(token)) return response;
 						setRefused(true);
 						// The question was not sent anywhere, so give it back.
 						setInput((text) => text || lastSent.current);
-						refresh();
+						refresh(token);
 					}
 					return response;
 				},
 			};
 		}),
-		onFinish: refresh,
+		onFinish: refreshWrite,
 		// What the assistant did before an answer broke off is listed all the same.
-		onError: refresh,
+		onError: refreshWrite,
 		onCustomEvent: (name, data) => {
 			if (name === NOTES_FIELD) notes.current = noteRefs(data);
 		},
@@ -925,7 +958,10 @@ function Conversation({
 				onSubmit={(event) => {
 					event.preventDefault();
 					const outgoing = input.trim();
-					if (!online || !outgoing || isLoading || changed) return;
+					if (!userId || !online || !outgoing || isLoading || changed) return;
+					const token = beginPrivateSnapshotRead(userId);
+					if (!isPrivateWriteCurrent(token)) return;
+					writeToken.current = token;
 					lastSent.current = outgoing;
 					setAskedFrom((pages) => [...pages, context?.scopeLabel]);
 					onStarted();

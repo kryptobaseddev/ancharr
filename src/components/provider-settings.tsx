@@ -16,8 +16,12 @@ import {
 	providers,
 	type ReasoningLevel,
 } from "#/lib/ai/settings";
+import {
+	beginPrivateSnapshotRead,
+	type PrivateSnapshotReadToken,
+} from "#/lib/offline-snapshot";
 import { useOnlineStatus } from "#/lib/offline-status";
-import { sessionRequest } from "#/lib/owner-request";
+import { SessionChangedError, sessionRequest } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
 export const providerNames = {
@@ -231,13 +235,17 @@ export function ModelList({
 /** Save a provider only after the hub has tested it with the submitted key. */
 export function ProviderSettings({
 	heading: Heading = "h2",
+	userId,
 	settings,
 	onSave,
 	onUnauthorized,
 }: {
 	heading?: "h2" | "h4";
+	/** The account these settings belong to; an answer for an earlier session is not used. */
+	userId: string;
 	settings?: AISettings;
-	onSave: (settings: AISettings) => void;
+	/** With the token taken when the save started. */
+	onSave: (settings: AISettings, startedBy: PrivateSnapshotReadToken) => void;
 	onUnauthorized: () => void;
 }) {
 	const [provider, setProvider] = useState<ByokProvider>(
@@ -265,11 +273,16 @@ export function ProviderSettings({
 		setListing(true);
 		try {
 			setCatalog(
-				await sessionRequest<ModelCatalog>("/api/ai/settings?models", {
-					provider,
-					...(refresh && { refresh }),
-					...(apiKey && { apiKey }),
-				}),
+				await sessionRequest<ModelCatalog>(
+					"/api/ai/settings?models",
+					{
+						provider,
+						...(refresh && { refresh }),
+						...(apiKey && { apiKey }),
+					},
+					undefined,
+					beginPrivateSnapshotRead(userId),
+				),
 			);
 		} catch (cause) {
 			if (cause instanceof Response && cause.status === 401)
@@ -282,17 +295,23 @@ export function ProviderSettings({
 	/** Take back the consent for the saved provider and nothing else. */
 	async function stopSending(saved: AISettings) {
 		if (saving) return;
+		const startedBy = beginPrivateSnapshotRead(userId);
 		setSaving(true);
 		setError("");
 		try {
-			const next = await sessionRequest<AISettings>("/api/ai/settings", {
-				provider: saved.provider,
-				model: saved.model,
-				cloudContextAllowed: false,
-				reasoning: saved.reasoning ?? null,
-			});
+			const next = await sessionRequest<AISettings>(
+				"/api/ai/settings",
+				{
+					provider: saved.provider,
+					model: saved.model,
+					cloudContextAllowed: false,
+					reasoning: saved.reasoning ?? null,
+				},
+				undefined,
+				startedBy,
+			);
 			setAllow(false);
-			onSave(next);
+			onSave(next, startedBy);
 		} catch (cause) {
 			if (cause instanceof Response && cause.status === 401)
 				return onUnauthorized();
@@ -374,6 +393,7 @@ export function ProviderSettings({
 				const field = form.querySelector<HTMLInputElement>("[name=apiKey]");
 				const apiKey = field?.value.trim();
 				if (field) field.value = "";
+				const startedBy = beginPrivateSnapshotRead(userId);
 				setSaving(true);
 				setError("");
 				try {
@@ -393,13 +413,15 @@ export function ProviderSettings({
 								catalog,
 							}),
 						},
+						undefined,
+						startedBy,
 					);
 					setCheck(result.settings.lastCheck);
 					if (!result.ok) {
 						setError(result.error ?? "The provider check failed.");
 						return;
 					}
-					onSave(result.settings);
+					onSave(result.settings, startedBy);
 					setClear(false);
 				} catch (cause) {
 					if (cause instanceof Response && cause.status === 401) {
@@ -411,9 +433,11 @@ export function ProviderSettings({
 							? await cause.json().catch(() => null)
 							: null;
 					setError(
-						typeof body?.error === "string"
-							? body.error
-							: "Unable to save. Check your model name and the hub’s encryption settings.",
+						cause instanceof SessionChangedError
+							? cause.message
+							: typeof body?.error === "string"
+								? body.error
+								: "Unable to save. Check your model name and the hub’s encryption settings.",
 					);
 				} finally {
 					setSaving(false);
@@ -609,19 +633,26 @@ export function ProviderSettings({
 					className="h-11 w-full"
 					onClick={async () => {
 						if (writesDisabled) return;
+						const startedBy = beginPrivateSnapshotRead(userId);
 						setSaving(true);
 						setError("");
 						try {
 							const result = await sessionRequest<CheckResult>(
 								"/api/ai/settings?check",
 								{},
+								undefined,
+								startedBy,
 							);
 							setCheck(result.settings.lastCheck);
-							if (result.ok) onSave(result.settings);
+							if (result.ok) onSave(result.settings, startedBy);
 						} catch (cause) {
 							if (cause instanceof Response && cause.status === 401)
 								return onUnauthorized();
-							setError("Could not run the check. Refresh and try again.");
+							setError(
+								cause instanceof SessionChangedError
+									? cause.message
+									: "Could not run the check. Refresh and try again.",
+							);
 						} finally {
 							setSaving(false);
 						}

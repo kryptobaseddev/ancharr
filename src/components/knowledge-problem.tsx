@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
+import { sessionFetch } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 
@@ -26,17 +26,14 @@ export function KnowledgeProblem({
 		setNotice("");
 		try {
 			assertOnlineForWrite();
-			const response = await fetch("/api/kb", {
+			const response = await sessionFetch("/api/kb", {
 				method: "POST",
 				credentials: "same-origin",
 				redirect: "error",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ action: "retry" }),
 			});
-			if (response.status === 401) {
-				clearPrivateOfflineSnapshot();
-				return onUnauthorized();
-			}
+			if (response.status === 401) return onUnauthorized();
 			// The reason may have changed, so read the state again either way.
 			await onReload();
 			if (!response.ok) setNotice("Still not available.");

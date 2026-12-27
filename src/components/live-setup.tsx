@@ -8,7 +8,12 @@ import {
 	useState,
 } from "react";
 import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
+import {
+	beginPrivateSnapshotRead,
+	isPrivateWriteCurrent,
+} from "#/lib/offline-snapshot";
 import { OFFLINE_WRITE_MESSAGE, useOnlineStatus } from "#/lib/offline-status";
+import { SessionChangedError } from "#/lib/owner-request";
 import { catalogQuery, providersQueryKey } from "./connections";
 import type { Send } from "./live-setup-cards";
 import { isOver } from "./live-setup-model";
@@ -100,10 +105,12 @@ export default function LiveSetup({
 	/** Send a command and show the reply at once; an older poll must not overwrite it. */
 	const post = useCallback(
 		async (command: SetupCommand): Promise<SetupReply> => {
+			const writeToken = beginPrivateSnapshotRead(userId);
 			const queryKey = setupQueryKey(userId, earlier);
 			await cache.cancelQueries({ queryKey });
+			if (!isPrivateWriteCurrent(writeToken)) throw new SessionChangedError();
 			try {
-				const reply = await sendSetup(command);
+				const reply = await sendSetup(command, writeToken);
 				cache.setQueryData<SetupSnapshot>(queryKey, (current) => ({
 					suggestedRange: null,
 					excludedRanges: [],
@@ -115,7 +122,8 @@ export default function LiveSetup({
 				if (reason instanceof Response && reason.status === 401)
 					onUnauthorized();
 				// The hub may have acted before the reply was lost, so read its state again.
-				void cache.invalidateQueries({ queryKey });
+				if (isPrivateWriteCurrent(writeToken))
+					void cache.invalidateQueries({ queryKey });
 				throw reason;
 			}
 		},
@@ -127,7 +135,8 @@ export default function LiveSetup({
 		setError("");
 		setNotice("");
 		try {
-			setNotice((await post(command)).notice ?? "");
+			const reply = await post(command);
+			setNotice(reply.notice ?? "");
 			return null;
 		} catch (reason) {
 			const message = (await refusal(reason))?.error ?? unreachable;

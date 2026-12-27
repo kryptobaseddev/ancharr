@@ -326,7 +326,7 @@ export function SceneControlView({
 		const changes = scene?.changes;
 		const warning = sceneWarning(scene?.kinds ?? null);
 		// Never a confirmation without what is confirmed: a failed check leaves no scene to show.
-		const ready = scene?.known && scene.reachable;
+		const ready = !failed && scene?.known && scene.reachable;
 		return (
 			<section className="hub-card space-y-4" aria-label="Confirm scene">
 				<h3 ref={heading} tabIndex={-1} className="hub-heading outline-hidden">
@@ -359,8 +359,15 @@ export function SceneControlView({
 				)}
 				{!ready && (
 					<p role="note" className="text-sm text-(--ancharr-warning)">
-						The last check of this connection does not say what the scene
-						switches. Check the connection first, then review it again.
+						{failed
+							? "Ancharr could not load this scene again, so what is shown may be old. Close this and reload the page, then review it again."
+							: "The last check of this connection does not say what the scene switches. Check the connection first, then review it again."}
+					</p>
+				)}
+				{/(^|, )(switch|button)(,|$)/.test(scene?.kinds ?? "") && (
+					<p className="hub-caption">
+						It also works a switch or button. Ancharr cannot tell whether one of
+						them opens a door or a gate.
 					</p>
 				)}
 				<p className="hub-caption">

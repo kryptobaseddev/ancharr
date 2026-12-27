@@ -14,6 +14,10 @@ import {
 	modelSetupState,
 	needsConsent,
 } from "#/lib/ai/settings";
+import {
+	isPrivateWriteCurrent,
+	type PrivateSnapshotReadToken,
+} from "#/lib/offline-snapshot";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { rangesToConfirm } from "./live-setup-model";
@@ -62,14 +66,17 @@ export function ProviderGuidance(): ReactElement {
 
 /** Optional model choice. Setup starts and finishes without one. */
 export function ModelChoice({
+	userId,
 	settings,
 	failed,
 	onSaved,
 	onUnauthorized,
 }: {
+	userId: string;
 	settings?: AISettings;
 	failed: boolean;
-	onSaved: (settings: AISettings) => void;
+	/** With the token of the request that saved them. */
+	onSaved: (settings: AISettings, startedBy: PrivateSnapshotReadToken) => void;
 	onUnauthorized: () => void;
 }): ReactElement {
 	const [editing, setEditing] = useState(false);
@@ -119,11 +126,12 @@ export function ModelChoice({
 					<ProviderGuidance />
 					<ProviderSettings
 						heading="h4"
+						userId={userId}
 						settings={settings}
 						onUnauthorized={onUnauthorized}
-						onSave={(next) => {
+						onSave={(next, startedBy) => {
 							setEditing(false);
-							onSaved(next);
+							onSaved(next, startedBy);
 						}}
 					/>
 				</div>
@@ -152,9 +160,13 @@ export function ModelSection({
 	});
 	return (
 		<ModelChoice
+			userId={userId}
 			settings={data}
 			failed={isError}
-			onSaved={(next) => cache.setQueryData(queryKey, next)}
+			onSaved={(next, startedBy) => {
+				if (isPrivateWriteCurrent(startedBy))
+					cache.setQueryData(queryKey, next);
+			}}
 			onUnauthorized={onUnauthorized}
 		/>
 	);

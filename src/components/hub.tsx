@@ -3359,7 +3359,7 @@ export function Workspace({
 		}
 	};
 	function openNotifications() {
-		if (!sample && session) {
+		if (sample || session) {
 			setPanel("notifications");
 			return;
 		}
@@ -3599,7 +3599,7 @@ export function Workspace({
 							aria-label="Notifications"
 							className="grid size-11 place-items-center rounded-lg hover:text-primary"
 							{...intent(
-								() => !sample && session && NotificationCenter.preload(),
+								() => (sample || session) && NotificationCenter.preload(),
 							)}
 							onClick={openNotifications}
 						>
@@ -3889,7 +3889,9 @@ export function Workspace({
 						</Dialog.Title>
 						<Dialog.Description className="hub-caption mt-1">
 							{panel === "notifications"
-								? "Private in-app activity and optional alerts for this browser"
+								? sample
+									? "Sample in-app activity · No push messages are sent"
+									: "Private in-app activity and optional alerts for this browser"
 								: sample
 									? "Sample data · Changes stay in this tab"
 									: "Signed-in workspace · Private knowledge base"}
@@ -3908,7 +3910,10 @@ export function Workspace({
 						>
 							{panel === "notifications" ? (
 								<NotificationCenter
-									warnings={warnings}
+									model={routines}
+									sample={sample}
+									access={navAccess}
+									onNavigate={go}
 									onClose={() => setPanel(undefined)}
 								/>
 							) : panel === "search" ? (

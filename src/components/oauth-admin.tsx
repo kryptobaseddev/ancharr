@@ -11,8 +11,8 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
+import { sessionFetch } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -288,7 +288,7 @@ export function OAuthAdmin({
 		setWarning("");
 		try {
 			assertOnlineForWrite();
-			const response = await fetch("/api/admin/oauth", {
+			const response = await sessionFetch("/api/admin/oauth", {
 				method: "POST",
 				credentials: "same-origin",
 				headers: { "Content-Type": "application/json" },
@@ -296,7 +296,6 @@ export function OAuthAdmin({
 				cache: "no-store",
 				redirect: "error",
 			});
-			if (response.status === 401) clearPrivateOfflineSnapshot();
 			const body = (await response.json().catch(() => ({}))) as Record<
 				string,
 				unknown

@@ -1,8 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { Driver } from "#/lib/adapters/providers";
 import type { HomeKind } from "#/lib/discovery/self-description";
+import type { PrivateSnapshotReadToken } from "#/lib/offline-snapshot";
 import { isOfflineWriteBlockedError } from "#/lib/offline-status";
-import { sessionRequest } from "#/lib/owner-request";
+import { SessionChangedError, sessionRequest } from "#/lib/owner-request";
 
 /**
  * The only module that knows the setup agent's HTTP contract. Components use these types and
@@ -481,8 +482,16 @@ export function setupQuery(
 }
 
 /** Post one command. Callers must not put a key in a mutation cache, state or a log. */
-export async function sendSetup(command: SetupCommand): Promise<SetupReply> {
-	const body = await sessionRequest<unknown>(agentPath, command);
+export async function sendSetup(
+	command: SetupCommand,
+	startedBy?: PrivateSnapshotReadToken,
+): Promise<SetupReply> {
+	const body = await sessionRequest<unknown>(
+		agentPath,
+		command,
+		undefined,
+		startedBy,
+	);
 	if (!record(body)) throw new Error("Invalid setup response");
 	return {
 		view: parseView(body.view ?? null),
@@ -502,7 +511,11 @@ export const isUnreachable = (reason: unknown): boolean =>
 export async function refusal(
 	reason: unknown,
 ): Promise<{ error: string; problem?: string; cidr?: string } | null> {
-	if (isOfflineWriteBlockedError(reason)) return { error: reason.message };
+	if (
+		isOfflineWriteBlockedError(reason) ||
+		reason instanceof SessionChangedError
+	)
+		return { error: reason.message };
 	if (isUnreachable(reason)) return null;
 	if (!(reason instanceof Response))
 		return { error: "The hub sent an answer this page could not read." };

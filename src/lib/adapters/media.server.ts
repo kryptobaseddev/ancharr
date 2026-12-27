@@ -825,6 +825,8 @@ const sceneKinds = [
 	"valve",
 	"group",
 	"script",
+	"switch",
+	"button",
 ];
 const kindRank = (id: string) => {
 	const rank = sceneKinds.indexOf(id.slice(0, id.indexOf(".")));
@@ -833,8 +835,8 @@ const kindRank = (id: string) => {
 
 /**
  * What a scene switches, for a person and for the comparison before it is turned on.
- * `changes` names as many things as fit; `kinds` has every kind that opens the home or stands for
- * other things, also when its name did not fit; `members` changes with any member, shown or not.
+ * `changes` names as many things as fit; `kinds` has every kind that opens the home, may open it or stands
+ * for other things, also when its name did not fit; `members` changes with any member, shown or not.
  */
 export function sceneContents({ attributes }: HomeEntity) {
 	const ids = [...new Set(attributes?.entity_id)].sort(

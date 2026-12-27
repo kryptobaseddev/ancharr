@@ -1,5 +1,6 @@
 import { clearPrivateOfflineSnapshot } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite } from "#/lib/offline-status";
+import { sessionFetch } from "#/lib/owner-request";
 import {
 	DEFAULT_PUSH_EVENTS,
 	type PushConfiguration,
@@ -54,14 +55,13 @@ async function apiRequest<T>(
 ): Promise<T> {
 	const method = (init?.method ?? "GET").toUpperCase();
 	if (method !== "GET" && method !== "HEAD") assertOnlineForWrite();
-	const response = await fetch(path, {
+	const response = await sessionFetch(path, {
 		...init,
 		credentials: "same-origin",
 		headers: init?.body
 			? { "Content-Type": "application/json", ...init.headers }
 			: init?.headers,
 	});
-	if (response.status === 401) clearPrivateOfflineSnapshot();
 	const body = (await response.json().catch(() => null)) as {
 		error?: unknown;
 	} | null;

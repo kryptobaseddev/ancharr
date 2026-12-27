@@ -1,0 +1,96 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { requestKnowledge } from "#/components/knowledge-import-review";
+import { authClient } from "#/lib/auth-client";
+import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
+import {
+	getActiveSnapshotOwner,
+	resetOfflineSnapshotStateForTests,
+	setActiveSnapshotOwner,
+} from "#/lib/offline-snapshot";
+import { SessionChangedError, sessionFetch } from "#/lib/owner-request";
+import { loadPushConfiguration } from "#/lib/push-client";
+
+const signIn = (userId: string) =>
+	setActiveSnapshotOwner({
+		userId,
+		sessionId: `session-${userId}`,
+		ownerName: userId,
+		sessionExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+	});
+const owner = () => getActiveSnapshotOwner()?.userId;
+const refused = () => new Response("{}", { status: 401 });
+
+/** The hub answers 401; with a next person, they sign in while the answer is on its way. */
+function answer401(next?: string) {
+	const send = vi.fn(async () => {
+		if (next) signIn(next);
+		return refused();
+	});
+	vi.stubGlobal("fetch", send);
+	return send;
+}
+
+beforeEach(() => {
+	resetOfflineSnapshotStateForTests();
+	signIn("synthetic-a");
+});
+afterEach(() => {
+	vi.unstubAllGlobals();
+	resetOfflineSnapshotStateForTests();
+});
+
+it.each([
+	["a shared request", () => sessionFetch("/api/kb")],
+	["a knowledge request", () => requestKnowledge("")],
+	["a push request", () => loadPushConfiguration()],
+])("%s: a late 401 leaves the next person alone", async (_, ask) => {
+	answer401("synthetic-b");
+	await expect(ask()).rejects.toBeInstanceOf(SessionChangedError);
+	expect(owner()).toBe("synthetic-b");
+});
+
+it("a current 401 still ends the session's private data", async () => {
+	answer401();
+	expect((await sessionFetch("/api/kb")).status).toBe(401);
+	expect(owner()).toBeUndefined();
+});
+
+it("a workspace read ended by a new sign-in is asked once more, not taken as signed out", async () => {
+	const send = answer401("synthetic-b");
+	const { queryFn } = workspaceSnapshotQuery("synthetic-b");
+	const read = (queryFn as (context: unknown) => Promise<unknown>)({
+		signal: new AbortController().signal,
+	});
+	// The second answer is for the person who is signed in by then, so it counts.
+	await expect(read).rejects.toThrow();
+	expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("Better Auth: only a 401 for the current session removes the copy", async () => {
+	const stored = new Map<string, string>();
+	const storage = {
+		getItem: (key: string) => stored.get(key) ?? null,
+		setItem: (key: string, value: string) => void stored.set(key, value),
+		removeItem: (key: string) => void stored.delete(key),
+	};
+	vi.stubGlobal("window", {
+		localStorage: storage,
+		location: { origin: "http://localhost" },
+	});
+	const key = "ancharr.privateOfflineSnapshot.v1";
+	const ask = () =>
+		authClient.$fetch("http://localhost/api/auth/list-sessions", {
+			method: "GET",
+		});
+	vi.stubGlobal("fetch", async () => {
+		signIn("synthetic-b");
+		// The next person's own copy, saved before the late answer arrives.
+		stored.set(key, "copy");
+		return refused();
+	});
+	await ask();
+	expect(stored.get(key)).toBe("copy");
+	answer401();
+	await ask();
+	expect(stored.has(key)).toBe(false);
+});

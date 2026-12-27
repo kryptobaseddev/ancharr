@@ -20,8 +20,11 @@ import {
 	captchaRequestHeaders,
 } from "#/lib/captcha-client";
 import {
+	beginSessionRequest,
 	clearPrivateOfflineSnapshot,
+	isSessionRequestCurrent,
 	markPrivateOfflineSignOut,
+	type SessionToken,
 } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite } from "#/lib/offline-status";
 
@@ -38,6 +41,9 @@ function isSnapshotClearingAuthUrl(url: string | URL): boolean {
 	const value = typeof url === "string" ? url : url.toString();
 	return SNAPSHOT_CLEARING_AUTH_PATHS.some((path) => value.includes(path));
 }
+
+/** Who each request was sent for; its answer carries the same request object. */
+const sentFor = new WeakMap<object, SessionToken>();
 
 export const authClient = createAuthClient({
 	plugins: [
@@ -61,6 +67,7 @@ export const authClient = createAuthClient({
 		onRequest: async (context) => {
 			const method = String(context.method ?? "GET").toUpperCase();
 			if (isSnapshotClearingAuthUrl(context.url)) markPrivateOfflineSignOut();
+			sentFor.set(context, beginSessionRequest());
 			if (method !== "GET" && method !== "HEAD") {
 				assertOnlineForWrite();
 			}
@@ -69,13 +76,16 @@ export const authClient = createAuthClient({
 				context.headers.set(name, value);
 		},
 		onResponse: (context) => {
+			const session = sentFor.get(context.request);
 			// Again once it is done: another tab may have read while the hub still said yes.
 			if (isSnapshotClearingAuthUrl(context.request.url))
 				markPrivateOfflineSignOut();
 			// A wrong password says nothing about who is signed in.
 			else if (
 				context.response.status === 401 &&
-				!context.request.url.toString().includes("/sign-in/")
+				!context.request.url.toString().includes("/sign-in/") &&
+				// Late, for a session that ended: it says nothing about who is signed in now.
+				(!session || isSessionRequestCurrent(session))
 			)
 				clearPrivateOfflineSnapshot({ keepOwner: true });
 			captchaRequestFinished(context.request.url);

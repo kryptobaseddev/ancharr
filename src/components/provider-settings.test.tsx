@@ -139,7 +139,12 @@ it("shows only fixed chat failure text, never a raw provider response", () => {
 
 it("offers save and test, and a re-test of the saved provider", () => {
 	const html = renderToStaticMarkup(
-		<ProviderSettings settings={base} onSave={noop} onUnauthorized={noop} />,
+		<ProviderSettings
+			userId="owner"
+			settings={base}
+			onSave={noop}
+			onUnauthorized={noop}
+		/>,
 	);
 	expect(html).toContain("Save and test");
 	expect(html).toContain("Re-test OpenAI · gpt-5.4-mini");
@@ -189,6 +194,7 @@ it("keeps the saved reasoning level when no model list was fetched", () => {
 	).toBeNull();
 	const html = renderToStaticMarkup(
 		<ProviderSettings
+			userId="owner"
 			settings={{ ...base, reasoning: "high" }}
 			onSave={noop}
 			onUnauthorized={noop}
@@ -239,6 +245,7 @@ it("offers to take consent back for the saved remote provider, by name", () => {
 	const draw = (settings: Partial<AISettings>) =>
 		renderToStaticMarkup(
 			<ProviderSettings
+				userId="owner"
 				settings={{ ...base, ...settings }}
 				onSave={noop}
 				onUnauthorized={noop}

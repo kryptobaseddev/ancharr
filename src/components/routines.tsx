@@ -85,8 +85,8 @@ export function sampleRoutines(
 		approvals: [],
 	};
 	const results = evaluateAll(state);
-	const findings = results.flatMap((result) => result.findings);
 	const at = new Date(now.getTime() - 3 * 60_000).toISOString();
+	const findings = results.flatMap((result) => result.findings);
 	return {
 		briefing: {
 			...composeBriefing(findings, storageProblems(state.providers, archive)),
