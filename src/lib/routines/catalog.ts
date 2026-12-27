@@ -842,11 +842,11 @@ export interface StorageProblem {
 	toldBy?: (finding: Finding) => boolean;
 }
 
-const lessRedundant = /degraded|repair|rebuild|recover/i;
+const lessRedundant = /degraded|\b(?:repairing|rebuilding|recovering)\b/i;
 const brokenStorage =
-	/degraded|repair|rebuild|recover|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
+	/degraded|\b(?:repairing|rebuilding|recovering)\b|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
 /** "no failed disks" and "not degraded" are good news. */
-const negated = /\b(?:no|not|without|never|0)\s+[\w-]+/gi;
+const negated = /\b(?:no|not|without|never)\s+[\w-]+/gi;
 
 /** Storage that is not whole, from saved state alone, whatever ran or was turned off. */
 export function storageProblems(

@@ -559,11 +559,15 @@ describe("briefing", () => {
 			expect(storageProblems(pool(state), emptyArchive)).toEqual([]);
 			expect(storageProblems([], recorded(state))).toEqual([]);
 		}
-		for (const good of ["no failed disks", "not degraded"])
+		for (const good of [
+			"no failed disks",
+			"not degraded",
+			"Repaired",
+			"Rebuild complete",
+		])
 			expect(storageProblems([], recorded(good))).toEqual([]);
-		expect(
-			storageProblems([], recorded("degraded, not rebuilt yet")),
-		).toHaveLength(1);
+		for (const bad of ["degraded, not rebuilt yet", "RAID 0 degraded"])
+			expect(storageProblems([], recorded(bad))).toHaveLength(1);
 		expect(storageProblems(pool("Degraded", "drive"), emptyArchive)).toEqual(
 			[],
 		);
