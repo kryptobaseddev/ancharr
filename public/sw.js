@@ -33,6 +33,11 @@ self.addEventListener("activate", (event) => {
 	);
 });
 
+async function keepOfflinePage() {
+	const cache = await caches.open(CACHE_NAME);
+	if (!(await cache.match(OFFLINE_URL))) await cache.addAll(PUBLIC_ASSETS);
+}
+
 function isNetworkOnlyPath(pathname) {
 	return ["/api", "/_serverFn", "/mcp"].some(
 		(path) => pathname === path || pathname.startsWith(`${path}/`),
@@ -49,12 +54,15 @@ self.addEventListener("fetch", (event) => {
 	}
 
 	if (request.mode === "navigate") {
+		const answer = fetch(request);
 		event.respondWith(
-			fetch(request).catch(async () => {
+			answer.catch(async () => {
 				const cache = await caches.open(CACHE_NAME);
 				return (await cache.match(OFFLINE_URL)) || Response.error();
 			}),
 		);
+		// A browser may clear the cache while this worker stays installed.
+		event.waitUntil(answer.then(keepOfflinePage).catch(() => undefined));
 		return;
 	}
 

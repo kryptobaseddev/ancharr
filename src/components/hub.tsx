@@ -60,7 +60,10 @@ import {
 	providersQueryKey,
 	useConnections,
 } from "./connections";
-import type { ServiceSuggestion } from "./container-inventory-model";
+import type {
+	ContainerLogTarget,
+	ServiceSuggestion,
+} from "./container-inventory-model";
 import { GettingStarted, LiveSetup } from "./getting-started";
 import {
 	exitWizard,
@@ -68,6 +71,7 @@ import {
 	readWizard,
 	resumeWizard,
 	shouldAutoOpenWelcome,
+	type WizardSnapshot,
 } from "./getting-started-model";
 import {
 	type AssistantHandoff,
@@ -734,6 +738,9 @@ const NetworkTopology = lazyScreen(async () => ({
 const ContainerInventory = lazyScreen(async () => ({
 	default: (await import("./container-inventory")).ContainerInventory,
 }));
+const ContainerLogsPanel = lazyScreen(async () => ({
+	default: (await import("./container-logs")).ContainerLogsPanel,
+}));
 const SmartHome = lazyScreen(async () => ({
 	default: (await import("./smart-home")).SmartHome,
 }));
@@ -796,7 +803,8 @@ type Panel =
 			tagNasHost?: HubHost;
 	  }
 	| { title: string; tagNas: HubHost }
-	| { title: string; routeSetup: RouteTarget | undefined };
+	| { title: string; routeSetup: RouteTarget | undefined }
+	| { title: string; containerLogs: ContainerLogTarget };
 
 const neverChanges = () => () => undefined;
 
@@ -1229,6 +1237,7 @@ export function HubAIView({
 				draft={handoff?.draft ?? draft}
 				draftId={handoff?.id}
 				context={handoff?.context}
+				containerLogs={handoff?.containerLogs}
 				initialView={handoff?.initialView}
 				onReturnToSource={onReturnToSource}
 				onAdminKeys={onAdminKeys}
@@ -1521,6 +1530,7 @@ function Workspace({
 				? {
 						...current,
 						context: undefined,
+						containerLogs: undefined,
 						draft: stripContextualPrefix(current.draft, current.context),
 					}
 				: undefined,
@@ -1666,29 +1676,66 @@ function Workspace({
 		return () => window.removeEventListener("hashchange", navigate);
 	}, [isAdmin, sample, selectRoute]);
 
+	const [wizard, setWizard] = useState<WizardSnapshot>();
 	const [wizardError, setWizardError] = useState(false);
 	const [savingWizard, setSavingWizard] = useState(false);
 	const [wizardLoading, setWizardLoading] = useState(true);
-	useEffect(() => {
-		if (sample || !isAdmin) return;
-		let cancelled = false;
-		void readWizard()
-			.then((snapshot) => {
-				if (cancelled) return;
+	const autoOpenedWelcome = useRef(false);
+	const wizardReq = useRef(0);
+
+	const loadWizard = useCallback(
+		async (silent = false) => {
+			if (sample || !isAdmin) {
+				setWizardLoading(false);
+				return;
+			}
+			const seq = ++wizardReq.current;
+			if (!silent) setWizardLoading(true);
+			setWizardError(false);
+			try {
+				const snapshot = await readWizard();
+				if (seq !== wizardReq.current) return;
+				setWizard(snapshot);
 				setWizardError(false);
-				if (shouldAutoOpenWelcome(snapshot, window.location.hash))
-					window.location.hash = "welcome";
-			})
-			.catch(() => {
-				if (!cancelled) setWizardError(true);
-			})
-			.finally(() => {
-				if (!cancelled) setWizardLoading(false);
-			});
+				if (!autoOpenedWelcome.current) {
+					autoOpenedWelcome.current = true;
+					if (shouldAutoOpenWelcome(snapshot, window.location.hash))
+						window.location.hash = "welcome";
+				}
+			} catch (reason: unknown) {
+				if (seq !== wizardReq.current) return;
+				if (reason instanceof Response && reason.status === 401) {
+					onUnauthorized();
+					return;
+				}
+				setWizardError(true);
+			} finally {
+				if (seq === wizardReq.current) setWizardLoading(false);
+			}
+		},
+		[isAdmin, onUnauthorized, sample],
+	);
+
+	useEffect(() => {
+		if (sample || !isAdmin) {
+			setWizardLoading(false);
+			return;
+		}
+		void loadWizard();
 		return () => {
-			cancelled = true;
+			wizardReq.current += 1;
 		};
-	}, [isAdmin, sample]);
+	}, [isAdmin, loadWizard, sample]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: welcome triggers a quiet refresh when opening or leaving the setup view
+	useEffect(() => {
+		if (sample || !isAdmin || page !== "overview" || !autoOpenedWelcome.current)
+			return;
+		void loadWizard(true);
+		return () => {
+			wizardReq.current += 1;
+		};
+	}, [isAdmin, loadWizard, page, sample, welcome]);
 
 	async function resumeSetup() {
 		if (savingWizard) return;
@@ -1697,8 +1744,13 @@ function Workspace({
 		try {
 			const result = await resumeWizard();
 			if (!result.enabled) throw new Error();
+			setWizard(result);
 			window.location.hash = "welcome";
-		} catch {
+		} catch (reason: unknown) {
+			if (reason instanceof Response && reason.status === 401) {
+				onUnauthorized();
+				return;
+			}
 			setWizardError(true);
 		} finally {
 			setSavingWizard(false);
@@ -1710,10 +1762,15 @@ function Workspace({
 		setSavingWizard(true);
 		setWizardError(false);
 		try {
-			const result = await exitWizard(outcome);
+			const result = await exitWizard(outcome, wizard?.serverBacked ?? true);
 			if (result.enabled) throw new Error();
+			setWizard(result);
 			go("overview");
-		} catch {
+		} catch (reason: unknown) {
+			if (reason instanceof Response && reason.status === 401) {
+				onUnauthorized();
+				return;
+			}
 			setWizardError(true);
 		} finally {
 			setSavingWizard(false);
@@ -2346,6 +2403,10 @@ function Workspace({
 							expanded={welcome}
 							saving={savingWizard || wizardLoading}
 							error={wizardError}
+							wizard={wizard}
+							wizardLoaded={!wizardLoading}
+							onWizardChange={setWizard}
+							onRetry={() => void loadWizard()}
 							onOpen={() => void resumeSetup()}
 							onNavigate={(destination) =>
 								go(destination, destination === "devices" ? "add" : undefined)
@@ -2807,6 +2868,15 @@ function Workspace({
 												setPanel({
 													title: "Link service",
 													addService: suggestion,
+												})
+										: undefined
+								}
+								onViewLogs={
+									!sample && isAdmin
+										? (target) =>
+												setPanel({
+													title: `Logs · ${target.containerName}`,
+													containerLogs: target,
 												})
 										: undefined
 								}
@@ -3463,6 +3533,24 @@ function Workspace({
 									onManageConnections={() => go("connections")}
 									onUnauthorized={onUnauthorized}
 									onClose={() => setPanel(undefined)}
+								/>
+							) : panel && "containerLogs" in panel ? (
+								<ContainerLogsPanel
+									target={panel.containerLogs}
+									onUnauthorized={onUnauthorized}
+									onAskAboutLogs={
+										!sample && isAdmin
+											? (selection) => {
+													setPanel(undefined);
+													openAssistantHandoff({
+														draft: `Explain the recent logs for container ${selection.containerName}.`,
+														context: assistantContext,
+														containerLogs: selection,
+														initialView: "chat",
+													});
+												}
+											: undefined
+									}
 								/>
 							) : panel ? (
 								<>

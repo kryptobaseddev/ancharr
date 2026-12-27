@@ -22,7 +22,7 @@ import {
 	useEffect,
 	useState,
 } from "react";
-import type { Provider } from "#/lib/adapters/providers";
+import type { Driver, Provider } from "#/lib/adapters/providers";
 import { type AISettings, modelSetupState } from "#/lib/ai/settings";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { sessionRequest } from "#/lib/owner-request";
@@ -33,6 +33,7 @@ import {
 	parseGettingStartedGoals,
 	readWizard,
 	saveWizardGoals,
+	type WizardSnapshot,
 } from "./getting-started-model";
 import { intent, lazyScreen, SuspenseBoundary } from "./lazy-screen";
 import { isOver, runStatus, whatWaits } from "./live-setup-model";
@@ -111,16 +112,36 @@ function storageKey(userId: string) {
 	return `ancharr:getting-started:${userId}`;
 }
 
-const mediaDrivers = [
+const mediaDrivers: readonly Driver[] = [
 	"plex",
 	"tautulli",
 	"radarr",
 	"sonarr",
 	"lidarr",
+	"bazarr",
+	"prowlarr",
 	"sabnzbd",
 	"nzbget",
 	"overseerr",
 ];
+
+function hasNetworkProfile(inventory: KnowledgeArchive["inventory"]): boolean {
+	if (inventory.domain?.trim()) return true;
+	const { network } = inventory;
+	if (!network) return false;
+	return Boolean(
+		network.subnet?.trim() ||
+			network.gateway?.ip?.trim() ||
+			network.gateway?.device?.trim() ||
+			network.gateway?.dhcpPool?.trim() ||
+			network.gateway?.portForwards?.length ||
+			network.dns?.primary?.trim() ||
+			network.dns?.secondary?.trim() ||
+			network.dns?.provider?.trim() ||
+			network.dns?.wildcardTarget?.trim() ||
+			network.dns?.sslCert?.trim(),
+	);
+}
 
 function readLegacyGoals(userId: string): GettingStartedGoal[] {
 	try {
@@ -178,6 +199,12 @@ function connectionProgressStatus(
 	return "Saved · not checked yet";
 }
 
+function isAiStepComplete(settings: AISettings | undefined): boolean {
+	if (!settings || settings.checked !== true) return false;
+	const state = modelSetupState(settings);
+	return state === "local-ready" || state === "cloud-ready";
+}
+
 function aiProgressStatus(
 	settings: AISettings | undefined,
 ): string | undefined {
@@ -185,8 +212,9 @@ function aiProgressStatus(
 	switch (modelSetupState(settings)) {
 		case "local-ready":
 		case "cloud-ready":
-			return settings.checked
-				? undefined
+			if (settings.checked) return undefined;
+			return settings.lastCheck?.ok === false
+				? "Configured · last connection check failed"
 				: "Configured · run a connection check in Hub AI";
 		case "needs-key":
 			return "Provider chosen · API key needed";
@@ -222,7 +250,8 @@ export function gettingStartedSteps(
 	mcpKeyCount?: number,
 	now = Date.now(),
 ): Step[] {
-	const { hosts = [], services = [], network, domain } = archive.inventory;
+	const { hosts = [], services = [] } = archive.inventory;
+	const networkRecorded = hasNetworkProfile(archive.inventory);
 	const connectedProviders = providers.filter((provider) =>
 		hasSetupSuccess(provider, now),
 	);
@@ -242,9 +271,9 @@ export function gettingStartedSteps(
 	);
 	const connectionStatus = connectionProgressStatus(providers, now);
 	const hasActiveMcpKey = mcpKeyCount !== undefined && mcpKeyCount > 0;
-	const hasConfirmedMcpRead = Boolean(
-		settings?.lastMcpRead &&
-			Number.isFinite(Date.parse(settings.lastMcpRead.at)),
+	const hasConfirmedMcpRead = isValidPastTimestamp(
+		settings?.lastMcpRead?.at,
+		now,
 	);
 	const steps: Step[] = [
 		{
@@ -265,7 +294,13 @@ export function gettingStartedSteps(
 				description:
 					"Add a private device, then record its network profile. The existing guided DNS and private ingress setup remains available in Connections.",
 				icon: Server,
-				done: hosts.length > 0 && Boolean(network || domain),
+				done: hosts.length > 0 && networkRecorded,
+				status:
+					hosts.length > 0 && !networkRecorded
+						? "Devices recorded · network profile still needed"
+						: hosts.length === 0 && networkRecorded
+							? "Network recorded · add a device"
+							: undefined,
 				actions: [
 					{ label: "Add devices", page: "devices" },
 					{ label: "Review network", page: "network" },
@@ -334,7 +369,7 @@ export function gettingStartedSteps(
 				description:
 					"Review local Ollama or BYOK in Hub AI. Defaults and saved keys are choices, not proof that a model is reachable.",
 				icon: Cpu,
-				done: settings?.checked === true,
+				done: isAiStepComplete(settings),
 				status: aiProgressStatus(settings),
 				actions: [{ label: "Choose an AI provider", page: "ai" }],
 			},
@@ -367,11 +402,14 @@ export function SetupCard({
 	detail,
 	action,
 	busy,
+	ready = true,
 	finished,
 	onOpen,
 	children,
 }: {
 	userId: string;
+	/** Whether the admin's saved guide state has loaded (standalone callers default true). */
+	ready?: boolean;
 	/** The owner is done with this guide, or a finished run is all it has to offer. */
 	finished: (completedRun: boolean) => boolean;
 	title: string;
@@ -392,8 +430,12 @@ export function SetupCard({
 	const active = Boolean(
 		view && (!isOver(view.run) || waiting || view.run.status === "undoing"),
 	);
-	// Until the run is known, saying that setup is unfinished could be untrue.
-	if (isPending || (!active && finished(view?.run.status === "completed")))
+	// Until the run and guide state are known, saying that setup is unfinished could be untrue.
+	if (
+		isPending ||
+		!ready ||
+		(!active && finished(view?.run.status === "completed"))
+	)
 		return children ? <>{children}</> : null;
 	const status = view && active ? runStatus(view) : undefined;
 	return (
@@ -443,6 +485,10 @@ export function GettingStarted({
 	expanded,
 	saving,
 	error,
+	wizard,
+	wizardLoaded = true,
+	onWizardChange,
+	onRetry,
 	onOpen,
 	onNavigate,
 	onSkip,
@@ -457,6 +503,10 @@ export function GettingStarted({
 	expanded: boolean;
 	saving: boolean;
 	error: boolean;
+	wizard?: WizardSnapshot;
+	wizardLoaded?: boolean;
+	onWizardChange?: (snapshot: WizardSnapshot) => void;
+	onRetry?: () => void;
 	onOpen: () => void;
 	onNavigate: (page: GettingStartedPage) => void;
 	onSkip: () => void;
@@ -472,30 +522,51 @@ export function GettingStarted({
 			// The choice still works for the current visit.
 		}
 	}
-	const [goals, setGoals] = useState<GettingStartedGoal[]>(() =>
+	const managed = onWizardChange !== undefined;
+	const [localGoals, setLocalGoals] = useState<GettingStartedGoal[]>(() =>
 		readLegacyGoals(userId),
 	);
-	// Owners who already chose goals keep their checklist; everyone else gets live setup.
-	const live = mode === "live" || (!mode && !goals.length);
-	const [outcome, setOutcome] = useState<GettingStartedOutcome | null>(null);
-	const [goalReady, setGoalReady] = useState(false);
+	const [localOutcome, setLocalOutcome] =
+		useState<GettingStartedOutcome | null>(null);
+	const [localServerBacked, setLocalServerBacked] = useState(true);
+	const [localReady, setLocalReady] = useState(false);
 	const [goalsBusy, setGoalsBusy] = useState(false);
 	const [goalError, setGoalError] = useState(false);
+	const [editingGoals, setEditingGoals] = useState(false);
+	const [goalSelectionError, setGoalSelectionError] = useState(false);
 	const [settings, setSettings] = useState<AISettings>();
 	const [mcpKeyCount, setMcpKeyCount] = useState<number>();
 	const [progressError, setProgressError] = useState(false);
+	const [progressAttempt, setProgressAttempt] = useState(0);
+
+	const serverBacked = wizard ? wizard.serverBacked : localServerBacked;
+	const goals = wizard?.serverBacked ? wizard.goals : localGoals;
+	const outcome = wizard
+		? wizard.serverBacked
+			? wizard.outcome
+			: null
+		: localOutcome;
+	const goalReady =
+		managed || wizard !== undefined ? wizardLoaded && !error : localReady;
+	// Owners who already chose goals keep their checklist; everyone else gets live setup.
+	const live = mode === "live" || (!mode && !goals.length);
 
 	const loadWizard = useCallback(async () => {
 		if (sample || !isAdmin) return;
-		setGoalReady(false);
+		if (managed || (error && onRetry)) {
+			onRetry?.();
+			return;
+		}
+		setLocalReady(false);
 		setGoalError(false);
 		try {
 			const snapshot = await readWizard();
+			setLocalServerBacked(snapshot.serverBacked);
 			if (snapshot.serverBacked) {
-				setGoals(snapshot.goals);
-				if (expanded || snapshot.outcome !== null) setOutcome(snapshot.outcome);
+				setLocalGoals(snapshot.goals);
+				setLocalOutcome(snapshot.outcome);
 			}
-			setGoalReady(true);
+			setLocalReady(true);
 		} catch (reason: unknown) {
 			if (reason instanceof Response && reason.status === 401) {
 				onUnauthorized();
@@ -503,22 +574,23 @@ export function GettingStarted({
 			}
 			setGoalError(true);
 		}
-	}, [expanded, isAdmin, onUnauthorized, sample]);
+	}, [error, isAdmin, managed, onRetry, onUnauthorized, sample]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: expanded triggers a fresh standalone wizard read when opening or collapsing the guide
 	useEffect(() => {
 		let active = true;
-		if (sample || !isAdmin) return;
-		setGoalReady(false);
+		if (sample || !isAdmin || managed) return;
+		setLocalReady(false);
 		setGoalError(false);
 		void readWizard().then(
 			(snapshot) => {
 				if (!active) return;
+				setLocalServerBacked(snapshot.serverBacked);
 				if (snapshot.serverBacked) {
-					setGoals(snapshot.goals);
-					if (expanded || snapshot.outcome !== null)
-						setOutcome(snapshot.outcome);
+					setLocalGoals(snapshot.goals);
+					setLocalOutcome(snapshot.outcome);
 				}
-				setGoalReady(true);
+				setLocalReady(true);
 			},
 			(reason: unknown) => {
 				if (!active) return;
@@ -532,34 +604,41 @@ export function GettingStarted({
 		return () => {
 			active = false;
 		};
-	}, [expanded, isAdmin, onUnauthorized, sample]);
+	}, [expanded, isAdmin, managed, onUnauthorized, sample]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: progressAttempt and expanded trigger explicit refreshes of real AI/MCP state
 	useEffect(() => {
 		if (sample || !isAdmin || live || !goals.includes("ai")) return;
 		let active = true;
 		setProgressError(false);
-		void Promise.all([
+		void Promise.allSettled([
 			sessionRequest<AISettings>("/api/ai/settings"),
 			sessionRequest<{ keys: unknown[] }>("/api/agent-keys"),
-		]).then(
-			([config, keys]) => {
-				if (!active) return;
-				setSettings(config);
-				setMcpKeyCount(countActiveMcpKeys(keys.keys));
-			},
-			(reason: unknown) => {
-				if (!active) return;
-				if (reason instanceof Response && reason.status === 401) {
-					onUnauthorized();
-					return;
-				}
-				setProgressError(true);
-			},
-		);
+		]).then(([configResult, keysResult]) => {
+			if (!active) return;
+			const reasons = [configResult, keysResult]
+				.filter(
+					(result): result is PromiseRejectedResult =>
+						result.status === "rejected",
+				)
+				.map((result) => result.reason);
+			if (
+				reasons.some(
+					(reason) => reason instanceof Response && reason.status === 401,
+				)
+			) {
+				onUnauthorized();
+				return;
+			}
+			if (configResult.status === "fulfilled") setSettings(configResult.value);
+			if (keysResult.status === "fulfilled")
+				setMcpKeyCount(countActiveMcpKeys(keysResult.value.keys));
+			if (reasons.length > 0) setProgressError(true);
+		});
 		return () => {
 			active = false;
 		};
-	}, [goals, isAdmin, live, onUnauthorized, sample]);
+	}, [expanded, goals, isAdmin, live, onUnauthorized, progressAttempt, sample]);
 
 	if (sample || !isAdmin) return null;
 
@@ -568,11 +647,26 @@ export function GettingStarted({
 		if (!goalReady || busy) return;
 		setGoalsBusy(true);
 		setGoalError(false);
+		setGoalSelectionError(false);
 		try {
-			const snapshot = await saveWizardGoals(selected);
-			if (!snapshot.serverBacked) throw new Error("Invalid setup response");
-			setGoals(snapshot.goals);
-			setOutcome(snapshot.outcome);
+			if (serverBacked) {
+				const snapshot = await saveWizardGoals(selected);
+				if (!snapshot.serverBacked) throw new Error("Invalid setup response");
+				setLocalGoals(snapshot.goals);
+				setLocalOutcome(snapshot.outcome);
+				onWizardChange?.(snapshot);
+			} else {
+				setLocalGoals(selected);
+				try {
+					window.localStorage.setItem(
+						storageKey(userId),
+						JSON.stringify(selected),
+					);
+				} catch {
+					// The in-memory checklist still works when browser storage is blocked.
+				}
+			}
+			setEditingGoals(false);
 		} catch (reason) {
 			if (reason instanceof Response && reason.status === 401) {
 				onUnauthorized();
@@ -593,13 +687,14 @@ export function GettingStarted({
 	);
 	const complete = steps.filter((step) => step.done).length;
 	const next = steps.find((step) => !step.done);
+	const canRetry = goalError || (error && Boolean(onRetry));
 	const feedback = (error || goalError) && (
 		<div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
 			<p className="text-(--ancharr-warning)">
 				Could not load or save the setup setting. Check your connection and try
 				again.
 			</p>
-			{goalError && (
+			{canRetry && (
 				<Button
 					type="button"
 					variant="outline"
@@ -619,6 +714,7 @@ export function GettingStarted({
 			<SetupCard
 				userId={userId}
 				busy={busy}
+				ready={wizardLoaded && !error && !goalError}
 				finished={(completedRun) =>
 					outcome === "completed" || (live && completedRun)
 				}
@@ -697,7 +793,7 @@ export function GettingStarted({
 			</div>
 		);
 
-	if (!goals.length)
+	if (!goals.length || editingGoals)
 		return (
 			<section
 				className="setup-guide hub-card mx-auto max-w-3xl space-y-6"
@@ -718,7 +814,12 @@ export function GettingStarted({
 						const selected = parseGettingStartedGoals(
 							new FormData(event.currentTarget).getAll("goal"),
 						);
-						if (selected.length) void chooseGoals(selected);
+						if (!selected.length) {
+							setGoalSelectionError(true);
+							return;
+						}
+						setGoalSelectionError(false);
+						void chooseGoals(selected);
 					}}
 				>
 					<fieldset className="space-y-3">
@@ -732,6 +833,8 @@ export function GettingStarted({
 									type="checkbox"
 									name="goal"
 									value={goal.id}
+									defaultChecked={goals.includes(goal.id)}
+									onChange={() => setGoalSelectionError(false)}
 									className="mt-1 size-4 accent-primary"
 								/>
 								<span>
@@ -743,6 +846,11 @@ export function GettingStarted({
 							</label>
 						))}
 					</fieldset>
+					{goalSelectionError && (
+						<p role="alert" className="text-sm text-(--ancharr-warning)">
+							Choose at least one goal to build your setup guide.
+						</p>
+					)}
 					{feedback}
 					<div className="flex flex-wrap gap-3">
 						<Button
@@ -750,9 +858,24 @@ export function GettingStarted({
 							className="h-11"
 							disabled={!goalReady || busy}
 						>
-							Create my setup guide <ArrowRight aria-hidden />
+							{editingGoals ? "Update my setup guide" : "Create my setup guide"}{" "}
+							<ArrowRight aria-hidden />
 						</Button>
 						<div className="flex flex-wrap gap-2">
+							{editingGoals && (
+								<Button
+									type="button"
+									variant="outline"
+									className="h-11"
+									disabled={busy}
+									onClick={() => {
+										setEditingGoals(false);
+										setGoalSelectionError(false);
+									}}
+								>
+									Back to checklist
+								</Button>
+							)}
 							{switchMode}
 							{skip}
 						</div>
@@ -773,6 +896,18 @@ export function GettingStarted({
 					</p>
 				</div>
 				<div className="flex flex-wrap gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						className="h-11"
+						disabled={busy}
+						onClick={() => {
+							setEditingGoals(true);
+							setGoalSelectionError(false);
+						}}
+					>
+						Change goals
+					</Button>
 					{switchMode}
 					{skip}
 				</div>
@@ -792,10 +927,21 @@ export function GettingStarted({
 				/>
 			</div>
 			{progressError && (
-				<output className="block text-sm text-(--ancharr-warning)">
-					AI or MCP progress is unavailable. Open those steps to review their
-					current settings.
-				</output>
+				<div className="flex flex-wrap items-center gap-3 text-sm">
+					<output className="block text-(--ancharr-warning)">
+						AI or MCP progress is unavailable. Open those steps to review their
+						current settings.
+					</output>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						className="h-11"
+						onClick={() => setProgressAttempt((count) => count + 1)}
+					>
+						Try again
+					</Button>
+				</div>
 			)}
 			{feedback}
 			{next && (

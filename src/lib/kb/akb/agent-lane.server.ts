@@ -25,7 +25,7 @@ import {
 	submitOnce,
 	wellFormedArchive,
 } from "./changes.server";
-import { archiveDigest, readPrimary } from "./generation.server";
+import { archiveDigest, readPrimary, readStore } from "./generation.server";
 import { entryKey, NETWORK, PROVENANCE } from "./primary-mapping.server";
 import { mergeArchive } from "./projection.server";
 import { proposePrimaryAction } from "./review.server";
@@ -254,6 +254,8 @@ function checkedWrite(write: AgentWrite) {
 				...network,
 				...(hosts && {
 					hosts: hosts.map((host) =>
+						// The curator guesses no "Server": what it hands on is what a person said.
+						write.agent !== "curator" &&
 						isOldDefaultKind({
 							role: host.role,
 							provenance: { run: write.runId },
@@ -493,15 +495,79 @@ function isFollowed(
 	].every((place) => place !== undefined && seen.has(place));
 }
 
+/** What says where a record is. A name or a kind does not. */
+const places = ["ip", "aliasIps", "port", "url", "domain", "probe"];
+
+const part = (data: unknown, where: boolean) =>
+	JSON.stringify(
+		Object.entries(data as object)
+			.filter(([k]) => k !== PROVENANCE && places.includes(k) === where)
+			.sort(([a], [b]) => (a < b ? -1 : 1)),
+	);
+
+/** Whether a person's record still is where Ancharr's own look put it: they changed other things. */
+async function placedByLook(
+	kb: PrimaryRuntime["kb"],
+	actor: Actor,
+	key: string,
+): Promise<boolean> {
+	const [live, ...older] = await kb.history(actor, key);
+	if (!live?.live || Reflect.get(live.data as object, PROVENANCE)) return false;
+	// A revision that ended no other began the record, for the first time or after a removal.
+	const followed = new Set(
+		(
+			await readStore(
+				kb,
+				`SELECT r.rev FROM akb_revision r JOIN akb_entry e ON e.id=r.entry_id JOIN akb_changeset c ON c.id=r.changeset_id
+				WHERE e.space='main' AND e.key=? AND EXISTS(SELECT 1 FROM akb_publication p
+					WHERE p.entry_id=e.id AND p.retired_seq=c.published_seq AND p.published_seq<c.published_seq)`,
+				[key],
+			)
+		).map(({ rev }) => rev),
+	);
+	const here = part(live.data, true);
+	let first = live;
+	for (const revision of older) {
+		if (!followed.has(first.rev) || part(revision.data, true) !== here) break;
+		first = revision;
+	}
+	return (
+		!first.approved_by.length &&
+		(["curator", "setup"] as const).some(
+			(name) => publishingAgent(name).id === first.author,
+		)
+	);
+}
+
+/** Whether the curator may follow this device without asking: no person gave it its address. */
+export function mayFollow(keys: readonly string[]): Promise<boolean> {
+	return withPrimary(async ({ kb }) => {
+		for (const key of keys)
+			if (!(await placedByLook(kb, publishingAgent("curator"), key)))
+				return false;
+		return true;
+	});
+}
+
 async function heldReason(
 	{ kb, archive }: PrimaryRuntime,
 	actor: Actor,
 	row: Row,
 	agent: AgentWrite["agent"],
+	next: unknown,
 ): Promise<HeldReason | undefined> {
 	const live = await kb.get(actor, row.key, { spaces: ["main"], raw: true });
 	if (!live && (await kb.history(actor, row.key)).length) return "removed";
 	const data = live?.data as Record<string, unknown> | undefined;
+	// Following a device changes only where it is. All a person said about it stays, and stays theirs.
+	if (
+		agent === "curator" &&
+		data &&
+		next &&
+		part(data, false) === part(next, false) &&
+		(await placedByLook(kb, actor, row.key))
+	)
+		return row.restricted ? "restricted-field" : undefined;
 	// Every write a person makes or approves clears the provenance. An owner's undo that brings an
 	// agent's earlier version back keeps it: undoing a run confirms nothing about what was there.
 	if (live && !data?.[PROVENANCE]) return "owner-confirmed";
@@ -525,14 +591,17 @@ async function classify(
 ) {
 	// Validates every reference, so a record that points at nothing refuses the whole write.
 	const target = mergeArchive(ctx.archive, join(rows));
-	const changed = new Set(
-		changedEntries(ctx.archive, target).map(({ entry }) => entry.key),
+	const changed = new Map(
+		changedEntries(ctx.archive, target).map(({ entry }) => [
+			entry.key,
+			entry.data,
+		]),
 	);
 	const held = new Map<string, HeldReason>();
 	const moving = rows.filter(({ key }) => changed.has(key));
 	for (const row of moving) {
 		const reason =
-			(await heldReason(ctx, actor, row, write.agent)) ??
+			(await heldReason(ctx, actor, row, write.agent, changed.get(row.key))) ??
 			(staysHome(target, row, write.scope) ? undefined : "outside-address") ??
 			(moves(ctx.archive, target, row, write) &&
 			!isFollowed(ctx.archive, target, row, write) &&
@@ -601,6 +670,15 @@ export async function writeAgentKnowledge(
 		else if (!earlier && direct.length) {
 			const target = mergeArchive(ctx.archive, join(direct));
 			const refs = new Map(direct.map(({ key, ref }) => [key, ref]));
+			const theirs = new Set<string>();
+			for (const { key } of direct) {
+				const live = await ctx.kb.get(actor, key, {
+					spaces: ["main"],
+					raw: true,
+				});
+				if (live && !Reflect.get(live.data as object, PROVENANCE))
+					theirs.add(key);
+			}
 			const ops = await operations(
 				ctx.kb,
 				actor,
@@ -609,7 +687,7 @@ export async function writeAgentKnowledge(
 				(key) => {
 					const ref = refs.get(key);
 					requireChange(ref);
-					return provenance(ref);
+					return theirs.has(key) ? undefined : provenance(ref);
 				},
 			);
 			const observed = new Set(

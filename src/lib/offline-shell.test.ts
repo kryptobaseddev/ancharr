@@ -139,6 +139,29 @@ it("returns successful user HTML over the network without caching it", async () 
 	expect(worker.put).not.toHaveBeenCalled();
 });
 
+it("stores a lost offline page again once the hub answers", async () => {
+	const worker = createWorker();
+	const request = navigation("https://hub.example.test/");
+	const offline = () => {
+		worker.fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+		return worker.dispatch("fetch", { request });
+	};
+	await worker.dispatch("install");
+	worker.cached.clear();
+	worker.added.length = 0;
+	expect((await offline())?.type).toBe("error");
+	expect(worker.added).toEqual([]);
+
+	expect(await (await worker.dispatch("fetch", { request }))?.text()).toBe(
+		"network",
+	);
+	expect(await (await offline())?.text()).toBe("cached /offline.html");
+
+	worker.added.length = 0;
+	await worker.dispatch("fetch", { request });
+	expect(worker.added).toEqual([]);
+});
+
 it("leaves private, non-GET, and cross-origin requests network-only", async () => {
 	const worker = createWorker();
 	const requests = [

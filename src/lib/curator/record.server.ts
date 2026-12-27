@@ -22,6 +22,7 @@ import {
 	AGENT_CHANGE_ACTION,
 	type AgentChanges,
 	EvidenceMismatch,
+	mayFollow,
 	prepareAgentChange,
 	recordRows,
 	writeAgentKnowledge,
@@ -524,12 +525,16 @@ async function recordMove(
 		({ id }) => id === hostId,
 	)?.name;
 	if (!change || !name) return;
-	const refs = recordRows(change.patch).map(({ ref }) => ref);
+	const rows = recordRows(change.patch);
+	const refs = rows.map(({ ref }) => ref);
 	const { hosts, services = [] } = change.patch.inventory;
 	// A device and its services move together or not at all. A key alone may be a restored backup, and
 	// a name and a page can be copied, so then nothing changes before the owner says so.
 	const written =
-		d.sure && refs.every((ref) => owned.has(ref))
+		d.sure &&
+		(await mayFollow(
+			rows.flatMap(({ ref, key }) => (owned.has(ref) ? [] : [key])),
+		))
 			? await publish(pass, {
 					key: d.key,
 					text: `${name} moved to ${to}, which shows ${d.proof}. Its record${services.length ? ` and ${services.length} of its services` : ""} now say so. A restored copy of it would look the same, so undo this if that is another device.`,
@@ -545,7 +550,7 @@ async function recordMove(
 		if (d.taken) welcomeStranger(pass, from);
 	}
 	const why = d.sure
-		? "A person confirmed this record"
+		? "A person gave this record its address"
 		: d.by === "key"
 			? "None of its services proved to be there, and a restored backup or a copy would show the same key"
 			: d.by === "mac"

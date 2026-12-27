@@ -7,6 +7,14 @@ import {
 	toServerSentEventsResponse,
 	toServerSentEventsStream,
 } from "@tanstack/ai";
+import { CONTAINER_LOGS_FIELD } from "#/lib/adapters/docker-logs";
+import {
+	type DockerLogsDeps,
+	formatUntrustedContainerLogsForPrompt,
+	readDockerContainerLogs,
+	selectedContainerLogsSchema,
+} from "#/lib/adapters/docker-logs.server";
+import { ProviderError } from "#/lib/adapters/provider-fetch.server";
 import {
 	keepAuditContext,
 	keepRequestOpen,
@@ -188,8 +196,16 @@ async function* reloadReply(
 
 async function* nothing(): AsyncGenerator<StreamChunk> {}
 
+/** Optional server-only overrides for isolated synthetic tests. */
+export interface ChatHandlerDeps {
+	dockerLogs?: DockerLogsDeps;
+}
+
 /** Server-owned tools and consent are independent of client-supplied AG-UI metadata. */
-export async function handleAIChat(request: Request): Promise<Response> {
+export async function handleAIChat(
+	request: Request,
+	deps?: ChatHandlerDeps,
+): Promise<Response> {
 	// Only POST carries the Origin check in authorize; refuse every other method first.
 	if (request.method !== "POST")
 		return new Response(null, { status: 405, headers });
@@ -198,12 +214,15 @@ export async function handleAIChat(request: Request): Promise<Response> {
 	if (viewer instanceof Response) return viewer;
 	return runAsSignedInUser(
 		viewer,
-		() => respond(request),
+		() => respond(request, deps),
 		async () => !((await authorize(request, "admin")) instanceof Response),
 	);
 }
 
-async function respond(request: Request): Promise<Response> {
+async function respond(
+	request: Request,
+	deps?: ChatHandlerDeps,
+): Promise<Response> {
 	let config: ReturnType<typeof chatConfig>;
 	let body: unknown;
 	try {
@@ -249,6 +268,38 @@ async function respond(request: Request): Promise<Response> {
 			{ error: "Test the provider in AI providers before chatting." },
 			{ status: 409, headers },
 		);
+
+	// Container logs stay out of AI context unless the admin explicitly selected one container.
+	const rawSelectedLogs = params.forwardedProps[CONTAINER_LOGS_FIELD];
+	let selectedContainerLogsPrompt: string | undefined;
+	if (rawSelectedLogs !== undefined) {
+		const parsedLogs = selectedContainerLogsSchema.safeParse(rawSelectedLogs);
+		if (!parsedLogs.success) {
+			return Response.json(
+				{ error: "Invalid container log selection" },
+				{ status: 400, headers },
+			);
+		}
+		try {
+			const fetched = await readDockerContainerLogs(parsedLogs.data, {
+				...deps?.dockerLogs,
+				signal: deps?.dockerLogs?.signal ?? request.signal,
+			});
+			selectedContainerLogsPrompt =
+				formatUntrustedContainerLogsForPrompt(fetched);
+		} catch (error) {
+			if (error instanceof ProviderError) {
+				return Response.json(
+					{ error: error.message },
+					{ status: error.status, headers },
+				);
+			}
+			return Response.json(
+				{ error: "Could not read Docker container logs" },
+				{ status: 502, headers },
+			);
+		}
+	}
 	// What the assistant does while it answers still belongs to this request, and nothing after it.
 	const done = keepRequestOpen();
 	const model = watchModel(config);
@@ -264,6 +315,21 @@ async function respond(request: Request): Promise<Response> {
 				: undefined;
 		const kb = await compileAgentContextPack(knowledgeReader("hub-ai"), query);
 		const memory = await memoryContext(query);
+		let messages = params.messages;
+		if (selectedContainerLogsPrompt !== undefined) {
+			let selectedMessageIndex = params.messages.length;
+			for (let i = params.messages.length - 1; i >= 0; i -= 1) {
+				if (params.messages[i].role === "user") {
+					selectedMessageIndex = i;
+					break;
+				}
+			}
+			messages = [
+				...params.messages.slice(0, selectedMessageIndex),
+				{ role: "user" as const, content: selectedContainerLogsPrompt },
+				...params.messages.slice(selectedMessageIndex),
+			];
+		}
 		// What earlier answers rested on still shapes this one.
 		notesRead(noteRefs(params.forwardedProps[NOTES_FIELD]));
 		const abortController = new AbortController();
@@ -282,7 +348,7 @@ async function respond(request: Request): Promise<Response> {
 			chat({
 				adapter,
 				...(config.reasoning && { reasoning: config.reasoning }),
-				messages: params.messages,
+				messages,
 				threadId: params.threadId,
 				runId: params.runId,
 				systemPrompts: [

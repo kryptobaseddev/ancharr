@@ -15,6 +15,7 @@
     "dev": "BETTER_AUTH_URL=${BETTER_AUTH_URL:-http://localhost:3000} vite dev --port 3000",
     "generate-routes": "vite build",
     "build": "vite build",
+    "check:client-bundle": "node scripts/check-client-bundle.mjs",
     "start": "node scripts/start.mjs",
     "preview": "vite preview",
     "test": "vitest run",

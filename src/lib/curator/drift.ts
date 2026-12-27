@@ -279,10 +279,12 @@ function identityOf(
 	macsNow: Macs["now"] | undefined,
 ): Identity | null {
 	for (const key of ownKeysOf(before)) {
-		// A key on several devices identifies none of them.
-		const holders = [...all.values()].filter((row) =>
-			keysOf(row).includes(key),
-		);
+		// A key on several devices identifies none of them. Where this one was before is no other.
+		const holders = [...all.values()].filter((row) => {
+			if (!keysOf(row).includes(key)) return false;
+			const left = lastShown(row, key);
+			return left === null || left >= before.firstSeen;
+		});
 		const shown = lastShown(before, key);
 		if (
 			shown !== null &&

@@ -99,15 +99,15 @@ export async function operations(
 	actor: Actor,
 	current: KnowledgeArchive,
 	archive: KnowledgeArchive,
-	provenance?: (key: string) => Provenance,
+	/** Nothing for a record that stays a person's. */
+	provenance?: (key: string) => Provenance | undefined,
 ) {
 	const ops: ArchiveOp[] = [];
 	for (const { entry, old } of changedEntries(current, archive)) {
 		const { key, kind, title, tags = [] } = entry;
 		// Whatever a person writes or approves stops carrying an agent's provenance.
-		const data = provenance
-			? { ...entry.data, [PROVENANCE]: provenance(key) }
-			: entry.data;
+		const origin = provenance?.(key);
+		const data = origin ? { ...entry.data, [PROVENANCE]: origin } : entry.data;
 		if (old) {
 			const live = await kb.get(actor, key, { spaces: ["main"], raw: true });
 			requireChange(live?.kind === kind);

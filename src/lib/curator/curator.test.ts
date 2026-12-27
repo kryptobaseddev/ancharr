@@ -11,6 +11,7 @@ import {
 	simulatedLab,
 } from "#/lib/discovery/simulated-lab";
 import type { DiscoveryTransport } from "#/lib/discovery/transport";
+import { entryKey } from "#/lib/kb/akb/primary-mapping.server";
 import { PUSH_NEWS, type PushDetail } from "#/lib/push";
 import {
 	seedAccounts,
@@ -545,9 +546,73 @@ it.each([
 			await testProof("import", "u-admin"),
 		);
 	await moveMedia(t);
+	// Ancharr found the address itself, so it follows the device without a question.
+	expect(t.summary().needsYou).toEqual([]);
+	expect(t.host("media")).toMatchObject({ ip: "192.168.1.21", role });
+	expect(t.snapshot().services.find((s) => s.id === "charts")?.ip).toBe(
+		"192.168.1.21",
+	);
+	// Still the owner's record.
+	expect(t.host("media")).not.toHaveProperty("provenance");
+	await t.run("device-check", 60);
+	expect(t.host("media")?.role).toBe(role);
+
+	const [{ runId }] = t.summary().undo;
+	expect(await t.call({ action: "curator-undo", runId })).toMatchObject({
+		status: 200,
+	});
+	expect(t.host("media")).toMatchObject({ ip: media, role });
+	expect(t.host("media")).not.toHaveProperty("provenance");
+});
+
+async function ownerSaves(
+	t: Awaited<ReturnType<typeof home>>,
+	inventory: object,
+) {
+	const { testProof } = await import("#/lib/test-auth");
+	await t.kb.importKnowledgeBase(
+		{ version: 1, inventory, facts: [] },
+		await testProof("import", "u-admin"),
+	);
+}
+
+it("follows a device that moves again", async () => {
+	const t = await home();
+	await t.recordMedia();
+	await moveMedia(t);
+	expect(t.host("media")?.ip).toBe("192.168.1.21");
+	// Long enough that a search for the same device may start again.
+	for (let i = 0; i < 6; i++) await t.run("device-check", 300);
+	t.hosts["192.168.1.22"] = t.hosts["192.168.1.21"];
+	t.keys["192.168.1.22"] = t.keys["192.168.1.21"];
+	delete t.hosts["192.168.1.21"];
+	await t.silence();
+	await t.settle();
+	expect(t.summary().needsYou).toEqual([]);
+	expect(t.host("media")?.ip).toBe("192.168.1.22");
+	expect(t.snapshot().services.find((s) => s.id === "charts")?.ip).toBe(
+		"192.168.1.22",
+	);
+});
+
+/** Whether Ancharr may move this record without a question. */
+const follows = (t: Awaited<ReturnType<typeof home>>, ref: string) =>
+	t.lane.mayFollow([entryKey("host", [ref.slice("host:".length)])]);
+
+it("asks before it moves a device whose address the owner typed or approved", async () => {
+	const t = await home();
+	await t.recordMedia();
+	for (const ip of ["192.168.1.77", media])
+		await ownerSaves(t, {
+			hosts: [{ id: "media", name: "Media box", role: "Printer", ip }],
+		});
+	await moveMedia(t);
 	const [question] = t.summary().needsYou;
 	expect(question.title).toContain("move to 192.168.1.21?");
-	expect(t.host("media")).toMatchObject({ ip: media, role });
+	expect(question.why).toContain("A person gave this record its address");
+	expect(t.host("media")?.ip).toBe(media);
+	expect(t.snapshot().services.find((s) => s.id === "charts")?.ip).toBe(media);
+
 	expect(
 		await t.call({
 			action: "curator-answer",
@@ -556,9 +621,49 @@ it.each([
 			hash: question.hash,
 		}),
 	).toMatchObject({ status: 200 });
-	expect(t.host("media")).toMatchObject({ ip: "192.168.1.21", role });
-	await t.run("device-check", 60);
-	expect(t.host("media")?.role).toBe(role);
+	expect(t.host("media")?.ip).toBe("192.168.1.21");
+	// The answer is a person's as well.
+	expect(await follows(t, "host:media")).toBe(false);
+});
+
+it("asks about a device the owner removed and added again where it was", async () => {
+	const t = await home();
+	await t.recordMedia();
+	const saved = {
+		hosts: [
+			{
+				id: "media",
+				name: "Media box",
+				role: "Printer",
+				ip: media,
+				url: `http://${media}:3000`,
+			},
+		],
+	};
+	await ownerSaves(t, saved);
+	expect(await follows(t, "host:media")).toBe(true);
+	await t.remove("fact:media-notes", "service:charts", "host:media");
+	await ownerSaves(t, saved);
+	expect(await follows(t, "host:media")).toBe(false);
+});
+
+it("moves neither a device nor its service while the owner typed the service's address", async () => {
+	const t = await home();
+	await t.recordMedia();
+	const charts = {
+		id: "charts",
+		name: "Grafana",
+		category: "Monitoring",
+		host: "media",
+		port: 3000,
+		url: `http://${media}:3000`,
+	};
+	for (const ip of ["192.168.1.77", media])
+		await ownerSaves(t, { services: [{ ...charts, ip }] });
+	await moveMedia(t);
+	expect(t.host("media")?.ip).toBe(media);
+	expect(t.snapshot().services.find((s) => s.id === "charts")?.ip).toBe(media);
+	expect(t.summary().needsYou[0]?.title).toContain("move to 192.168.1.21?");
 });
 
 it("asks before it moves what somebody told the assistant is a server", async () => {

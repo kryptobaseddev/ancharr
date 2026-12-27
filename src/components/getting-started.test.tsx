@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
 import type { AISettings } from "#/lib/ai/settings";
@@ -9,7 +10,10 @@ import {
 	GettingStarted,
 	gettingStartedSteps,
 } from "./getting-started";
-import { parseGettingStartedGoals } from "./getting-started-model";
+import {
+	parseGettingStartedGoals,
+	type WizardSnapshot,
+} from "./getting-started-model";
 import {
 	choiceQuestion,
 	keyQuestion,
@@ -17,6 +21,8 @@ import {
 	view,
 } from "./live-setup.fixture";
 import { type SetupRunView, setupQueryKey } from "./setup-agent-client";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const emptyArchive = parseKnowledgeArchive({
 	version: 1,
@@ -587,4 +593,673 @@ it("keeps a compact return point on Overview and ignores malformed goals", () =>
 		"media",
 	]);
 	expect(parseGettingStartedGoals({ goals: ["ai"] })).toEqual([]);
+});
+
+it("requires a real network profile for devices and recognizes all Media group drivers", () => {
+	const hostOnlyArchive = parseKnowledgeArchive({
+		version: 1,
+		inventory: {
+			network: { gateway: {}, dns: {} },
+			hosts: [
+				{
+					id: "server",
+					name: "Test server",
+					role: "Compute",
+					ip: "192.0.2.10",
+				},
+			],
+		},
+		facts: [],
+	});
+	expect(
+		gettingStartedSteps(["infrastructure"], hostOnlyArchive, []).find(
+			(step) => step.id === "devices",
+		),
+	).toMatchObject({
+		done: false,
+		status: "Devices recorded · network profile still needed",
+	});
+
+	const networkOnlyArchive = parseKnowledgeArchive({
+		version: 1,
+		inventory: {
+			network: { dns: { provider: "Technitium" } },
+		},
+		facts: [],
+	});
+	expect(
+		gettingStartedSteps(["infrastructure"], networkOnlyArchive, []).find(
+			(step) => step.id === "devices",
+		),
+	).toMatchObject({
+		done: false,
+		status: "Network recorded · add a device",
+	});
+
+	for (const driver of ["prowlarr", "bazarr"] as const) {
+		const mediaStep = gettingStartedSteps(
+			["media"],
+			emptyArchive,
+			[
+				{
+					...docker,
+					id: `media-${driver}`,
+					driver,
+					reading: {
+						ok: true,
+						checkedAt: "2030-01-01T00:50:00Z",
+						detail: "",
+						items: [],
+					},
+				},
+			],
+			undefined,
+			undefined,
+			now,
+		).find((step) => step.id === "media");
+		expect(mediaStep).toMatchObject({ done: true, status: undefined });
+	}
+});
+
+it("never marks unchosen Ollama or unready BYOK complete, surfaces failed checks, and rejects future MCP reads", () => {
+	expect(
+		gettingStartedSteps(
+			["ai"],
+			emptyArchive,
+			[],
+			{ ...localAI, source: "default", checked: true },
+			0,
+			now,
+		).find((step) => step.id === "ai"),
+	).toMatchObject({ done: false, status: undefined });
+
+	expect(
+		gettingStartedSteps(
+			["ai"],
+			emptyArchive,
+			[],
+			{
+				...localAI,
+				source: "saved",
+				provider: "openai",
+				cloudContextAllowed: true,
+				checked: true,
+			},
+			0,
+			now,
+		).find((step) => step.id === "ai"),
+	).toMatchObject({
+		done: false,
+		status: "Provider chosen · API key needed",
+	});
+
+	expect(
+		gettingStartedSteps(
+			["ai"],
+			emptyArchive,
+			[],
+			{
+				...localAI,
+				source: "saved",
+				checked: false,
+				lastCheck: {
+					provider: "ollama",
+					model: "llama3.2",
+					ok: false,
+					cause: "ollama-down",
+					at: "2030-01-01T00:55:00Z",
+				},
+			},
+			0,
+			now,
+		).find((step) => step.id === "ai"),
+	).toMatchObject({
+		done: false,
+		status: "Configured · last connection check failed",
+	});
+
+	expect(
+		gettingStartedSteps(
+			["ai"],
+			emptyArchive,
+			[],
+			{
+				...localAI,
+				lastMcpRead: { action: "hub_briefing", at: "2030-01-01T01:10:00Z" },
+			},
+			1,
+			now,
+		).find((step) => step.id === "mcp"),
+	).toMatchObject({
+		done: false,
+		status: "Active key issued · no successful read yet",
+	});
+});
+
+it("respects parent wizard snapshot, loading suppression, skipped state, and retryable errors", () => {
+	const renderCollapsedWith = (
+		overrides: Partial<Parameters<typeof GettingStarted>[0]>,
+	) => {
+		const client = new QueryClient();
+		client.setQueryData(setupQueryKey(props.userId), {
+			view: null,
+			suggestedRange: null,
+			excludedRanges: [],
+		});
+		return renderToStaticMarkup(
+			<QueryClientProvider client={client}>
+				<GettingStarted {...props} expanded={false} {...overrides} />
+			</QueryClientProvider>,
+		);
+	};
+
+	const completedWizard: WizardSnapshot = {
+		enabled: false,
+		goals: ["ai"],
+		outcome: "completed",
+		updatedAt: "2030-01-01T00:00:00Z",
+		serverBacked: true,
+	};
+	expect(renderCollapsedWith({ wizard: completedWizard })).toBe("");
+
+	const skippedWizard: WizardSnapshot = {
+		enabled: false,
+		goals: ["infrastructure"],
+		outcome: "skipped",
+		updatedAt: "2030-01-01T00:00:00Z",
+		serverBacked: true,
+	};
+	const skippedHtml = renderCollapsedWith({ wizard: skippedWizard });
+	expect(skippedHtml).toContain("Setup paused");
+	expect(skippedHtml).toContain("Resume setup");
+
+	// While wizard state is still loading, suppress the setup card; if loading failed, show retryable alert.
+	expect(renderCollapsedWith({ wizardLoaded: false })).toBe("");
+	const errorHtml = renderCollapsedWith({
+		wizardLoaded: false,
+		error: true,
+		onRetry: () => undefined,
+	});
+	expect(errorHtml).toContain('role="alert"');
+	expect(errorHtml).toContain("Try again");
+});
+
+it("suppresses stale or default collapsed SetupCard state when managed wizard fetch fails and restores after retry", async () => {
+	const store = new Map<string, string>([
+		["ancharr:getting-started:owner-test:mode", "manual"],
+		["ancharr:getting-started:owner-test", JSON.stringify(["infrastructure"])],
+	]);
+	vi.stubGlobal("window", {
+		localStorage: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				store.set(key, value);
+			},
+		},
+	});
+
+	const verifiedDocker: Provider = {
+		...docker,
+		reading: {
+			ok: true,
+			checkedAt: new Date(Date.now() - 60_000).toISOString(),
+			detail: "",
+			items: [
+				{
+					id: "container:test",
+					name: "Test",
+					kind: "container",
+					status: "running",
+				},
+			],
+		},
+	};
+	const client = new QueryClient();
+	client.setQueryData(setupQueryKey(props.userId), {
+		view: null,
+		suggestedRange: null,
+		excludedRanges: [],
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(
+			async () =>
+				new Response(
+					JSON.stringify({
+						view: null,
+						suggestedRange: null,
+						excludedRanges: [],
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+		),
+	);
+
+	const onWizardChange = vi.fn();
+	const onRetry = vi.fn();
+	const renderManaged = (
+		overrides: Partial<Parameters<typeof GettingStarted>[0]>,
+	) => (
+		<QueryClientProvider client={client}>
+			<GettingStarted
+				{...props}
+				archive={readyArchive}
+				providers={[verifiedDocker]}
+				expanded={false}
+				onWizardChange={onWizardChange}
+				onRetry={onRetry}
+				{...overrides}
+			/>
+		</QueryClientProvider>
+	);
+
+	// Managed initial fetch failed: Hub sets wizardLoading=false (wizardLoaded=true) and wizardError=true.
+	let renderer!: ReactTestRenderer;
+	await act(async () => {
+		renderer = create(
+			renderManaged({
+				wizard: undefined,
+				wizardLoaded: true,
+				saving: false,
+				error: true,
+			}),
+		);
+	});
+
+	const failedText = textOf(renderer.toJSON());
+	expect(failedText).toContain("Could not load or save the setup setting");
+	expect(failedText).toContain("Try again");
+	expect(failedText).not.toContain("Your setup guide is complete");
+	expect(failedText).not.toContain("Finish connecting your hub");
+	expect(failedText).not.toContain("Setup paused");
+	expect(failedText).not.toContain("steps complete");
+	expect(failedText).not.toContain("Resume setup");
+	expect(failedText).not.toContain("Open setup");
+
+	// Also suppress stale server snapshot when a subsequent managed refresh fails.
+	const staleSnapshot: WizardSnapshot = {
+		enabled: false,
+		goals: ["infrastructure"],
+		outcome: "skipped",
+		updatedAt: "2030-01-01T00:00:00Z",
+		serverBacked: true,
+	};
+	await act(async () => {
+		renderer.update(
+			renderManaged({
+				wizard: staleSnapshot,
+				wizardLoaded: true,
+				saving: false,
+				error: true,
+			}),
+		);
+	});
+	const staleFailedText = textOf(renderer.toJSON());
+	expect(staleFailedText).toContain("Could not load or save the setup setting");
+	expect(staleFailedText).not.toContain("Setup paused");
+	expect(staleFailedText).not.toContain("steps complete");
+	expect(staleFailedText).not.toContain("Resume setup");
+
+	// Clicking Try again invokes the managed retry handler.
+	const retryButton = renderer.root
+		.findAllByType("button")
+		.find((btn) => btn.props.children === "Try again");
+	expect(retryButton).toBeDefined();
+	expect(retryButton?.props.disabled).toBe(false);
+	await act(async () => {
+		retryButton?.props.onClick();
+	});
+	expect(onRetry).toHaveBeenCalledTimes(1);
+
+	// During retry loading, suppress the card cleanly.
+	await act(async () => {
+		renderer.update(
+			renderManaged({
+				wizard: undefined,
+				wizardLoaded: false,
+				saving: true,
+				error: false,
+			}),
+		);
+	});
+	expect(renderer.toJSON()).toBeNull();
+
+	// After retry succeeds with a server-backed snapshot, render the real loaded state.
+	await act(async () => {
+		renderer.update(
+			renderManaged({
+				wizard: {
+					enabled: false,
+					goals: ["infrastructure"],
+					outcome: "skipped",
+					updatedAt: "2030-01-01T00:05:00Z",
+					serverBacked: true,
+				},
+				wizardLoaded: true,
+				saving: false,
+				error: false,
+			}),
+		);
+	});
+	const recoveredText = textOf(renderer.toJSON());
+	expect(recoveredText).toContain("Setup paused");
+	expect(recoveredText).toContain("4 of 4 steps complete");
+	expect(recoveredText).toContain("Resume setup");
+	expect(recoveredText).not.toContain(
+		"Could not load or save the setup setting",
+	);
+
+	// Legitimate non-server-backed local fallback state still renders when loaded without error.
+	await act(async () => {
+		renderer.update(
+			renderManaged({
+				wizard: {
+					enabled: true,
+					goals: [],
+					outcome: null,
+					updatedAt: null,
+					serverBacked: false,
+				},
+				wizardLoaded: true,
+				saving: false,
+				error: false,
+			}),
+		);
+	});
+	const localText = textOf(renderer.toJSON());
+	expect(localText).toContain("Your setup guide is complete");
+	expect(localText).toContain("4 of 4 steps complete");
+	expect(localText).toContain("Resume setup");
+
+	await act(async () => {
+		renderer.unmount();
+	});
+	client.clear();
+});
+
+function textOf(node: unknown): string {
+	if (typeof node === "string" || typeof node === "number") return String(node);
+	if (Array.isArray(node)) return node.map(textOf).join("");
+	if (node && typeof node === "object" && "children" in node)
+		return textOf((node as { children?: unknown }).children);
+	return "";
+}
+
+it("supports changing saved goals with validation, preserves partial AI/MCP progress on fetch error, and calls onUnauthorized on 401", async () => {
+	const jsonResponse = (body: unknown, status = 200) =>
+		new Response(JSON.stringify(body), {
+			status,
+			headers: { "Content-Type": "application/json" },
+		});
+
+	const fetchMock = vi.fn(
+		async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "/api/setup?wizard" && init?.method === "POST") {
+				const update = JSON.parse(String(init.body));
+				return jsonResponse({
+					enabled: true,
+					goals: update.goals,
+					outcome: null,
+					updatedAt: "2030-01-01T00:00:00Z",
+				});
+			}
+			if (url === "/api/ai/settings") {
+				return jsonResponse({ ...localAI, source: "saved", checked: true });
+			}
+			if (url === "/api/agent-keys") {
+				return jsonResponse({ error: "unavailable" }, 500);
+			}
+			return jsonResponse({
+				enabled: true,
+				goals: ["ai"],
+				outcome: null,
+				updatedAt: "2030-01-01T00:00:00Z",
+			});
+		},
+	);
+	vi.stubGlobal("fetch", fetchMock);
+
+	const onWizardChange = vi.fn();
+	const onUnauthorized = vi.fn();
+	const wizard: WizardSnapshot = {
+		enabled: true,
+		goals: ["ai"],
+		outcome: null,
+		updatedAt: "2030-01-01T00:00:00Z",
+		serverBacked: true,
+	};
+
+	let renderer!: ReactTestRenderer;
+	await act(async () => {
+		renderer = create(
+			<GettingStarted
+				{...props}
+				wizard={wizard}
+				wizardLoaded
+				onWizardChange={onWizardChange}
+				onUnauthorized={onUnauthorized}
+			/>,
+		);
+	});
+	// Flush Promise.allSettled microtasks for AI/MCP progress fetch.
+	await act(async () => {
+		await Promise.resolve();
+	});
+
+	// AI step reflects the verified setting even though /api/agent-keys returned 500.
+	const renderedText = textOf(renderer.toJSON());
+	expect(renderedText).toContain("1 of 3 complete");
+	expect(renderedText).toContain("AI or MCP progress is unavailable");
+	expect(renderedText).toContain("Change goals");
+
+	// Open Change goals editor and submit empty selection to verify accessible validation alert.
+	const changeButton = renderer.root
+		.findAllByType("button")
+		.find((btn) => btn.props.children === "Change goals");
+	expect(changeButton).toBeDefined();
+	await act(async () => {
+		changeButton?.props.onClick();
+	});
+	expect(textOf(renderer.toJSON())).toContain("Update my setup guide");
+	expect(textOf(renderer.toJSON())).toContain("Back to checklist");
+
+	const form = renderer.root.findByType("form");
+	vi.stubGlobal(
+		"FormData",
+		class {
+			getAll() {
+				return [];
+			}
+		},
+	);
+	await act(async () => {
+		form.props.onSubmit({
+			preventDefault: () => undefined,
+			currentTarget: {},
+		});
+	});
+	expect(textOf(renderer.toJSON())).toContain(
+		"Choose at least one goal to build your setup guide.",
+	);
+
+	vi.stubGlobal(
+		"FormData",
+		class {
+			getAll() {
+				return ["infrastructure", "ai"];
+			}
+		},
+	);
+	await act(async () => {
+		form.props.onSubmit({
+			preventDefault: () => undefined,
+			currentTarget: {},
+		});
+		await Promise.resolve();
+	});
+	expect(onWizardChange).toHaveBeenCalledWith(
+		expect.objectContaining({
+			goals: ["infrastructure", "ai"],
+			serverBacked: true,
+		}),
+	);
+
+	// 401 from /api/agent-keys triggers onUnauthorized immediately.
+	fetchMock.mockImplementationOnce(async () => jsonResponse(localAI));
+	fetchMock.mockImplementationOnce(async () =>
+		jsonResponse({ error: "unauthorized" }, 401),
+	);
+	const retryProgress = renderer.root
+		.findAllByType("button")
+		.find((btn) => btn.props.children === "Try again");
+	expect(retryProgress).toBeDefined();
+	await act(async () => {
+		retryProgress?.props.onClick();
+		await Promise.resolve();
+	});
+	expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+	await act(async () => {
+		renderer.unmount();
+	});
+});
+
+it("clears stale completed outcome when standalone readWizard sees reopened guide", async () => {
+	const jsonResponse = (body: unknown) =>
+		new Response(JSON.stringify(body), {
+			status: 200,
+			headers: { "Content-Type": "application/json" },
+		});
+	const wizardResponses = [
+		{
+			enabled: false,
+			goals: ["media"],
+			outcome: "completed",
+			updatedAt: "2030-01-01T00:00:00Z",
+		},
+		{
+			enabled: false,
+			goals: ["media"],
+			outcome: "completed",
+			updatedAt: "2030-01-01T00:01:00Z",
+		},
+		{
+			enabled: true,
+			goals: ["media"],
+			outcome: null,
+			updatedAt: "2030-01-01T00:05:00Z",
+		},
+	];
+	const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+		if (String(input) === "/api/setup?wizard") {
+			return jsonResponse(wizardResponses.shift() ?? { enabled: true });
+		}
+		return jsonResponse({
+			view: null,
+			suggestedRange: null,
+			excludedRanges: [],
+		});
+	});
+	vi.stubGlobal("fetch", fetchMock);
+
+	const client = new QueryClient();
+	client.setQueryData(setupQueryKey(props.userId), {
+		view: null,
+		suggestedRange: null,
+		excludedRanges: [],
+	});
+
+	let renderer!: ReactTestRenderer;
+	await act(async () => {
+		renderer = create(
+			<QueryClientProvider client={client}>
+				<GettingStarted {...props} expanded={false} />
+			</QueryClientProvider>,
+		);
+		await Promise.resolve();
+	});
+	// Completed outcome hides the collapsed SetupCard.
+	expect(renderer.toJSON()).toBeNull();
+
+	// Reopening via expanded toggle and returning to collapsed clears stale outcome.
+	await act(async () => {
+		renderer.update(
+			<QueryClientProvider client={client}>
+				<GettingStarted {...props} expanded />
+			</QueryClientProvider>,
+		);
+		await Promise.resolve();
+	});
+	await act(async () => {
+		renderer.update(
+			<QueryClientProvider client={client}>
+				<GettingStarted {...props} expanded={false} />
+			</QueryClientProvider>,
+		);
+		await Promise.resolve();
+	});
+	expect(textOf(renderer.toJSON())).toContain("Finish connecting your hub");
+
+	await act(async () => {
+		renderer.unmount();
+	});
+	client.clear();
+});
+
+it("falls back to per-user localStorage goal persistence when serverBacked is false", async () => {
+	const store = new Map<string, string>();
+	vi.stubGlobal("window", {
+		localStorage: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				store.set(key, value);
+			},
+		},
+	});
+	const fetchMock = vi.fn(
+		async () =>
+			new Response(JSON.stringify({ enabled: true }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+	);
+	vi.stubGlobal("fetch", fetchMock);
+	store.set("ancharr:getting-started:owner-test:mode", "manual");
+
+	let renderer!: ReactTestRenderer;
+	await act(async () => {
+		renderer = create(<GettingStarted {...props} expanded />);
+		await Promise.resolve();
+	});
+
+	vi.stubGlobal(
+		"FormData",
+		class {
+			getAll() {
+				return ["smart"];
+			}
+		},
+	);
+	const form = renderer.root.findByType("form");
+	await act(async () => {
+		form.props.onSubmit({
+			preventDefault: () => undefined,
+			currentTarget: {},
+		});
+		await Promise.resolve();
+	});
+
+	expect(store.get("ancharr:getting-started:owner-test")).toBe(
+		JSON.stringify(["smart"]),
+	);
+	expect(fetchMock).toHaveBeenCalledTimes(1);
+	expect(textOf(renderer.toJSON())).toContain("Review smart home access");
+
+	await act(async () => {
+		renderer.unmount();
+	});
 });
