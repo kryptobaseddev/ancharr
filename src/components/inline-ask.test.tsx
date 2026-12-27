@@ -122,7 +122,7 @@ it("keeps an open conversation across pages and relabels only the next question"
 		expect(leaving).toContain("leaveAssistant()");
 		expect(leaving).not.toContain("clearAssistantHandoff()");
 	}
-	expect(body("navigate", "navigate();")).toContain(
+	expect(body("syncRoute", "syncRoute(routerRoute)")).toContain(
 		"if (!askOpen.current) setAssistantHandoff(nextHandoff)",
 	);
 	expect(body("closeInlineAsk", "function openAssistantHandoff(")).toContain(
