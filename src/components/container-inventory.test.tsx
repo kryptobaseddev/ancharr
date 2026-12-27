@@ -28,6 +28,10 @@ const providers: Provider[] = [
 						state: "running",
 						image: "linuxserver/bazarr",
 						ports: "6767:6767",
+						stack: "media",
+						cpu: "12.5",
+						memory: "40.0",
+						memoryBytes: "838860800",
 					},
 				},
 			],
@@ -63,6 +67,9 @@ it("offers Link service to admins only and hides the section in the sample", () 
 	expect(admin).toContain('data-container-link="dock:container:abc"');
 	expect(admin).toContain("1 container · 1 running");
 	expect(admin).toContain("6767 → 6767");
+	expect(admin).toContain("media");
+	expect(admin).toContain("12.5%");
+	expect(admin).toContain("800.0 MB");
 	expect(render(false, false)).not.toContain("data-container-link");
 	expect(render(true, true, true)).toBe("");
 });
@@ -72,6 +79,9 @@ it("keeps container state and Docker healthcheck apart without claiming app heal
 	const fields = Object.fromEntries(containerFields(row));
 	expect(fields["Container state"]).toBe("Running");
 	expect(fields["Docker healthcheck"]).toBe("None reported");
+	expect(fields["Compose stack"]).toBe("media");
+	expect(fields.CPU).toBe("12.5%");
+	expect(fields.Memory).toBe("800.0 MB · 40.0%");
 	expect(fields.Application).toBe("Not checked by Docker inventory");
 	expect(JSON.stringify(fields)).not.toMatch(/192\.0\.2\.5|verified ·|online/i);
 });

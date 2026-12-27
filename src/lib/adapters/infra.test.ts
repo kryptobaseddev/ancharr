@@ -540,7 +540,10 @@ it("reads Docker container health through the connector with GET only", async ()
 							none: { IPAddress: "" },
 						},
 					},
-					Labels: { "com.example.secret": "do-not-read" },
+					Labels: {
+						"com.docker.compose.project": "media",
+						"com.example.secret": "do-not-read",
+					},
 					Command: "/run --token x",
 					Mounts: [{ Source: "/srv/private" }],
 				},
@@ -552,6 +555,23 @@ it("reads Docker container health through the connector with GET only", async ()
 					Status: "Exited (0) 3 hours ago",
 				},
 			],
+			"GET /version": { ApiVersion: "1.57" },
+			"GET /containers/abcdef0123456789/stats?stream=false&one-shot=true": {
+				cpu_stats: {
+					cpu_usage: { total_usage: 300 },
+					system_cpu_usage: 1_000,
+					online_cpus: 2,
+				},
+				precpu_stats: {
+					cpu_usage: { total_usage: 100 },
+					system_cpu_usage: 500,
+				},
+				memory_stats: {
+					usage: 1_000,
+					limit: 2_000,
+					stats: { total_inactive_file: 200 },
+				},
+			},
 		},
 	);
 	expect(await result).toEqual([
@@ -567,6 +587,10 @@ it("reads Docker container health through the connector with GET only", async ()
 				health: "healthy",
 				ports: "8096:8096",
 				addresses: "172.18.0.9",
+				stack: "media",
+				cpu: "80.0",
+				memory: "40.0",
+				memoryBytes: "800",
 			},
 		},
 		{
@@ -580,6 +604,12 @@ it("reads Docker container health through the connector with GET only", async ()
 	]);
 	expect(calls).toEqual([
 		{ method: "GET", path: "/containers/json?all=1", headers: {} },
+		{ method: "GET", path: "/version", headers: {} },
+		{
+			method: "GET",
+			path: "/containers/abcdef0123456789/stats?stream=false&one-shot=true",
+			headers: {},
+		},
 	]);
 });
 

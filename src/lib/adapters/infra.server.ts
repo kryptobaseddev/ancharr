@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { macAddress } from "#/lib/discovery/identity";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
+import { readDockerStats } from "./docker-stats.server";
 import { readOwnHost } from "./host-vitals.server";
 import { readNas } from "./nas.server";
 import type { ProviderReader, ProviderRequest } from "./provider-fetch.server";
@@ -649,17 +650,19 @@ export function publishedPorts(ports: unknown): string {
 	return [...pairs].slice(0, 8).join(",");
 }
 
-/** Docker connector (read-only socket proxy): GET /containers/json?all=1. */
+/** Docker connector (read-only socket proxy): container list, version and bounded one-shot stats. */
 async function docker(
 	token: string | undefined,
 	request: ProviderRequest,
 	onVitals: Parameters<ProviderReader>[3],
 ) {
+	const auth = bearer(token);
 	const [answer, own] = await Promise.all([
-		request("/containers/json?all=1", bearer(token)),
+		request("/containers/json?all=1", auth),
 		readOwnHost(),
 	]);
 	const containers = list(answer).map(record);
+	const stats = await readDockerStats(containers, request, auth);
 	// Ancharr's own container in this list proves that this is the machine it can read.
 	if (own && containers.some(({ Id }) => text(Id) === own.container))
 		onVitals?.(own.vitals);
@@ -684,8 +687,13 @@ async function docker(
 					.filter(isPrivateIpv4),
 				labelMax,
 			);
+			const id = text(container.Id);
+			const stack = text(
+				record(container.Labels)["com.docker.compose.project"],
+			).slice(0, labelMax);
+			const usage = stats.get(id);
 			return {
-				id: `container:${text(container.Id).slice(0, 12)}`,
+				id: `container:${id.slice(0, 12)}`,
 				name:
 					text(list(container.Names)[0]).replace(/^\//, "") ||
 					text(container.Id).slice(0, 12),
@@ -698,6 +706,14 @@ async function docker(
 					...(health && { health }),
 					...(ports && { ports }),
 					...(addresses && { addresses }),
+					...(stack && { stack }),
+					...(usage?.cpu !== undefined && { cpu: usage.cpu.toFixed(1) }),
+					...(usage?.memory !== undefined && {
+						memory: usage.memory.toFixed(1),
+					}),
+					...(usage?.memoryBytes !== undefined && {
+						memoryBytes: String(usage.memoryBytes),
+					}),
 				},
 			};
 		}),

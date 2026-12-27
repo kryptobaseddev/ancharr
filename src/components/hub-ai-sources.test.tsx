@@ -1,0 +1,153 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { AnswerSources, answerSources, sourceAge } from "./hub-ai-sources";
+
+const now = Date.parse("2030-01-02T12:00:00Z");
+const checkedAt = "2030-01-02T10:30:00Z";
+const textMessage = (text: string) => ({
+	role: "assistant",
+	parts: [{ type: "text", content: text }],
+});
+
+it("lists the actual provider and item readings used, with age and links", () => {
+	const messages = [
+		{ role: "user", parts: [{ type: "text", content: "How is Docker?" }] },
+		{
+			role: "assistant",
+			parts: [
+				{
+					type: "tool-result",
+					toolCallId: "call-1",
+					name: "connections_readings",
+					state: "output-available",
+					content: JSON.stringify([
+						{
+							providerId: "docker/main",
+							name: "Media Docker",
+							checkedAt,
+							items: [
+								{ id: "container:abc", name: "bazarr", status: "running" },
+							],
+						},
+					]),
+				},
+				{ type: "text", content: "Invented Source: not-a-real-record" },
+			],
+		},
+	];
+	const sources = answerSources(messages, 1);
+	expect(sources).toEqual([
+		{
+			key: "reading:docker/main:Media Docker",
+			label: "Media Docker",
+			href: "#connections/docker%2Fmain",
+			checkedAt,
+		},
+		{
+			key: "reading:docker/main:container:abc",
+			label: "bazarr",
+			href: "#connections/docker%2Fmain",
+			checkedAt,
+		},
+	]);
+	expect(sourceAge(checkedAt, now)).toBe("1h old");
+	expect(JSON.stringify(sources)).not.toContain("not-a-real-record");
+	const html = renderToStaticMarkup(
+		<AnswerSources sources={sources} now={now} />,
+	);
+	expect(html).toContain("Sources · 2");
+	expect(html).toContain("1h old");
+	expect(html).toContain('href="#connections/docker%2Fmain"');
+});
+
+it("uses tool-call names when results omit them and reports undated record age", () => {
+	const messages = [
+		{ role: "user", parts: [{ type: "text", content: "What is recorded?" }] },
+		{
+			role: "assistant",
+			parts: [
+				{
+					type: "tool-call",
+					id: "call-kb",
+					name: "kb_search",
+					state: "output-available",
+				},
+				{
+					type: "tool-result",
+					toolCallId: "call-kb",
+					state: "output-available",
+					content: JSON.stringify({
+						hosts: [{ id: "nas 1", name: "Main NAS" }],
+						services: [],
+						facts: [{ slug: "backup-note", title: "Backup note" }],
+					}),
+				},
+				{ type: "text", content: "The records are listed." },
+			],
+		},
+	];
+	expect(answerSources(messages, 1)).toEqual([
+		{
+			key: "host:nas 1",
+			label: "Main NAS",
+			href: "#devices/nas%201",
+		},
+		{
+			key: "fact:backup-note",
+			label: "Backup note",
+			href: "#knowledge",
+		},
+	]);
+	expect(sourceAge(undefined, now)).toBe("age not reported");
+});
+
+it("does not leak sources or failed results into another answer", () => {
+	const messages = [
+		{ role: "user", parts: [{ type: "text", content: "First" }] },
+		{
+			role: "assistant",
+			parts: [
+				{
+					type: "tool-result",
+					toolCallId: "call-1",
+					name: "kb_list_readings",
+					state: "output-available",
+					content: JSON.stringify([
+						{
+							providerId: "plex",
+							itemId: "library:movies",
+							summary: "Plex · Movies",
+							checkedAt,
+						},
+					]),
+				},
+				{ type: "text", content: "First answer" },
+			],
+		},
+		{ role: "user", parts: [{ type: "text", content: "Second" }] },
+		{
+			role: "assistant",
+			parts: [
+				{
+					type: "tool-result",
+					toolCallId: "call-2",
+					name: "kb_list_readings",
+					state: "error",
+					content: JSON.stringify([{ providerId: "secret", name: "Hidden" }]),
+				},
+				{ type: "text", content: "Second answer" },
+			],
+		},
+		textMessage("Third answer"),
+	];
+	expect(answerSources(messages, 1)).toEqual([
+		{
+			key: "reading:plex:library:movies",
+			label: "Plex · Movies",
+			href: "#connections/plex",
+			checkedAt,
+		},
+	]);
+	expect(answerSources(messages, 3)).toEqual([]);
+	expect(answerSources(messages, 4)).toEqual([]);
+});

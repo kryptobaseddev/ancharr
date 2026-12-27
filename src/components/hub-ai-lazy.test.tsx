@@ -373,8 +373,9 @@ function seedHub(client: QueryClient) {
 async function mountHub(
 	client: QueryClient,
 	onApproved: () => Promise<void>,
-	initialView?: "chat" | "settings",
+	initialView?: "chat" | "settings" | "mcp",
 	onUnauthorized: () => void = () => undefined,
+	onAdminKeys?: () => void,
 ) {
 	let tree: ReactTestRenderer | undefined;
 	await act(async () => {
@@ -383,6 +384,7 @@ async function mountHub(
 				<HubAI
 					userId="owner-a"
 					initialView={initialView}
+					onAdminKeys={onAdminKeys}
 					onKnowledge={() => undefined}
 					onApproved={onApproved}
 					onUnauthorized={onUnauthorized}
@@ -411,6 +413,77 @@ function mockHubWrites() {
 	vi.stubGlobal("fetch", fetchMock);
 	return { resolveWrite: (response: Response) => resolveWrite(response) };
 }
+
+it("never asks for MCP keys for somebody who is not an administrator", async () => {
+	setActiveSnapshotOwner(hubOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	seedHub(client);
+	const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+		hubJson(String(input) === "/api/ai/settings" ? hubSettings : hubCatalog),
+	);
+	vi.stubGlobal("fetch", fetchMock);
+	const tree = await mountHub(client, async () => undefined, "mcp");
+	expect(fetchMock.mock.calls.map(([input]) => String(input))).not.toContain(
+		"/api/agent-keys",
+	);
+	expect(JSON.stringify(tree.toJSON())).not.toContain("Active MCP clients");
+	await act(async () => tree.unmount());
+	client.clear();
+});
+
+it("loads active MCP key metadata through the admin session endpoint", async () => {
+	setActiveSnapshotOwner(hubOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	seedHub(client);
+	const fetchMock = vi.fn(
+		async (input: RequestInfo | URL, init?: RequestInit) => {
+			const path = String(input);
+			if (path === "/api/agent-keys") {
+				expect(init?.credentials).toBe("same-origin");
+				expect(init?.method).toBeUndefined();
+				expect(new Headers(init?.headers).has("authorization")).toBe(false);
+				return hubJson({
+					keys: [
+						{
+							id: "key-a",
+							name: "Synthetic home agent",
+							maskedKey: "ak_••••••••",
+							prefix: "ak_",
+							scope: "propose",
+							enabled: true,
+							createdAt: "2030-01-01T00:00:00Z",
+							expiresAt: null,
+							lastRequest: "2030-01-02T11:45:00Z",
+						},
+					],
+				});
+			}
+			if (path === "/api/ai/settings") return hubJson(hubSettings);
+			if (path === "/api/actions") return hubJson(hubCatalog);
+			throw new Error(`Unexpected request: ${path}`);
+		},
+	);
+	vi.stubGlobal("fetch", fetchMock);
+	const tree = await mountHub(
+		client,
+		async () => undefined,
+		"mcp",
+		() => undefined,
+		() => undefined,
+	);
+	await act(async () => {
+		await vi.waitFor(() =>
+			expect(JSON.stringify(tree.toJSON())).toContain("Synthetic home agent"),
+		);
+	});
+	expect(JSON.stringify(tree.toJSON())).toContain("Read + propose");
+	expect(fetchMock).toHaveBeenCalledWith(
+		"/api/agent-keys",
+		expect.objectContaining({ credentials: "same-origin", cache: "no-store" }),
+	);
+	await act(async () => tree.unmount());
+	client.clear();
+});
 
 it.each([
 	"sign-out",

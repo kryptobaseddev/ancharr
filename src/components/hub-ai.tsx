@@ -31,6 +31,7 @@ import {
 } from "#/components/ai-setup";
 import { AssistantChanges } from "#/components/assistant-changes";
 import { AssistantMessage } from "#/components/hub-ai-message";
+import { AnswerSources, answerSources } from "#/components/hub-ai-sources";
 import {
 	type AssistantContext,
 	AssistantContextBanner,
@@ -74,7 +75,13 @@ import {
 	type PrivateSnapshotReadToken,
 } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
-import { SessionChangedError, sessionRequest } from "#/lib/owner-request";
+import {
+	SessionChangedError,
+	sessionFetch,
+	sessionRequest,
+} from "#/lib/owner-request";
+import type { AgentKeySummary } from "./agent-keys";
+import { McpActiveKeys } from "./mcp-active-keys";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
 const actionsPath = "/api/actions";
@@ -306,6 +313,21 @@ export function HubAI({
 		...actionCatalogQuery(userId ?? "signed-out"),
 		enabled: !!userId,
 	});
+	const mcpKeysQuery = useQuery({
+		queryKey: [...hubAiQueryKey(userId ?? "signed-out"), "mcp-keys"],
+		// Only administrators may list keys; onAdminKeys is given to them alone.
+		enabled: !!userId && !!onAdminKeys && view === "mcp",
+		queryFn: async () => {
+			const response = await sessionFetch("/api/agent-keys", {
+				credentials: "same-origin",
+				cache: "no-store",
+				redirect: "error",
+			});
+			if (!response.ok) throw response;
+			const body = (await response.json()) as { keys: AgentKeySummary[] };
+			return body.keys;
+		},
+	});
 	const settings = userId ? settingsQuery.data : undefined;
 	const catalog = userId ? catalogQuery.data : undefined;
 	const [notice, setNotice] = useState("");
@@ -349,9 +371,11 @@ export function HubAI({
 		}
 		onClearContext?.();
 	}
-	const unauthorized = [settingsQuery.error, catalogQuery.error].some(
-		(error) => error instanceof Response && error.status === 401,
-	);
+	const unauthorized = [
+		settingsQuery.error,
+		catalogQuery.error,
+		mcpKeysQuery.error,
+	].some((error) => error instanceof Response && error.status === 401);
 	useEffect(() => {
 		if (unauthorized) onUnauthorized();
 	}, [onUnauthorized, unauthorized]);
@@ -365,7 +389,8 @@ export function HubAI({
 		[queryClient, userId],
 	);
 	const queryNotice =
-		!unauthorized && (settingsQuery.isError || catalogQuery.isError)
+		!unauthorized &&
+		(settingsQuery.isError || catalogQuery.isError || mcpKeysQuery.isError)
 			? "Could not refresh access. Check the connection and try again."
 			: "";
 	const shownNotice = notice || queryNotice;
@@ -574,6 +599,13 @@ export function HubAI({
 					)}
 					{view === "mcp" && (
 						<>
+							{onAdminKeys && (
+								<McpActiveKeys
+									keys={mcpKeysQuery.data ?? []}
+									loading={mcpKeysQuery.isPending}
+									failed={mcpKeysQuery.isError}
+								/>
+							)}
 							{settings && (
 								<McpFirstRead
 									heading={Heading}
@@ -927,6 +959,7 @@ function Conversation({
 							<div key={message.id} className="hub-card space-y-2">
 								<p className="font-semibold text-primary">Hub AI</p>
 								<AssistantMessage text={text} streaming={streaming} />
+								<AnswerSources sources={answerSources(messages, index)} />
 							</div>
 						);
 					}

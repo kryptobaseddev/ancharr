@@ -1460,7 +1460,12 @@ it("refreshes the provider via /api/providers poll after pause confirms so Pause
 						{ name: "verify", status: "succeeded", createdAt: savedCheckedAt },
 					],
 				};
-				jobs = [settled, ...jobs.filter(({ id }) => id !== settled.id)];
+				jobs = [
+					settled,
+					...jobs.filter(
+						(entry) => (entry as { id?: string }).id !== settled.id,
+					),
+				];
 				return Response.json({ job: settled });
 			}
 			throw new Error(

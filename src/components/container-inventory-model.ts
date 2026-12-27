@@ -57,6 +57,10 @@ export interface ContainerRow {
 	image?: string;
 	state?: string;
 	health?: string;
+	stack?: string;
+	cpu?: number;
+	memory?: number;
+	memoryBytes?: number;
 	detail?: string;
 	ports: PortPair[];
 	/** False on readings saved before ports were recorded, so absence is unknown there. */
@@ -81,6 +85,12 @@ export interface ContainerSource {
 
 const isPort = (value: number) =>
 	Number.isInteger(value) && value >= 1 && value <= 65535;
+
+function readingNumber(value?: string): number | undefined {
+	if (value === undefined || value.trim() === "") return undefined;
+	const parsed = Number(value);
+	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
 
 /** Re-validates the stored "host:internal" list; anything malformed is dropped. */
 export function parsePorts(value?: string): PortPair[] {
@@ -181,6 +191,10 @@ export function containerInventory(
 				image: labels.image,
 				state,
 				health,
+				stack: labels.stack || undefined,
+				cpu: readingNumber(labels.cpu),
+				memory: readingNumber(labels.memory),
+				memoryBytes: readingNumber(labels.memoryBytes),
 				detail: item.detail,
 				ports,
 				portsKnown,
@@ -204,6 +218,12 @@ export function containerInventory(
 	}
 	for (const row of rows)
 		row.duplicate = (providersByName.get(row.name)?.size ?? 0) > 1;
+	rows.sort(
+		(a, b) =>
+			(a.stack ?? "￿").localeCompare(b.stack ?? "￿") ||
+			a.name.localeCompare(b.name) ||
+			a.source.localeCompare(b.source),
+	);
 	return { sources, rows };
 }
 
@@ -228,6 +248,7 @@ export function matchesSearch(row: ContainerRow, query: string) {
 		row.image,
 		row.state,
 		row.health,
+		row.stack,
 		row.source,
 		...row.ports.flatMap((p) => [String(p.host), String(p.internal)]),
 		...row.candidates.map((s) => s.name),

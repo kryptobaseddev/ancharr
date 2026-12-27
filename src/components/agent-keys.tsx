@@ -23,9 +23,9 @@ import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
 import { sessionFetch } from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
-type AgentKeyScope = "read" | "propose";
+export type AgentKeyScope = "read" | "propose";
 
-interface AgentKeySummary {
+export interface AgentKeySummary {
 	id: string;
 	name: string;
 	maskedKey: string;

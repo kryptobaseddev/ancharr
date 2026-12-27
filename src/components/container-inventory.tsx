@@ -36,6 +36,12 @@ const columns = column.columns([
 		id: "health",
 		header: "Docker healthcheck",
 	}),
+	column.accessor((row) => row.stack ?? "", { id: "stack", header: "Stack" }),
+	column.accessor((row) => row.cpu ?? -1, { id: "cpu", header: "CPU" }),
+	column.accessor((row) => row.memoryBytes ?? -1, {
+		id: "memory",
+		header: "Memory",
+	}),
 	column.accessor((row) => row.ports[0]?.host ?? 0, {
 		id: "ports",
 		header: "Published TCP",
@@ -58,6 +64,18 @@ const cap = (value?: string) =>
 	value ? value[0].toUpperCase() + value.slice(1) : undefined;
 const stateText = (row: ContainerRow) => cap(row.state) ?? "Not reported";
 const healthText = (row: ContainerRow) => cap(row.health) ?? "None reported";
+const percentText = (value?: number) =>
+	value === undefined ? "not read" : `${value.toFixed(1)}%`;
+const bytesText = (value?: number) => {
+	if (value === undefined) return "not read";
+	if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
+	if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+	return `${Math.round(value / 1024)} KB`;
+};
+const memoryText = (row: ContainerRow) =>
+	row.memoryBytes === undefined
+		? "not read"
+		: `${bytesText(row.memoryBytes)}${row.memory === undefined ? "" : ` · ${percentText(row.memory)}`}`;
 const checkedText = (iso?: string) =>
 	iso ? new Date(iso).toLocaleString() : "";
 
@@ -72,6 +90,9 @@ export function containerFields(row: ContainerRow): Fields {
 		["Checked", `${checkedText(row.checkedAt)}${row.stale ? " · Stale" : ""}`],
 		["Container state", stateText(row)],
 		["Docker healthcheck", healthText(row)],
+		["Compose stack", row.stack ?? "Not reported"],
+		["CPU", percentText(row.cpu)],
+		["Memory", memoryText(row)],
 		["Application", "Not checked by Docker inventory"],
 		["Docker status", row.detail],
 		["Image", row.image],
@@ -296,7 +317,7 @@ export function ContainerInventory({
 							<div className="hidden overflow-x-auto rounded-md border md:block">
 								<table
 									data-container-table
-									className="w-full min-w-[900px] text-left text-sm"
+									className="w-full min-w-[1180px] text-left text-sm"
 								>
 									<thead>
 										{table.getHeaderGroups().map((group) => (
@@ -365,6 +386,15 @@ export function ContainerInventory({
 													{healthText(row)}
 												</td>
 												<td className="px-3 py-2">
+													{row.stack ?? "Not reported"}
+												</td>
+												<td className="whitespace-nowrap px-3 py-2">
+													{percentText(row.cpu)}
+												</td>
+												<td className="whitespace-nowrap px-3 py-2">
+													{memoryText(row)}
+												</td>
+												<td className="px-3 py-2">
 													{portSummary(row.ports, row.portsKnown)}
 												</td>
 												<td className="px-3 py-2">
@@ -409,6 +439,12 @@ export function ContainerInventory({
 											{stateText(row)} · Healthcheck{" "}
 											{healthText(row).toLowerCase()}
 											{` · ${portSummary(row.ports, row.portsKnown)}`}
+										</p>
+										<p className="hub-caption">
+											{row.stack ?? "No Compose stack reported"}
+										</p>
+										<p className="hub-caption">
+											CPU {percentText(row.cpu)} · Memory {memoryText(row)}
 										</p>
 										<p className="hub-caption">
 											{row.source}

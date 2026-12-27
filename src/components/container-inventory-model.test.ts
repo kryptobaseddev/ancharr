@@ -137,6 +137,36 @@ it("indexes candidates and duplicates instead of rescanning services per contain
 	expect(reads).toBeLessThanOrEqual(recorded.length);
 });
 
+it("groups Compose projects from Docker labels and keeps invalid metrics unknown", () => {
+	const { rows } = containerInventory(
+		[
+			docker("a", "2030-01-02T11:00:00Z", [
+				item("unstacked", { state: "running", cpu: "-1", memory: "bad" }),
+				item("zeta", {
+					state: "running",
+					stack: "media",
+					cpu: "12.5",
+					memory: "40.0",
+					memoryBytes: "838860800",
+				}),
+				item("alpha", { state: "running", stack: "media" }),
+			]),
+		],
+		[],
+		now,
+	);
+	expect(rows.map((row) => row.name)).toEqual(["alpha", "zeta", "unstacked"]);
+	expect(rows[1]).toMatchObject({
+		stack: "media",
+		cpu: 12.5,
+		memory: 40,
+		memoryBytes: 838860800,
+	});
+	expect(rows[2].cpu).toBeUndefined();
+	expect(rows[2].memory).toBeUndefined();
+	expect(matchesSearch(rows[1], "media")).toBe(true);
+});
+
 it("flags capped sources and filters by state and search", () => {
 	const many = Array.from({ length: 200 }, (_, i) =>
 		item(`c${i}`, { state: "running" }),
