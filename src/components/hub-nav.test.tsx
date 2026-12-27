@@ -1233,13 +1233,11 @@ describe("sample setup demo restart", () => {
 		expect(findButton(sample.tree, "Add to sample")).toBeDefined();
 		await submitDeviceForm(sample.tree);
 		expect(
-			sample.tree.root.findAll((node) =>
-				node.children.includes(" is in your inventory"),
-			),
+			sample.tree.root.findAll((node) => node.children.includes(" · Example")),
 		).not.toHaveLength(0);
 		expect(
 			sample.tree.root.findAll((node) =>
-				node.children.includes("Sample · This tab only"),
+				node.children.includes("In this tab only"),
 			),
 		).not.toHaveLength(0);
 
