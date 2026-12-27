@@ -7,6 +7,7 @@ import {
 	sessionHeaders,
 	stubAuth,
 	testMcpKeys,
+	testProof,
 } from "#/lib/test-auth";
 
 const TOKEN = "synthetic-overseerr-key";
@@ -335,8 +336,15 @@ it("lets an admin revoke reviews when nothing is pending, the check failed or th
 it("reviews requests of a connection saved by name, and asks again when its address changes", async () => {
 	const t = await setup();
 	const { sealSecret } = await import("#/lib/secrets.server");
+	const { approveRanges } = await import(
+		"#/lib/discovery/approved-scope.server"
+	);
 	const baseUrl = "http://seerr.home.example";
 	const address = "192.168.1.31";
+	approveRanges(
+		[{ cidr: "192.168.1.0/24", kind: "lan" }],
+		await testProof("ranges", "u-admin"),
+	);
 	t.state.origin = baseUrl;
 	t.sqlite
 		.prepare(
@@ -347,7 +355,7 @@ it("reviews requests of a connection saved by name, and asks again when its addr
 			JSON.stringify({ address, pinnedAt: new Date().toISOString() }),
 			sealSecret(
 				JSON.stringify({ token: TOKEN }),
-				`provider:${PROVIDER}:${baseUrl}@${address}`,
+				`provider:${PROVIDER}:${JSON.stringify([baseUrl, address, null])}`,
 			),
 		);
 	expect((await t.enable()).status).toBe(200);
