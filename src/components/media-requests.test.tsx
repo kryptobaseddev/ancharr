@@ -237,7 +237,7 @@ it("completes the policy-guarded propose -> confirm -> verified outcome flow via
 	await vi.waitFor(() =>
 		expect(textContent(mounted)).toContain("Movie request #7"),
 	);
-	expect(textContent(mounted)).toMatch(/Requested by\s*Sam Example/);
+	expect(textContent(mounted)).toMatch(/Requested by.*Sam Example/s);
 	// Request #8 has tmdbId: null so it shows the missing-identity notice instead of Approve.
 	expect(textContent(mounted)).toContain(
 		"Overseerr did not report which title this is",

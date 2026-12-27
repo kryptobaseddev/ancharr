@@ -251,6 +251,7 @@ const overseerrSchema = z.object({
 					.object({
 						username: z.string().nullish(),
 						plexUsername: z.string().nullish(),
+						jellyfinUsername: z.string().nullish(),
 					})
 					.nullish()
 					.catch(undefined),
@@ -267,7 +268,7 @@ const overseerrTitleSchema = z.object({
 	firstAirDate: z.string().nullish(),
 });
 /** Titles are a courtesy: at most this many, five at a time, and all within this time. */
-const maxTitles = 25;
+const maxTitles = 50;
 const titlesMs = 6_000;
 
 /** Titles by "movie/603", from the request app itself. One that cannot be read is left out. */
@@ -351,13 +352,14 @@ async function readOverseerr(
 	return pending.map(({ item, identity, path }) => {
 		const type = item.media?.mediaType === "tv" ? "Series" : "Movie";
 		const title = path && titles.get(path);
-		const { username, plexUsername } = item.requestedBy ?? {};
-		const requestedBy = untrusted(username || plexUsername || "", 80).text;
+		const { username, plexUsername, jellyfinUsername } = item.requestedBy ?? {};
+		// An email address is no name to show.
+		const requestedBy = [username, plexUsername, jellyfinUsername]
+			.map((name) => untrusted(name, 80).text)
+			.find((name) => name && !name.includes("@"));
 		const labels = {
 			...identity,
-			// An email address is no name to show.
-			...(requestedBy &&
-				!requestedBy.includes("@") && { [requesterLabel]: requestedBy }),
+			...(requestedBy && { [requesterLabel]: requestedBy }),
 		};
 		return {
 			id: `overseerr:request:${item.id}`,

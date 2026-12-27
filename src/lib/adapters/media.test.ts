@@ -337,7 +337,12 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 						}),
 						ask(3, "movie", 5),
 						ask(4, "movie", 6),
-						ask(5, "movie", 603),
+						ask(5, "movie", 603, {
+							requestedBy: {
+								username: "kim@example.test",
+								jellyfinUsername: "Kim",
+							},
+						}),
 					],
 				},
 			],
@@ -365,6 +370,7 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 		tmdbId: "603",
 		requestedBy: "Sam",
 	});
+	expect(items[4].labels?.requestedBy).toBe("Kim");
 	expect(JSON.stringify(items)).not.toContain("example.test");
 	// One title is asked for once, with the key and a time limit.
 	expect(calls).toHaveLength(5);
@@ -379,13 +385,13 @@ it("names Overseerr requests by title, bounded in number, time and text", async 
 			[
 				list,
 				{
-					results: Array.from({ length: 40 }, (_, i) => ask(i, "movie", i + 1)),
+					results: Array.from({ length: 60 }, (_, i) => ask(i, "movie", i + 1)),
 				},
 			],
 		]),
 	);
-	expect(many.items).toHaveLength(40);
-	expect(many.calls).toHaveLength(26);
+	expect(many.items).toHaveLength(60);
+	expect(many.calls).toHaveLength(51);
 
 	const spent = vi
 		.spyOn(AbortSignal, "timeout")

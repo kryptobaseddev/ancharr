@@ -217,10 +217,17 @@ it("keeps reviews off by default, admin-only, and lists without provider calls",
 	// What members, routines, AI and agent keys read never says who asked.
 	const { listPublicProviders } = await import("./registry.server");
 	const shared = listPublicProviders()[0];
-	expect(shared.reading?.items[0].labels).toEqual({
-		mediaType: "movie",
-		tmdbId: "603",
+	const identity = { mediaType: "movie", tmdbId: "603" };
+	expect(shared.reading?.items[0].labels).toEqual(identity);
+	// Nor does the answer to a check, which the AI may ask for too.
+	const { pollProvider } = await import("./registry.server");
+	const labels = { ...identity, requestedBy: "Sam Example" };
+	const checked = await pollProvider(PROVIDER, {
+		readMedia: async () => [
+			{ id: "r", name: "Film", kind: "request", status: "Pending", labels },
+		],
 	});
+	expect(checked.reading.items[0].labels).toEqual(identity);
 });
 
 it("proposes from MCP only with proposal scope and approves exactly once after a fresh recheck", async () => {

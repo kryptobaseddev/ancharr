@@ -207,19 +207,35 @@ it("claims nothing the saved readings do not support", () => {
 		baseUrl: `https://${name}`,
 		address: "192.168.1.10",
 	});
-	const source = (app: Provider) =>
+	const source = (app: Provider, proxies = [npmTv]) =>
 		words(
 			renderToStaticMarkup(
 				<ConnectedServices
 					{...shared}
-					model={model([app, npmTv])}
+					model={model([app, ...proxies])}
 					open={vi.fn()}
 				/>,
 			),
 		);
 	expect(source(byName("tv.home.example"))).toContain("Series · Media NAS");
+	expect(source(byName("tv.home.example"), [])).toContain(
+		"Series · Device not known",
+	);
+	const wild = {
+		...npmTv,
+		reading: {
+			...(npmTv.reading as Reading),
+			items: [
+				route("0", "*.home.example", { detail: "http://192.168.1.10:1" }),
+				...(npmTv.reading?.items ?? []),
+			],
+		},
+	};
+	expect(source(byName("tv.home.example"), [wild])).toContain(
+		"Series · Media NAS",
+	);
 	expect(source(byName("other.home.example"))).toContain(
-		"Series · Device not recorded",
+		"Series · Device not known",
 	);
 });
 
@@ -288,7 +304,7 @@ it("opens the page that shows each connected app", () => {
 	expect(text).toContain("3 items");
 	expect(text).toMatch(/Proxy HTTPS routes · Gateway Checked 2 h ago/);
 	expect(text).toMatch(/Plex Playback · Media NAS Last check failed/);
-	expect(text).toMatch(/Sonarr Series · Device not recorded Not checked yet/);
+	expect(text).toMatch(/Sonarr Series · Device not known Not checked yet/);
 	expect(words(renderToStaticMarkup(table([])))).toContain("Connect an app");
 	expect(words(renderToStaticMarkup(table([], { isAdmin: false })))).toContain(
 		"No app is connected yet.",

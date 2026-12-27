@@ -1190,7 +1190,7 @@ export async function pollProvider(
 				},
 			).catch(() => undefined);
 		}
-		return { provider, reading };
+		return { provider, reading: publicReading(driver, reading) };
 	} finally {
 		activePolls.delete(id);
 	}

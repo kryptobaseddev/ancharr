@@ -104,7 +104,7 @@ function dnsAnswers(
 			const to = found.addresses.join(", ");
 			const elsewhere =
 				proxyIps.length > 0 &&
-				!found.addresses.some((ip) => proxyIps.includes(ip));
+				!found.addresses.every((ip) => proxyIps.includes(ip));
 			return [
 				{
 					to,
@@ -199,14 +199,21 @@ export function privateRoutes(
 	);
 }
 
-/** The recorded device an app runs on. One saved by a proxied name is behind the proxy, not on it. */
+/**
+ * The recorded device an app runs on. One saved by name may sit behind the proxy at its address, so
+ * only a route for that name says where it runs; as in the proxy, an exact name beats a wildcard.
+ */
 function deviceOf(view: View, provider: Provider): string | undefined {
-	const address = connectionAddress(provider) ?? "";
 	const name = urlHost(provider.baseUrl)?.host ?? "";
-	const proxies = view.routes.filter((r) => r.proxyIps.includes(address));
-	if (isIpv4(name) || !proxies.length) return view.hostAt(address)?.name;
-	return proxies
-		.filter((r) => r.names.some((pattern) => nameCovers(pattern, name)))
+	if (isIpv4(name)) return view.hostAt(name)?.name;
+	const address = connectionAddress(provider) ?? "";
+	const here = view.routes.filter((r) => r.proxyIps.includes(address));
+	const exact = here.filter((r) => r.names.includes(name));
+	return (
+		exact.length
+			? exact
+			: here.filter((r) => r.names.some((n) => nameCovers(n, name)))
+	)
 		.flatMap(endpointsOf)
 		.map(({ ip }) => view.hostAt(ip)?.name)
 		.find(Boolean);
@@ -402,7 +409,7 @@ export function ConnectedServices({
 				)}
 				{apps.map(({ provider, health }) => {
 					const app = appPages[provider.driver];
-					const source = deviceOf(view, provider) ?? "Device not recorded";
+					const source = deviceOf(view, provider) ?? "Device not known";
 					return (
 						<div className="queue-line table-line" key={provider.id}>
 							<div className="flex min-w-0 items-center gap-3">
