@@ -1120,3 +1120,42 @@ describe("minimal schema-valid readings", () => {
 		expect(elapsed).toBeLessThan(1000);
 	});
 });
+
+it("does not call Bazarr's missing subtitles a library in a draft", () => {
+	const suggestions = buildSourceSuggestions(
+		[
+			{
+				id: "bazarr",
+				driver: "bazarr",
+				name: "Subtitles",
+				baseUrl: "http://192.0.2.42:6767",
+				updatedAt: FRESH,
+				reading: {
+					ok: true,
+					checkedAt: FRESH,
+					trigger: "manual",
+					detail: "",
+					items: [
+						{
+							id: "bazarr:status",
+							name: "Bazarr",
+							kind: "service",
+							status: "Ready",
+						},
+						{
+							id: "bazarr:wanted:movies",
+							name: "Movie subtitles",
+							kind: "library",
+							status: "7 missing",
+						},
+					],
+				},
+			},
+		],
+		syntheticInventory,
+		NOW,
+	);
+	const text = JSON.stringify(suggestions);
+	expect(text).toContain("Confirmed check · 1 service");
+	expect(text).not.toMatch(/librar/i);
+});

@@ -620,6 +620,7 @@ const plexSchema = z.object({
 					Media: z
 						.array(
 							z.object({
+								selected: z.unknown(),
 								videoResolution: resolutionText,
 								width: dimension,
 								height: dimension,
@@ -817,9 +818,16 @@ async function readPlex(
 	const streams = (
 		parse(plexSchema, value, "Plex").MediaContainer.Metadata ?? []
 	).map((item, index) => {
-		const resolution = item.Media?.map((media) =>
-			reportedResolution(media.width, media.height, media.videoResolution),
-		).find(Boolean);
+		// A title can have several versions; Plex marks the one that plays.
+		const media =
+			item.Media?.find(({ selected }) =>
+				[true, 1, "1"].includes(selected as string),
+			) ?? item.Media?.[0];
+		const resolution = reportedResolution(
+			media?.width,
+			media?.height,
+			media?.videoResolution,
+		);
 		return {
 			id: `plex:stream:${item.sessionId ?? item.ratingKey ?? index}`,
 			name: item.grandparentTitle
@@ -1003,6 +1011,14 @@ const jellyfinSchema = z.array(
 				PlayMethod: z.string().nullish(),
 			})
 			.nullish(),
+		TranscodingInfo: z
+			.object({
+				IsVideoDirect: z.boolean().nullish(),
+				Width: dimension,
+				Height: dimension,
+			})
+			.nullish()
+			.catch(undefined),
 	}),
 );
 const jellyfinCountsSchema = z.object({
@@ -1034,8 +1050,19 @@ async function readJellyfin(
 		}),
 	);
 	const streams = parse(jellyfinSchema, value, "Jellyfin").flatMap(
-		({ Id, Client, NowPlayingItem: item, PlayState: state }, index) => {
+		(
+			{
+				Id,
+				Client,
+				NowPlayingItem: item,
+				PlayState: state,
+				TranscodingInfo: transcoding,
+			},
+			index,
+		) => {
 			if (!item) return [];
+			// What is sent, not the file: a converted 4K film can arrive in 720p.
+			const converted = transcoding && transcoding.IsVideoDirect !== true;
 			const video = item.MediaStreams?.find(({ Type }) => Type === "Video");
 			return {
 				id: `jellyfin:stream:${Id ?? index}`,
@@ -1049,10 +1076,12 @@ async function readJellyfin(
 						type: item.Type ?? undefined,
 						app: Client ?? undefined,
 						method: state?.PlayMethod?.replace(/([a-z])([A-Z])/g, "$1 $2"),
-						resolution: reportedResolution(
-							video?.Width ?? item.Width,
-							video?.Height ?? item.Height,
-						),
+						resolution: converted
+							? reportedResolution(transcoding.Width, transcoding.Height)
+							: reportedResolution(
+									video?.Width ?? item.Width,
+									video?.Height ?? item.Height,
+								),
 					},
 					ms(state?.PositionTicks),
 					ms(item.RunTimeTicks),

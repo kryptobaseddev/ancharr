@@ -665,7 +665,14 @@ function parseRouteDomains(name: string): string[] {
 		.filter((part) => /^[a-z0-9.-]+\.[a-z0-9-]+$/i.test(part));
 }
 
-function summarizeReadingItems(items: ReadingItem[]): string {
+function summarizeReadingItems(
+	driver: Provider["driver"],
+	reported: ReadingItem[],
+): string {
+	// Prowlarr and Bazarr report plain counts under this kind, not libraries.
+	const items = ["prowlarr", "bazarr"].includes(driver)
+		? reported.filter(({ kind }) => kind !== "library")
+		: reported;
 	if (!items.length) return "Confirmed check · no items reported";
 	const byKind = new Map<string, number>();
 	for (const item of items) {
@@ -1543,7 +1550,7 @@ export function buildSourceSuggestions(
 					kind: "service",
 					domain: "media",
 					title: provider.name,
-					summary: `${driverLabels[provider.driver]} · ${summarizeReadingItems(reading.items)}`,
+					summary: `${driverLabels[provider.driver]} · ${summarizeReadingItems(provider.driver, reading.items)}`,
 					providerId: provider.id,
 					sourceName: provider.name,
 					driver: provider.driver,
@@ -1556,7 +1563,7 @@ export function buildSourceSuggestions(
 						addressLabel: "Saved connection host",
 						port: endpoint.port ? String(endpoint.port) : undefined,
 						state: "confirmed",
-						detail: summarizeReadingItems(reading.items),
+						detail: summarizeReadingItems(provider.driver, reading.items),
 					},
 					matchedHosts,
 					matchedServices,
@@ -1576,7 +1583,7 @@ export function buildSourceSuggestions(
 								hostId: exactHost?.id,
 								port: endpoint.port ? String(endpoint.port) : undefined,
 								scheme: endpoint.scheme,
-								note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): ${summarizeReadingItems(reading.items)}.`,
+								note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): ${summarizeReadingItems(provider.driver, reading.items)}.`,
 								caveats: uncertaintyReasons,
 							}
 						: undefined,

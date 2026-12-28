@@ -1242,6 +1242,62 @@ it("reads library totals as a courtesy and names the app that plays, not the per
 	]);
 });
 
+it("shows the resolution that is sent: Jellyfin's output, and the version Plex marks", async () => {
+	const session = (Id: string, TranscodingInfo?: unknown) => ({
+		Id,
+		NowPlayingItem: {
+			Name: Id,
+			MediaStreams: [{ Type: "Video", Width: 3840, Height: 2160 }],
+		},
+		TranscodingInfo,
+	});
+	const jellyfin = await read(
+		"jellyfin",
+		new Map<string, unknown>([
+			[
+				"/Sessions?activeWithinSeconds=960",
+				[
+					session("converted", { Width: 1280, Height: 720 }),
+					session("unknown", { IsVideoDirect: false }),
+					session("audio only", { IsVideoDirect: true }),
+					session("direct"),
+				],
+			],
+			["/Items/Counts", {}],
+		]),
+	);
+	const details = Object.fromEntries(
+		jellyfin.items.map(({ name, detail }) => [name, detail]),
+	);
+	expect(details.converted).toBe("1280×720");
+	expect(details.unknown).toBeUndefined();
+	expect(details["audio only"]).toBe("3840×2160");
+	expect(details.direct).toBe("3840×2160");
+
+	const plex = await read(
+		"plex",
+		new Map<string, unknown>([
+			[
+				"/status/sessions",
+				{
+					MediaContainer: {
+						Metadata: [
+							{
+								title: "Film",
+								Media: [
+									{ width: 3840, height: 2160 },
+									{ width: 1280, height: 720, selected: true },
+								],
+							},
+						],
+					},
+				},
+			],
+		]),
+	);
+	expect(plex.items[0].detail).toBe("1280×720");
+});
+
 it("reads Jellyfin playback and totals without the person, device or address", async () => {
 	const { items, calls } = await read(
 		"jellyfin",
