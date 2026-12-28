@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
+	ArrowLeft,
 	Bell,
 	BookOpen,
 	Box,
@@ -128,6 +129,7 @@ import {
 	type HubPage,
 	localSubnavForPage,
 	type MobileTab,
+	mobileBackPage,
 	mobileMoreGroups,
 	type NavAccess,
 	opensConnection,
@@ -1845,6 +1847,7 @@ export function Workspace({
 	const subnav = localSubnavForPage(page, navAccess);
 	const mobileTabs = visibleMobileTabs();
 	const currentMobileTab = activeMobileTab(activePage, navAccess);
+	const backPage = mobileBackPage(activePage, navAccess);
 	const moreGroups = mobileMoreGroups(navAccess);
 	const title = sampleSetup ? "Home lab" : PAGE_LABELS[page];
 
@@ -3709,6 +3712,20 @@ export function Workspace({
 						)}
 					</div>
 				</header>
+				{backPage &&
+					!welcome &&
+					!networkSetup &&
+					!(page === "devices" && selectedDeviceId !== undefined) && (
+						<button
+							type="button"
+							className="hub-row device-back md:hidden"
+							aria-label={`Back to ${PAGE_LABELS[backPage]}`}
+							onClick={() => go(backPage)}
+						>
+							<ArrowLeft aria-hidden className="size-5 shrink-0" />
+							<span>{PAGE_LABELS[backPage]}</span>
+						</button>
+					)}
 				{!(
 					welcome ||
 					networkSetup ||

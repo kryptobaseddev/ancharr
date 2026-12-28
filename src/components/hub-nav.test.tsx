@@ -32,6 +32,7 @@ import {
 	DESKTOP_PAGES,
 	type DesktopPage,
 	localSubnavForPage,
+	mobileBackPage,
 	mobileMoreGroups,
 	type NavAccess,
 	PRIMARY_GROUPS,
@@ -1324,6 +1325,30 @@ describe("overview counts and Add devices panel handoff", () => {
 				containers: 1,
 			}),
 		).toContain("1 container");
+	});
+
+	it("leads back from every phone page that has no bottom tab", () => {
+		const access = { sample: false, signedIn: true, isAdmin: true };
+		expect(
+			DESKTOP_PAGES.map((page) => [page, mobileBackPage(page, access)]),
+		).toEqual([
+			["overview", undefined],
+			["routines", "more"],
+			["devices", "more"],
+			["network", undefined],
+			["containers", "more"],
+			["services", "more"],
+			["smart", "more"],
+			["media", undefined],
+			["downloads", undefined],
+			["requests", "media"],
+			["knowledge", "more"],
+			["connections", "more"],
+			["ai", "more"],
+			["settings", undefined],
+			["admin", undefined],
+		]);
+		expect(mobileBackPage("more", access)).toBeUndefined();
 	});
 
 	it("keeps a pending Add device panel only when hashchange lands on its target route", () => {

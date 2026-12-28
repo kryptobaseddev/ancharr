@@ -1516,117 +1516,128 @@ function DownloadsViewBody({
 						</p>
 					</div>
 				) : (
-					<div className="hub-list">
-						<div className="queue-line queue-head">
-							<span>Title</span>
-							<span>Source</span>
-							<span>Progress</span>
-							<span>Status</span>
-							<span>{hasControllableTransfers ? "Control" : ""}</span>
-						</div>
-						{transferRows.map(
-							({ entry, transferId, capability, actionReady }) => {
-								const isSelected = selected?.id === entry.id;
-								const isPaused = entry.transferState === "paused";
-								const color = transferMeterColor(entry);
-								return (
-									<div
-										key={entry.id}
-										className="queue-line"
-										data-selected={isSelected ? "true" : undefined}
-									>
-										<button
-											type="button"
-											className="hub-row"
-											aria-pressed={isSelected}
-											onClick={() => setSelectedId(entry.id)}
+					<table className="hub-list" aria-labelledby="downloads-queue-heading">
+						<thead className="contents">
+							<tr className="queue-line queue-head">
+								<th scope="col">Title</th>
+								<th scope="col">Source</th>
+								<th scope="col">Progress</th>
+								<th scope="col">Status</th>
+								<th scope="col">{hasControllableTransfers ? "Control" : ""}</th>
+							</tr>
+						</thead>
+						<tbody className="contents">
+							{transferRows.map(
+								({ entry, transferId, capability, actionReady }) => {
+									const isSelected = selected?.id === entry.id;
+									const isPaused = entry.transferState === "paused";
+									const color = transferMeterColor(entry);
+									return (
+										<tr
+											key={entry.id}
+											className="queue-line"
+											data-selected={isSelected ? "true" : undefined}
 										>
-											<span
-												className="hub-icon hidden md:grid"
-												style={{ color }}
+											<td className="contents">
+												<button
+													type="button"
+													className="hub-row"
+													aria-pressed={isSelected}
+													onClick={() => setSelectedId(entry.id)}
+												>
+													<span
+														className="hub-icon hidden md:grid"
+														style={{ color }}
+													>
+														<Download aria-hidden />
+													</span>
+													<span className="min-w-0">
+														<strong className="block truncate">
+															{entry.item.name}
+														</strong>
+														<span className="hub-caption block truncate md:hidden">
+															{entry.provider.name} ·{" "}
+															{driverLabels[entry.provider.driver]}
+														</span>
+														{entry.stale && (
+															<span className="hub-status warn mt-1">
+																Out of date
+															</span>
+														)}
+													</span>
+												</button>
+											</td>
+											<td className="hidden truncate md:block">
+												{entry.provider.name}
+											</td>
+											<td className="queue-progress">
+												{entry.item.progress !== undefined ? (
+													<>
+														<Meter
+															percent={entry.item.progress}
+															color={color}
+														/>
+														<span>{entry.item.progress}%</span>
+													</>
+												) : (
+													<span className="hub-caption">Not reported</span>
+												)}
+											</td>
+											<td
+												className={
+													isPaused || entry.transferState === "warning"
+														? "text-(--ancharr-warning)"
+														: ""
+												}
 											>
-												<Download aria-hidden />
-											</span>
-											<span className="min-w-0">
-												<strong className="block truncate">
-													{entry.item.name}
-												</strong>
-												<span className="hub-caption block truncate md:hidden">
-													{entry.provider.name} ·{" "}
-													{driverLabels[entry.provider.driver]}
-												</span>
-												{entry.stale && (
-													<span className="hub-status warn mt-1">
-														Out of date
+												<span className="block">{entry.item.status}</span>
+												{entry.item.labels?.timeLeft && (
+													<span className="hub-caption block">
+														{entry.item.labels.timeLeft}
 													</span>
 												)}
-											</span>
-										</button>
-										<span className="hidden truncate md:block">
-											{entry.provider.name}
-										</span>
-										<div className="queue-progress">
-											{entry.item.progress !== undefined ? (
-												<>
-													<Meter percent={entry.item.progress} color={color} />
-													<span>{entry.item.progress}%</span>
-												</>
-											) : (
-												<span className="hub-caption">Not reported</span>
-											)}
-										</div>
-										<span
-											className={
-												isPaused || entry.transferState === "warning"
-													? "text-(--ancharr-warning)"
-													: ""
-											}
-										>
-											<span className="block">{entry.item.status}</span>
-											{entry.item.labels?.timeLeft && (
-												<span className="hub-caption block">
-													{entry.item.labels.timeLeft}
-												</span>
-											)}
-											{entry.item.detail && (
-												<span className="hub-caption block truncate">
-													{entry.item.detail}
-												</span>
-											)}
-										</span>
-										{actionReady && capability.supported && transferId && (
-											<Button
-												type="button"
-												variant="secondary"
-												className="min-h-11"
-												disabled={Boolean(control?.busy)}
-												title={capability.reason}
-												aria-label={`${capability.operation === "resume" ? "Resume" : "Pause"} ${entry.item.name}`}
-												onClick={() => {
-													void control?.propose(
-														entry.provider.id,
-														transferId,
-														capability.operation,
-													);
-												}}
-											>
-												{capability.operation === "resume" ? (
-													<Play aria-hidden />
-												) : (
-													<Pause aria-hidden />
+												{entry.item.detail && (
+													<span className="hub-caption block truncate">
+														{entry.item.detail}
+													</span>
 												)}
-												<span className="hidden sm:inline">
-													{capability.operation === "resume"
-														? "Resume"
-														: "Pause"}
-												</span>
-											</Button>
-										)}
-									</div>
-								);
-							},
-						)}
-					</div>
+											</td>
+											<td className="contents">
+												{actionReady && capability.supported && transferId && (
+													<Button
+														type="button"
+														variant="secondary"
+														className="min-h-11"
+														disabled={Boolean(control?.busy)}
+														title={capability.reason}
+														aria-label={`${capability.operation === "resume" ? "Resume" : "Pause"} ${entry.item.name}`}
+														onClick={() => {
+															void control?.propose(
+																entry.provider.id,
+																transferId,
+																capability.operation,
+															);
+														}}
+													>
+														{capability.operation === "resume" ? (
+															<Play aria-hidden />
+														) : (
+															<Pause aria-hidden />
+														)}
+														<span className="hidden sm:inline">
+															{capability.operation === "resume"
+																? "Resume"
+																: "Pause"}
+														</span>
+													</Button>
+												)}
+											</td>
+										</tr>
+									);
+								},
+							)}
+						</tbody>
+					</table>
 				)}
 			</section>
 
@@ -2352,6 +2363,7 @@ export function Queue({
 	approved: boolean;
 	inspect: Inspect;
 }) {
+	const [changed, setChanged] = useState<string>();
 	const rows = approved
 		? [
 				...downloads,
@@ -2382,88 +2394,103 @@ export function Queue({
 					{rows.length} {rows.length === 1 ? "item" : "items"}
 				</span>
 			</header>
-			<div className="hub-list">
-				<div className="queue-line queue-head">
-					<span>Title</span>
-					<span>Client</span>
-					<span>Progress</span>
-					<span>Time left</span>
-					<span>Action</span>
-				</div>
-				{rows.map((job, i) => {
-					const stopped = paused.includes(job.name);
-					const color = stopped
-						? "var(--ancharr-warning)"
-						: i % 2
-							? "var(--primary)"
-							: "var(--ancharr-blue)";
-					const remaining = stopped
-						? "Paused"
-						: job.percent
-							? `${job.minutes} min`
-							: "Queued";
-					return (
-						<div className="queue-line" key={job.name}>
-							<button
-								type="button"
-								className="hub-row"
-								onClick={() =>
-									inspect(job.name, [
-										["Client", job.app],
-										["Manager", job.manager],
-										["Progress", `${job.percent}%`],
-										["Remaining", remaining],
-										["Source", "Sample data"],
-									])
-								}
-							>
-								<span
-									className="hub-icon hidden md:grid"
-									style={{
-										color: i ? "var(--ancharr-blue)" : "var(--primary)",
-									}}
-								>
-									<Download aria-hidden />
-								</span>
-								<span>
-									<strong>{job.name}</strong>
-									<span className="hub-caption block md:hidden">
-										{job.app}　·　{job.manager}
-									</span>
-								</span>
-							</button>
-							<span className="hidden md:block">{job.app}</span>
-							<div className="queue-progress">
-								<Meter percent={job.percent} color={color} />
-								<span>{job.percent}%</span>
-							</div>
-							<span className={stopped ? "text-(--ancharr-warning)" : ""}>
-								{remaining}
-								{!stopped && job.percent > 0 && (
-									<span className="md:hidden"> left</span>
-								)}
-							</span>
-							{open ? (
-								<button type="button" onClick={open} className="hub-link">
-									View queue
-								</button>
-							) : (
-								<Button
-									variant="secondary"
-									className="min-h-11"
-									onClick={() => toggle(job.name)}
-									aria-label={`${stopped ? "Resume" : "Pause"} ${job.name}`}
-								>
-									{stopped ? <Play aria-hidden /> : <Pause aria-hidden />}
-									<span className="hidden sm:inline">
-										{stopped ? "Resume" : "Pause"}
-									</span>
-								</Button>
-							)}
-						</div>
-					);
-				})}
-			</div>
+			<table className="hub-list" aria-label="Transfers">
+				<thead className="contents">
+					<tr className="queue-line queue-head">
+						<th scope="col">Title</th>
+						<th scope="col">Client</th>
+						<th scope="col">Progress</th>
+						<th scope="col">Time left</th>
+						<th scope="col">Action</th>
+					</tr>
+				</thead>
+				<tbody className="contents">
+					{rows.map((job, i) => {
+						const stopped = paused.includes(job.name);
+						const color = stopped
+							? "var(--ancharr-warning)"
+							: i % 2
+								? "var(--primary)"
+								: "var(--ancharr-blue)";
+						const remaining = stopped
+							? "Paused"
+							: job.percent
+								? `${job.minutes} min`
+								: "Queued";
+						return (
+							<tr className="queue-line" key={job.name}>
+								<td className="contents">
+									<button
+										type="button"
+										className="hub-row"
+										onClick={() =>
+											inspect(job.name, [
+												["Client", job.app],
+												["Manager", job.manager],
+												["Progress", `${job.percent}%`],
+												["Remaining", remaining],
+												["Source", "Sample data"],
+											])
+										}
+									>
+										<span
+											className="hub-icon hidden md:grid"
+											style={{
+												color: i ? "var(--ancharr-blue)" : "var(--primary)",
+											}}
+										>
+											<Download aria-hidden />
+										</span>
+										<span>
+											<strong>{job.name}</strong>
+											<span className="hub-caption block md:hidden">
+												{job.app}　·　{job.manager}
+											</span>
+										</span>
+									</button>
+								</td>
+								<td className="hidden md:block">{job.app}</td>
+								<td className="queue-progress">
+									<Meter percent={job.percent} color={color} />
+									<span>{job.percent}%</span>
+								</td>
+								<td className={stopped ? "text-(--ancharr-warning)" : ""}>
+									{remaining}
+									{!stopped && job.percent > 0 && (
+										<span className="md:hidden"> left</span>
+									)}
+								</td>
+								<td className="contents">
+									{open ? (
+										<button type="button" onClick={open} className="hub-link">
+											View queue
+										</button>
+									) : (
+										<Button
+											variant="secondary"
+											className="min-h-11"
+											onClick={() => {
+												toggle(job.name);
+												setChanged(job.name);
+											}}
+											aria-label={`${stopped ? "Resume" : "Pause"} ${job.name}`}
+										>
+											{stopped ? <Play aria-hidden /> : <Pause aria-hidden />}
+											<span className="hidden sm:inline">
+												{stopped ? "Resume" : "Pause"}
+											</span>
+										</Button>
+									)}
+								</td>
+							</tr>
+						);
+					})}
+				</tbody>
+			</table>
+			<output className="sr-only">
+				{changed &&
+					`${changed} ${paused.includes(changed) ? "paused" : "resumed"}`}
+			</output>
 			{review && (
 				<button
 					type="button"
@@ -2597,12 +2624,12 @@ export function RequestReview({
 					>
 						<X aria-hidden /> Decline
 					</Button>
+					{openMedia && (
+						<Button variant="ghost" className="h-11 w-full" onClick={openMedia}>
+							Decide later
+						</Button>
+					)}
 				</div>
-				{openMedia && (
-					<Button variant="ghost" className="h-11 w-full" onClick={openMedia}>
-						Decide later
-					</Button>
-				)}
 			</div>
 		</section>
 	);

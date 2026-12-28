@@ -359,6 +359,16 @@ export function activeMobileTab(
 	return "more";
 }
 
+/** Where a phone's Back leads from a page that has no bottom tab of its own. */
+export function mobileBackPage(
+	activePage: HubPage,
+	access: NavAccess,
+): HubPage | undefined {
+	if (activePage === "more") return undefined;
+	if (activePage === "requests") return "media";
+	return activeMobileTab(activePage, access) === "more" ? "more" : undefined;
+}
+
 /** Resolve legacy `#hash` routes, wizard deep links, and device detail hashes. */
 export function resolveHashRoute(
 	rawHash: string,

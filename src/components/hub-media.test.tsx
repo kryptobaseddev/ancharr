@@ -1,6 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { act, create, type ReactTestInstance } from "react-test-renderer";
+import {
+	act,
+	create,
+	type ReactTestInstance,
+	type ReactTestRenderer,
+} from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
 import { useConnections } from "./connections";
@@ -1315,8 +1320,47 @@ it("isolates sample NowPlaying, Queue, and RequestReview with explicit sample la
 	expect(sampleHtml).toContain("North Shore");
 	expect(sampleHtml).toContain("Approve request");
 	expect(sampleHtml).toContain("Decline");
-	expect(sampleHtml).toContain("Decide later");
+	expect(sampleHtml.split("Decide later")).toHaveLength(2);
 	expect(sampleHtml).not.toContain("<iframe");
+});
+
+it("gives the sample queue real table rows and says aloud what was paused", () => {
+	let paused: string[] = [];
+	const queue = () => (
+		<Queue
+			paused={paused}
+			toggle={(name) => {
+				paused = paused.includes(name) ? [] : [name];
+			}}
+			approved={false}
+			inspect={() => undefined}
+		/>
+	);
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(queue());
+	});
+	if (!tree) throw new Error("Queue did not mount");
+	const { root } = tree;
+	const heads = root.findAllByType("th");
+	expect(heads.map((head) => head.children.join(""))).toEqual([
+		"Title",
+		"Client",
+		"Progress",
+		"Time left",
+		"Action",
+	]);
+	for (const row of root.findByType("tbody").findAllByType("tr"))
+		expect(row.findAllByType("td")).toHaveLength(heads.length);
+	const pause = root
+		.findAllByType("button")
+		.find(({ props }) => props["aria-label"] === "Pause Planet Earth III");
+	act(() => pause?.props.onClick());
+	act(() => tree?.update(queue()));
+	expect(root.findByType("output").children.join("")).toBe(
+		"Planet Earth III paused",
+	);
+	act(() => tree?.unmount());
 });
 
 it("refreshes the provider via /api/providers poll after pause confirms so Paused shows and Resume can be proposed and confirmed without visiting Connections (J)", async () => {
