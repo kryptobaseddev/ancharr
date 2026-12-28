@@ -874,6 +874,8 @@ const onePerHost: ReadonlySet<Driver> = new Set([
 	"ugreen",
 	"adguard",
 	"traefik",
+	"unifi",
+	"opnsense",
 ]);
 
 function monitoring(view: View): Conclusion[] {

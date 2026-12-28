@@ -1,9 +1,17 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
 import { ContainerInventory, containerFields } from "./container-inventory";
 import { containerInventory } from "./container-inventory-model";
 import { ContainerLogsPanel, ContainerLogsView } from "./container-logs";
+import type { HubService } from "./hub-data";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const mounted: ReactTestRenderer[] = [];
+afterEach(() => {
+	for (const tree of mounted.splice(0)) act(() => tree.unmount());
+});
 
 const now = Date.parse("2030-01-02T12:00:00Z");
 const providers: Provider[] = [
@@ -201,4 +209,136 @@ it("offers smaller Docker log tails after the wire safety cap is reached", () =>
 	);
 	expect(html).toContain("Last 10 lines");
 	expect(html).toContain("Last 25 lines");
+});
+
+it("routes linked container rows at both desktop and mobile layouts while keeping unlinked rows on inspect", () => {
+	const dockerProviders: Provider[] = [
+		{
+			...providers[0],
+			reading: {
+				ok: true,
+				checkedAt: "2030-01-02T11:00:00Z",
+				detail: "",
+				items: [
+					"sonarr",
+					"radarr",
+					"sabnzbd",
+					"jellyfin",
+					"bazarr",
+					"unlinked-jellyfin",
+				].map((name) => ({
+					id: `container:${name}`,
+					name,
+					kind: "container" as const,
+					status: "running",
+					detail: "Up 2 days",
+					labels: { state: "running", stack: "media" },
+				})),
+			},
+		},
+	];
+	const linkedServices: HubService[] = [
+		{
+			id: "sonarr",
+			name: "Sonarr",
+			category: "Automation",
+			host: "nas",
+			ip: "192.0.2.42",
+			port: 8989,
+			url: "https://sonarr.home.example",
+			container: "sonarr",
+		},
+		{
+			id: "radarr",
+			name: "Radarr",
+			category: "Automation",
+			host: "nas",
+			ip: "192.0.2.42",
+			port: 7878,
+			url: "https://radarr.home.example",
+			container: "radarr",
+		},
+		{
+			id: "sabnzbd",
+			name: "SABnzbd",
+			category: "Downloads",
+			host: "nas",
+			ip: "192.0.2.42",
+			port: 8080,
+			url: "https://sabnzbd.home.example",
+			container: "sabnzbd",
+		},
+		{
+			id: "jellyfin",
+			name: "Jellyfin",
+			category: "Media",
+			host: "nas",
+			ip: "192.0.2.42",
+			port: 8096,
+			url: "https://jellyfin.home.example",
+			container: "jellyfin",
+		},
+	];
+	const onOpenPage = vi.fn();
+	const inspect = vi.fn();
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<ContainerInventory
+				model={{ ...base, providers: dockerProviders, isAdmin: true }}
+				services={linkedServices}
+				inspect={inspect}
+				onOpenPage={onOpenPage}
+				now={now}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Expected ContainerInventory to mount");
+	mounted.push(tree);
+
+	const desktop = tree.root.findByProps({ "data-container-table": true });
+	const mobile = tree.root.findByProps({ "data-container-list": true });
+	const expectedLinked = [
+		["sonarr", "services", "sonarr — Open Services"],
+		["radarr", "services", "radarr — Open Services"],
+		["sabnzbd", "downloads", "sabnzbd — Open Downloads"],
+		["jellyfin", "media", "jellyfin — Open Media"],
+	] as const;
+
+	for (const layout of [desktop, mobile]) {
+		for (const [name, page, label] of expectedLinked) {
+			onOpenPage.mockClear();
+			inspect.mockClear();
+			const row = layout.findByProps({
+				"data-container-row": `dock:container:${name}`,
+			});
+			const button = row.findByProps({ "data-container-destination": page });
+			expect(button.props["aria-label"]).toBe(label);
+			act(() => button.props.onClick());
+			expect(onOpenPage).toHaveBeenCalledWith(page);
+			expect(inspect).not.toHaveBeenCalled();
+			const details = row.findByProps({
+				"data-container-inspect": `dock:container:${name}`,
+			});
+			act(() => details.props.onClick());
+			expect(inspect.mock.calls[0]?.[0]).toBe(name);
+			expect(onOpenPage).toHaveBeenCalledTimes(1);
+		}
+
+		for (const unlinked of ["bazarr", "unlinked-jellyfin"]) {
+			onOpenPage.mockClear();
+			inspect.mockClear();
+			const row = layout.findByProps({
+				"data-container-row": `dock:container:${unlinked}`,
+			});
+			const button = row.findByProps({
+				"data-container-inspect": `dock:container:${unlinked}`,
+			});
+			expect(button.props["data-container-destination"]).toBeUndefined();
+			act(() => button.props.onClick());
+			expect(onOpenPage).not.toHaveBeenCalled();
+			expect(inspect).toHaveBeenCalledTimes(1);
+			expect(inspect.mock.calls[0]?.[0]).toBe(unlinked);
+		}
+	}
 });

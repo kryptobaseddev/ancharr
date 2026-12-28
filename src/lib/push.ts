@@ -6,6 +6,32 @@ export const PUSH_EVENTS = [
 ] as const;
 export type PushEvent = (typeof PUSH_EVENTS)[number];
 
+export const ADMIN_PUSH_EVENTS = [
+	"action-status",
+	"new-device",
+] as const satisfies readonly PushEvent[];
+
+const adminPushEvents = new Set<PushEvent>(ADMIN_PUSH_EVENTS);
+
+export function isAdminPushEvent(event: PushEvent): boolean {
+	return adminPushEvents.has(event);
+}
+
+export function pushEventsForRole(isAdmin: boolean): readonly PushEvent[] {
+	return isAdmin
+		? PUSH_EVENTS
+		: PUSH_EVENTS.filter((event) => !isAdminPushEvent(event));
+}
+
+export function filterPushEventsForRole(
+	events: readonly PushEvent[],
+	isAdmin: boolean,
+): PushEvent[] {
+	return isAdmin
+		? [...events]
+		: events.filter((event) => !isAdminPushEvent(event));
+}
+
 /** On unless someone turns them off. A new device waits for the summary unless asked for. */
 export const DEFAULT_PUSH_EVENTS: readonly PushEvent[] = PUSH_EVENTS.filter(
 	(event) => event !== "new-device",

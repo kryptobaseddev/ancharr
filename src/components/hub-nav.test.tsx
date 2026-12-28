@@ -38,6 +38,7 @@ import {
 	PRIMARY_GROUPS,
 	parseDeviceDetailSource,
 	resolveHashRoute,
+	serviceNavigationPage,
 	visibleAccountPages,
 	visibleDesktopPages,
 	visibleMobileTabs,
@@ -1373,5 +1374,57 @@ describe("overview counts and Add devices panel handoff", () => {
 			resolveNavigationPanel("network", { hash: "devices", panel: "add" }),
 		).toBeUndefined();
 		expect(resolveNavigationPanel("devices", undefined)).toBeUndefined();
+	});
+
+	it("maps Figma Overview and Containers services to their workspace destinations", () => {
+		expect(serviceNavigationPage({ name: "Plex", category: "Media" })).toBe(
+			"media",
+		);
+		expect(serviceNavigationPage({ name: "Jellyfin", category: "Media" })).toBe(
+			"media",
+		);
+		expect(
+			serviceNavigationPage({ name: "Sonarr", category: "Automation" }),
+		).toBe("services");
+		expect(
+			serviceNavigationPage({ name: "Radarr", category: "Automation" }),
+		).toBe("services");
+		expect(serviceNavigationPage({ name: "Technitium", category: "DNS" })).toBe(
+			"network",
+		);
+		expect(serviceNavigationPage({ name: "Caddy", category: "Proxy" })).toBe(
+			"network",
+		);
+		expect(
+			serviceNavigationPage({ name: "SABnzbd", category: "Downloads" }),
+		).toBe("downloads");
+		expect(
+			serviceNavigationPage({
+				name: "Series app",
+				category: "Media",
+				container: "media_sonarr",
+			}),
+		).toBe("services");
+		expect(
+			serviceNavigationPage({
+				name: "Custom Wiki",
+				category: "Docs",
+				container: "wiki",
+			}),
+		).toBeUndefined();
+		// Another product's name inside a name does not decide.
+		for (const [name, category, container, page] of [
+			["Overseerr for Plex", "Requests", undefined, "requests"],
+			["Requests", "Requests", "plex-requests", "requests"],
+			["Plex database backup", "Backup", undefined, undefined],
+			["Wiki", "Docs", "caddy-wiki", undefined],
+			["npm registry", "Development", "verdaccio", undefined],
+			["AdGuardHome", "Other", undefined, "network"],
+			["Nginx Proxy Manager", "Other", "proxy-npm-1", "network"],
+			["Films", "Other", "media-radarr-1", "services"],
+		] as const)
+			expect(serviceNavigationPage({ name, category, container }), name).toBe(
+				page,
+			);
 	});
 });

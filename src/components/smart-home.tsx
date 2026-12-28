@@ -405,8 +405,9 @@ export function SmartHome({
 								) : (
 									<>
 										<p className="smart-reading-note">
-											People, device trackers and presence states are never
-											saved.
+											{provider.homeNetwork === true
+												? "People and presence states are never saved. The network devices your router lists are used only to name devices."
+												: "People, device trackers and presence states are never saved."}
 											{provider.homeStates !== true &&
 												" What devices are doing is not saved for this connection."}
 											{!provider.reading.items.some(

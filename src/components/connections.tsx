@@ -72,6 +72,7 @@ type SaveCommand = Pick<Provider, "driver" | "name" | "baseUrl"> & {
 	token?: string;
 	homeStates?: boolean;
 	homeRooms?: boolean;
+	homeNetwork?: boolean;
 };
 type ProviderCommand =
 	| SaveCommand
@@ -104,6 +105,8 @@ export const networkDrivers: Driver[] = [
 	"caddy",
 	"traefik",
 	"tailscale",
+	"unifi",
+	"opnsense",
 ];
 export const nasDrivers: Driver[] = ["synology", "ugreen"];
 
@@ -314,6 +317,8 @@ const driverIcons: Record<Driver, LucideIcon> = {
 	synology: HardDrive,
 	ugreen: HardDrive,
 	beszel: Activity,
+	unifi: Network,
+	opnsense: Network,
 };
 
 export function DriverIcon({ driver }: { driver: Driver }) {

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { NotificationCenter } from "#/components/notifications";
 import { PushSettings } from "#/components/push-settings";
 import { setOnlineStatusForTests } from "#/lib/offline-status";
+import { PUSH_EVENT_LABELS, PUSH_EVENTS } from "#/lib/push";
 import * as pushClient from "#/lib/push-client";
 import { certificateWarnDays } from "#/lib/routines/catalog";
 import type { BriefingFinding } from "./briefing";
@@ -441,4 +442,200 @@ it("keeps the existing account push settings independent of the center callback"
 	expect(html).toContain("iOS or iPadOS 16.4 or later");
 	expect(html).toContain("Add to Home Screen");
 	expect(html).not.toContain("Keep in-app alerts only");
+});
+
+function checkboxFor(tree: ReactTestRenderer, label: string) {
+	const found = tree.root
+		.findAllByType("label")
+		.find((item) => item.children.includes(label));
+	if (!found) throw new Error(`Missing checkbox label: ${label}`);
+	return found.findByType("input");
+}
+
+function buttonContaining(tree: ReactTestRenderer, text: string) {
+	const found = tree.root
+		.findAllByType("button")
+		.find((item) => item.children.includes(text));
+	if (!found) throw new Error(`Missing button: ${text}`);
+	return found;
+}
+
+it("hides admin-only push controls for members and prevents enabling them on subscribe or preference updates", async () => {
+	const endpoint = "https://push.example.test/synthetic-member";
+	vi.spyOn(pushClient, "pushAvailability").mockReturnValue({ supported: true });
+	vi.spyOn(pushClient, "loadCurrentPushState").mockResolvedValueOnce({
+		subscription: null,
+		record: undefined,
+	});
+	const subscribe = vi
+		.spyOn(pushClient, "subscribeCurrentBrowser")
+		.mockResolvedValue({
+			endpoint,
+			events: ["service-status", "media-activity"],
+		});
+
+	const enableTree = mount(
+		view({
+			model: { data: data({ canManage: false }), failed: false },
+			access: memberAccess,
+		}),
+	);
+	await act(async () => undefined);
+	await act(async () => {
+		await buttonContaining(enableTree, "Enable notifications").props.onClick();
+	});
+
+	expect(subscribe).toHaveBeenCalledWith(["service-status", "media-activity"]);
+	const enabledLabels = enableTree.root
+		.findAllByType("label")
+		.map((item) =>
+			item.children
+				.filter((child): child is string => typeof child === "string")
+				.join(""),
+		);
+	expect(enabledLabels).toEqual([
+		PUSH_EVENT_LABELS["service-status"],
+		PUSH_EVENT_LABELS["media-activity"],
+	]);
+	const enabledJson = JSON.stringify(enableTree.toJSON());
+	expect(enabledJson).not.toContain(PUSH_EVENT_LABELS["action-status"]);
+	expect(enabledJson).not.toContain(PUSH_EVENT_LABELS["new-device"]);
+
+	// Even when an existing subscription still carries admin-only events, member UI hides and strips them.
+	vi.spyOn(pushClient, "loadCurrentPushState").mockResolvedValueOnce({
+		subscription: null,
+		record: {
+			endpoint,
+			events: ["service-status", "action-status", "new-device"],
+		},
+	});
+	const save = vi.spyOn(pushClient, "savePushEvents").mockResolvedValue();
+
+	const prefTree = mount(
+		view({
+			model: { data: data({ canManage: false }), failed: false },
+			access: memberAccess,
+		}),
+	);
+	await act(async () => undefined);
+
+	const checkboxes = prefTree.root.findAllByType("input");
+	expect(checkboxes).toHaveLength(2);
+	expect(
+		checkboxFor(prefTree, PUSH_EVENT_LABELS["service-status"]).props.checked,
+	).toBe(true);
+	expect(
+		checkboxFor(prefTree, PUSH_EVENT_LABELS["media-activity"]).props.checked,
+	).toBe(false);
+	const prefJson = JSON.stringify(prefTree.toJSON());
+	expect(prefJson).not.toContain(PUSH_EVENT_LABELS["action-status"]);
+	expect(prefJson).not.toContain(PUSH_EVENT_LABELS["new-device"]);
+
+	await act(async () => {
+		await checkboxFor(
+			prefTree,
+			PUSH_EVENT_LABELS["media-activity"],
+		).props.onChange({ target: { checked: true } });
+	});
+	expect(save).toHaveBeenLastCalledWith(endpoint, [
+		"service-status",
+		"media-activity",
+	]);
+
+	await act(async () => {
+		await checkboxFor(
+			prefTree,
+			PUSH_EVENT_LABELS["service-status"],
+		).props.onChange({ target: { checked: false } });
+	});
+	expect(save).toHaveBeenLastCalledWith(endpoint, ["media-activity"]);
+});
+
+it("preserves all push controls and event toggles for administrators", async () => {
+	const endpoint = "https://push.example.test/synthetic-admin";
+	vi.spyOn(pushClient, "pushAvailability").mockReturnValue({ supported: true });
+	vi.spyOn(pushClient, "loadCurrentPushState").mockResolvedValueOnce({
+		subscription: null,
+		record: undefined,
+	});
+	const subscribe = vi
+		.spyOn(pushClient, "subscribeCurrentBrowser")
+		.mockResolvedValue({
+			endpoint,
+			events: ["service-status", "media-activity", "action-status"],
+		});
+	const save = vi.spyOn(pushClient, "savePushEvents").mockResolvedValue();
+
+	const tree = mount(view({ access: adminAccess }));
+	await act(async () => undefined);
+	await act(async () => {
+		await buttonContaining(tree, "Enable notifications").props.onClick();
+	});
+
+	expect(subscribe).toHaveBeenCalledWith([
+		"service-status",
+		"media-activity",
+		"action-status",
+	]);
+	expect(tree.root.findAllByType("input")).toHaveLength(PUSH_EVENTS.length);
+	for (const event of PUSH_EVENTS) {
+		expect(
+			checkboxFor(tree, PUSH_EVENT_LABELS[event]).props.checked,
+			event,
+		).toBe(event !== "new-device");
+	}
+
+	await act(async () => {
+		await checkboxFor(tree, PUSH_EVENT_LABELS["new-device"]).props.onChange({
+			target: { checked: true },
+		});
+	});
+	expect(save).toHaveBeenLastCalledWith(endpoint, [
+		"service-status",
+		"media-activity",
+		"action-status",
+		"new-device",
+	]);
+
+	await act(async () => {
+		await checkboxFor(tree, PUSH_EVENT_LABELS["action-status"]).props.onChange({
+			target: { checked: false },
+		});
+	});
+	expect(save).toHaveBeenLastCalledWith(endpoint, [
+		"service-status",
+		"media-activity",
+		"new-device",
+	]);
+});
+
+it("fails closed in standalone PushSettings when isAdmin is omitted", async () => {
+	const endpoint = "https://push.example.test/synthetic-default";
+	vi.spyOn(pushClient, "pushAvailability").mockReturnValue({ supported: true });
+	vi.spyOn(pushClient, "loadCurrentPushState").mockResolvedValueOnce({
+		subscription: null,
+		record: {
+			endpoint,
+			events: ["service-status", "action-status", "new-device"],
+		},
+	});
+	const save = vi.spyOn(pushClient, "savePushEvents").mockResolvedValue();
+
+	const tree = mount(<PushSettings />);
+	await act(async () => undefined);
+
+	expect(tree.root.findAllByType("input")).toHaveLength(2);
+	const html = JSON.stringify(tree.toJSON());
+	expect(html).not.toContain(PUSH_EVENT_LABELS["action-status"]);
+	expect(html).not.toContain(PUSH_EVENT_LABELS["new-device"]);
+
+	await act(async () => {
+		await checkboxFor(tree, PUSH_EVENT_LABELS["media-activity"]).props.onChange(
+			{ target: { checked: true } },
+		);
+	});
+	expect(save).toHaveBeenCalledWith(endpoint, [
+		"service-status",
+		"media-activity",
+	]);
 });

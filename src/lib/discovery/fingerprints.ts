@@ -762,29 +762,42 @@ export const fingerprints: readonly Fingerprint[] = [
 		[80, 443],
 		[title("/", /Unraid/i, 0.75), body("/", /unraid/i, 0.4)],
 	),
-	unsupported(
-		"unifi",
-		"UniFi Network",
-		[8443, 443],
-		[
-			title("/", /UniFi/i, 0.8),
-			json(
-				"/status",
-				"UniFi status reports a server version",
-				(j) => {
-					const v = obj(j.meta).server_version;
-					return typeof v === "string" ? v : null;
-				},
-				0.85,
-			),
-		],
-	),
-	unsupported(
-		"opnsense",
-		"OPNsense",
-		[80, 443],
-		[title("/", /OPNsense/i, 0.85)],
-	),
+	supported("unifi", [8443, 443], true, [
+		title("/", /UniFi/i, 0.8),
+		// A UniFi OS console refuses UniFi Network's API without a key; its page says little more than its name.
+		{
+			path: "/proxy/network/integration/v1/sites",
+			rule: "UniFi Network's API refuses a request without a key",
+			weight: 0.4,
+			specific: true,
+			test: (r) => (r.status === 401 ? "401" : null),
+		},
+		json(
+			"/status",
+			"UniFi status reports a server version",
+			(j) => {
+				const v = obj(j.meta).server_version;
+				return typeof v === "string" ? v : null;
+			},
+			0.85,
+		),
+	]),
+	supported("opnsense", [80, 443], true, [
+		title("/", /OPNsense/i, 0.7),
+		// opnsense/core authgui.inc: the login form and the product link below it.
+		{
+			path: "/",
+			rule: "/ serves the OPNsense login form",
+			weight: 0.7,
+			specific: true,
+			test: (r) =>
+				r.status === 200 &&
+				/\bid="usernamefld"/.test(r.untitled) &&
+				/>\s*OPNsense\s*<\/a>/.test(r.untitled)
+					? "usernamefld, OPNsense"
+					: null,
+		},
+	]),
 	unsupported(
 		"grafana",
 		"Grafana",

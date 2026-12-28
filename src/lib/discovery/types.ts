@@ -166,8 +166,6 @@ export const unsupportedServices = [
 	"proxmox",
 	"truenas",
 	"unraid",
-	"unifi",
-	"opnsense",
 	"grafana",
 	"immich",
 	"transmission",

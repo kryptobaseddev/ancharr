@@ -403,6 +403,8 @@ export const domainDrivers = {
 		"caddy",
 		"traefik",
 		"tailscale",
+		"unifi",
+		"opnsense",
 	],
 	containers: ["docker"],
 	monitoring: ["beszel"],
@@ -417,7 +419,7 @@ export type HubDomain = keyof typeof domainDrivers;
 export const hubDomains = Object.keys(domainDrivers) as HubDomain[];
 
 const domainLabels: Record<HubDomain, string> = {
-	network: "DNS, proxy or Tailscale",
+	network: "DNS, proxy, router or Tailscale",
 	containers: "Docker",
 	monitoring: "Beszel",
 	media: "Plex, Jellyfin or Tautulli",

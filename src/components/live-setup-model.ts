@@ -168,8 +168,6 @@ const knownServices: Record<string, string> = {
 	proxmox: "Proxmox VE",
 	truenas: "TrueNAS",
 	unraid: "Unraid",
-	unifi: "UniFi",
-	opnsense: "OPNsense",
 	grafana: "Grafana",
 	immich: "Immich",
 	transmission: "Transmission",
@@ -1455,6 +1453,70 @@ export function toldCounts(view: SetupRunView): {
 		silent: devices.filter(
 			({ ip, device }) => !known.has(ip) && !device?.confirmed,
 		).length,
+	};
+}
+
+export interface DeviceKnowledge {
+	/** What it is, or what runs on it, is known. */
+	identified: number;
+	/** It has a name, or something only suggests what it is. */
+	partly: number;
+	/** Nothing but an address. */
+	unknown: number;
+	/** The unknown ones by what they do, with what helps next. */
+	groups: { count: number; what: string; step: string }[];
+}
+
+/** How well a run knows each device that answered. */
+export function deviceKnowledge(view: SetupRunView): DeviceKnowledge {
+	const work = view.work.filter(
+		(item) =>
+			item.kind === "candidate" &&
+			item.ip &&
+			item.status !== "skipped" &&
+			// Behind a name the address is the proxy's.
+			!item.detail.hostHeader,
+	);
+	const devices = new Map<string, Known[]>(
+		(view.devices ?? []).map(({ ip, ...detail }) => [ip, [{ detail }]]),
+	);
+	for (const item of work)
+		devices.set(`${item.ip}`, [...(devices.get(`${item.ip}`) ?? []), item]);
+	const counts = { identified: 0, partly: 0, web: 0, silent: 0 };
+	for (const [ip, known] of devices) {
+		const services = work.filter((item) => item.ip === ip);
+		const names = known.flatMap((one) => deviceName(one) ?? []);
+		if (
+			services.some((item) => !isUnidentified(item)) ||
+			known.some(saysItIs) ||
+			names.some(({ from }) => from === "owner")
+		)
+			counts.identified++;
+		else if (
+			names.length ||
+			services.some((item) => possibleServices(item).length)
+		)
+			counts.partly++;
+		else if (services.length) counts.web++;
+		else counts.silent++;
+	}
+	const { identified, partly, web, silent } = counts;
+	return {
+		identified,
+		partly,
+		unknown: web + silent,
+		groups: [
+			{
+				count: web,
+				what: "with something running that Ancharr does not recognize",
+				step: "Open the address in your browser. The page often says what it is, and you can then name the device here.",
+			},
+			{
+				count: silent,
+				what: "that answered but said nothing about themselves",
+				step: "Your router usually knows their names. Connect UniFi, OPNsense, Pi-hole, AdGuard Home or Technitium under Connections and Ancharr reads them, or look the address up in your router's device list.",
+			},
+		].filter(({ count }) => count > 0),
 	};
 }
 

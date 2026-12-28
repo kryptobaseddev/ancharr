@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { untrusted } from "#/lib/discovery/text";
+import { isPrivateIpv4 } from "#/lib/kb/network-address";
+import { asHostName, seenDevice } from "./infra.server";
 import { ProviderError, type ProviderReader } from "./provider-fetch.server";
 import {
 	type Driver,
 	folderLabel,
 	homeEntityPrefix,
+	maxSeenDevices,
 	type ReadingItem,
 	requesterLabel,
+	type SeenDevice,
 } from "./providers";
 
 type Request = Parameters<ProviderReader>[1];
@@ -1454,11 +1458,63 @@ async function homeEntities(
 	return { total: listed.length, entities: listed };
 }
 
+/**
+ * The devices at home that a router reported to Home Assistant, with name, MAC and IP address. Phones that report
+ * their own place are other trackers and never asked about. Templates need an administrator's token.
+ */
+const homeNetworkTemplate = `{% set ns = namespace(devices=[]) %}
+{% for tracker in states.device_tracker if tracker.state == "home" and tracker.attributes.get("source_type") == "router" and tracker.attributes.get("ip") %}
+  {% if ns.devices | length < ${maxSeenDevices} %}
+    {% set ns.devices = ns.devices + [{"ip": tracker.attributes.get("ip"), "mac": tracker.attributes.get("mac"), "name": tracker.attributes.get("host_name") or tracker.attributes.get("friendly_name")}] %}
+  {% endif %}
+{% endfor %}
+{{ ns.devices | to_json }}`;
+const homeNetworkSchema = z.array(
+	z.object({
+		ip: z.string(),
+		mac: z.string().nullish().catch(undefined),
+		name: z.string().nullish().catch(undefined),
+	}),
+);
+
+async function homeNetworkDevices(
+	config: Config,
+	request: Request,
+): Promise<SeenDevice[]> {
+	const value = await request("/api/template", {
+		method: "POST",
+		headers: {
+			...(config.token && { Authorization: `Bearer ${config.token}` }),
+			"Content-Type": "application/json",
+		},
+		body: JSON.stringify({ template: homeNetworkTemplate }),
+	}).catch((error: unknown) => {
+		const refused =
+			error instanceof Error && /HTTP 40[13]$/.test(error.message);
+		throw refused
+			? new ProviderError(
+					502,
+					"Home Assistant refused this token for network devices. Use an administrator's token, or turn network devices off for this connection.",
+				)
+			: error;
+	});
+	const at = new Date().toISOString();
+	return parse(homeNetworkSchema, value, "Home Assistant").flatMap(
+		({ ip, mac, name }) =>
+			isPrivateIpv4(ip)
+				? seenDevice(mac, [{ ip, name: asHostName(name ?? ""), at }])
+				: [],
+	);
+}
+
 async function readHomeAssistant(
 	config: Config,
 	request: Request,
+	onDevices: Parameters<ProviderReader>[2],
 ): Promise<ReadingItem[]> {
 	const { total, entities: listed } = await homeEntities(config, request);
+	if (config.homeNetwork === true && onDevices)
+		onDevices(await homeNetworkDevices(config, request));
 	const entities = listed
 		.filter(
 			(entity) =>
@@ -1864,7 +1920,7 @@ async function readProwlarr(
 	];
 }
 
-export const readMedia: ProviderReader = async (config, request) => {
+export const readMedia: ProviderReader = async (config, request, onDevices) => {
 	switch (config.driver) {
 		case "radarr":
 		case "sonarr":
@@ -1884,7 +1940,7 @@ export const readMedia: ProviderReader = async (config, request) => {
 		case "jellyfin":
 			return readJellyfin(config, request);
 		case "home-assistant":
-			return readHomeAssistant(config, request);
+			return readHomeAssistant(config, request, onDevices);
 		case "sabnzbd":
 			return readSabnzbd(config, request);
 		case "nzbget":

@@ -7,6 +7,7 @@ import { AccountSettings, authenticatorSecret } from "./account-settings";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const generate = vi.hoisted(() => vi.fn());
+const pushSettingsSpy = vi.hoisted(() => vi.fn());
 vi.mock("#/lib/auth-client", () => ({
 	authClient: {
 		useSession: () => ({ refetch: vi.fn() }),
@@ -28,7 +29,12 @@ vi.mock("#/lib/auth-methods", () => ({
 		oauthProviders: [],
 	}),
 }));
-vi.mock("./push-settings", () => ({ PushSettings: () => null }));
+vi.mock("./push-settings", () => ({
+	PushSettings: (props: { isAdmin?: boolean }) => {
+		pushSettingsSpy(props);
+		return null;
+	},
+}));
 
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => {
@@ -113,4 +119,78 @@ it("keeps a full-privilege one-time token out of localStorage and sessionStorage
 	expect(JSON.stringify(tree?.toJSON())).not.toContain(token);
 	expect(localSetItem).not.toHaveBeenCalled();
 	expect(sessionSetItem).not.toHaveBeenCalled();
+});
+
+it("passes member and administrator push access from the account session", async () => {
+	vi.stubGlobal("window", {
+		location: new URL("http://localhost:3077/#settings"),
+		history: { replaceState: vi.fn() },
+	});
+	const baseUser = {
+		id: "user-test",
+		name: "Test User",
+		email: "user@example.test",
+		twoFactorEnabled: false,
+	};
+	const baseSession = {
+		id: "session-test",
+		token: "synthetic-browser-cookie-token",
+	};
+
+	const cases: [string, AuthSession, boolean][] = [
+		[
+			"member with access flag",
+			{
+				user: { ...baseUser, role: "user" },
+				session: baseSession,
+				access: { canManageUsers: false },
+			} as AuthSession,
+			false,
+		],
+		[
+			"admin with access flag",
+			{
+				user: { ...baseUser, role: "admin" },
+				session: baseSession,
+				access: { canManageUsers: true },
+			} as AuthSession,
+			true,
+		],
+		[
+			"admin via role fallback",
+			{
+				user: { ...baseUser, role: "user, admin" },
+				session: baseSession,
+			} as AuthSession,
+			true,
+		],
+		[
+			"anonymous session fails closed",
+			{
+				user: { ...baseUser, role: "admin", isAnonymous: true },
+				session: baseSession,
+				access: { canManageUsers: true },
+			} as AuthSession,
+			false,
+		],
+	];
+
+	for (const [label, session, expected] of cases) {
+		pushSettingsSpy.mockClear();
+		await act(async () => {
+			tree = create(
+				<AccountSettings
+					session={session}
+					onSignOut={async () => undefined}
+					onViewSample={() => undefined}
+					onAddAccount={() => undefined}
+				/>,
+			);
+		});
+		expect(pushSettingsSpy, label).toHaveBeenLastCalledWith({
+			isAdmin: expected,
+		});
+		await act(async () => tree?.unmount());
+		tree = undefined;
+	}
 });

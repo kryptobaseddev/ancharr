@@ -11,6 +11,7 @@ import {
 	nasExport,
 	npmAdmin,
 	nzbget,
+	opnsense,
 	overseerr,
 	pihole,
 	plex,
@@ -25,6 +26,7 @@ import {
 	technitium,
 	traefik,
 	ugreenPortal,
+	unifi,
 	unsupportedHandlers,
 	unsupportedService,
 } from "./fakes";
@@ -206,23 +208,19 @@ export function buildHomelab(
 			state: "up",
 			services: [
 				options.gateway === "unifi"
-					? unsupportedService({
+					? unifi({
 							id: "unifi-gateway",
 							port: 443,
 							tls: "unifi",
-							product: "UniFi OS",
-							handler: unsupportedHandlers.unifiOs,
-							source:
-								"UniFi OS console login page on 443 (see unifiOs in fakes.ts for what is confirmed)",
+							key: secret(),
+							console: true,
 						})
-					: unsupportedService({
+					: opnsense({
 							id: "opnsense",
 							port: 443,
 							tls: "opnsense",
-							product: "OPNsense",
-							handler: unsupportedHandlers.opnsense,
-							source:
-								"https://docs.opnsense.org/manual/gui.html (login page); page shape simplified",
+							key: secret(),
+							secret: secret(),
 						}),
 				ssh("router-ssh"),
 			],
@@ -650,14 +648,12 @@ export function buildHomelab(
 			name: "unifi",
 			state: "up",
 			services: [
-				unsupportedService({
+				unifi({
 					id: "unifi",
 					port: 8443,
 					tls: "unifi",
-					product: "UniFi Network",
-					handler: unsupportedHandlers.unifi,
-					source:
-						"UniFi Network Application GET /status (community documented; unverified)",
+					key: secret(),
+					console: false,
 				}),
 			],
 		},

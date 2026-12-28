@@ -205,6 +205,22 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 		leads: "None.",
 		next: "Match monitored systems to recorded devices and add a connection health check.",
 	},
+	unifi: {
+		keyLocation:
+			"It knows the devices on your network, so this one sign-in lets Ancharr name them. In UniFi Network, open Integrations and create an API key. The key can do what the account that makes it can do, so use a view-only account if yours can make one. Ancharr only reads.",
+		reveals:
+			"The devices connected now, with names and addresses, and UniFi's own equipment.",
+		leads: "Every device address inside scope.",
+		next: "Match devices to recorded hosts; record it as the gateway when it answers on the gateway address.",
+	},
+	opnsense: {
+		keyLocation:
+			'It is your router and knows the devices on your network, so this one sign-in lets Ancharr name them. In OPNsense, open System, Access, Users. Add a user for Ancharr with only the privilege "Diagnostics: ARP Table" and create an API key for that user. The file you get holds the key and the secret.',
+		reveals:
+			"The devices heard from in the last minutes, with their addresses.",
+		leads: "Every device address inside scope.",
+		next: "Match devices to recorded hosts; record it as the gateway when it answers on the gateway address.",
+	},
 	emby: unsupported("Media server; record it."),
 	portainer: unsupported(
 		"Container management; the Docker host behind it is a lead.",
@@ -212,10 +228,6 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 	proxmox: unsupported("Hypervisor; its guests are hosts to look for."),
 	truenas: unsupported("Storage; record it as a NAS."),
 	unraid: unsupported("Storage and containers; record it as a NAS."),
-	unifi: unsupported("Network controller; often the gateway's manager."),
-	opnsense: unsupported(
-		"Firewall and gateway; record it as the gateway when it answers on the gateway address.",
-	),
 	grafana: unsupported("Dashboards; record it."),
 	immich: unsupported("Photo library; record it."),
 	transmission: unsupported("Download client; record it."),

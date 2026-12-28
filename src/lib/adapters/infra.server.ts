@@ -76,7 +76,7 @@ function need(value: string | undefined, what: string): string {
 }
 
 /** One device as a server lists it, or none without a usable address. */
-function seenDevice(
+export function seenDevice(
 	mac: unknown,
 	addresses: SeenAddress[],
 	maker = "",
@@ -1495,6 +1495,171 @@ async function beszel(
 	]);
 }
 
+/**
+ * OPNsense: GET /api/diagnostics/interface/get_arp, the devices heard from in the last minutes. A user with only
+ * the privilege "Diagnostics: ARP Table" may read it. The DHCP lease lists are not read: the privilege for those
+ * can also change the DHCP server.
+ */
+async function opnsense(
+	key: string | undefined,
+	secret: string | undefined,
+	request: ProviderRequest,
+	onDevices: OnDevices,
+): Promise<ReadingItem[]> {
+	const auth = basic(need(key, "API key"), need(secret, "API secret"));
+	const path = "/api/diagnostics/interface/get_arp";
+	const table = await request(path, auth).catch(
+		explained({
+			"HTTP 401": "OPNsense refused the API key or secret",
+			"HTTP 403":
+				'This key may not read the device list. In OPNsense, give its user the privilege "Diagnostics: ARP Table".',
+		}),
+	);
+	if (!Array.isArray(table)) throw new Error("Invalid OPNsense response");
+	const at = new Date().toISOString();
+	await handDevices(onDevices, async () => {
+		// Asked again with names, which OPNsense looks up one by one: slow or refused, the plain list stays.
+		const named = await request(`${path}?resolve=yes`, auth).catch(() => table);
+		return (Array.isArray(named) ? named : table)
+			.map(record)
+			.flatMap((entry) =>
+				// A permanent entry is typed in or OPNsense's own: it says nothing about who is here. A public
+				// address is the internet provider's.
+				entry.expired === true ||
+				entry.permanent === true ||
+				!isPrivateIpv4(text(entry.ip))
+					? []
+					: seenDevice(
+							entry.mac,
+							[{ ip: text(entry.ip), name: text(entry.hostname), at }],
+							text(entry.manufacturer),
+						),
+			);
+	});
+	return [
+		{
+			id: "opnsense:status",
+			name: "OPNsense",
+			kind: "service",
+			status: "Ready",
+		},
+	];
+}
+
+/**
+ * A name somebody typed, such as "Living room TV", written like a host name: only those are fit for a record.
+ */
+export const asHostName = (name: string): string =>
+	name
+		.normalize("NFKD")
+		.replace(/\p{M}/gu, "")
+		.replace(/[^a-z0-9.-]+/gi, "-")
+		.replace(/^[.-]+|[.-]+$/g, "");
+
+/** Sites whose devices are read in one check, and pages of 200 clients per site. */
+const maxUnifiSites = 5;
+const unifiPages = 2;
+
+/**
+ * UniFi Network's own API, read with GET only: sites, connected clients and UniFi's own devices. A UniFi OS
+ * console serves it under /proxy/network; a controller without UniFi OS is asked at the root.
+ */
+async function unifi(
+	key: string | undefined,
+	request: ProviderRequest,
+	onDevices: OnDevices,
+): Promise<ReadingItem[]> {
+	const auth = { headers: { "X-API-KEY": need(key, "API key") } };
+	const refused = {
+		"HTTP 401": "UniFi refused the API key",
+		"HTTP 403": "UniFi refused the API key",
+	};
+	const sitesAt = (base: string) =>
+		request(`${base}/v1/sites?offset=0&limit=200`, auth);
+	let base = "/proxy/network/integration";
+	const answer = record(
+		await sitesAt(base)
+			.catch((error: unknown) => {
+				if (
+					!(error instanceof ProviderError) ||
+					!/HTTP 404$|redirect rejected$/.test(error.message)
+				)
+					throw error;
+				base = "/integration";
+				return sitesAt(base);
+			})
+			.catch(
+				explained({
+					...refused,
+					"HTTP 404":
+						"UniFi Network's API was not found here. Use the address of your UniFi console and update UniFi Network.",
+				}),
+			),
+	);
+	if (!Array.isArray(answer.data)) throw new Error("Invalid UniFi response");
+	const sites = answer.data
+		.map(record)
+		.filter(({ id }) => /^[\w-]{1,64}$/.test(text(id)));
+	const at = new Date().toISOString();
+	const rows = async (path: string, pages: number) => {
+		const all: Record<string, unknown>[] = [];
+		for (let page = 0; page < pages; page += 1) {
+			const body = record(
+				await request(
+					`${base}/v1/sites/${path}?offset=${all.length}&limit=200`,
+					auth,
+				).catch(explained(refused)),
+			);
+			const data = list(body.data).map(record);
+			all.push(...data);
+			if (!data.length || all.length >= Number(body.totalCount)) break;
+		}
+		return all;
+	};
+	// Unlike elsewhere the devices are the point here, so a list that is refused fails the check.
+	if (onDevices) {
+		const seen: SeenDevice[] = [];
+		const network = (ip: string) => ip.slice(0, ip.lastIndexOf("."));
+		const toDevice = (row: Record<string, unknown>, maker?: string) =>
+			seenDevice(
+				row.macAddress,
+				[{ ip: text(row.ipAddress), name: asHostName(text(row.name)), at }],
+				maker,
+			);
+		for (const { id } of sites.slice(0, maxUnifiSites)) {
+			const own = await rows(`${text(id)}/devices`, 1);
+			// Someone connected through a VPN is not at this address on the network.
+			const clients = (await rows(`${text(id)}/clients`, unifiPages)).filter(
+				({ type, ipAddress }) =>
+					type !== "VPN" &&
+					type !== "TELEPORT" &&
+					isPrivateIpv4(text(ipAddress)),
+			);
+			// A gateway can be listed at its internet address, which would hide where it is at home. Behind
+			// another router that is private too, so equipment counts only in a network with clients.
+			const home = new Set(clients.map((row) => network(text(row.ipAddress))));
+			seen.push(
+				...own
+					.filter(
+						({ state, ipAddress }) =>
+							state === "ONLINE" && home.has(network(text(ipAddress))),
+					)
+					.flatMap((row) => toDevice(row, "Ubiquiti")),
+				...clients.flatMap((row) => toDevice(row)),
+			);
+		}
+		onDevices(seen.slice(0, maxSeenDevices));
+	}
+	return clip(
+		sites.map(({ id, name }) => ({
+			id: `unifi:site:${text(id)}`,
+			name: text(name).slice(0, nameMax) || "UniFi site",
+			kind: "service",
+			status: "Ready",
+		})),
+	);
+}
+
 /** Read-only status for the network and compute connections an admin configured. */
 export const readInfra: ProviderReader = async (
 	config,
@@ -1521,6 +1686,10 @@ export const readInfra: ProviderReader = async (
 			return docker(config.token, request, onVitals);
 		case "beszel":
 			return beszel(config.identity, config.token, request);
+		case "unifi":
+			return unifi(config.token, request, onDevices);
+		case "opnsense":
+			return opnsense(config.identity, config.token, request, onDevices);
 		case "synology":
 		case "ugreen":
 			return readNas(config, request, onDevices, onVitals);

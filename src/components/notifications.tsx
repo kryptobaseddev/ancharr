@@ -312,7 +312,10 @@ export function NotificationCenter({
 			</section>
 			{!sample && (
 				<>
-					<PushSettings onKeepInAppOnly={onClose} />
+					<PushSettings
+						isAdmin={!access.sample && access.signedIn && access.isAdmin}
+						onKeepInAppOnly={onClose}
+					/>
 					<Button type="button" className="h-12 w-full" onClick={onClose}>
 						Done
 					</Button>

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { VirtualClock } from "./clock";
@@ -803,4 +803,33 @@ it(
 		}
 	},
 	30 * minutes,
+);
+
+it.each([
+	["the homelab", buildHomelab],
+	["the silent home", buildSilentLab],
+	["the home with published ports", buildPublishedPortsLab],
+])(
+	"counts how many devices of %s stay unknown without a model",
+	async (home, build) => {
+		const { harness, network, transport, lab } = await setup(build());
+		const runId = await harness.start({ network, transport, lab, model: null });
+		await harness.kick(runId);
+		const { runView } = await import("#/lib/ai/setup-agent/topology.server");
+		const { deviceKnowledge } = await import("#/components/live-setup-model");
+		const view = runView(runId);
+		if (!view) throw new Error("the run has no view");
+		const { identified, partly, unknown } = deviceKnowledge(view as never);
+		const dir = process.env.T177_REPORT_DIR;
+		if (dir)
+			appendFileSync(
+				join(dir, "known.txt"),
+				`${home}: ${identified} identified, ${partly} partly, ${unknown} unknown\n`,
+			);
+		expect(identified + partly + unknown).toBeGreaterThanOrEqual(
+			view.devices.length,
+		);
+		expect(identified).toBeGreaterThan(0);
+	},
+	20 * minutes,
 );

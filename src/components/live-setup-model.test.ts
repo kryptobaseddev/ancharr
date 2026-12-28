@@ -3,6 +3,7 @@ import { keyQuestion, radarr, unknown, view } from "./live-setup.fixture";
 import {
 	alsoFits,
 	certainty,
+	deviceKnowledge,
 	keyRequest,
 	lastNames,
 	mapRelations,
@@ -105,6 +106,42 @@ it("shows devices without a service when they say what they are, and counts the 
 		told: 0,
 		silent: 0,
 	});
+});
+
+it("counts identified, partly identified and unknown devices, each device once", () => {
+	const lost = { ...unknown, id: "u1", ip: "192.168.50.60" };
+	const devices = [
+		{ ip: `${radarr.ip}` },
+		{ ip: "192.168.50.30", says: { kind: "TV" as const } },
+		{ ip: "192.168.50.31", device: { name: "Lamp", confirmed: true } },
+		{ ip: "192.168.50.32", knownAs: "tablet.home.lan" },
+		{ ip: "192.168.50.33" },
+		{ ip: lost.ip },
+	];
+	const known = deviceKnowledge(
+		view({
+			work: [
+				radarr,
+				{ ...radarr, id: "again", port: 80 },
+				lost,
+				{ ...lost, id: "u2", port: 81 },
+				// What answers to a name is behind the proxy, not a device.
+				{
+					...unknown,
+					id: "u3",
+					ip: "192.168.50.61",
+					detail: { ...unknown.detail, hostHeader: "app.home.example" },
+				},
+			],
+			devices,
+		}),
+	);
+	expect(known).toMatchObject({ identified: 3, partly: 1, unknown: 2 });
+	expect(known.groups.map(({ count, step }) => [count, step])).toEqual([
+		[1, expect.stringMatching(/Open the address in your browser/)],
+		[1, expect.stringMatching(/Your router usually knows their names/)],
+	]);
+	expect(deviceKnowledge(view({ work: [radarr] })).groups).toEqual([]);
 });
 
 it("names only recognized services and keeps device text as a quote", () => {

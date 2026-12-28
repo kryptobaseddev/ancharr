@@ -1683,3 +1683,60 @@ it("rejects malformed responses without exposing provider payloads", async () =>
 	expect((error as Error).message).not.toContain("synthetic-raw-payload");
 	expect((error as Error).message).not.toContain("synthetic-token");
 });
+
+it("reads the devices a router told Home Assistant about only when an administrator turns it on", async () => {
+	const devices = vi.fn();
+	const templates: string[] = [];
+	const request = async (path: string, options?: RequestInit) => {
+		if (path !== "/api/template") return homeStateList;
+		templates.push(JSON.parse(String(options?.body)).template);
+		return [
+			{ ip: "192.168.1.30", mac: "02:00:5E:00:00:0A", name: "Küche: Drucker" },
+			{ ip: "203.0.113.7", mac: null, name: "Router" },
+			{ ip: "not an address", mac: null, name: null },
+		];
+	};
+	await readMedia(homeConfig, request, devices);
+	expect(templates).toEqual([]);
+	expect(devices).not.toHaveBeenCalled();
+
+	const items = await readMedia(
+		{ ...homeConfig, homeNetwork: true },
+		request,
+		devices,
+	);
+	expect(devices.mock.calls).toEqual([
+		[
+			[
+				{
+					mac: "02:00:5e:00:00:0a",
+					addresses: [
+						{
+							ip: "192.168.1.30",
+							name: "Kuche-Drucker",
+							at: expect.any(String),
+						},
+					],
+				},
+			],
+		],
+	]);
+	// Phones that report where they are use another kind of tracker, which is not asked about.
+	expect(templates).toHaveLength(1);
+	expect(templates[0]).toContain('"source_type") == "router"');
+	expect(templates[0]).not.toMatch(/latitude|longitude|person/);
+	expect(JSON.stringify(items)).not.toContain("Drucker");
+	await expect(
+		readMedia(
+			{ ...homeConfig, homeNetwork: true },
+			async (path) => {
+				if (path === "/api/template")
+					throw new Error("Provider returned HTTP 401");
+				return homeStateList;
+			},
+			devices,
+		),
+	).rejects.toThrow(
+		"Use an administrator's token, or turn network devices off",
+	);
+});

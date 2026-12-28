@@ -24,6 +24,8 @@ export const drivers = [
 	"synology",
 	"ugreen",
 	"beszel",
+	"unifi",
+	"opnsense",
 ] as const;
 export type Driver = (typeof drivers)[number];
 
@@ -61,6 +63,8 @@ export const driverLabels: Record<Driver, string> = {
 	synology: "Synology NAS",
 	ugreen: "UGREEN NAS",
 	beszel: "Beszel",
+	unifi: "UniFi Network",
+	opnsense: "OPNsense",
 };
 
 export interface ReadingItem {
@@ -95,7 +99,7 @@ export type CertificateProblem = (typeof certificateProblems)[number];
 /** Devices kept from one server, those seen last first. */
 export const maxSeenDevices = 256;
 
-/** A device that a DNS or DHCP server knows. Network text: capped and never an instruction. */
+/** A device that a DNS server, DHCP server or router knows. Network text: capped and never an instruction. */
 export interface SeenDevice {
 	/** Lower case with colons. Missing when the server does not know it. */
 	mac?: string;
@@ -156,6 +160,8 @@ export const nameDrivers: ReadonlySet<Driver> = new Set([
 	"technitium",
 	"pihole",
 	"adguard",
+	"unifi",
+	"opnsense",
 ]);
 
 /**
@@ -177,6 +183,8 @@ const quietIntervals = {
 	synology: 60,
 	ugreen: 60,
 	beszel: 15,
+	unifi: 60,
+	opnsense: 60,
 } as const satisfies Partial<Record<Driver, ScheduleInterval>>;
 export const defaultIntervals: Partial<Record<Driver, ScheduleInterval>> =
 	quietIntervals;
@@ -223,6 +231,8 @@ export interface Provider {
 	homeStates?: boolean;
 	/** Home Assistant only: whether the token is an administrator's and rooms are read. */
 	homeRooms?: boolean;
+	/** Home Assistant only: whether the devices its routers list are read, which needs the same token. */
+	homeNetwork?: boolean;
 	/** When a check last succeeded against the saved target; kept when a later check fails. */
 	lastOkAt?: string;
 	schedule?: ProviderSchedule;

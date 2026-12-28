@@ -1951,3 +1951,239 @@ it("marks every Traefik rule except Host-only disjunctions as incomplete", async
 	]);
 	expect(items[0]?.name).toBe("a.home.example, b.home.example, c.home.example");
 });
+
+const arpPath = "GET /api/diagnostics/interface/get_arp";
+const arpEntry = {
+	mac: "02:00:5e:00:00:01",
+	ip: "192.168.1.20",
+	intf: "igc1",
+	expired: false,
+	expires: 900,
+	permanent: false,
+	type: "ethernet",
+	manufacturer: "Example Maker",
+	hostname: "",
+	intf_description: "LAN",
+};
+
+it("reads the devices OPNsense hears, with one key that may only read them", async () => {
+	const devices = vi.fn();
+	const config = {
+		driver: "opnsense" as const,
+		identity: "key",
+		token: secret,
+	};
+	const { calls, result } = read(
+		config,
+		{
+			[arpPath]: [arpEntry],
+			[`${arpPath}?resolve=yes`]: [
+				{ ...arpEntry, hostname: "tv.home.arpa" },
+				{ ...arpEntry, ip: "192.168.1.21", expired: true },
+				{ ...arpEntry, ip: "192.168.1.1", permanent: true },
+				{ ...arpEntry, ip: "203.0.113.1", intf_description: "WAN" },
+			],
+		},
+		devices,
+	);
+	expect(await result).toEqual([
+		{
+			id: "opnsense:status",
+			name: "OPNsense",
+			kind: "service",
+			status: "Ready",
+		},
+	]);
+	expect(devices.mock.calls).toEqual([
+		[
+			[
+				{
+					mac: "02:00:5e:00:00:01",
+					addresses: [
+						{
+							ip: "192.168.1.20",
+							name: "tv.home.arpa",
+							at: expect.any(String),
+						},
+					],
+					maker: "Example Maker",
+				},
+			],
+		],
+	]);
+	expect(new Set(calls.map(({ method }) => method))).toEqual(new Set(["GET"]));
+	expect(calls[0].headers.authorization).toBe(
+		`Basic ${Buffer.from(`key:${secret}`).toString("base64")}`,
+	);
+	expect(allowedMethodsForDriver("opnsense")).toEqual(["GET"]);
+
+	// Names are extra: when looking them up fails, the devices are still known.
+	devices.mockClear();
+	await read(
+		config,
+		{
+			[arpPath]: [arpEntry],
+			[`${arpPath}?resolve=yes`]: new ProviderError(504, "Provider timed out"),
+		},
+		devices,
+	).result;
+	expect(devices.mock.calls[0][0]).toMatchObject([
+		{ addresses: [{ ip: "192.168.1.20" }] },
+	]);
+
+	for (const [status, says] of [
+		[401, /refused the API key or secret/],
+		[403, /Diagnostics: ARP Table/],
+	] as const) {
+		const refused = read(config, {
+			[arpPath]: new ProviderError(502, `Provider returned HTTP ${status}`),
+		});
+		await expect(refused.result).rejects.toThrow(says);
+		expect(refused.calls).toHaveLength(1);
+	}
+	await expect(read(config, { [arpPath]: {} }).result).rejects.toThrow(
+		"Invalid OPNsense response",
+	);
+});
+
+const unifiPath = (path: string, base = "/proxy/network/integration") =>
+	`GET ${base}/v1/sites${path}limit=200`;
+
+it("reads the devices UniFi lists, page by page, and nobody who is there through a VPN", async () => {
+	const devices = vi.fn();
+	const client = (n: number, more = {}) => ({
+		type: "WIRELESS",
+		id: `client-${n}`,
+		name: `Device ${n}`,
+		macAddress: `02:00:5E:00:01:${n.toString(16).padStart(2, "0")}`,
+		ipAddress: `192.168.${1 + (n >> 7)}.${(n & 127) + 1}`,
+		...more,
+	});
+	const first = Array.from({ length: 200 }, (_, n) => client(n + 1));
+	const { calls, result } = read(
+		{ driver: "unifi", token: secret },
+		{
+			[unifiPath("?offset=0&")]: {
+				totalCount: 2,
+				data: [
+					{ id: "site-1", name: "Home" },
+					{ id: "../users", name: "Not an id" },
+				],
+			},
+			[unifiPath("/site-1/devices?offset=0&")]: {
+				totalCount: 2,
+				data: [
+					{
+						name: "Hall access point",
+						macAddress: "02:00:5e:00:02:01",
+						ipAddress: "192.168.1.3",
+						state: "ONLINE",
+					},
+					{
+						name: "Gateway",
+						macAddress: "02:00:5e:00:02:03",
+						ipAddress: "203.0.113.7",
+						state: "ONLINE",
+					},
+					{
+						// Behind another router its internet address is private as well.
+						name: "Second gateway",
+						macAddress: "02:00:5e:00:02:04",
+						ipAddress: "10.0.0.2",
+						state: "ONLINE",
+					},
+					{
+						name: "Old switch",
+						macAddress: "02:00:5e:00:02:02",
+						ipAddress: "192.168.1.4",
+						state: "OFFLINE",
+					},
+				],
+			},
+			[unifiPath("/site-1/clients?offset=0&")]: {
+				totalCount: 203,
+				data: first,
+			},
+			[unifiPath("/site-1/clients?offset=200&")]: {
+				totalCount: 203,
+				data: [
+					client(201),
+					client(202, { type: "VPN" }),
+					client(203, { macAddress: undefined }),
+				],
+			},
+		},
+		devices,
+	);
+	expect(await result).toEqual([
+		{ id: "unifi:site:site-1", name: "Home", kind: "service", status: "Ready" },
+	]);
+	const [seen] = devices.mock.calls[0];
+	expect(seen).toHaveLength(203);
+	expect(seen[0]).toEqual({
+		mac: "02:00:5e:00:02:01",
+		addresses: [
+			{ ip: "192.168.1.3", name: "Hall-access-point", at: expect.any(String) },
+		],
+		maker: "Ubiquiti",
+	});
+	expect(seen[1]).toEqual({
+		mac: "02:00:5e:00:01:01",
+		addresses: [
+			{ ip: "192.168.1.2", name: "Device-1", at: expect.any(String) },
+		],
+	});
+	expect(seen.at(-1)).not.toHaveProperty("mac");
+	expect(JSON.stringify(seen)).not.toMatch(/switch|gateway|192\.168\.2\.75/i);
+	for (const call of calls) {
+		expect(call.method).toBe("GET");
+		expect(call.headers["x-api-key"]).toBe(secret);
+	}
+	expect(allowedMethodsForDriver("unifi")).toEqual(["GET"]);
+});
+
+it("asks a UniFi controller without UniFi OS at its own address, and says why a key does not work", async () => {
+	const config = { driver: "unifi" as const, token: secret };
+	const missing = new ProviderError(502, "Provider returned HTTP 404");
+	const plain = read(config, {
+		[unifiPath("?offset=0&")]: missing,
+		[unifiPath("?offset=0&", "/integration")]: {
+			totalCount: 1,
+			data: [{ id: "site-1", name: "" }],
+		},
+	});
+	expect(await plain.result).toMatchObject([{ name: "UniFi site" }]);
+	const neither = read(config, {
+		[unifiPath("?offset=0&")]: missing,
+		[unifiPath("?offset=0&", "/integration")]: missing,
+	});
+	await expect(neither.result).rejects.toThrow(/update UniFi Network/);
+	const refused = read(config, {
+		[unifiPath("?offset=0&")]: new ProviderError(
+			502,
+			"Provider returned HTTP 401",
+		),
+	});
+	await expect(refused.result).rejects.toThrow("UniFi refused the API key");
+	expect(refused.calls).toHaveLength(1);
+});
+
+it("fails the UniFi check when its device list is refused, instead of calling it ready", async () => {
+	const devices = vi.fn();
+	const { result } = read(
+		{ driver: "unifi", token: secret },
+		{
+			[unifiPath("?offset=0&")]: {
+				totalCount: 1,
+				data: [{ id: "site-1", name: "Home" }],
+			},
+			[unifiPath("/site-1/devices?offset=0&")]: new ProviderError(
+				502,
+				"Provider returned HTTP 403",
+			),
+		},
+		devices,
+	);
+	await expect(result).rejects.toThrow("UniFi refused the API key");
+	expect(devices).not.toHaveBeenCalled();
+});

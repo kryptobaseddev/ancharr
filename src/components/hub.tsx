@@ -139,6 +139,7 @@ import {
 	type PrimaryGroupId,
 	resolveHashRoute,
 	resolveHubLocation,
+	serviceNavigationPage,
 	visibleAccountPages,
 	visibleDesktopPages,
 	visibleMobileTabs,
@@ -2367,7 +2368,19 @@ export function Workspace({
 		</section>
 	);
 
-	function serviceGrid(items: HubService[], overview = false) {
+	function openServiceDestination(s: HubService) {
+		const destination = serviceNavigationPage(s);
+		if (destination) go(destination);
+		else service(s);
+	}
+
+	function serviceGrid(
+		items: HubService[],
+		{
+			overview = false,
+			navigate = false,
+		}: { overview?: boolean; navigate?: boolean } = {},
+	) {
 		return (
 			<section className={overview ? "hub-card hub-services" : "hub-card"}>
 				<header className="flex items-center justify-between">
@@ -2395,7 +2408,7 @@ export function Workspace({
 							service={s}
 							container={page === "containers"}
 							sample={sample}
-							select={service}
+							select={navigate ? openServiceDestination : service}
 						/>
 					))}
 				</div>
@@ -2958,18 +2971,24 @@ export function Workspace({
 						<div className={setupOwns ? "hub-body" : "hub-top"}>
 							{storage}
 							{sample ? (
-								<SampleTraffic />
+								<SampleTraffic open={() => go("network")} />
 							) : (
 								!setupOwns && (
 									<div className="hub-body content-start">
-										{trafficCard}
+										<Traffic
+											providers={connections.providers}
+											open={() => go("network")}
+										/>
 										{networkCard}
 									</div>
 								)
 							)}
 						</div>
 						<div className="hub-middle">
-							{serviceGrid(services.slice(0, 6), true)}
+							{serviceGrid(services.slice(0, 6), {
+								overview: true,
+								navigate: true,
+							})}
 							{sample ? (
 								<NowPlaying inspect={inspect} open={() => go("media")} />
 							) : (
@@ -3294,6 +3313,7 @@ export function Workspace({
 								services={services}
 								manage={manageConnections}
 								inspect={inspect}
+								onOpenPage={go}
 								onLink={
 									!sample && isAdmin
 										? (suggestion) =>
@@ -3314,7 +3334,7 @@ export function Workspace({
 								}
 							/>
 						</SuspenseBoundary>
-						{serviceGrid(containers)}
+						{serviceGrid(containers, { navigate: true })}
 					</>
 				);
 			case "services":

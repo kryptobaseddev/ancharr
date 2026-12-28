@@ -104,11 +104,33 @@ export const pairingPreflight: Partial<Record<Driver, string[]>> = {
 		"If your Traefik API sits behind Basic Auth middleware, add it manually here and enter its username and password (prefer HTTPS on your LAN). Automatic discovery only detects an unauthenticated private API; leave both fields blank when no Basic Auth is configured.",
 		"Ancharr reads HTTP routers and services with GET only and never modifies routes.",
 	],
+	unifi: [
+		"In UniFi Network, open Integrations and create an API key. The key can do what the account that makes it can do, so use a view-only account if yours can make one.",
+		"Ancharr reads sites, connected devices and UniFi equipment with GET only.",
+		"Use the private https address of your UniFi console.",
+	],
+	opnsense: [
+		'In OPNsense, open System, Access, Users. Add a user for Ancharr with only the privilege "Diagnostics: ARP Table" and create an API key for that user. The file you get holds the key and the secret.',
+		"Ancharr reads the list of devices with GET only. OPNsense may look up their names in your DNS.",
+		"Use the private https address of OPNsense.",
+	],
 	beszel: [
 		"Create a dedicated read-only user (role: readonly) in Beszel and share only the monitored systems you want Ancharr to read.",
 		"Ancharr signs in once per check as that user and reads system metrics with GET only.",
 		"Use the private address and port of your Beszel hub (default port 8090). Prefer HTTPS on your LAN so your sign-in password is not sent in cleartext.",
 	],
+};
+
+/** What the two sign-in fields are called, for the types that need both. */
+export const signInLabels: Partial<
+	Record<Driver, readonly [identity: string, secret: string]>
+> = {
+	npm: ["Email", "Password"],
+	beszel: ["Email", "Password"],
+	nzbget: ["Username", "Password"],
+	adguard: ["Username", "Password"],
+	traefik: ["Username", "Password"],
+	opnsense: ["API key", "API secret"],
 };
 
 export type SignInAccess = "secure" | "local-http" | "other" | "http";

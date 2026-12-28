@@ -13,7 +13,7 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.21.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.22.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -83,7 +83,7 @@ Read-only connections cover nine hub areas (every driver maps to one area in `hu
 
 | Area | Supported systems |
 |---|---|
-| **Network** | Technitium DNS, Pi-hole, AdGuard Home, NGINX Proxy Manager, Caddy, Traefik, Tailscale |
+| **Network** | Technitium DNS, Pi-hole, AdGuard Home, NGINX Proxy Manager, Caddy, Traefik, Tailscale, UniFi Network, OPNsense |
 | **Containers** | Docker Engine |
 | **Media** | Plex, Jellyfin, Tautulli |
 | **Media automation** | Radarr, Sonarr, Lidarr, Bazarr, Prowlarr |
@@ -374,11 +374,13 @@ Export the destination first. Select **Import**, choose the source JSON file and
 
 ### Read provider connections
 
-Admins add local provider connections under **Connections**. Members can read the saved readings. Selecting **Check** runs an explicit, read-only poll of that provider's documented status or activity endpoints. Whether a new connection is checked by itself depends on its type (table below; for every type a connection that stops or works again can notify too). Connections saved before this version keep their setting, and one press under **Connections** turns the checks on. Ancharr forgets device names from AdGuard Home, Pi-hole and Technitium a day after their last check. Admins pick another interval (15 minutes, hourly, every 6 hours or daily) under **Automatic check**; **Off** stops the checks. The production server runs at most two due checks per minute, never overlaps them, backs off after failures (up to 4 hours for types that are checked from the start, up to one day for others, and never sooner than the chosen interval) and discards a reading if the saved address or credentials changed during the check. Scheduled checks use the same read-only poll, are audited as `provider-schedule` (a server that keeps failing once, until it answers again), and their latest status appears under **Knowledge base → Live provider readings** without changing inventory or facts. Saving a connection stores its Ancharr configuration, and credentials are encrypted when `ANCHARR_MASTER_KEY` is configured. Polling does not create DNS records, proxy routes, containers, transfers or provider configuration changes. Opt-in per-server Overseerr request accept/decline is included only behind explicit admin review and a fresh matching request (verified with synthetic test cases only, and real providers are unverified).
+Admins add local provider connections under **Connections**. Members can read the saved readings. Selecting **Check** runs an explicit, read-only poll of that provider's documented status or activity endpoints. Whether a new connection is checked by itself depends on its type (table below; for every type a connection that stops or works again can notify too). Connections saved before this version keep their setting, and one press under **Connections** turns the checks on. Ancharr forgets device names from AdGuard Home, Pi-hole, Technitium, UniFi, OPNsense and Home Assistant a day after their last check. Admins pick another interval (15 minutes, hourly, every 6 hours or daily) under **Automatic check**; **Off** stops the checks. The production server runs at most two due checks per minute, never overlaps them, backs off after failures (up to 4 hours for types that are checked from the start, up to one day for others, and never sooner than the chosen interval) and discards a reading if the saved address or credentials changed during the check. Scheduled checks use the same read-only poll, are audited as `provider-schedule` (a server that keeps failing once, until it answers again), and their latest status appears under **Knowledge base → Live provider readings** without changing inventory or facts. Saving a connection stores its Ancharr configuration, and credentials are encrypted when `ANCHARR_MASTER_KEY` is configured. Polling does not create DNS records, proxy routes, containers, transfers or provider configuration changes. Opt-in per-server Overseerr request accept/decline is included only behind explicit admin review and a fresh matching request (verified with synthetic test cases only, and real providers are unverified).
 
 | Type | New connection | One check | What else can notify you |
 | --- | --- | --- | --- |
 | AdGuard Home, Pi-hole, Technitium | Every hour | Reads zones or rewrites and known devices with the saved key or password, in up to 12 requests. Pi-hole is signed in to and out of each time. | In AdGuard Home, protection that is paused, stopped or on again |
+| UniFi Network | Every hour | Reads the sites, connected devices, and UniFi equipment in networks where a device is connected, of up to five sites with the API key, in up to 17 requests. The key can do what the account that made it can do; Ancharr only reads. | A site is added or removed |
+| OPNsense | Every hour | Reads the ARP table with the API key and secret, once plain and once with names, which OPNsense looks up in your DNS. The key's user needs only the privilege "Diagnostics: ARP Table". | Nothing more |
 | NGINX Proxy Manager, Caddy, Traefik | Every hour | Reads the routes in one to three requests. NGINX Proxy Manager is signed in to each time, Traefik only where a password is saved, Caddy never. | Nothing more |
 | Docker connector | Every hour | Lists the containers, then reads the use of the first 20 running ones, in up to 42 requests, with the token if one is saved | A container starts, stops, is replaced or changes health |
 | Synology, UGREEN | Every hour | Reads one status file, with the token if one is saved | A drive, pool or volume changes state |
@@ -388,7 +390,9 @@ Admins add local provider connections under **Connections**. Members can read th
 | Tailscale | Off | One request to the Tailscale service on the internet | Every phone or laptop that goes offline or comes back |
 | Radarr, Sonarr, Lidarr, SABnzbd, NZBGet, qBittorrent | Off | A few requests with the API key or password. qBittorrent may block Ancharr's address after many tries with a wrong key. | Every change in the downloads, a paused or resumed queue, and health warnings |
 | Plex, Tautulli, Jellyfin | Off | Reads playback and library counts with the token or API key, in up to 14 requests | Every start, pause or end of playback |
-| Home Assistant | Off, because it counts a check with an expired token as a failed sign-in and may block Ancharr's address | Reads all states, or rooms, with the token | A listed device is added or removed |
+| Home Assistant | Off, because it counts a check with an expired token as a failed sign-in and may block Ancharr's address | Reads all states, or rooms, with the token. If you turn on **Read network devices**, it also reads the names and addresses of devices your router reported as home. That and rooms need an administrator token: with any other token each check counts as a failed sign-in. | A listed device is added or removed |
+
+UniFi Network and OPNsense are read as their makers document it, and tested only against simulated routers so far. That a UniFi controller without UniFi OS answers the same way is an assumption.
 
 A connection that setup saves by name, or over HTTPS at a private address, always goes to the address a scan found, and only while that address is in a range you approved. Before Ancharr sends a credential over HTTPS, it checks the server's certificate on that same connection. A valid certificate is accepted, including a renewed one with a new key. Any other certificate, such as a self-signed one, must have the key Ancharr recorded, or nothing is sent and you are asked to confirm the connection again.
 

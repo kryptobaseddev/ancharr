@@ -1053,16 +1053,15 @@ async function discover(
 			if (!(error instanceof BudgetSpent || error instanceof ContactRefused))
 				failure = error;
 		}
-		const firewall = [...candidates.values()].find(
-			(c) => c.ip === gateway && c.service && ipsGateways.has(c.service),
-		);
-		if (
-			firewall?.service &&
-			budget.pace === "normal" &&
-			!options.paceConfirmed
-		) {
-			emit({ type: "gateway-ips", ip: gateway, service: firewall.service });
-			pauseReason = `The gateway looks like ${firewall.name}, which may block a scan. Choose a pace to continue.`;
+		// A page title is enough here: a wrong guess costs one question, a missed firewall the scan.
+		const firewall = [...candidates.values()]
+			.filter((c) => c.ip === gateway)
+			.flatMap((c) => c.service ?? c.possible ?? [])
+			.find((service) => ipsGateways.has(service));
+		if (firewall && budget.pace === "normal" && !options.paceConfirmed) {
+			emit({ type: "gateway-ips", ip: gateway, service: firewall });
+			const label = fingerprints.find((f) => f.service === firewall)?.label;
+			pauseReason = `The gateway looks like ${label}, which may block a scan. Choose a pace to continue.`;
 			pauser.abort();
 		}
 	}

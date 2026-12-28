@@ -15,6 +15,7 @@ import {
 	canName,
 	changeLabel,
 	changeState,
+	deviceKnowledge,
 	evidence,
 	foundAt,
 	foundCounts,
@@ -34,7 +35,6 @@ import {
 	saysItIs,
 	serviceName,
 	suggestedName,
-	toldCounts,
 	toName,
 	undoneTogether,
 } from "./live-setup-model";
@@ -492,8 +492,8 @@ export function Report({
 	);
 	const hidden = keptPrivate(view);
 	const connected = work.filter((item) => item.detail.connected === true);
-	const { services, unknown } = foundCounts(view);
-	const { told, silent } = toldCounts(view);
+	const { services } = foundCounts(view);
+	const { identified, partly, unknown, groups } = deviceKnowledge(view);
 	async function run(changeId?: string) {
 		if (busy) return;
 		setBusy(changeId ?? "all");
@@ -516,24 +516,18 @@ export function Report({
 					<dt>Found</dt>
 					<dd>{plural(services, "service")}</dd>
 				</div>
-				{unknown > 0 && (
-					<div>
-						<dt>Not identified</dt>
-						<dd>{plural(unknown, "device")}</dd>
-					</div>
-				)}
-				{told > 0 && (
-					<div>
-						<dt>Say what they are</dt>
-						<dd>{plural(told, "device")}</dd>
-					</div>
-				)}
-				{silent > 0 && (
-					<div>
-						<dt>Do not say</dt>
-						<dd>{plural(silent, "device")}</dd>
-					</div>
-				)}
+				<div>
+					<dt>Identified</dt>
+					<dd>{plural(identified, "device")}</dd>
+				</div>
+				<div>
+					<dt>Partly identified</dt>
+					<dd>{plural(partly, "device")}</dd>
+				</div>
+				<div>
+					<dt>Unknown</dt>
+					<dd>{plural(unknown, "device")}</dd>
+				</div>
 				<div>
 					<dt>Connected</dt>
 					<dd>{connected.length}</dd>
@@ -547,6 +541,21 @@ export function Report({
 					<dd>{view.run.usage.tokens > 0 ? "Took part" : "Not used"}</dd>
 				</div>
 			</dl>
+			{groups.length > 0 && (
+				<div className="space-y-2">
+					<h3 className="font-semibold">What helps with the unknown ones</h3>
+					<ul className="space-y-2 text-sm">
+						{groups.map(({ count, what, step }) => (
+							<li key={what}>
+								<strong className="block font-medium">
+									{plural(count, "device")} {what}
+								</strong>
+								{step}
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
 			{limits.map((note) => (
 				<p key={note} className="text-sm text-(--ancharr-warning)">
 					{note}

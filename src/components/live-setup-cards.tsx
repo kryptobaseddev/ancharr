@@ -7,7 +7,7 @@ import {
 	useState,
 } from "react";
 import { driverLabels } from "#/lib/adapters/providers";
-import { pairingPreflight } from "./connection-health";
+import { pairingPreflight, signInLabels } from "./connection-health";
 import {
 	alsoFits,
 	heldForOwner,
@@ -210,16 +210,11 @@ export function CredentialCard({
 	const [error, setError] = useState("");
 	const target = keyRequest(question);
 	const name = target ? driverLabels[target.driver] : "";
-	const identity =
-		target?.driver === "npm" ||
-		target?.driver === "nzbget" ||
-		target?.driver === "adguard" ||
-		target?.driver === "traefik" ||
-		target?.driver === "beszel";
-	const emailIdentity = target?.driver === "npm" || target?.driver === "beszel";
+	const [identity, password] = (target && signInLabels[target.driver]) ?? [];
+	const emailIdentity = identity === "Email";
 	const optional = target?.driver === "traefik";
 	const secret =
-		identity || target?.driver === "pihole" ? "Password" : "API key or token";
+		password ?? (target?.driver === "pihole" ? "Password" : "API key or token");
 	const clearText = target?.origin.startsWith("http:");
 	const moved = Boolean(target?.previousOrigin || target?.previousTlsKeySha256);
 
@@ -378,7 +373,7 @@ export function CredentialCard({
 			{identity && (
 				<div className="space-y-1.5">
 					<Label htmlFor={`${id}-identity`}>
-						{emailIdentity ? "Email" : "Username"}
+						{identity}
 						{optional ? " (optional)" : ""}
 					</Label>
 					<Input

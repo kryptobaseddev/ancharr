@@ -417,3 +417,52 @@ export function resolveHashRoute(
 		deviceSource: "devices",
 	};
 }
+
+const productPages: [RegExp, DesktopPage][] = [
+	[/^(?:\w+ )?(?:plex|jellyfin|tautulli)(?: \d+)?$/, "media"],
+	[/^(?:\w+ )?(?:sonarr|radarr|lidarr|prowlarr|bazarr)(?: \d+)?$/, "services"],
+	[/^(?:\w+ )?(?:sabnzbd|qbittorrent|nzbget)(?: \d+)?$/, "downloads"],
+	[
+		/^(?:\w+ )?(?:technitium|pi ?hole|adguard ?(?:home)?|caddy|npm|nginx proxy manager|traefik|tailscale)(?: \d+)?$/,
+		"network",
+	],
+	[/^(?:\w+ )?(?:seerr|overseerr|jellyseerr)(?: \d+)?$/, "requests"],
+	[/^(?:\w+ )?(?:home ?assistant)(?: \d+)?$/, "smart"],
+];
+
+/**
+ * Map a recorded service to its Figma Overview (screen 37) and Docker
+ * (screens 29/40) destination page, or `undefined` to keep detail inspection.
+ */
+export function serviceNavigationPage(service: {
+	id?: string;
+	name: string;
+	category?: string;
+	container?: string;
+}): DesktopPage | undefined {
+	// The whole name says it, or a container's with its stack in front and a number behind:
+	// "Overseerr for Plex" and "caddy-wiki" are neither Plex nor Caddy.
+	for (const name of [service.name, service.id, service.container]) {
+		const words = `${name ?? ""}`
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, " ")
+			.trim();
+		const page = productPages.find(([products]) => products.test(words))?.[1];
+		if (page) return page;
+	}
+
+	const category = service.category?.trim().toLowerCase();
+	if (category === "media") return "media";
+	if (category === "automation") return "services";
+	if (category === "downloads" || category === "download") return "downloads";
+	if (
+		category === "dns" ||
+		category === "proxy" ||
+		category === "network" ||
+		category === "mesh"
+	)
+		return "network";
+	if (category === "requests" || category === "request") return "requests";
+	if (category === "smart home" || category === "smart") return "smart";
+	return undefined;
+}

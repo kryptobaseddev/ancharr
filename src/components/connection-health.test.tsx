@@ -361,8 +361,10 @@ it("gives pairing preflight only where Ancharr's readers define the requirement"
 		"adguard",
 		"beszel",
 		"npm",
+		"opnsense",
 		"technitium",
 		"traefik",
+		"unifi",
 	]);
 	expect(pairingPreflight.technitium?.join(" ")).toContain("Bearer");
 	const npm = pairingPreflight.npm?.join(" ") ?? "";
@@ -416,6 +418,8 @@ it("lets an administrator leave Home Assistant states out", () => {
 	expect(off).toContain("Save what devices are doing");
 	expect(off).toContain('name="homeStates"');
 	expect(off).toContain('name="homeRooms"');
+	expect(off).toContain('name="homeNetwork"');
+	expect(off).toContain("Read network devices (needs an administrator token)");
 	expect(off).toContain("Members, the assistant and agent keys can see it too");
 	expect(off).not.toContain('checked=""');
 	expect(off).toContain("People and presence are never saved");

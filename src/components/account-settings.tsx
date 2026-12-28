@@ -1052,6 +1052,11 @@ export function AccountSettings({
 	const [freshRetry, setFreshRetry] = useState<(() => Promise<void>) | null>(
 		null,
 	);
+	const isAdmin =
+		!session.user.isAnonymous &&
+		(session.access?.canManageUsers ??
+			session.user.role?.split(",").some((role) => role.trim() === "admin") ??
+			false);
 	const onFreshSession = useCallback((retry: () => Promise<void>) => {
 		setFreshRetry(() => retry);
 	}, []);
@@ -1316,7 +1321,7 @@ export function AccountSettings({
 			</section>
 			<Passkeys onFreshSession={onFreshSession} />
 			<Authenticator session={session} />
-			<PushSettings />
+			<PushSettings isAdmin={isAdmin} />
 			<Sessions session={session} onFreshSession={onFreshSession} />
 			{methods.multiSession && (
 				<AccountSwitch session={session} onAddAccount={onAddAccount} />

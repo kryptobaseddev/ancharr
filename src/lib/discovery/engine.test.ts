@@ -302,7 +302,17 @@ const expected: [ServiceId, number, number, Handler][] = [
 			"/status": jsonReply({ meta: { rc: "ok", server_version: "8.4.62" } }),
 		}),
 	],
-	["opnsense", 39, 443, routes({ "/": page("Login | OPNsense") })],
+	[
+		"opnsense",
+		39,
+		443,
+		routes({
+			"/": {
+				...page("Login | OPNsense"),
+				body: '<title>Login | OPNsense</title><input id="usernamefld"><a href="https://opnsense.org/">OPNsense</a>',
+			},
+		}),
+	],
 	[
 		"grafana",
 		40,
@@ -1881,4 +1891,53 @@ it("paces what a proxy passes on to an upstream together with direct requests to
 	const gaps = at.slice(1).map((t, i) => t - (at[i] ?? 0));
 	// Read from the real clock after each wait, so a busy machine shortens a gap by some milliseconds.
 	expect(Math.min(...gaps)).toBeGreaterThanOrEqual(delay * 0.75);
+});
+
+it("asks for a router's key only after a sign that a page title alone cannot give", async () => {
+	const looks = async (handler: Parameters<typeof routes>[0]) => {
+		const { candidates } = await runDiscovery({
+			scope: lanScope("192.168.1.0/24"),
+			seeds: [],
+			signal: new AbortController().signal,
+			transport: simulatedLab({
+				[lan(200)]: {
+					...web(routes(handler), 443),
+					tls: { 443: ["router.home.arpa"] },
+				},
+			}),
+			budget: fast,
+		});
+		return candidates.find(({ ip }) => ip === lan(200));
+	};
+	expect((await looks({ "/": page("Login | OPNsense") }))?.driver).toBeNull();
+	expect((await looks({ "/": page("UniFi OS") }))?.driver).toBeNull();
+	expect(
+		await looks({
+			"/": page("UniFi OS"),
+			"/proxy/network/integration/v1/sites": {
+				...jsonReply({ error: { code: 401 } }),
+				status: 401,
+			},
+		}),
+	).toMatchObject({ driver: "unifi", needsCredential: true });
+});
+
+it("waits for a pace at a gateway that only its page title makes a firewall", async () => {
+	const { run } = await runDiscovery({
+		scope: lanScope("192.168.1.0/24"),
+		seeds: [],
+		gateway: lan(1),
+		signal: new AbortController().signal,
+		transport: simulatedLab({
+			[lan(1)]: {
+				...web(routes({ "/": page("UniFi OS") }), 443),
+				tls: { 443: ["router.home.arpa"] },
+			},
+		}),
+		budget: fast,
+	});
+	expect(run).toMatchObject({
+		status: "paused",
+		error: expect.stringMatching(/looks like UniFi Network, which/),
+	});
 });

@@ -34,10 +34,11 @@ fi
 heavy build pnpm exec biome check src/lib/discovery/homelab/ > "$out/biome.txt" 2>&1 || status=1
 heavy test pnpm exec vitest run src/lib/discovery/homelab/homelab.test.ts src/lib/discovery/homelab/capability-matrix.test.ts > "$out/lab.txt" 2>&1 || status=1
 T177_JOINED=1 T177_REPORT_DIR="$out" heavy test pnpm exec vitest run src/lib/discovery/homelab/homelab.gate.test.ts > "$out/gate.txt" 2>&1 || status=1
-heavy test pnpm exec vitest run src/lib/discovery/homelab/setup.gate.test.ts > "$out/setup.txt" 2>&1 || status=1
+T177_REPORT_DIR="$out" heavy test pnpm exec vitest run src/lib/discovery/homelab/setup.gate.test.ts > "$out/setup.txt" 2>&1 || status=1
 for step in biome lab gate setup; do
 	printf '%-6s %s\n' "$step" "$(grep -E "Tests +[0-9]|Checked [0-9]+ files" "$out/$step.txt" | tail -1 | sed 's/^ *//')"
 done
+[ -f "$out/known.txt" ] && cat "$out/known.txt"
 node -e '
 const fs = require("node:fs"), dir = process.argv[1];
 for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) {

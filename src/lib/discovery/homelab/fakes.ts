@@ -1681,6 +1681,85 @@ export function beszel(
 }
 
 // ---------------------------------------------------------------------------
+// Routers
+
+/** OPNsense: login page, and the ARP table for an API key and secret (HTTP Basic). */
+export function opnsense(
+	base: Base & { key: string; secret: string },
+): SimService {
+	return {
+		...base,
+		truth: driver("opnsense"),
+		source:
+			"https://docs.opnsense.org/manual/gui.html (login page, shape simplified) and opnsense/core InterfaceController.php getArpAction",
+		credential: { identity: base.key, token: base.secret },
+		handler: routes({
+			"/": () =>
+				page(
+					"Login | OPNsense",
+					'<form id="iform"><input id="usernamefld"><input id="passwordfld" type="password"></form><a href="https://opnsense.org/">OPNsense</a>',
+				),
+			"/api/diagnostics/interface/get_arp": (request) => {
+				const auth = basic(request);
+				return auth?.user === base.key && auth.pass === base.secret
+					? json([])
+					: json({ status: 401, message: "Authentication Failed" }, 401);
+			},
+		}),
+	};
+}
+
+/**
+ * UniFi Network: behind a UniFi OS console (UDM, UCG) on 443, or a controller without UniFi OS on 8443. The API
+ * under /proxy/network is documented; that the plain controller has it at the root is unverified.
+ */
+export function unifi(
+	base: Base & { key: string; console: boolean },
+): SimService {
+	const sites: SimHandler = (request) =>
+		request.headers["x-api-key"] === base.key
+			? json({
+					offset: 0,
+					limit: 200,
+					count: 1,
+					totalCount: 1,
+					data: [
+						{ id: "sim-site", internalReference: "default", name: "Default" },
+					],
+				})
+			: json({ error: { code: 401, message: "Unauthorized" } }, 401);
+	return {
+		...base,
+		truth: driver("unifi"),
+		source:
+			"https://developer.ui.com/network/v10.1.84/getsiteoverviewpage; GET /status is community documented and unverified",
+		credential: { token: base.key },
+		handler: routes(
+			base.console
+				? {
+						"/": () => page("UniFi OS", '<div id="root"></div>'),
+						"/proxy/network/integration/v1/sites": sites,
+					}
+				: {
+						"/status": () =>
+							json({
+								meta: {
+									rc: "ok",
+									up: true,
+									server_version: "9.0.114",
+									uuid: "sim-unifi",
+								},
+								data: [],
+							}),
+						"/manage/account/login": () =>
+							page("UniFi Network", '<div id="unifi"></div>'),
+						"/integration/v1/sites": sites,
+					},
+		),
+	};
+}
+
+// ---------------------------------------------------------------------------
 // Unsupported products (must be named, never connected as a supported driver)
 
 export function unsupportedService(
@@ -1705,20 +1784,6 @@ export const unsupportedHandlers = {
 			page("pve - Proxmox Virtual Environment", '<div id="pve"></div>'),
 		"/api2/json/version": () => json({ data: null }, 401),
 	}),
-	unifi: routes({
-		"/status": () =>
-			json({
-				meta: {
-					rc: "ok",
-					up: true,
-					server_version: "8.6.9",
-					uuid: "sim-unifi",
-				},
-				data: [],
-			}),
-		"/manage/account/login": () =>
-			page("UniFi Network", '<div id="unifi"></div>'),
-	}),
 	transmission: routes({
 		"/transmission/rpc": () => ({
 			status: 409,
@@ -1729,13 +1794,6 @@ export const unsupportedHandlers = {
 			body: "<h1>409: Conflict</h1><p>Your request had an invalid session-id header.</p>",
 		}),
 		"/transmission/web/": () => page("Transmission Web Interface", ""),
-	}),
-	opnsense: routes({
-		"/": () => page("Login | OPNsense", '<form id="iform"></form>'),
-	}),
-	// UniFi OS console (UDM, UCG): the login app on 443.
-	unifiOs: routes({
-		"/": () => page("UniFi OS", '<div id="root"></div>'),
 	}),
 	nginx: () =>
 		page("Welcome to nginx!", "<h1>Welcome to nginx!</h1>", 200, {

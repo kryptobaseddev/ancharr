@@ -22,6 +22,11 @@ import {
 	type ServiceSuggestion,
 } from "./container-inventory-model";
 import type { HubService } from "./hub-data";
+import {
+	type DesktopPage,
+	PAGE_LABELS,
+	serviceNavigationPage,
+} from "./hub-navigation";
 import type { Fields, Inspect } from "./hub-panels";
 import { Input } from "./ui/input";
 
@@ -113,12 +118,23 @@ export function containerFields(row: ContainerRow): Fields {
 	];
 }
 
+function containerDestination(row: ContainerRow): DesktopPage | undefined {
+	if (!row.candidates.length) return undefined;
+	const pages = new Set(
+		row.candidates
+			.map((candidate) => serviceNavigationPage(candidate))
+			.filter((page): page is DesktopPage => page !== undefined),
+	);
+	return pages.size === 1 ? [...pages][0] : undefined;
+}
+
 /** Read-only Docker inventory from confirmed checks; Link only opens the Add Service form. */
 export function ContainerInventory({
 	model,
 	services,
 	inspect,
 	manage,
+	onOpenPage,
 	onLink,
 	onViewLogs,
 	now = Date.now(),
@@ -134,6 +150,8 @@ export function ContainerInventory({
 	services: HubService[];
 	inspect: Inspect;
 	manage?: () => void;
+	/** Navigate linked container rows to their workspace destination page. */
+	onOpenPage?: (page: DesktopPage) => void;
 	/** Admin outside the sample only. */
 	onLink?: (suggestion: ServiceSuggestion) => void;
 	/** Admin outside the sample only: opens bounded read-only logs for one container. */
@@ -172,8 +190,28 @@ export function ContainerInventory({
 	if (model.sample) return null;
 	const running = rows.filter((row) => row.state === "running").length;
 	const truncated = sources.some((s) => s.truncated);
-	const open = (row: ContainerRow) => inspect(row.name, containerFields(row));
+	const open = (row: ContainerRow) => {
+		const destination = onOpenPage ? containerDestination(row) : undefined;
+		if (destination && onOpenPage) {
+			onOpenPage(destination);
+			return;
+		}
+		inspect(row.name, containerFields(row));
+	};
 	const link = (row: ContainerRow) => {
+		// The name of a linked row opens the app's page, so its details get a control of their own.
+		const detailsButton =
+			onOpenPage && containerDestination(row) ? (
+				<button
+					type="button"
+					className="hub-link"
+					data-container-inspect={row.key}
+					aria-label={`Details of ${row.name}`}
+					onClick={() => inspect(row.name, containerFields(row))}
+				>
+					Details
+				</button>
+			) : null;
 		const logsButton =
 			model.isAdmin && !model.sample && onViewLogs && row.containerId ? (
 				<button
@@ -212,10 +250,11 @@ export function ContainerInventory({
 						" · Check again to link"}
 				</span>
 			);
-		if (!logsButton) return hubCell;
+		if (!logsButton && !detailsButton) return hubCell;
 		return (
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 				{hubCell}
+				{detailsButton}
 				{logsButton}
 			</div>
 		);
@@ -401,61 +440,74 @@ export function ContainerInventory({
 													</div>
 												</th>
 											</tr>
-											{group.rows.map((row) => (
-												<tr
-													key={row.key}
-													data-container-row={row.key}
-													className="border-b last:border-0"
-												>
-													<td className="px-3 py-2">
-														<button
-															type="button"
-															data-container-inspect={row.key}
-															className="flex items-center gap-2 text-left font-medium hover:text-primary"
-															onClick={() => open(row)}
-														>
-															<Box
-																aria-hidden
-																className="size-4 shrink-0 text-primary"
-															/>
-															<span className="min-w-0">
-																<span className="block break-words [overflow-wrap:anywhere]">
-																	{row.name}
-																</span>
-																{row.image && (
-																	<span className="hub-caption block break-words [overflow-wrap:anywhere] font-normal">
-																		{row.image}
+											{group.rows.map((row) => {
+												const destination = onOpenPage
+													? containerDestination(row)
+													: undefined;
+												return (
+													<tr
+														key={row.key}
+														data-container-row={row.key}
+														className="border-b last:border-0"
+													>
+														<td className="px-3 py-2">
+															<button
+																type="button"
+																data-container-inspect={
+																	destination ? undefined : row.key
+																}
+																data-container-destination={destination}
+																aria-label={
+																	destination
+																		? `${row.name} — Open ${PAGE_LABELS[destination]}`
+																		: undefined
+																}
+																className="flex items-center gap-2 text-left font-medium hover:text-primary"
+																onClick={() => open(row)}
+															>
+																<Box
+																	aria-hidden
+																	className="size-4 shrink-0 text-primary"
+																/>
+																<span className="min-w-0">
+																	<span className="block break-words [overflow-wrap:anywhere]">
+																		{row.name}
 																	</span>
-																)}
-															</span>
-														</button>
-													</td>
-													<td className="whitespace-nowrap px-3 py-2">
-														{stateText(row)}
-													</td>
-													<td className="whitespace-nowrap px-3 py-2">
-														{healthText(row)}
-													</td>
-													<td className="whitespace-nowrap px-3 py-2">
-														{percentText(row.cpu)}
-													</td>
-													<td className="whitespace-nowrap px-3 py-2">
-														{memoryText(row)}
-													</td>
-													<td className="px-3 py-2">
-														{portSummary(row.ports, row.portsKnown)}
-													</td>
-													<td className="px-3 py-2">
-														{row.source}
-														{row.stale && (
-															<span className="block text-(--ancharr-warning)">
-																Stale
-															</span>
-														)}
-													</td>
-													<td className="px-3 py-2">{link(row)}</td>
-												</tr>
-											))}
+																	{row.image && (
+																		<span className="hub-caption block break-words [overflow-wrap:anywhere] font-normal">
+																			{row.image}
+																		</span>
+																	)}
+																</span>
+															</button>
+														</td>
+														<td className="whitespace-nowrap px-3 py-2">
+															{stateText(row)}
+														</td>
+														<td className="whitespace-nowrap px-3 py-2">
+															{healthText(row)}
+														</td>
+														<td className="whitespace-nowrap px-3 py-2">
+															{percentText(row.cpu)}
+														</td>
+														<td className="whitespace-nowrap px-3 py-2">
+															{memoryText(row)}
+														</td>
+														<td className="px-3 py-2">
+															{portSummary(row.ports, row.portsKnown)}
+														</td>
+														<td className="px-3 py-2">
+															{row.source}
+															{row.stale && (
+																<span className="block text-(--ancharr-warning)">
+																	Stale
+																</span>
+															)}
+														</td>
+														<td className="px-3 py-2">{link(row)}</td>
+													</tr>
+												);
+											})}
 										</tbody>
 									))}
 								</table>
@@ -471,42 +523,55 @@ export function ContainerInventory({
 											</span>
 										</header>
 										<ul className="divide-y rounded-md border">
-											{group.rows.map((row) => (
-												<li
-													key={row.key}
-													data-container-row={row.key}
-													className="space-y-1 p-3"
-												>
-													<button
-														type="button"
-														data-container-inspect={row.key}
-														className="flex w-full min-h-11 items-center gap-2 text-left font-medium"
-														onClick={() => open(row)}
+											{group.rows.map((row) => {
+												const destination = onOpenPage
+													? containerDestination(row)
+													: undefined;
+												return (
+													<li
+														key={row.key}
+														data-container-row={row.key}
+														className="space-y-1 p-3"
 													>
-														<Box
-															aria-hidden
-															className="size-4 shrink-0 text-primary"
-														/>
-														<span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-															{row.name}
-														</span>
-													</button>
-													<p className="hub-caption">
-														{stateText(row)} · Healthcheck{" "}
-														{healthText(row).toLowerCase()}
-														{` · ${portSummary(row.ports, row.portsKnown)}`}
-													</p>
-													<p className="hub-caption">
-														CPU {percentText(row.cpu)} · Memory{" "}
-														{memoryText(row)}
-													</p>
-													<p className="hub-caption">
-														{row.source}
-														{row.stale && " · Stale"}
-													</p>
-													<div className="text-sm">{link(row)}</div>
-												</li>
-											))}
+														<button
+															type="button"
+															data-container-inspect={
+																destination ? undefined : row.key
+															}
+															data-container-destination={destination}
+															aria-label={
+																destination
+																	? `${row.name} — Open ${PAGE_LABELS[destination]}`
+																	: undefined
+															}
+															className="flex w-full min-h-11 items-center gap-2 text-left font-medium hover:text-primary"
+															onClick={() => open(row)}
+														>
+															<Box
+																aria-hidden
+																className="size-4 shrink-0 text-primary"
+															/>
+															<span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+																{row.name}
+															</span>
+														</button>
+														<p className="hub-caption">
+															{stateText(row)} · Healthcheck{" "}
+															{healthText(row).toLowerCase()}
+															{` · ${portSummary(row.ports, row.portsKnown)}`}
+														</p>
+														<p className="hub-caption">
+															CPU {percentText(row.cpu)} · Memory{" "}
+															{memoryText(row)}
+														</p>
+														<p className="hub-caption">
+															{row.source}
+															{row.stale && " · Stale"}
+														</p>
+														<div className="text-sm">{link(row)}</div>
+													</li>
+												);
+											})}
 										</ul>
 									</li>
 								))}

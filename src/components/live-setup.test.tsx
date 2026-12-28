@@ -332,6 +332,27 @@ it("shows a key card with fixed copy and the exact address", () => {
 	expect(adguardCard).toContain("Connect AdGuard Home");
 	expect(adguardCard).toContain("Username");
 	expect(adguardCard).toContain("Password");
+	const routerCard = renderToStaticMarkup(
+		<CredentialCard
+			runId="run"
+			question={{
+				...keyQuestion,
+				credential: {
+					driver: "opnsense",
+					origin: "https://192.168.50.1",
+					tlsKeySha256: null,
+					previousOrigin: null,
+				},
+			}}
+			send={send}
+			onDone={none}
+		/>,
+	);
+	expect(routerCard).toContain("Connect OPNsense");
+	expect(routerCard).toMatch(/>API key</);
+	expect(routerCard).toMatch(/>API secret</);
+	expect(routerCard).not.toMatch(/Username|Password/);
+	expect(routerCard).toContain("Diagnostics: ARP Table");
 	const traefikCard = renderToStaticMarkup(
 		<CredentialCard
 			runId="run"
@@ -1071,7 +1092,8 @@ it("says what a weak match might be, why, and lets the owner name it", () => {
 	expect(html).toContain("Seen: Sonarr default port.");
 	expect(html).toContain("Yes, it is Sonarr");
 	expect(html).toContain("Not known yet");
-	expect(html).not.toContain("Identified");
+	// The report counts them; the service itself is not called identified.
+	expect(html.replace("<dt>Identified</dt>", "")).not.toContain("Identified");
 });
 
 it("shows a service behind a proxy by its name, and what became of the look at it", () => {
@@ -1738,8 +1760,9 @@ it("says what devices say they are, in the map, beside their name and in the rep
 	);
 	expect(html).toContain("Says it is a TV");
 	expect(html).toContain('value="Example &lt;P1&gt;"');
-	expect(html).toContain("<dt>Say what they are</dt><dd>2 devices</dd>");
-	expect(html).toContain("<dt>Do not say</dt><dd>1 device</dd>");
+	expect(html).toContain("<dt>Identified</dt><dd>2 devices</dd>");
+	expect(html).toContain("<dt>Unknown</dt><dd>1 device</dd>");
+	expect(html).toContain("What helps with the unknown ones");
 	expect(html.match(/Says it is a printer/g)).toHaveLength(2);
 });
 

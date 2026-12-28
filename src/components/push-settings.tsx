@@ -2,10 +2,12 @@ import { Bell, BellOff, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useOnlineStatus } from "#/lib/offline-status";
 import {
+	filterPushEventsForRole,
+	isAdminPushEvent,
 	PUSH_EVENT_LABELS,
-	PUSH_EVENTS,
 	type PushEvent,
 	type PushSubscriptionRecord,
+	pushEventsForRole,
 } from "#/lib/push";
 import {
 	defaultPushEvents,
@@ -26,8 +28,10 @@ function messageOf(error: unknown, fallback: string): string {
 }
 
 export function PushSettings({
+	isAdmin = false,
 	onKeepInAppOnly,
 }: {
+	isAdmin?: boolean;
 	onKeepInAppOnly?: () => void;
 } = {}) {
 	const [availability, setAvailability] = useState<PushAvailability>({
@@ -35,13 +39,18 @@ export function PushSettings({
 		reason: "Checking browser support…",
 	});
 	const [record, setRecord] = useState<PushSubscriptionRecord>();
-	const [events, setEvents] = useState<PushEvent[]>(defaultPushEvents);
+	const [events, setEvents] = useState<PushEvent[]>();
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState<"enable" | "events" | "test" | "remove">();
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const online = useOnlineStatus();
 	const writesDisabled = busy !== undefined || !online;
+	const availableEvents = pushEventsForRole(isAdmin);
+	const selectedEvents = filterPushEventsForRole(
+		events ?? defaultPushEvents(),
+		isAdmin,
+	);
 
 	useEffect(() => {
 		let active = true;
@@ -79,9 +88,13 @@ export function PushSettings({
 		setError("");
 		setNotice("");
 		try {
-			const saved = await subscribeCurrentBrowser(events);
+			const requested = filterPushEventsForRole(
+				events ?? defaultPushEvents(),
+				isAdmin,
+			);
+			const saved = await subscribeCurrentBrowser(requested);
 			setRecord(saved);
-			setEvents(saved.events);
+			setEvents(filterPushEventsForRole(saved.events, isAdmin));
 			setNotice("Notifications are enabled for this browser.");
 		} catch (enableError) {
 			setAvailability(pushAvailability());
@@ -93,10 +106,17 @@ export function PushSettings({
 
 	async function toggleEvent(event: PushEvent, checked: boolean) {
 		if (!record || writesDisabled) return;
+		if (!isAdmin && isAdminPushEvent(event)) return;
 		const previous = events;
+		const base = filterPushEventsForRole(
+			events ?? defaultPushEvents(),
+			isAdmin,
+		);
 		const next = checked
-			? [...events, event]
-			: events.filter((item) => item !== event);
+			? base.includes(event)
+				? base
+				: [...base, event]
+			: base.filter((item) => item !== event);
 		setEvents(next);
 		setBusy("events");
 		setError("");
@@ -180,11 +200,11 @@ export function PushSettings({
 						disabled={writesDisabled}
 					>
 						<legend className="hub-caption">Notify this browser about</legend>
-						{PUSH_EVENTS.map((event) => (
+						{availableEvents.map((event) => (
 							<label className="auth-check" key={event}>
 								<input
 									type="checkbox"
-									checked={events.includes(event)}
+									checked={selectedEvents.includes(event)}
 									onChange={(change) =>
 										void toggleEvent(event, change.target.checked)
 									}

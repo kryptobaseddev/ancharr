@@ -243,6 +243,7 @@ async function overview(
 			.map((button) => textOf(button).replace(/\s+/g, " ").trim());
 	const pageText = () => textOf(shown.root);
 	return {
+		root: shown.root,
 		pageText,
 		words,
 		press,
@@ -505,4 +506,207 @@ it("offers one way back on phone subpages, and leaves device details its own", a
 	const id = sampleArchive.inventory.hosts?.[0]?.id;
 	const details = await overview([], { sample: true, at: `#devices/${id}` });
 	expect(details.back().map(label)).toEqual(["Back to devices"]);
+});
+
+const elementText = (node: unknown): string => {
+	if (typeof node === "string" || typeof node === "number") return String(node);
+	if (Array.isArray(node)) return node.map(elementText).join(" ");
+	if (node && typeof node === "object" && "props" in node)
+		return elementText(
+			(node as { props?: { children?: unknown } }).props?.children,
+		);
+	return "";
+};
+
+it("routes desktop Overview service tiles to Media, Services and Network in both signed-in and sample modes", async () => {
+	const destinations = [
+		["Plex", "#media"],
+		["Jellyfin", "#media"],
+		["Sonarr", "#services"],
+		["Radarr", "#services"],
+		["Technitium", "#network"],
+		["Caddy", "#network"],
+	] as const;
+
+	for (const sample of [false, true]) {
+		for (const [name, expectedHash] of destinations) {
+			const view = await overview([], { sample });
+			const servicesCard = view.root.find(
+				({ type, props }) =>
+					type === "section" &&
+					String(props.className ?? "").includes("hub-services"),
+			);
+			const tile = servicesCard
+				.findAllByType("button")
+				.find(
+					(button) =>
+						button.findAll((node) => node.children.includes(name)).length > 0,
+				);
+			if (!tile) throw new Error(`Missing Overview tile ${name}`);
+			await act(async () => tile.props.onClick());
+			expect(view.location.hash, `${sample ? "sample" : "live"}:${name}`).toBe(
+				expectedHash,
+			);
+			if (sample) expect(view.fetched).not.toHaveBeenCalled();
+		}
+	}
+
+	const customArchive: Props["privateArchive"] = {
+		...sampleArchive,
+		inventory: {
+			...sampleArchive.inventory,
+			services: [
+				{
+					id: "notes",
+					name: "Lab Wiki",
+					category: "Docs",
+					host: "nas",
+					ip: "192.168.1.42",
+					port: 8088,
+					url: "https://wiki.home.example",
+				},
+			],
+		},
+	};
+	const custom = await overview([], { archive: customArchive });
+	const servicesCard = custom.root.find(
+		({ type, props }) =>
+			type === "section" &&
+			String(props.className ?? "").includes("hub-services"),
+	);
+	const wikiTile = servicesCard
+		.findAllByType("button")
+		.find(
+			(button) =>
+				button.findAll((node) => node.children.includes("Lab Wiki")).length > 0,
+		);
+	if (!wikiTile) throw new Error("Missing custom Lab Wiki tile");
+	await act(async () => wikiTile.props.onClick());
+	expect(custom.location.hash).toBe("#overview");
+	const openDialog = custom.root.find(
+		({ props }) =>
+			props.open === true && typeof props.onOpenChange === "function",
+	);
+	expect(elementText(openDialog.props.children)).toContain("Lab Wiki");
+});
+
+it("makes the mobile Overview Traffic and SampleTraffic cards accessible controls to Network only on Overview", async () => {
+	const liveOverview = await overview([]);
+	const liveTraffic = liveOverview.card("traffic-heading");
+	const liveButton = liveTraffic.findByProps({ "data-traffic-network": true });
+	expect(liveButton.type).toBe("button");
+	expect(liveButton.props.type).toBe("button");
+	expect(liveButton.props["aria-label"]).toBe("Open network");
+	expect(String(liveButton.props.className)).toContain("md:hidden");
+	await act(async () => liveButton.props.onClick());
+	expect(liveOverview.location.hash).toBe("#network");
+	expect(
+		liveOverview.root.findAll(
+			({ props }) => props["data-traffic-network"] !== undefined,
+		),
+	).toHaveLength(0);
+
+	const sampleOverview = await overview([], { sample: true });
+	const sampleButton = sampleOverview.root.findByProps({
+		"data-traffic-network": true,
+	});
+	expect(sampleButton.type).toBe("button");
+	expect(sampleButton.props.type).toBe("button");
+	expect(sampleButton.props["aria-label"]).toBe("Open network");
+	expect(String(sampleButton.props.className)).toContain("md:hidden");
+	await act(async () => sampleButton.props.onClick());
+	expect(sampleOverview.location.hash).toBe("#network");
+	expect(sampleOverview.fetched).not.toHaveBeenCalled();
+	expect(
+		sampleOverview.root.findAll(
+			({ props }) => props["data-traffic-network"] !== undefined,
+		),
+	).toHaveLength(0);
+});
+
+it("routes linked Container rows and preserves inspect for unlinked containers", async () => {
+	await import("./container-inventory");
+	const dockerProvider = connection("docker", "Media Docker", {
+		items: ["sonarr", "radarr", "sabnzbd", "jellyfin", "bazarr"].map(
+			(name) => ({
+				id: `container:${name}`,
+				name,
+				kind: "container" as const,
+				status: "running",
+				labels: { state: "running", stack: "media" },
+			}),
+		),
+	});
+	const linkedArchive: Props["privateArchive"] = {
+		...sampleArchive,
+		inventory: {
+			...sampleArchive.inventory,
+			services: (sampleArchive.inventory.services ?? []).filter(
+				(item) => item.id !== "bazarr",
+			),
+		},
+	};
+	const linkedCases = [
+		["sonarr", "#services", "services"],
+		["radarr", "#services", "services"],
+		["sabnzbd", "#downloads", "downloads"],
+		["jellyfin", "#media", "media"],
+	] as const;
+
+	for (const layoutProp of ["data-container-table", "data-container-list"]) {
+		for (const [name, expectedHash, destination] of linkedCases) {
+			const view = await overview([dockerProvider], {
+				at: "#containers",
+				archive: linkedArchive,
+			});
+			const layout = view.root.findByProps({ [layoutProp]: true });
+			const row = layout.findByProps({
+				"data-container-row": `media docker:container:${name}`,
+			});
+			const button = row.findByProps({
+				"data-container-destination": destination,
+			});
+			await act(async () => button.props.onClick());
+			expect(view.location.hash, `${layoutProp}:${name}`).toBe(expectedHash);
+		}
+
+		const unlinked = await overview([dockerProvider], {
+			at: "#containers",
+			archive: linkedArchive,
+		});
+		const layout = unlinked.root.findByProps({ [layoutProp]: true });
+		const bazarrRow = layout.findByProps({
+			"data-container-row": "media docker:container:bazarr",
+		});
+		const inspectButton = bazarrRow.findByProps({
+			"data-container-inspect": "media docker:container:bazarr",
+		});
+		await act(async () => inspectButton.props.onClick());
+		expect(unlinked.location.hash).toBe("#containers");
+		const openDialog = unlinked.root.find(
+			({ props }) =>
+				props.open === true && typeof props.onOpenChange === "function",
+		);
+		expect(elementText(openDialog.props.children)).toContain("bazarr");
+	}
+
+	for (const [name, expectedHash] of [
+		["sonarr", "#services"],
+		["radarr", "#services"],
+		["sabnzbd", "#downloads"],
+		["jellyfin", "#media"],
+	] as const) {
+		const sampleView = await overview([], { sample: true, at: "#containers" });
+		const tile = sampleView.root
+			.findAllByType("button")
+			.find(
+				(button) =>
+					button.props.className === "hub-row" &&
+					button.findAll((node) => node.children.includes(name)).length > 0,
+			);
+		if (!tile) throw new Error(`Missing sample container tile ${name}`);
+		await act(async () => tile.props.onClick());
+		expect(sampleView.location.hash, `sample:${name}`).toBe(expectedHash);
+		expect(sampleView.fetched).not.toHaveBeenCalled();
+	}
 });

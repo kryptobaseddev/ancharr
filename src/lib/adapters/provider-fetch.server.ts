@@ -12,6 +12,8 @@ export interface ProviderConfig {
 	homeStates?: boolean;
 	/** Home Assistant rooms need an administrator's token, so they are asked for only when one says so. */
 	homeRooms?: boolean;
+	/** The devices Home Assistant's routers list, asked for only when an administrator opts in. */
+	homeNetwork?: boolean;
 }
 
 /** Fixed-origin JSON request options with optional server-only response header inspection. */
@@ -132,6 +134,8 @@ const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	synology: ["GET"],
 	ugreen: ["GET"],
 	beszel: ["GET", "POST"],
+	unifi: ["GET"],
+	opnsense: ["GET"],
 };
 
 const STRIPPED_HEADERS = new Set([

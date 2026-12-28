@@ -19,6 +19,7 @@ import {
 	isLoopbackHttpOrigin,
 	pairingPreflight,
 	signInAccess,
+	signInLabels,
 } from "./connection-health";
 import {
 	DriverIcon,
@@ -63,6 +64,8 @@ const capabilities: Record<Driver, string> = {
 	synology: "Drive and storage pool health from your local export",
 	ugreen: "Volume usage from your local export",
 	beszel: "Host CPU, memory, disk and temperature via a read-only user",
+	unifi: "Names and addresses of the devices on your network",
+	opnsense: "Names and addresses of the devices on your network",
 };
 
 const homeDrivers: Driver[] = [
@@ -98,22 +101,18 @@ export function PairForm({
 	const [origin, setOrigin] = useState(
 		provider?.baseUrl ?? (fixedOrigin ? "https://api.tailscale.com" : ""),
 	);
-	const identity =
-		driver === "npm" ||
-		driver === "nzbget" ||
-		driver === "adguard" ||
-		driver === "traefik" ||
-		driver === "beszel";
-	const emailIdentity = driver === "npm" || driver === "beszel";
+	const [identity, password] = signInLabels[driver] ?? [];
+	const emailIdentity = identity === "Email";
 	const nasExport = nasDrivers.includes(driver);
 	const optionalToken =
 		driver === "docker" || driver === "traefik" || nasExport;
 	const credential =
-		identity || driver === "pihole"
+		password ??
+		(driver === "pihole"
 			? "Password"
 			: nasExport
 				? "Export bearer token"
-				: "API token";
+				: "API token");
 	const keep = Boolean(provider && provider.baseUrl === origin);
 
 	async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -142,6 +141,7 @@ export function PairForm({
 			...(driver === "home-assistant" && {
 				homeStates: data.get("homeStates") === "on",
 				homeRooms: data.get("homeRooms") === "on",
+				homeNetwork: data.get("homeNetwork") === "on",
 			}),
 		});
 		if (saved) close();
@@ -204,7 +204,7 @@ export function PairForm({
 						{identity && (
 							<>
 								<Label htmlFor="connection-user">
-									{emailIdentity ? "Email" : "Username"}
+									{identity}
 									{optionalToken ? " (optional)" : ""}
 								</Label>
 								<Input
@@ -261,6 +261,29 @@ export function PairForm({
 								Choose this only if the token belongs to a Home Assistant
 								administrator. Home Assistant counts any other token as a failed
 								sign-in. Without it, devices are listed without rooms.
+							</span>
+						</span>
+					</label>
+				)}
+				{driver === "home-assistant" && (
+					<label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm">
+						<input
+							type="checkbox"
+							name="homeNetwork"
+							defaultChecked={provider?.homeNetwork === true}
+							className="mt-1 size-4 shrink-0 accent-primary"
+							aria-describedby="home-network-hint"
+						/>
+						<span>
+							<strong className="block">
+								Read network devices (needs an administrator token)
+							</strong>
+							<span id="home-network-hint" className="hub-caption block">
+								Optional. If your router is connected to Home Assistant, Ancharr
+								reads the names and addresses of the devices that are at home.
+								Home Assistant counts any other token as a failed sign-in.
+								Ancharr forgets the devices a day after the last check, so turn
+								on automatic checks too.
 							</span>
 						</span>
 					</label>

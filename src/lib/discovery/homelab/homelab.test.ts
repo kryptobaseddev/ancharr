@@ -157,13 +157,13 @@ describe("authenticated responses satisfy Ancharr's own readers", () => {
 				!entity.locators.every((locator) => locator.startsWith("172.18.")),
 		);
 
-	it("covers all 24 drivers somewhere in the lab", () => {
+	it("covers all 26 drivers somewhere in the lab", () => {
 		const drivers = new Set(
 			gateEntities(lab)
 				.map((entity) => entity.driver)
 				.filter(Boolean),
 		);
-		expect(drivers.size).toBe(24);
+		expect(drivers.size).toBe(26);
 	});
 
 	it("connects every driver with the owner's credential", async () => {

@@ -112,6 +112,8 @@ const infraDrivers = new Set<Driver>([
 	"synology",
 	"ugreen",
 	"beszel",
+	"unifi",
+	"opnsense",
 ]);
 
 const optionalCredentialDrivers = new Set<Driver>([
@@ -127,6 +129,7 @@ const identityDrivers = new Set<Driver>([
 	"adguard",
 	"traefik",
 	"beszel",
+	"opnsense",
 ]);
 
 const driverKinds: Record<Driver, ProviderKind> = {
@@ -154,6 +157,8 @@ const driverKinds: Record<Driver, ProviderKind> = {
 	synology: "nas",
 	ugreen: "nas",
 	beszel: "monitoring",
+	unifi: "router",
+	opnsense: "router",
 };
 
 const driverSchema = z.enum(drivers);
@@ -217,6 +222,7 @@ const commandSchema = z.discriminatedUnion("action", [
 		token: z.string().min(1).max(4096).optional(),
 		homeStates: z.boolean().optional(),
 		homeRooms: z.boolean().optional(),
+		homeNetwork: z.boolean().optional(),
 	}),
 	z.strictObject({
 		action: z.literal("poll"),
@@ -317,6 +323,8 @@ interface StoredProviderConfig {
 	homeStates?: boolean;
 	/** Home Assistant only: the token is an administrator's, so rooms are read. */
 	homeRooms?: boolean;
+	/** Home Assistant only: its administrator's token may also list the devices its routers know. */
+	homeNetwork?: boolean;
 	/** The one address, and for HTTPS the certificate key, this connection may use. */
 	pin?: OriginPin;
 }
@@ -411,6 +419,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 		const lastGoodParsed = readingSchema.safeParse(record.lastGood);
 		const homeStates = z.boolean().safeParse(record.homeStates);
 		const homeRooms = z.boolean().safeParse(record.homeRooms);
+		const homeNetwork = z.boolean().safeParse(record.homeNetwork);
 		// A damaged pin is dropped, and a name without a pin is refused.
 		const pinParsed = pinSchema.safeParse(record.pin);
 		return {
@@ -422,6 +431,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
 			...(homeStates.success && { homeStates: homeStates.data }),
 			...(homeRooms.success && { homeRooms: homeRooms.data }),
+			...(homeNetwork.success && { homeNetwork: homeNetwork.data }),
 			...(pinParsed.success && { pin: pinParsed.data }),
 		};
 	} catch {
@@ -470,6 +480,7 @@ function toPublicProvider(
 		...(driver.data === "home-assistant" && {
 			homeStates: stored.homeStates === true,
 			homeRooms: stored.homeRooms === true,
+			homeNetwork: stored.homeNetwork === true,
 		}),
 		...(stored.reading && {
 			// Older saved Synology v1 disk rows are rewritten to the current shape for every consumer.
@@ -831,6 +842,7 @@ export function saveProvider(
 				...(input.driver === "home-assistant" && {
 					homeStates: input.homeStates ?? priorConfig.homeStates ?? false,
 					homeRooms: input.homeRooms ?? priorConfig.homeRooms ?? false,
+					homeNetwork: input.homeNetwork ?? priorConfig.homeNetwork ?? false,
 				}),
 			};
 			const values = {
@@ -1112,6 +1124,7 @@ export async function pollProvider(
 			...(driver === "home-assistant" && {
 				homeStates: stored.homeStates === true,
 				homeRooms: stored.homeRooms === true,
+				homeNetwork: stored.homeNetwork === true,
 			}),
 		};
 
@@ -1207,7 +1220,8 @@ export async function pollProvider(
 					currentConfig.credentialsEnc !== credentialsEnc ||
 					!samePin(currentConfig.pin, pin) ||
 					currentConfig.homeStates !== stored.homeStates ||
-					currentConfig.homeRooms !== stored.homeRooms
+					currentConfig.homeRooms !== stored.homeRooms ||
+					currentConfig.homeNetwork !== stored.homeNetwork
 				) {
 					throw new ProviderError(409, CHECK_CHANGED);
 				}
@@ -1236,6 +1250,7 @@ export async function pollProvider(
 					...(driver === "home-assistant" && {
 						homeStates: currentConfig.homeStates === true,
 						homeRooms: currentConfig.homeRooms === true,
+						homeNetwork: currentConfig.homeNetwork === true,
 					}),
 				};
 				const updated = tx

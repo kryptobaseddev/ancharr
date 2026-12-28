@@ -632,9 +632,11 @@ function TrafficChart({ history }: { history: TrafficHistory }) {
 export function Traffic({
 	providers,
 	now = Date.now(),
+	open,
 }: {
 	providers: Provider[];
 	now?: number;
+	open?: () => void;
 }) {
 	const traffic = currentTraffic(providers, now);
 	// The chart belongs to the speed above it, and is no "last hour" once it is older than that.
@@ -644,7 +646,10 @@ export function Traffic({
 			: undefined;
 	const since = history?.points.findIndex(({ upload }) => upload !== null) ?? 0;
 	return (
-		<section className="hub-card" aria-labelledby="traffic-heading">
+		<section
+			className={open ? "hub-card relative" : "hub-card"}
+			aria-labelledby="traffic-heading"
+		>
 			<div className="flex items-center justify-between gap-2">
 				<h2 id="traffic-heading" className="hub-heading">
 					Network traffic
@@ -692,13 +697,26 @@ export function Traffic({
 				</p>
 			)}
 			{history && <TrafficChart history={history} />}
+			{open && (
+				<button
+					type="button"
+					aria-label="Open network"
+					data-traffic-network
+					className="absolute inset-0 rounded-[inherit] md:hidden"
+					onClick={open}
+				/>
+			)}
 		</section>
 	);
 }
 
-export function SampleTraffic() {
+export function SampleTraffic({ open }: { open?: () => void } = {}) {
 	return (
-		<section className="hub-card hub-traffic">
+		<section
+			className={
+				open ? "hub-card hub-traffic relative" : "hub-card hub-traffic"
+			}
+		>
 			<div className="hidden items-center justify-between md:flex">
 				<h2 className="hub-heading">Network traffic</h2>
 				<span className="hub-caption">Last hour</span>
@@ -755,6 +773,15 @@ export function SampleTraffic() {
 					<span key={t}>{t}</span>
 				))}
 			</div>
+			{open && (
+				<button
+					type="button"
+					aria-label="Open network"
+					data-traffic-network
+					className="absolute inset-0 rounded-[inherit] md:hidden"
+					onClick={open}
+				/>
+			)}
 		</section>
 	);
 }

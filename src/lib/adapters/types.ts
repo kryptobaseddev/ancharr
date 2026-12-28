@@ -8,4 +8,5 @@ export type ProviderKind =
 	| "docker"
 	| "nas"
 	| "smarthome"
-	| "monitoring";
+	| "monitoring"
+	| "router";

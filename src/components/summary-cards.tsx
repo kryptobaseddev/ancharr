@@ -33,6 +33,8 @@ const networkDrivers = [
 	"caddy",
 	"traefik",
 	"tailscale",
+	"unifi",
+	"opnsense",
 ] as const;
 
 /** The device the network and device cards are about: the first one with storage. */

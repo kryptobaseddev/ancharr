@@ -259,6 +259,7 @@ it("persists the Home Assistant state choice and hides people and presence from 
 		token: "synthetic-ha-token",
 		homeStates: true,
 		homeRooms: true,
+		homeNetwork: true,
 	});
 	expect(saved.status).toBe(201);
 	const { provider } = (await saved.json()) as {
@@ -267,9 +268,11 @@ it("persists the Home Assistant state choice and hides people and presence from 
 	expect(provider.homeStates).toBe(true);
 	const choices: boolean[] = [];
 	const rooms: boolean[] = [];
+	const network: boolean[] = [];
 	const readMedia: ProviderReader = async (config) => {
 		choices.push(config.homeStates === true);
 		rooms.push(config.homeRooms === true);
+		network.push(config.homeNetwork === true);
 		return [
 			{
 				id: "home-assistant:person",
@@ -332,6 +335,7 @@ it("persists the Home Assistant state choice and hides people and presence from 
 		{ readMedia },
 	);
 	expect(choices).toEqual([true, true, false]);
+	expect(network).toEqual([true, true, true]);
 
 	// A choice changed while a check runs: what that check read under the old one is not saved.
 	const { db } = await import("#/db");

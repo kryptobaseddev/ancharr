@@ -372,6 +372,8 @@ export const appPages: Record<
 	caddy: { job: "HTTPS routes", page: "network", open: "View network" },
 	traefik: { job: "HTTPS routes", page: "network", open: "View network" },
 	tailscale: { job: "Private mesh", page: "network", open: "View network" },
+	unifi: { job: "Router", page: "network", open: "View network" },
+	opnsense: { job: "Router", page: "network", open: "View network" },
 	docker: { job: "Containers", page: "containers", open: "View containers" },
 	beszel: { job: "Host metrics", page: "devices", open: "View devices" },
 	radarr: { job: "Movies", page: "downloads", open: "View queue" },

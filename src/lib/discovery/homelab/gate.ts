@@ -406,6 +406,8 @@ function readerFor(driver: Driver): typeof readInfra {
 		"beszel",
 		"synology",
 		"ugreen",
+		"unifi",
+		"opnsense",
 	].includes(driver)
 		? readInfra
 		: readMedia;

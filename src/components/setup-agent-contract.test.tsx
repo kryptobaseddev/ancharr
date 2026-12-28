@@ -328,7 +328,7 @@ it("runs the client and the screen against the real setup handler", async () => 
 	expect(html).toContain("Setup is waiting for you");
 	expect(html).toContain("Connect Radarr");
 	expect(html).toContain("1 address gave no answer.");
-	expect(html).toContain("Not identified");
+	expect(html).toContain("<dt>Unknown</dt>");
 	expect(html).toContain("Name for 192.168.1.30");
 
 	const device = view.work.find((item) => item.ip === "192.168.1.30");

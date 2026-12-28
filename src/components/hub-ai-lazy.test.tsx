@@ -832,7 +832,7 @@ it.each([
 	const answer = holdRequests();
 	const client = new QueryClient();
 	const read = client
-		.fetchQuery<unknown>(query("owner-a") as never)
+		.query<unknown>(query("owner-a") as never)
 		.catch((error: unknown) => error);
 	await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
 	setActiveSnapshotOwner(hubOwner("owner-b", "session-b"));

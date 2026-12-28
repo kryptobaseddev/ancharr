@@ -208,6 +208,8 @@ const networkDrivers = new Set<Driver>([
 	"caddy",
 	"traefik",
 	"tailscale",
+	"unifi",
+	"opnsense",
 ]);
 const computeDrivers = new Set<Driver>([
 	"docker",
