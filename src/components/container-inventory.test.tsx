@@ -88,7 +88,7 @@ it("offers Link service to admins only and hides the section in the sample", () 
 	expect(render(true, true, true)).toBe("");
 });
 
-it("keeps container column names whole and scrolls the wide table sideways", () => {
+it("keeps container column names whole and shows the table only where it fits", () => {
 	const html = render(true, true);
 	// The card around the table breaks text anywhere, so column names must refuse to wrap.
 	const names = html
@@ -96,11 +96,11 @@ it("keeps container column names whole and scrolls the wide table sideways", () 
 		.match(/<button[^>]*>/g);
 	expect(names).toHaveLength(8);
 	for (const name of names ?? []) expect(name).toContain("whitespace-nowrap");
-	// The table keeps its width and scrolls inside its own frame; phones get the list.
+	// The table shows where all its columns fit (measured from 1280 px); narrower screens get the list.
 	expect(html).toMatch(
-		/<div class="hidden overflow-x-auto [^"]*md:block"><table[^>]*class="[^"]*min-w-\[1180px\]/,
+		/<div class="hidden overflow-x-auto [^"]*xl:block"><table/,
 	);
-	expect(html).toMatch(/<ul data-container-list[^>]*class="[^"]*md:hidden"/);
+	expect(html).toMatch(/<ul data-container-list[^>]*class="[^"]*xl:hidden"/);
 });
 
 it("keeps read-only access visible without inventing host metrics or stack groups", () => {

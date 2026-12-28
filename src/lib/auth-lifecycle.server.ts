@@ -1,6 +1,7 @@
 import { APIError } from "better-auth/api";
 import type Database from "better-sqlite3";
 import { z } from "zod";
+import { pruneExpiredOAuthCodeGrants } from "#/lib/oauth-grants.server";
 
 const storageSchema = z.enum(["memory", "database"]).default("memory");
 
@@ -126,15 +127,32 @@ export function pruneExpiredSessions(
 	nowMs = Date.now(),
 ): number {
 	const isoNow = new Date(nowMs).toISOString();
-	const result = db
-		.prepare(
-			`DELETE FROM session
-			 WHERE (typeof(expiresAt) IN ('integer', 'real') AND expiresAt <= ?)
-			    OR (typeof(expiresAt) = 'text' AND expiresAt <= ?)`,
-		)
-		.run(nowMs, isoNow);
+	let changes = 0;
+	db.transaction(() => {
+		changes = db
+			.prepare(
+				`DELETE FROM session
+				 WHERE (typeof(expiresAt) IN ('integer', 'real') AND expiresAt <= ?)
+				    OR (typeof(expiresAt) = 'text' AND expiresAt <= ?)`,
+			)
+			.run(nowMs, isoNow).changes;
+		if (tableExists(db, "oauthClientAssertion"))
+			db.prepare(
+				`DELETE FROM oauthClientAssertion
+				 WHERE (typeof(expiresAt) IN ('integer', 'real') AND expiresAt <= ?)
+				    OR (typeof(expiresAt) = 'text' AND expiresAt <= ?)`,
+			).run(nowMs, isoNow);
+		if (tableExists(db, "verification"))
+			db.prepare(
+				`DELETE FROM verification WHERE identifier LIKE 'dpop-proof:%'
+				 AND ((typeof(expiresAt) IN ('integer', 'real') AND expiresAt <= ?)
+				    OR (typeof(expiresAt) = 'text' AND expiresAt <= ?))`,
+			).run(nowMs, isoNow);
+		if (tableExists(db, "ancharr_oauth_code_grants"))
+			pruneExpiredOAuthCodeGrants(db, nowMs);
+	}).immediate();
 	pruneState().last = nowMs;
-	return result.changes;
+	return changes;
 }
 
 /** Prune expired sessions at most once per hour across all loaded copies on hot auth paths. */

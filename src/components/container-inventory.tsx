@@ -41,7 +41,7 @@ const columns = column.columns([
 	column.accessor((row) => row.state ?? "", { id: "state", header: "State" }),
 	column.accessor((row) => row.health ?? "", {
 		id: "health",
-		header: "Docker healthcheck",
+		header: "Healthcheck",
 	}),
 	column.accessor((row) => row.cpu ?? -1, { id: "cpu", header: "CPU" }),
 	column.accessor((row) => row.memoryBytes ?? -1, {
@@ -384,10 +384,10 @@ export function ContainerInventory({
 									))}
 								</fieldset>
 							</div>
-							<div className="hidden overflow-x-auto rounded-md border md:block">
+							<div className="hidden overflow-x-auto rounded-md border xl:block">
 								<table
 									data-container-table
-									className="w-full min-w-[1180px] text-left text-sm"
+									className="w-full text-left text-sm"
 								>
 									<thead>
 										{table.getHeaderGroups().map((group) => (
@@ -407,7 +407,7 @@ export function ContainerInventory({
 														>
 															<button
 																type="button"
-																className="flex min-h-11 w-full items-center gap-2 whitespace-nowrap px-3 font-medium hover:text-primary"
+																className="flex min-h-11 w-full items-center gap-2 whitespace-nowrap px-2 font-medium hover:text-primary"
 																onClick={header.column.getToggleSortingHandler()}
 															>
 																<table.FlexRender header={header} />
@@ -427,7 +427,7 @@ export function ContainerInventory({
 												<th
 													colSpan={8}
 													scope="colgroup"
-													className="bg-secondary/40 px-3 py-3"
+													className="bg-secondary/40 px-2 py-3"
 												>
 													<div className="flex flex-wrap items-center gap-2">
 														<span>{group.name}</span>
@@ -450,7 +450,7 @@ export function ContainerInventory({
 														data-container-row={row.key}
 														className="border-b last:border-0"
 													>
-														<td className="px-3 py-2">
+														<td className="px-2 py-2">
 															<button
 																type="button"
 																data-container-inspect={
@@ -481,22 +481,22 @@ export function ContainerInventory({
 																</span>
 															</button>
 														</td>
-														<td className="whitespace-nowrap px-3 py-2">
+														<td className="whitespace-nowrap px-2 py-2">
 															{stateText(row)}
 														</td>
-														<td className="whitespace-nowrap px-3 py-2">
+														<td className="whitespace-nowrap px-2 py-2">
 															{healthText(row)}
 														</td>
-														<td className="whitespace-nowrap px-3 py-2">
+														<td className="whitespace-nowrap px-2 py-2">
 															{percentText(row.cpu)}
 														</td>
-														<td className="whitespace-nowrap px-3 py-2">
+														<td className="whitespace-nowrap px-2 py-2">
 															{memoryText(row)}
 														</td>
-														<td className="px-3 py-2">
+														<td className="px-2 py-2">
 															{portSummary(row.ports, row.portsKnown)}
 														</td>
-														<td className="px-3 py-2">
+														<td className="px-2 py-2">
 															{row.source}
 															{row.stale && (
 																<span className="block text-(--ancharr-warning)">
@@ -504,7 +504,7 @@ export function ContainerInventory({
 																</span>
 															)}
 														</td>
-														<td className="px-3 py-2">{link(row)}</td>
+														<td className="px-2 py-2">{link(row)}</td>
 													</tr>
 												);
 											})}
@@ -512,7 +512,7 @@ export function ContainerInventory({
 									))}
 								</table>
 							</div>
-							<ul data-container-list className="space-y-4 md:hidden">
+							<ul data-container-list className="space-y-4 xl:hidden">
 								{containerStacks(visible).map((group) => (
 									<li key={group.key} data-container-stack={group.name}>
 										<header className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">

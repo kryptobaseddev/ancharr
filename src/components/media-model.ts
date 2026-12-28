@@ -284,12 +284,15 @@ export function collectDownloads(
 	now = Date.now(),
 ): {
 	sources: MediaSourceStatus[];
+	/** One entry per download. */
 	transfers: TransferEntry[];
+	/** Every entry the apps report, for the way of one download. */
+	reported: TransferEntry[];
 	queueSummaries: MediaReadingEntry[];
 	counts: Record<TransferState, number>;
 } {
 	const sources = summarizeMediaSources(providers, QUEUE_SOURCE_DRIVERS, now);
-	const transfers: TransferEntry[] = collectByKind(sources, ["transfer"]).map(
+	const reported: TransferEntry[] = collectByKind(sources, ["transfer"]).map(
 		(entry) => ({
 			...entry,
 			transferState: classifyTransferState(entry.item.status),
@@ -298,6 +301,25 @@ export function collectDownloads(
 	const downloadClients = sources.filter(({ provider }) =>
 		DOWNLOAD_CLIENT_DRIVERS.includes(provider.driver),
 	);
+	// The download app knows its own download best. A manager that needs attention, or was asked
+	// more recently, has something else to say and stays.
+	const inClient = new Map(
+		reported
+			.filter(({ provider }) =>
+				DOWNLOAD_CLIENT_DRIVERS.includes(provider.driver),
+			)
+			.map((entry) => [downloadKey(entry), entry]),
+	);
+	const transfers = reported.filter((entry) => {
+		if (!ARR_DRIVERS.includes(entry.provider.driver)) return true;
+		const key = downloadKey(entry);
+		const client = key ? inClient.get(key) : undefined;
+		return (
+			!client ||
+			entry.transferState === "warning" ||
+			(client.stale && !entry.stale)
+		);
+	});
 	const queueSummaries = collectByKind(downloadClients, ["service"]);
 	const counts: Record<TransferState, number> = {
 		active: 0,
@@ -307,7 +329,7 @@ export function collectDownloads(
 		unknown: 0,
 	};
 	for (const transfer of transfers) counts[transfer.transferState] += 1;
-	return { sources, transfers, queueSummaries, counts };
+	return { sources, transfers, reported, queueSummaries, counts };
 }
 
 /** Download starts and completed library imports reported by Radarr, Sonarr or Lidarr. */

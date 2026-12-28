@@ -23,6 +23,7 @@ import { revokeCurrentPushSubscription } from "#/lib/push-client";
 import { AccountSwitch } from "./account-switch";
 import { EmailOtpSettings } from "./email-otp";
 import { FreshSessionDialog, isFreshSessionError } from "./fresh-session";
+import { OAuthConsents } from "./oauth-consents";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { OrganizationSettings } from "./organization-settings";
 import { PhoneSettings } from "./phone-auth";
@@ -1320,6 +1321,7 @@ export function AccountSettings({
 				)}
 			</section>
 			<OrganizationSettings />
+			{methods.oauthProvider && <OAuthConsents />}
 			<Passkeys onFreshSession={onFreshSession} />
 			<Authenticator session={session} />
 			<PushSettings isAdmin={isAdmin} />

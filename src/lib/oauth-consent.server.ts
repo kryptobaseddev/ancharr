@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { APIError } from "better-auth/api";
+import { controlSqlite as sqlite } from "#/db";
 import { authorize } from "#/lib/auth.server";
 import {
 	type AuthSession,
@@ -21,6 +22,12 @@ h1 { margin: 0 0 12px; font-size: 22px; line-height: 1.3; }
 h2 { margin: 16px 0 4px; font-size: 15px; }
 p, ul { margin: 0 0 12px; }
 ul { padding-left: 20px; }
+li { margin-bottom: 10px; }
+section { margin-top: 16px; }
+label { display: flex; align-items: flex-start; gap: 10px; min-height: 48px; }
+input[type="checkbox"] { width: 20px; height: 20px; flex: none; margin-top: 3px; }
+code { overflow-wrap: anywhere; }
+.boundary { padding: 12px; border: 1px solid #4a5867; border-radius: 10px; }
 .note { color: #a9b5c1; font-size: 14px; }
 form { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 button { flex: 1 1 140px; min-height: 48px; border: 1px solid #4a5867; border-radius: 10px; background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
@@ -50,7 +57,7 @@ function html(body: string, status = 200, redirectTo?: string): Response {
 
 const problem = (title: string, status: number, detail = "") =>
 	html(
-		`<h1>${title}</h1>${detail && `<p>${detail}</p>`}<p class="note">Go back to the application and start again.</p>`,
+		`<section role="alert" aria-labelledby="problem-heading"><h1 id="problem-heading">${title}</h1>${detail && `<p>${detail}</p>`}<p class="note">Go back to the application and start again.</p></section>`,
 		status,
 	);
 
@@ -73,6 +80,8 @@ const scopeText: Record<string, string> = {
 	profile: "See your name and picture",
 	email: "See your email address",
 	offline_access: "Keep this access while you are away, until it is revoked",
+	"ancharr:read":
+		"Read that Ancharr is there and what this access allows. Never approves actions or accesses owner settings.",
 };
 
 const supportedUserinfoClaims = new Set([
@@ -101,6 +110,40 @@ function requestedClaims(raw: string | null): string[] {
 
 const items = (values: string[]) =>
 	`<ul>${values.map((value) => `<li>${escapeHtml(value)}</li>`).join("")}</ul>`;
+
+function resourceItems(parameters: URLSearchParams, clientId: string): string {
+	const resources = parameters.getAll("resource").map((identifier) => {
+		const row = sqlite
+			.prepare(
+				`SELECT r.name, r.identifier FROM oauthResource r
+				 JOIN oauthClientResource link ON link.resourceId = r.identifier
+				 WHERE r.identifier = ? AND link.clientId = ? AND r.disabled IS NOT 1`,
+			)
+			.get(identifier, clientId) as
+			| { name: string | null; identifier: string }
+			| undefined;
+		return { name: row?.name ?? "Requested resource", identifier };
+	});
+	if (!resources.length) return "";
+	return `<section aria-labelledby="resources-heading"><h2 id="resources-heading">Resources it can access</h2><ul>${resources
+		.map(
+			(resource) =>
+				`<li><strong>${escapeHtml(resource.name)}</strong><br><code>${escapeHtml(resource.identifier)}</code></li>`,
+		)
+		.join("")}</ul></section>`;
+}
+
+function scopeChoices(scopes: string[]): string {
+	return `<ul>${scopes
+		.map((scope, index) => {
+			const control =
+				scope === "openid"
+					? `<input type="hidden" name="scope" value="openid">`
+					: `<input id="scope-${index}" type="checkbox" name="scope" value="${escapeHtml(scope)}" checked>`;
+			return `<li><label for="scope-${index}">${control}<span>${escapeHtml(scopeText[scope] ?? scope)}<br><code>${escapeHtml(scope)}</code></span></label></li>`;
+		})
+		.join("")}</ul>`;
+}
 
 /** The person who may decide: a real, signed-in account acting for itself. */
 async function consentingUser(
@@ -151,7 +194,7 @@ export async function handleOAuthConsentPage(
 		const scopes = (parameters.get("scope") ?? "").split(" ").filter(Boolean);
 		const claims = requestedClaims(parameters.get("claims"));
 		return html(
-			`<h1>Allow “${escapeHtml(client.client_name || clientId)}” to use your Ancharr account?</h1><p class="note">The application chose this name itself. Check the address below.</p><h2>You will be sent to</h2><p><strong>${escapeHtml(destination)}</strong></p><h2>It asks to</h2>${items(scopes.map((scope) => scopeText[scope] ?? scope))}${claims.length ? `<h2>It also asks for these details</h2>${items(claims)}` : ""}<p class="note">Signed in as ${escapeHtml(session.user.email)}</p><form method="post" action="/oauth/consent"><input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}"><button type="submit" name="accept" value="false">Deny</button><button type="submit" name="accept" value="true">Allow</button></form>`,
+			`<h1>Allow “${escapeHtml(client.client_name || clientId)}” to use your Ancharr account?</h1><p class="note">The application chose this name itself. Check the address below.</p><section aria-labelledby="destination-heading"><h2 id="destination-heading">You will be sent to</h2><p><strong>${escapeHtml(destination)}</strong></p></section>${resourceItems(parameters, clientId)}${claims.length ? `<section aria-labelledby="claims-heading"><h2 id="claims-heading">It also asks for these details</h2>${items(claims)}</section>` : ""}<p class="boundary"><strong>Read-only boundary.</strong> Connected applications can never approve changes, run owner actions, or manage Ancharr settings.</p><p class="note">Signed in as ${escapeHtml(session.user.email)}</p><form method="post" action="/oauth/consent"><input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}"><input type="hidden" name="scope_form" value="1"><section aria-labelledby="scopes-heading"><h2 id="scopes-heading">It asks to</h2>${scopeChoices(scopes)}<p class="note">You may clear optional permissions before allowing access.</p></section><button type="submit" name="accept" value="false">Deny</button><button type="submit" name="accept" value="true">Allow</button></form>`,
 			200,
 			target,
 		);
@@ -180,10 +223,35 @@ export async function handleOAuthConsentSubmit(
 		!(await verifyOAuthQueryParams(oauthQuery, serverAuthSecretForSealing()))
 	)
 		return problem("Invalid or expired authorization request", 400);
+	let selectedScopes: string | undefined;
+	if (accept === "true" && form.get("scope_form") === "1") {
+		const requested = new URLSearchParams(oauthQuery)
+			.get("scope")
+			?.split(" ")
+			.filter(Boolean);
+		const selected = form
+			.getAll("scope")
+			.filter((scope): scope is string => typeof scope === "string");
+		if (
+			!requested ||
+			!selected.length ||
+			selected.some((scope) => !requested.includes(scope))
+		)
+			return problem(
+				"Authorization refused",
+				400,
+				"Choose at least one valid permission.",
+			);
+		selectedScopes = selected.join(" ");
+	}
 	try {
 		const result = await auth.api.oauth2Consent({
 			headers: request.headers,
-			body: { accept: accept === "true", oauth_query: oauthQuery },
+			body: {
+				accept: accept === "true",
+				oauth_query: oauthQuery,
+				scope: selectedScopes,
+			},
 		});
 		return new Response(null, {
 			status: 303,

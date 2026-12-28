@@ -8,7 +8,10 @@ import fs from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import { apiKey } from "@better-auth/api-key";
-import { oauthProvider } from "@better-auth/oauth-provider";
+import {
+	type OAuthClaimExtensionInput,
+	oauthProvider,
+} from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import {
@@ -78,11 +81,15 @@ import { authSmsConfigured, deliverAuthSms } from "#/lib/auth-sms.server";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
 import {
+	deleteConsumedOAuthCodeGrant,
 	installOAuthGrantGuards,
+	isOAuthTokenActive,
+	type OAuthAccessTokenClaims,
 	revokeUserOAuthGrants,
 } from "#/lib/oauth-grants.server";
 import {
 	allowOAuthClientAction,
+	ancharrReadResource,
 	enforceDynamicRegistrationPolicy,
 	enforceOAuthRequestPolicy,
 	oauthAuthorizationHeaderPaths,
@@ -218,9 +225,45 @@ const configuredOAuthProvider = oauthProvider({
 	storeClientSecret: "hashed",
 	storeTokens: "hashed",
 	refreshTokenReuseInterval: 0,
+	extensions: [
+		{
+			claims: {
+				accessToken: oauthGrantClaims,
+				userInfo: ({ jwt }) => {
+					if (!isOAuthTokenActive(sqlite, jwt))
+						throw new APIError(
+							"UNAUTHORIZED",
+							{
+								error: "invalid_token",
+								error_description: "Invalid access token",
+							},
+							{
+								"Cache-Control": "no-store",
+								"WWW-Authenticate":
+									'Bearer error="invalid_token", error_description="Invalid access token"',
+							},
+						);
+					return {};
+				},
+			},
+		},
+	],
+	resources: [
+		{
+			identifier: ancharrReadResource(authOrigin),
+			name: "Ancharr Read-Only Status",
+			allowedScopes: [...oauthProviderScopes],
+			accessTokenTtl: 300,
+			refreshTokenTtl: 7 * 86_400,
+		},
+	],
+	resourceSeedMode: "merge",
+	enforcePerClientResources: true,
+	clientRegistrationDefaultResources: [],
+	clientRegistrationAllowedResources: [],
+	dpop: { proofMaxAgeSeconds: 60 },
 	advertisedMetadata: {
-		// No Ancharr API accepts ancharr:read yet, so clients are not told about it.
-		scopes_supported: [...oauthDelegatedScopes],
+		scopes_supported: [...oauthProviderScopes],
 		token_endpoint_auth_methods_supported: [
 			"none",
 			"client_secret_basic",
@@ -230,15 +273,77 @@ const configuredOAuthProvider = oauthProvider({
 	},
 	clientPrivileges: (input) =>
 		allowOAuthClientAction(input, OWNER_ROLE, sessionPolicy.freshAge),
-	// The plugin lets every signed-in user manage resources unless told otherwise.
-	resourcePrivileges: () => false,
+	// Only the audited owner provisioning route may link resources; resource CRUD stays disabled.
+	resourcePrivileges: (input) =>
+		input.action === "link" &&
+		allowOAuthClientAction(
+			{ ...input, action: "update" },
+			OWNER_ROLE,
+			sessionPolicy.freshAge,
+		),
 });
 
-/** Only a person's own account may hand access to an application: no guest, ban or impersonation. */
+function oauthTokenDigest(token: string): string {
+	return createHash("sha256").update(token).digest("base64url");
+}
+
+function oauthGrantClaims({
+	ctx,
+	grantType,
+	user,
+	client,
+}: OAuthClaimExtensionInput): Record<string, unknown> {
+	if (
+		!user ||
+		(grantType !== "authorization_code" && grantType !== "refresh_token")
+	)
+		return {};
+	const body = ctx.body as { code?: unknown; refresh_token?: unknown };
+	const source =
+		grantType === "authorization_code" ? body.code : body.refresh_token;
+	if (typeof source !== "string" || !source)
+		throw new APIError("INTERNAL_SERVER_ERROR", {
+			message: "OAuth grant binding is unavailable",
+		});
+	const digest = oauthTokenDigest(source);
+	if (grantType === "authorization_code") return { ancharr_grant: digest };
+	const grant = sqlite
+		.prepare(
+			"SELECT authorizationCodeId FROM oauthRefreshToken WHERE token = ? AND userId = ? AND clientId = ? AND authorizationCodeId IS NOT NULL",
+		)
+		.get(digest, user.id, client.clientId) as
+		| { authorizationCodeId: string }
+		| undefined;
+	if (!grant)
+		throw new APIError("INTERNAL_SERVER_ERROR", {
+			message: "OAuth grant binding is unavailable",
+		});
+	return { ancharr_grant: grant.authorizationCodeId };
+}
+
+function oauthErrorBody(
+	returned: unknown,
+): Record<string, unknown> | undefined {
+	if (
+		returned instanceof Response ||
+		!returned ||
+		typeof returned !== "object" ||
+		!("body" in returned) ||
+		!returned.body ||
+		typeof returned.body !== "object"
+	)
+		return undefined;
+	return returned.body as Record<string, unknown>;
+}
+
+/** Only a person's own active member account may hand access to an application. */
 function mayAuthorizeClients(userId: unknown, sessionId: unknown): boolean {
 	return !!sqlite
 		.prepare(
-			'SELECT 1 FROM session s JOIN "user" u ON u.id = s.userId WHERE s.id = ? AND u.id = ? AND s.impersonatedBy IS NULL AND u.isAnonymous IS NOT 1 AND u.banned IS NOT 1',
+			`SELECT 1 FROM session s JOIN "user" u ON u.id = s.userId
+			 WHERE s.id = ? AND u.id = ? AND s.impersonatedBy IS NULL
+			   AND u.isAnonymous IS NOT 1 AND u.banned IS NOT 1
+			   AND EXISTS (SELECT 1 FROM member m WHERE m.userId = u.id)`,
 		)
 		.get(sessionId, userId);
 }
@@ -648,6 +753,9 @@ const baseOptions = {
 
 			if (ctx.path === "/oauth2/register")
 				enforceDynamicRegistrationPolicy(ctx.body);
+			// RFC 7009: a wrong hint must not leave the token alive behind a 200.
+			if (ctx.path === "/oauth2/revoke" && ctx.body)
+				delete (ctx.body as { token_type_hint?: unknown }).token_type_hint;
 			if (ctx.path === "/oauth2/authorize" || ctx.path === "/oauth2/token")
 				enforceOAuthRequestPolicy(ctx.query, ctx.body);
 			if (oauthConsentPaths.has(ctx.path)) {
@@ -910,6 +1018,18 @@ const baseOptions = {
 			}
 		}),
 		after: createAuthMiddleware(async (ctx) => {
+			if (
+				ctx.path === "/oauth2/token" &&
+				(ctx.body as { grant_type?: unknown } | undefined)?.grant_type ===
+					"authorization_code"
+			) {
+				const body = ctx.body as { code?: unknown };
+				if (
+					typeof body.code === "string" &&
+					oauthErrorBody(ctx.context.returned)?.error === "invalid_grant"
+				)
+					deleteConsumedOAuthCodeGrant(sqlite, oauthTokenDigest(body.code));
+			}
 			if (ctx.path === "/admin/remove-user") {
 				const { returned } = ctx.context;
 				const refused =
@@ -918,7 +1038,45 @@ const baseOptions = {
 				const userId = (ctx.body as { userId?: unknown } | undefined)?.userId;
 				if (!refused && typeof userId === "string") forgetAccount(userId);
 			}
-			if (ctx.path === "/admin/set-user-password") {
+			if (ctx.path === "/oauth2/introspect") {
+				const returned = ctx.context.returned;
+				if (
+					returned &&
+					typeof returned === "object" &&
+					!(returned instanceof Response) &&
+					!(returned instanceof APIError) &&
+					"active" in returned &&
+					returned.active === true &&
+					!isOAuthTokenActive(
+						sqlite,
+						returned as OAuthAccessTokenClaims & { active: true },
+					)
+				)
+					ctx.context.returned = { active: false };
+			}
+			if (ctx.path === "/oauth2/revoke") {
+				ctx.setHeader("Cache-Control", "no-store");
+				const returned = ctx.context.returned;
+				const errorBody = oauthErrorBody(returned);
+				if (
+					(errorBody?.error === "invalid_request" &&
+						[
+							"token not found",
+							"Invalid access token",
+							"refresh token revoked",
+						].includes(String(errorBody.error_description))) ||
+					(errorBody?.error === "invalid_token" &&
+						errorBody.error_description === "refresh token not found")
+				)
+					ctx.context.returned = new Response(null, {
+						status: 200,
+						headers: { "Cache-Control": "no-store" },
+					});
+			}
+			if (
+				ctx.path === "/admin/set-user-password" ||
+				ctx.path === "/admin/revoke-user-sessions"
+			) {
 				const returned = ctx.context.returned;
 				if (
 					returned instanceof APIError ||
@@ -927,8 +1085,10 @@ const baseOptions = {
 					return;
 				const userId = (ctx.body as { userId?: unknown } | undefined)?.userId;
 				if (typeof userId === "string" && userId) {
-					await ctx.context.internalAdapter.deleteUserSessions(userId);
-					revokeTrustedDevices(userId);
+					if (ctx.path === "/admin/set-user-password") {
+						await ctx.context.internalAdapter.deleteUserSessions(userId);
+						revokeTrustedDevices(userId);
+					}
 					revokeUserOAuthGrants(sqlite, userId);
 				}
 			}
@@ -1806,6 +1966,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 						? live.oneTapClientId
 						: null,
 				...(member && {
+					oauthProvider: oauthProviderConfig.enabled,
 					oneTimeToken: oneTimeTokenEnabled,
 					multiSession: live.multiSessionEnabled,
 				}),

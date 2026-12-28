@@ -7,13 +7,16 @@ import { authorize } from "#/lib/auth.server";
 import { isSessionFresh } from "#/lib/auth-lifecycle.server";
 import {
 	auth,
+	authOrigin,
 	currentSessionPolicy,
 	oauthProviderConfig,
 } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
 import { endOAuthClient, listOAuthClients } from "#/lib/oauth-grants.server";
 import {
+	ancharrReadResource,
 	oauthDelegatedScopes,
+	oauthProviderScopes,
 	redirectSource,
 	unusableRedirect,
 } from "#/lib/oauth-provider-policy.server";
@@ -25,6 +28,8 @@ function json(body: unknown, status = 200): Response {
 }
 
 const delegatedScopes: ReadonlySet<string> = new Set(oauthDelegatedScopes);
+const allScopes: ReadonlySet<string> = new Set(oauthProviderScopes);
+const readResource = ancharrReadResource(authOrigin);
 
 const provisionClientSchema = z
 	.strictObject({
@@ -48,6 +53,9 @@ const provisionClientSchema = z
 			.default(["authorization_code", "refresh_token"]),
 		response_types: z.array(z.literal("code")).min(1).optional(),
 		scope: z.string().trim().max(1000).optional(),
+		resources: z.array(z.url()).max(10).default([]),
+		skip_consent: z.boolean().default(false),
+		dpop_bound_access_tokens: z.boolean().default(false),
 		client_credentials_scopes: z
 			.array(z.literal("ancharr:read"))
 			.min(1)
@@ -61,14 +69,48 @@ const provisionClientSchema = z
 	})
 	.superRefine((input, ctx) => {
 		if (
+			input.resources.some(
+				(resource, index) =>
+					resource !== readResource ||
+					input.resources.indexOf(resource) !== index,
+			)
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["resources"],
+				message: `OAuth resources are limited to ${readResource}`,
+			});
+		}
+		if (
 			input.scope !== undefined &&
 			(!input.scope ||
-				input.scope.split(/\s+/).some((scope) => !delegatedScopes.has(scope)))
+				input.scope
+					.split(/\s+/)
+					.some(
+						(scope) =>
+							!(input.resources.length ? allScopes : delegatedScopes).has(
+								scope,
+							) ||
+							(scope === "ancharr:read" && !input.resources.length),
+					))
 		) {
 			ctx.addIssue({
 				code: "custom",
 				path: ["scope"],
-				message: `OAuth scopes are limited to ${oauthDelegatedScopes.join(" ")}`,
+				message: `OAuth scopes are limited to ${(input.resources.length ? oauthProviderScopes : oauthDelegatedScopes).join(" ")}`,
+			});
+		}
+		if (
+			input.skip_consent &&
+			(input.resources.length > 0 ||
+				input.token_endpoint_auth_method === "none" ||
+				input.application_type === "native")
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["skip_consent"],
+				message:
+					"Resource, public and native clients always require user consent",
 			});
 		}
 		if (input.redirect_uris?.some((uri) => !redirectSource(uri))) {
@@ -111,13 +153,13 @@ async function createClient(request: Request): Promise<Response> {
 			scope:
 				input.scope ??
 				(input.grant_types.includes("authorization_code")
-					? oauthDelegatedScopes.join(" ")
+					? [
+							...oauthDelegatedScopes,
+							...(input.resources.length ? ["ancharr:read"] : []),
+						].join(" ")
 					: undefined),
 			require_pkce: true,
-			// Nothing proves who runs a public or native client, so its user always decides.
-			skip_consent:
-				input.token_endpoint_auth_method !== "none" &&
-				input.application_type !== "native",
+			skip_consent: input.skip_consent,
 			enable_end_session: true,
 		},
 	});

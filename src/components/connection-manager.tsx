@@ -512,6 +512,7 @@ export function Connections({ model }: { model: Model }) {
 	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
 	const online = useOnlineStatus();
 	const [reveal] = useState(revealOnce);
+	const catalog = useRef<HTMLElement>(null);
 
 	if (model.sample || !model.isAdmin) {
 		return (
@@ -540,16 +541,32 @@ export function Connections({ model }: { model: Model }) {
 					that seldom notifies you; the others say why not and offer it in one
 					press · Credentials stay encrypted on your server
 				</p>
-				<Button
-					type="button"
-					variant="outline"
-					className="h-11"
-					disabled={model.busy}
-					onClick={() => void model.load()}
-				>
-					<RefreshCw aria-hidden />
-					Reload list
-				</Button>
+				<div className="flex flex-wrap gap-2">
+					{!form && model.providers.length > 0 && (
+						<Button
+							type="button"
+							variant="outline"
+							className="h-11"
+							onClick={() => {
+								catalog.current?.scrollIntoView();
+								catalog.current?.focus({ preventScroll: true });
+							}}
+						>
+							<Plus aria-hidden />
+							Add connection
+						</Button>
+					)}
+					<Button
+						type="button"
+						variant="outline"
+						className="h-11"
+						disabled={model.busy}
+						onClick={() => void model.load()}
+					>
+						<RefreshCw aria-hidden />
+						Reload list
+					</Button>
+				</div>
 			</div>
 			{model.canSave === false && (
 				<p
@@ -729,7 +746,12 @@ export function Connections({ model }: { model: Model }) {
 					close={() => setForm(undefined)}
 				/>
 			) : (
-				<div className="grid items-start gap-5 lg:grid-cols-2">
+				<section
+					ref={catalog}
+					tabIndex={-1}
+					aria-label="Add connection"
+					className="grid scroll-mt-20 items-start gap-5 outline-none lg:grid-cols-2"
+				>
 					{groups.map((group) => (
 						<section key={group.title} className="space-y-3">
 							<h2 className="hub-heading">{group.title}</h2>
@@ -770,14 +792,17 @@ export function Connections({ model }: { model: Model }) {
 													{capabilities[driver]}
 												</span>
 											</span>
-											<Plus className="size-5 text-primary" aria-hidden />
+											<Plus
+												className="size-5 shrink-0 text-primary"
+												aria-hidden
+											/>
 										</button>
 									);
 								})}
 							</div>
 						</section>
 					))}
-				</div>
+				</section>
 			)}
 			{!form && (
 				<Button asChild variant="outline" className="min-h-11 w-full">

@@ -1071,7 +1071,7 @@ function DownloadsViewBody({
 	initialId?: string;
 	now?: number;
 }) {
-	const { sources, transfers, queueSummaries } = collectDownloads(
+	const { sources, transfers, reported, queueSummaries } = collectDownloads(
 		model.providers,
 		now,
 	);
@@ -1333,7 +1333,7 @@ function DownloadsViewBody({
 	};
 
 	const selectedMeta = selected ? capabilityFor(selected) : undefined;
-	const selectedPath = selected ? transferPath(selected, transfers) : [];
+	const selectedPath = selected ? transferPath(selected, reported) : [];
 	const selectedActionReady = Boolean(
 		selectedMeta?.capability.supported &&
 			control &&

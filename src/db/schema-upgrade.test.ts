@@ -52,6 +52,7 @@ const leftovers: Record<string, string> = {
 
 const tableModules = [
 	"#/lib/better-auth.server",
+	"#/lib/oauth-grants.server",
 	"#/lib/ai/setup-agent/store.server",
 	"#/lib/kb/akb/chat-saves.server",
 	"#/lib/curator/store.server",

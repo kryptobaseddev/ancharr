@@ -444,12 +444,12 @@ it("lists each library once with its source and age, and none from a failed chec
 
 it("joins a selected transfer only by its download ID, from either app", () => {
 	const providers = [sonarrLineageProvider, sabProvider];
-	const { transfers } = collectDownloads(providers, NOW);
-	const selected = transfers.find(
+	const { reported } = collectDownloads(providers, NOW);
+	const selected = reported.find(
 		(entry) => entry.provider.id === sonarrLineageProvider.id,
 	);
 	if (!selected) throw new Error("synthetic manager transfer missing");
-	expect(transferPath(selected, transfers)).toEqual([
+	expect(transferPath(selected, reported)).toEqual([
 		{ role: "Manager", value: "Synthetic Sonarr" },
 		{ role: "Download app", value: "Main SABnzbd" },
 		{ role: "Device", value: "192.0.2.11" },
@@ -465,10 +465,10 @@ it("joins a selected transfer only by its download ID, from either app", () => {
 	);
 	expect(html).toContain('aria-label="Transfer path"');
 	expect(html).toContain("Matched by download ID");
-	const client = transfers.find(({ item }) => item.id.endsWith(":nzo-1"));
+	const client = reported.find(({ item }) => item.id.endsWith(":nzo-1"));
 	if (!client) throw new Error("synthetic client transfer missing");
-	expect(transferPath(client, transfers)).toEqual(
-		transferPath(selected, transfers),
+	expect(transferPath(client, reported)).toEqual(
+		transferPath(selected, reported),
 	);
 	// A second manager with the same ID proves neither, and a name is no device.
 	const cabin = {
@@ -510,7 +510,7 @@ it("joins a selected transfer only by its download ID, from either app", () => {
 			labels: { libraryFolder: "/synthetic/tv" },
 		},
 	};
-	expect(transferPath(withoutId, transfers)).toEqual([]);
+	expect(transferPath(withoutId, reported)).toEqual([]);
 	expect(
 		transferPath(
 			{
@@ -520,7 +520,7 @@ it("joins a selected transfer only by its download ID, from either app", () => {
 					labels: { ...selected.item.labels, downloadId: "different-id" },
 				},
 			},
-			transfers,
+			reported,
 		),
 	).toEqual([
 		{ role: "Manager", value: "Synthetic Sonarr" },
@@ -530,6 +530,33 @@ it("joins a selected transfer only by its download ID, from either app", () => {
 		collectQueueHistory(providers, NOW).map((entry) => entry.item.status),
 	).toEqual(["Download started", "Library import complete"]);
 	expect(collectQueueHistory([radarrFailedProvider], NOW)).toEqual([]);
+});
+
+it("lists and counts a download once when its manager and its download app report it", () => {
+	const providers = [sonarrLineageProvider, sabProvider];
+	const { transfers, reported, counts } = collectDownloads(providers, NOW);
+	expect(reported.length).toBe(transfers.length + 1);
+	expect(transfers.map(({ provider }) => provider.id)).toEqual([
+		sabProvider.id,
+		sabProvider.id,
+	]);
+	expect(counts).toMatchObject({ active: 1, paused: 1 });
+	// Without the download app, or with an older answer from it, the manager is what is known.
+	expect(collectDownloads([sonarrLineageProvider], NOW).transfers).toHaveLength(
+		1,
+	);
+	const old = {
+		...sabProvider,
+		reading: sabProvider.reading && {
+			...sabProvider.reading,
+			checkedAt: "2026-05-01T00:00:00.000Z",
+		},
+	};
+	expect(
+		collectDownloads([sonarrLineageProvider, old], NOW).transfers.map(
+			({ provider }) => provider.id,
+		),
+	).toContain(sonarrLineageProvider.id);
 });
 
 it("keeps the manager's own error and attention beside its downloader, whose status decides pause and resume", () => {

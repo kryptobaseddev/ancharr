@@ -387,6 +387,10 @@ it("ends Connections with a touch-sized media services link with and without pro
 		expect(html).toContain("min-h-11");
 		expect(html.trim().endsWith("</a>")).toBe(true);
 	}
+	// Saved connections come first, so the way to the list of new ones is at the top.
+	const jump = /<\/svg>Add connection<\/button>/;
+	expect(show([provider])).toMatch(jump);
+	expect(show([])).not.toMatch(jump);
 });
 
 it("gives pairing preflight only where Ancharr's readers define the requirement", () => {

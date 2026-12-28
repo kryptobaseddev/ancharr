@@ -841,6 +841,9 @@ const UserAdmin = lazyScreen(async () => ({
 const OAuthAdmin = lazyScreen(async () => ({
 	default: (await import("./oauth-admin")).OAuthAdmin,
 }));
+const OAuthClientsAdmin = lazyScreen(async () => ({
+	default: (await import("./oauth-clients-admin")).OAuthClientsAdmin,
+}));
 const NetworkTopology = lazyScreen(async () => ({
 	default: (await import("./network-topology")).NetworkTopology,
 }));
@@ -967,7 +970,7 @@ export function pageScreens(hash: string, access: NavAccess) {
 			return !sample && signedIn ? [AccountSettings] : [];
 		case "admin":
 			return !sample && signedIn && isAdmin
-				? [UserAdmin, OAuthAdmin, AgentKeys]
+				? [UserAdmin, OAuthAdmin, OAuthClientsAdmin, AgentKeys]
 				: [];
 		case "routines":
 			return [Routines];
@@ -2994,6 +2997,7 @@ export function Workspace({
 							<>
 								<UserAdmin />
 								<OAuthAdmin />
+								<OAuthClientsAdmin />
 							</>
 						)}
 						<AgentKeys />

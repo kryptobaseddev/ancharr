@@ -21,6 +21,7 @@ export type AuthMethods = {
 	multiSession: boolean;
 	impersonation: boolean;
 	oauthProxy: boolean;
+	oauthProvider: boolean;
 	oneTapClientId: string | null;
 	oauthProviders: PublicOAuthProviderMethod[];
 	captcha: AuthCaptchaConfig | null;
@@ -39,6 +40,7 @@ const disabled: AuthMethods = {
 	multiSession: false,
 	impersonation: false,
 	oauthProxy: false,
+	oauthProvider: false,
 	oneTapClientId: null,
 	oauthProviders: [],
 	captcha: null,
@@ -89,6 +91,7 @@ function load(): Promise<AuthMethods> {
 					multiSession: raw.multiSession === true,
 					impersonation: raw.impersonation === true,
 					oauthProxy: raw.oauthProxy === true,
+					oauthProvider: raw.oauthProvider === true,
 					oneTapClientId:
 						typeof raw.oneTapClientId === "string" && raw.oneTapClientId
 							? raw.oneTapClientId

@@ -10,6 +10,15 @@ export const oauthDelegatedScopes = [
 ] as const;
 export const oauthProviderScopes = [...oauthDelegatedScopes, "ancharr:read"];
 
+/** The only protected API Ancharr exposes to delegated OAuth clients. */
+export function ancharrReadResource(origin: string): string {
+	return `${origin}/api/oauth/resource`;
+}
+
+export function ancharrReadResourceMetadata(origin: string): string {
+	return `${origin}/.well-known/oauth-protected-resource/api/oauth/resource`;
+}
+
 export type OAuthProviderConfig = {
 	enabled: boolean;
 	dynamicRegistration: boolean;
@@ -63,6 +72,8 @@ export const unauditedOAuthClientPaths = [
 
 /** Routes that record or continue a person's consent before any code exists. */
 export const oauthConsentPaths: ReadonlySet<string> = new Set([
+	"/oauth2/get-consent",
+	"/oauth2/get-consents",
 	"/oauth2/consent",
 	"/oauth2/continue",
 	"/oauth2/update-consent",
@@ -156,18 +167,10 @@ export function enforceDynamicRegistrationPolicy(body: unknown): void {
 export const unusableRedirect =
 	"Redirect URIs need a hostname or an IPv4 address; use http://127.0.0.1 for a loopback client";
 
-/**
- * Refuse authorization features Ancharr does not offer. No resource server exists, and naming one
- * would yield stateless access tokens that a ban could not revoke.
- */
+/** Refuse authorization features Ancharr does not offer. */
 export function enforceOAuthRequestPolicy(...sources: unknown[]): void {
 	for (const source of sources) {
 		if (!isRecord(source)) continue;
-		if (source.resource !== undefined)
-			throw invalidMetadata(
-				"invalid_target",
-				"This server has no protected resources to request",
-			);
 		if (
 			typeof source.prompt === "string" &&
 			source.prompt
