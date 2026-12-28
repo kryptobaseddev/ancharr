@@ -214,6 +214,89 @@ it("maps every AI settings and chat method to the admin role and refuses cross-s
 	expect(adapter).not.toHaveBeenCalled();
 });
 
+it("guards every AI settings mode and method before it reads, writes or contacts anything", async () => {
+	const { sqlite, adapter } = await hub();
+	const { handleAISettings } = await import("./settings.server");
+	const { handleAIChat } = await import("./chat.server");
+	const send = (
+		handler: (request: Request) => Promise<Response>,
+		path: string,
+		method: string,
+		headers: Headers,
+	) =>
+		handler(
+			new Request(`https://hub.example.org/api/ai/${path}`, {
+				method,
+				headers,
+				body: ["GET", "HEAD"].includes(method) ? undefined : "{}",
+			}),
+		);
+	const machine = (name: string, value: string) => {
+		const headers = sessionHeaders("admin");
+		headers.set(name, value);
+		return headers;
+	};
+	const modes = ["", "?agent", "?models", "?check", "?test"];
+	const others = ["HEAD", "PUT", "PATCH", "DELETE"];
+	const rows = () =>
+		["ai_settings", "audit_log"].map((table) =>
+			sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get(),
+		);
+	const before = rows();
+
+	for (const mode of modes) {
+		const settings = (method: string, headers: Headers) =>
+			send(handleAISettings, `settings${mode}`, method, headers);
+		for (const method of ["GET", "POST", ...others]) {
+			const at = `${method} ${mode}`;
+			for (const [headers, status] of [
+				[sessionHeaders(""), 401],
+				[sessionHeaders("member"), 403],
+				[sessionHeaders("banned"), 403],
+				// Machine credentials are refused even beside a valid admin session.
+				[machine("x-api-key", "ak_x"), 401],
+				[machine("Authorization", "Bearer ak_x"), 401],
+			] as const)
+				expect((await settings(method, headers)).status, at).toBe(status);
+		}
+		for (const origin of [null, "https://evil.example.org"])
+			expect(
+				(await settings("POST", sessionHeaders("admin", origin))).status,
+				mode,
+			).toBe(403);
+		for (const method of others)
+			expect(
+				(await settings(method, sessionHeaders("admin"))).status,
+				`${method} ${mode}`,
+			).toBe(405);
+		// The admin gets past the guard: an empty command is judged on its content.
+		if (mode !== "?check")
+			expect(
+				(await settings("POST", sessionHeaders("admin"))).status,
+				mode,
+			).toBe(400);
+		if (["?models", "?check", "?test"].includes(mode))
+			expect((await settings("GET", sessionHeaders("admin"))).status).toBe(405);
+	}
+	for (const method of ["GET", ...others])
+		for (const session of ["", "member", "admin"])
+			expect(
+				(await send(handleAIChat, "chat", method, sessionHeaders(session)))
+					.status,
+			).toBe(405);
+	for (const headers of [
+		machine("x-api-key", "ak_x"),
+		machine("Authorization", "Bearer ak_x"),
+	])
+		expect((await send(handleAIChat, "chat", "POST", headers)).status).toBe(
+			401,
+		);
+
+	expect(rows()).toEqual(before);
+	expect(adapter).not.toHaveBeenCalled();
+	expect(fetch).not.toHaveBeenCalled();
+});
+
 it("encrypts keys per provider and never returns them in settings, logs or errors", async () => {
 	const { settings, chatConfig, sqlite, chat, saveKey } = await hub();
 	expect((await settings({ ...cloud, apiKey: privateKey })).status).toBe(400);

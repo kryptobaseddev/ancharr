@@ -2,7 +2,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
+import {
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+	testOrigin,
+} from "#/lib/test-auth";
 
 const origin = "http://localhost:3077";
 const ownerAccount = {
@@ -577,17 +582,63 @@ it("maps every agent-key and MCP method to the session role with isolated synthe
 	}
 
 	// MCP accepts machine credentials only: a signed-in admin session alone is anonymous there.
-	for (const session of ["", "member", "admin"]) {
-		const res = await handleMcpRequest(
+	const mcp = (session: string, method: string, params = {}, key?: string) => {
+		const headers = sessionHeaders(session);
+		if (key) headers.set("Authorization", `Bearer ${key}`);
+		return handleMcpRequest(
 			new Request(`${testOrigin}/mcp`, {
 				method: "POST",
-				headers: sessionHeaders(session),
-				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+				headers,
+				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
 			}),
 		);
-		expect(res.status).toBe(401);
+	};
+	const write = { name: "kb_record_fact", arguments: sampleFact };
+	for (const session of ["", "member", "banned", "admin"]) {
+		for (const [method, params] of [
+			["initialize", {}],
+			["ping", {}],
+			["tools/list", {}],
+			["tools/call", write],
+			["resources/list", {}],
+			["resources/read", { uri: "ancharr://kb/context" }],
+		] as const)
+			expect((await mcp(session, method, params)).status, method).toBe(401);
+		// The key alone decides: no session adds to a read key or takes from it.
+		expect(
+			(await mcp(session, "tools/list", {}, testMcpKeys.read)).status,
+		).toBe(200);
+		expect(
+			(await mcp(session, "tools/call", write, testMcpKeys.read)).status,
+		).toBe(403);
 	}
 	expect(await verifyAgentApiKey("")).toEqual({ ok: false });
+
+	// The routes expose exactly these methods, each through its guarded handler.
+	for (const [path, { Route }, methods] of [
+		["/api/ai/settings", await import("#/routes/api.ai.settings"), "GET POST"],
+		["/api/ai/chat", await import("#/routes/api.ai.chat"), "POST"],
+		[
+			"/api/agent-keys",
+			await import("#/routes/api.agent-keys"),
+			"GET POST DELETE",
+		],
+		["/mcp", await import("#/routes/mcp"), "POST"],
+	] as const) {
+		const handlers = Route.options.server?.handlers as unknown as Record<
+			string,
+			(context: { request: Request }) => Promise<Response>
+		>;
+		expect(Object.keys(handlers).join(" "), path).toBe(methods);
+		for (const [method, handle] of Object.entries(handlers)) {
+			const request = new Request(`${testOrigin}${path}`, {
+				method,
+				headers: sessionHeaders(""),
+				body: method === "GET" ? undefined : "{}",
+			});
+			expect((await handle({ request })).status, `${method} ${path}`).toBe(401);
+		}
+	}
 });
 
 it("lets any admin list and revoke another admin's MCP key while other API keys stay hidden and unrevokable", async () => {

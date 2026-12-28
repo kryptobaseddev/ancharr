@@ -332,6 +332,42 @@ it("persists the Home Assistant state choice and hides people and presence from 
 		{ readMedia },
 	);
 	expect(choices).toEqual([true, true, false]);
+
+	// A choice changed while a check runs: what that check read under the old one is not saved.
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const choose = (homeStates: boolean) =>
+		db
+			.update(providers)
+			.set({
+				configJson: JSON.stringify({
+					...JSON.parse(rows()[0].configJson),
+					homeStates,
+				}),
+			})
+			.run();
+	choose(true);
+	const late = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{
+			readMedia: async () => {
+				choose(false);
+				return [
+					{
+						id: "home-assistant:entity:lock.door",
+						name: "Door",
+						kind: "service",
+						status: "Lock",
+						detail: "Unlocked",
+					},
+				];
+			},
+		},
+	);
+	expect(late.status).toBe(409);
+	expect(rows()[0].configJson).not.toContain("Unlocked");
 	// A save that does not mention rooms keeps the choice.
 	expect(rooms).toEqual([true, true, true]);
 });

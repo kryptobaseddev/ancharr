@@ -1162,7 +1162,7 @@ const homeRank = ({ entity_id }: HomeReading) =>
 /**
  * Home Assistant answers templates, and so rooms, only to an administrator's token, and counts any other
  * try as a failed sign-in that can ban this address. So rooms are asked for only when an administrator
- * says the token may; otherwise, or when this template is refused as such, the plain state list is read.
+ * says the token may. Otherwise, or when the template itself is refused, the plain state list is read.
  */
 async function homeEntities(
 	config: Config,

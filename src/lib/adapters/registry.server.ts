@@ -1164,12 +1164,14 @@ export async function pollProvider(
 						...(pin.renewed && { renewed: true }),
 						...(pin.invalid && { invalid: pin.invalid }),
 					};
-				// A reading taken with an old endpoint or old credentials must never land.
+				// A reading taken with an old endpoint, old credentials or old choices must never land.
 				if (
 					current.baseUrl !== origin ||
 					current.driver !== driver ||
 					currentConfig.credentialsEnc !== credentialsEnc ||
-					!samePin(currentConfig.pin, pin)
+					!samePin(currentConfig.pin, pin) ||
+					currentConfig.homeStates !== stored.homeStates ||
+					currentConfig.homeRooms !== stored.homeRooms
 				) {
 					throw new ProviderError(409, CHECK_CHANGED);
 				}
