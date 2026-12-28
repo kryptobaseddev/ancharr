@@ -789,6 +789,62 @@ it("enforces read-only method allowlists and credential rules for AdGuard Home, 
 	expect(listing).not.toContain("bz-secret-pass");
 });
 
+it("keeps DNS names that contain the AdGuard username, but no username in errors and no password anywhere", async () => {
+	const { call, ProviderError } = await setup();
+	const username = "operator";
+	const password = "ag-private-password";
+	const saved = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "AdGuard",
+		baseUrl: "http://192.168.1.2:3000",
+		identity: username,
+		token: password,
+	});
+	const { provider } = (await saved.json()) as { provider: { id: string } };
+	const readInfra: ProviderReader = async () => [
+		{
+			id: "rewrite:operator.home.lan",
+			name: "operator.home.lan",
+			kind: "dns",
+			status: username,
+			detail: `${username} ${password}`,
+			labels: { owner: username, leaked: password },
+		},
+	];
+	const success = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readInfra },
+	);
+	expect(success.status).toBe(200);
+	const successful = (await success.json()) as {
+		reading: { items: Record<string, unknown>[] };
+	};
+	expect(successful.reading.items[0]).toMatchObject({
+		name: "operator.home.lan",
+		status: username,
+		detail: `${username} [redacted]`,
+		labels: { owner: username, leaked: "[redacted]" },
+	});
+
+	const failure = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{
+			readInfra: async () => {
+				throw new ProviderError(502, `${username} failed with ${password}`);
+			},
+		},
+	);
+	const failed = (await failure.json()) as { reading: { detail: string } };
+	expect(failed.reading.detail).toBe("[redacted] failed with [redacted]");
+	expect(failed.reading.detail).not.toContain(username);
+	expect(failed.reading.detail).not.toContain(password);
+});
+
 it("still removes the username from the readings of other apps", async () => {
 	const { call } = await setup();
 	const username = "operator@home.example";

@@ -1129,7 +1129,7 @@ export async function pollProvider(
 		let devices: SeenDevice[] | undefined;
 		let vitals: Vitals | undefined;
 		let noAnswer = false;
-		let signInRefused = false;
+		let signInRefused = false as boolean;
 		// Read here, before a reader puts the status in its own words. Beszel says 400.
 		const refusals = driver === "beszel" ? /HTTP 40[013]$/ : /HTTP 40[13]$/;
 		const watched: typeof request = async (...call) => {

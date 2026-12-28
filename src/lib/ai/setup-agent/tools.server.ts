@@ -821,6 +821,7 @@ export function askCredential(ctx: ToolContext, work: WorkItem): string {
 	const refused =
 		work.detail.signInRefused === true &&
 		earlier?.answer?.choice === "provided" &&
+		!unusedFilledSlotFor(ctx.run.id, work.id) &&
 		!listPublicProviders().find(({ id }) => id === work.detail.providerId)
 			?.reading?.ok;
 	const alsoAt = sameProductAt(ctx.run.id, work);
