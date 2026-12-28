@@ -826,10 +826,10 @@ it.each([
 				join(dir, "known.txt"),
 				`${home}: ${identified} identified, ${partly} partly, ${unknown} unknown\n`,
 			);
-		expect(identified + partly + unknown).toBeGreaterThanOrEqual(
-			view.devices.length,
+		expect(identified + partly).toBeGreaterThan(0);
+		expect(identified + partly + unknown).toBeLessThanOrEqual(
+			view.devices.length + view.work.length,
 		);
-		expect(identified).toBeGreaterThan(0);
 	},
 	20 * minutes,
 );

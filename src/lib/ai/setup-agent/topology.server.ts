@@ -241,7 +241,11 @@ export function runView(runId: string, after = 0): RunView | null {
 				says: { ...(kind && { kind }), ...(product && { product }) },
 			}),
 			...(host && {
-				device: { name: host.name, confirmed: !isUnconfirmed(host) },
+				device: {
+					id: host.id,
+					name: host.name,
+					confirmed: !isUnconfirmed(host),
+				},
 			}),
 		};
 	};

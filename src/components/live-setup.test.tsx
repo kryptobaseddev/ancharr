@@ -1760,7 +1760,8 @@ it("says what devices say they are, in the map, beside their name and in the rep
 	);
 	expect(html).toContain("Says it is a TV");
 	expect(html).toContain('value="Example &lt;P1&gt;"');
-	expect(html).toContain("<dt>Identified</dt><dd>2 devices</dd>");
+	// What a device says about itself is not confirmed.
+	expect(html).toContain("<dt>Partly identified</dt><dd>2 devices</dd>");
 	expect(html).toContain("<dt>Unknown</dt><dd>1 device</dd>");
 	expect(html).toContain("What helps with the unknown ones");
 	expect(html.match(/Says it is a printer/g)).toHaveLength(2);

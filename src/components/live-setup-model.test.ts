@@ -116,7 +116,13 @@ it("counts identified, partly identified and unknown devices, each device once",
 		{ ip: "192.168.50.31", device: { name: "Lamp", confirmed: true } },
 		{ ip: "192.168.50.32", knownAs: "tablet.home.lan" },
 		{ ip: "192.168.50.33" },
+		{ ip: "192.168.50.34" },
 		{ ip: lost.ip },
+		// One record, two addresses.
+		...["192.168.50.70", "192.168.50.71"].map((ip) => ({
+			ip,
+			device: { id: "nas", name: "Attic", confirmed: true },
+		})),
 	];
 	const known = deviceKnowledge(
 		view({
@@ -124,6 +130,7 @@ it("counts identified, partly identified and unknown devices, each device once",
 				radarr,
 				{ ...radarr, id: "again", port: 80 },
 				lost,
+				{ ...lost, id: "u4", ip: "192.168.50.34", status: "skipped" },
 				{ ...lost, id: "u2", port: 81 },
 				// What answers to a name is behind the proxy, not a device.
 				{
@@ -136,10 +143,10 @@ it("counts identified, partly identified and unknown devices, each device once",
 			devices,
 		}),
 	);
-	expect(known).toMatchObject({ identified: 3, partly: 1, unknown: 2 });
+	expect(known).toMatchObject({ identified: 3, partly: 3, unknown: 2 });
 	expect(known.groups.map(({ count, step }) => [count, step])).toEqual([
 		[1, expect.stringMatching(/Open the address in your browser/)],
-		[1, expect.stringMatching(/Your router usually knows their names/)],
+		[1, expect.stringMatching(/Your router or DNS server often knows/)],
 	]);
 	expect(deviceKnowledge(view({ work: [radarr] })).groups).toEqual([]);
 });

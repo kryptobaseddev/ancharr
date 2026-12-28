@@ -1422,6 +1422,9 @@ describe("overview counts and Add devices panel handoff", () => {
 			["AdGuardHome", "Other", undefined, "network"],
 			["Nginx Proxy Manager", "Other", "proxy-npm-1", "network"],
 			["Films", "Other", "media-radarr-1", "services"],
+			["Radarr 4K", "Media", "radarr-4k", "services"],
+			["Series", "Media", "sonarr-anime-1", "services"],
+			["Films", "Media automation", undefined, "services"],
 		] as const)
 			expect(serviceNavigationPage({ name, category, container }), name).toBe(
 				page,

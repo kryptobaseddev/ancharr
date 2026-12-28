@@ -278,7 +278,7 @@ export interface SeenDevice {
 	/** What the device says it is: its own claim, not confirmed. */
 	says?: { kind?: HomeKind; product?: string };
 	/** Its record. */
-	device?: { name: string; confirmed: boolean };
+	device?: { id: string; name: string; confirmed: boolean };
 }
 
 export interface RunView {

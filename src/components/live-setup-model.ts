@@ -1457,9 +1457,9 @@ export function toldCounts(view: SetupRunView): {
 }
 
 export interface DeviceKnowledge {
-	/** What it is, or what runs on it, is known. */
+	/** What runs on it is recognized, or the owner named it. */
 	identified: number;
-	/** It has a name, or something only suggests what it is. */
+	/** It has a name, says itself what it is, or something else only suggests it. */
 	partly: number;
 	/** Nothing but an address. */
 	unknown: number;
@@ -1477,23 +1477,36 @@ export function deviceKnowledge(view: SetupRunView): DeviceKnowledge {
 			// Behind a name the address is the proxy's.
 			!item.detail.hostHeader,
 	);
-	const devices = new Map<string, Known[]>(
-		(view.devices ?? []).map(({ ip, ...detail }) => [ip, [{ detail }]]),
+	// One device can answer at several addresses; its record says so.
+	const devices = new Map<string, { ips: Set<string>; known: Known[] }>();
+	const add = (ip: string, one: Known) => {
+		const key = text(record(one.detail.device).id) ?? ip;
+		const { ips, known } = devices.get(key) ?? { ips: new Set(), known: [] };
+		devices.set(key, { ips: ips.add(ip), known: [...known, one] });
+	};
+	for (const { ip, ...detail } of view.devices ?? []) add(ip, { detail });
+	for (const item of work) add(`${item.ip}`, item);
+	// The owner said to ignore what was found there.
+	const ignored = new Set(
+		view.work
+			.filter(
+				({ kind, status }) => kind === "candidate" && status === "skipped",
+			)
+			.map(({ ip }) => ip),
 	);
-	for (const item of work)
-		devices.set(`${item.ip}`, [...(devices.get(`${item.ip}`) ?? []), item]);
 	const counts = { identified: 0, partly: 0, web: 0, silent: 0 };
-	for (const [ip, known] of devices) {
-		const services = work.filter((item) => item.ip === ip);
+	for (const { ips, known } of devices.values()) {
+		const services = work.filter((item) => ips.has(`${item.ip}`));
 		const names = known.flatMap((one) => deviceName(one) ?? []);
 		if (
 			services.some((item) => !isUnidentified(item)) ||
-			known.some(saysItIs) ||
 			names.some(({ from }) => from === "owner")
 		)
 			counts.identified++;
 		else if (
 			names.length ||
+			known.some(saysItIs) ||
+			[...ips].some((ip) => ignored.has(ip)) ||
 			services.some((item) => possibleServices(item).length)
 		)
 			counts.partly++;
@@ -1513,8 +1526,8 @@ export function deviceKnowledge(view: SetupRunView): DeviceKnowledge {
 			},
 			{
 				count: silent,
-				what: "that answered but said nothing about themselves",
-				step: "Your router usually knows their names. Connect UniFi, OPNsense, Pi-hole, AdGuard Home or Technitium under Connections and Ancharr reads them, or look the address up in your router's device list.",
+				what: "that answered without telling what they are",
+				step: "Your router or DNS server often knows their names. If you use UniFi, OPNsense, Pi-hole, AdGuard Home or Technitium and it is not connected yet, connect it under Connections and Ancharr reads them. Otherwise look the address up in your router's device list.",
 			},
 		].filter(({ count }) => count > 0),
 	};

@@ -419,15 +419,27 @@ export function resolveHashRoute(
 }
 
 const productPages: [RegExp, DesktopPage][] = [
-	[/^(?:\w+ )?(?:plex|jellyfin|tautulli)(?: \d+)?$/, "media"],
-	[/^(?:\w+ )?(?:sonarr|radarr|lidarr|prowlarr|bazarr)(?: \d+)?$/, "services"],
-	[/^(?:\w+ )?(?:sabnzbd|qbittorrent|nzbget)(?: \d+)?$/, "downloads"],
 	[
-		/^(?:\w+ )?(?:technitium|pi ?hole|adguard ?(?:home)?|caddy|npm|nginx proxy manager|traefik|tailscale)(?: \d+)?$/,
+		/^(?:\w+ )?(?:plex|jellyfin|tautulli)(?: (?:\d+|4k|uhd|hd|anime|kids))*$/,
+		"media",
+	],
+	[
+		/^(?:\w+ )?(?:sonarr|radarr|lidarr|prowlarr|bazarr)(?: (?:\d+|4k|uhd|hd|anime|kids))*$/,
+		"services",
+	],
+	[
+		/^(?:\w+ )?(?:sabnzbd|qbittorrent|nzbget)(?: (?:\d+|4k|uhd|hd|anime|kids))*$/,
+		"downloads",
+	],
+	[
+		/^(?:\w+ )?(?:technitium|pi ?hole|adguard ?(?:home)?|caddy|npm|nginx proxy manager|traefik|tailscale)(?: (?:\d+|4k|uhd|hd|anime|kids))*$/,
 		"network",
 	],
-	[/^(?:\w+ )?(?:seerr|overseerr|jellyseerr)(?: \d+)?$/, "requests"],
-	[/^(?:\w+ )?(?:home ?assistant)(?: \d+)?$/, "smart"],
+	[
+		/^(?:\w+ )?(?:seerr|overseerr|jellyseerr)(?: (?:\d+|4k|uhd|hd|anime|kids))*$/,
+		"requests",
+	],
+	[/^(?:\w+ )?(?:home ?assistant)(?: (?:\d+|4k|uhd|hd|anime|kids))*$/, "smart"],
 ];
 
 /**
@@ -440,7 +452,7 @@ export function serviceNavigationPage(service: {
 	category?: string;
 	container?: string;
 }): DesktopPage | undefined {
-	// The whole name says it, or a container's with its stack in front and a number behind:
+	// The whole name says it, or a container's with its stack in front, and which one it is behind:
 	// "Overseerr for Plex" and "caddy-wiki" are neither Plex nor Caddy.
 	for (const name of [service.name, service.id, service.container]) {
 		const words = `${name ?? ""}`
@@ -453,7 +465,8 @@ export function serviceNavigationPage(service: {
 
 	const category = service.category?.trim().toLowerCase();
 	if (category === "media") return "media";
-	if (category === "automation") return "services";
+	if (category === "automation" || category === "media automation")
+		return "services";
 	if (category === "downloads" || category === "download") return "downloads";
 	if (
 		category === "dns" ||

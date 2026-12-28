@@ -243,7 +243,8 @@ export interface SetupDevice {
 	knownAs?: string;
 	ownName?: true;
 	says?: { kind?: HomeKind; product?: string };
-	device?: { name: string; confirmed: boolean };
+	/** Its record. An id says that addresses belong to one device. */
+	device?: { id?: string; name: string; confirmed: boolean };
 }
 
 export interface SetupRunView {

@@ -2337,7 +2337,11 @@ it("makes the network's names the owner's in one press, and takes them back in o
 	const shown = confirmed.body.view.work.find(
 		(w: { id: string }) => w.id === tv,
 	);
-	expect(shown.detail.device).toEqual({ name: "tv.home.lan", confirmed: true });
+	expect(shown.detail.device).toEqual({
+		id: "host-192-168-1-4",
+		name: "tv.home.lan",
+		confirmed: true,
+	});
 	const batch = shown.detail.names[0].batch;
 	expect(JSON.stringify(confirmed.body)).not.toContain(mac);
 
@@ -2539,7 +2543,7 @@ it("shows what devices say they are, and records none of it as a fact", async ()
 		knownAs: "office",
 		ownName: true,
 		says: { kind: "Printer", product: "Example P1" },
-		device: { name: "office", confirmed: false },
+		device: { id: "host-192-168-1-3", name: "office", confirmed: false },
 	};
 	expect(view?.devices).toEqual([
 		{ ip: "192.168.1.3", seenAt: expect.any(String), asked: true, ...printer },
