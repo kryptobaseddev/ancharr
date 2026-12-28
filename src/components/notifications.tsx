@@ -1,6 +1,7 @@
 import { AlertCircle, Bell, CheckCircle2 } from "lucide-react";
 import { useOnlineStatus } from "#/lib/offline-status";
 import {
+	certificateWarnDays,
 	defaultRoutineOptions,
 	type Severity,
 	sortFindings,
@@ -256,6 +257,14 @@ export function NotificationCenter({
 											%
 										</p>
 									)}
+									{routine.id === "device-check" && (
+										<p className="hub-caption">
+											Certificate of a connection:{" "}
+											{certificateWarnDays.unrenewed} days before it ends, or{" "}
+											{certificateWarnDays.renewed} days if it was renewed
+											before
+										</p>
+									)}
 								</div>
 								<p className="notification-cadence">
 									{routine.enabled ? cadence(routine.intervalMinutes) : "Off"}
@@ -301,7 +310,14 @@ export function NotificationCenter({
 					</>
 				)}
 			</section>
-			{!sample && <PushSettings onKeepInAppOnly={onClose} />}
+			{!sample && (
+				<>
+					<PushSettings onKeepInAppOnly={onClose} />
+					<Button type="button" className="h-12 w-full" onClick={onClose}>
+						Done
+					</Button>
+				</>
+			)}
 		</div>
 	);
 }

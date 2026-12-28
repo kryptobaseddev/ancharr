@@ -10,7 +10,10 @@ import { untrusted } from "#/lib/discovery/text";
 import type { ServiceId, UntrustedText } from "#/lib/discovery/types";
 import { isBehindProxy } from "#/lib/kb/named-service";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
-import { defaultRoutineOptions } from "#/lib/routines/catalog";
+import {
+	certificateWarnDays,
+	defaultRoutineOptions,
+} from "#/lib/routines/catalog";
 import type {
 	Conclusion,
 	Topic,
@@ -641,7 +644,11 @@ function connectionCertificate(view: View, connection: Provider): Conclusion[] {
 			),
 		];
 	// Automatic renewal usually happens in the last month, so a known renewer gets longer.
-	if (left > (seen.renewed ? 7 : 21)) return [];
+	if (
+		left >
+		(seen.renewed ? certificateWarnDays.renewed : certificateWarnDays.unrenewed)
+	)
+		return [];
 	return [
 		report(
 			"certificate-expires",

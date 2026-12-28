@@ -166,6 +166,7 @@ import {
 	downloadsHeaderSummary,
 	mediaHeaderSummary,
 } from "./media-model";
+import { moreStatus } from "./more-status";
 import { NetworkProfileForm, NetworkProfileSetup } from "./network-profile";
 import { ProxyQuestion } from "./proxy-question";
 import { ownerPrivateQueryKeys } from "./pwa-manager";
@@ -629,6 +630,7 @@ export function HubSubnav({
 /** Secondary navigation index rendered for the mobile More destination. */
 export function HubMoreView({
 	groups,
+	status = {},
 	onIntent,
 	onNavigate,
 	onNotifications,
@@ -638,6 +640,8 @@ export function HubMoreView({
 	setupError = false,
 }: {
 	groups: readonly PrimaryGroup[];
+	/** Known state per page; a page without one keeps its fixed description. */
+	status?: Partial<Record<Page, string>>;
 	onIntent?: (page: Page) => void;
 	onNavigate: (page: Page) => void;
 	onNotifications: () => void;
@@ -662,7 +666,9 @@ export function HubMoreView({
 				</span>
 				<span className="min-w-0 flex-1">
 					<span className="block break-words font-medium">{label}</span>
-					<span className="hub-caption block break-words">{description}</span>
+					<span className="hub-caption block break-words">
+						{status[page] ?? description}
+					</span>
 				</span>
 				<ChevronRight
 					aria-hidden="true"
@@ -3421,6 +3427,15 @@ export function Workspace({
 				return (
 					<HubMoreView
 						groups={moreGroups}
+						status={
+							sample
+								? undefined
+								: moreStatus({
+										devices: hosts.length,
+										services: services.length,
+										providers: connections.failed ? [] : connections.providers,
+									})
+						}
 						onIntent={preloadPage}
 						onNavigate={go}
 						onNotifications={openNotifications}
@@ -3767,6 +3782,16 @@ export function Workspace({
 										className="mt-1 wrap-anywhere text-[14px] text-(--ancharr-secondary)"
 									>
 										Home network{domain ? ` · ${domain}` : ""}
+									</p>
+								)}
+								{page === "devices" && !sample && (
+									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
+										Storage, compute and network appliances
+									</p>
+								)}
+								{page === "services" && !sample && (
+									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
+										Media and infrastructure services
 									</p>
 								)}
 								{page === "media" && !sample && (

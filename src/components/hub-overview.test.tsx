@@ -241,7 +241,9 @@ async function overview(
 		shown.root
 			.findAllByType("button")
 			.map((button) => textOf(button).replace(/\s+/g, " ").trim());
+	const pageText = () => textOf(shown.root);
 	return {
+		pageText,
 		words,
 		press,
 		card,
@@ -436,6 +438,26 @@ it("shows the recorded network zone and adds services from signed-in Devices onl
 	expect(sampleDevices.buttonTexts()).not.toContain("Add service");
 	const sampleNetwork = await overview([], { at: "#network", sample: true });
 	expect(sampleNetwork.networkSubtitle()).toBeUndefined();
+});
+
+it("explains Devices and Services under their titles, and shows real counts under More", async () => {
+	const lines = {
+		"#devices": "Storage, compute and network appliances",
+		"#services": "Media and infrastructure services",
+	};
+	for (const [at, line] of Object.entries(lines)) {
+		expect((await overview([], { at })).pageText()).toContain(line);
+		expect((await overview([], { at, sample: true })).pageText()).not.toContain(
+			line,
+		);
+	}
+
+	const more = (await overview([], { at: "#more" })).pageText();
+	expect(more).toMatch(/\d+ devices? recorded/);
+	expect(more).toContain("DNS, proxy and telemetry");
+	expect(
+		(await overview([], { at: "#more", sample: true })).pageText(),
+	).toContain("Storage and device health");
 });
 
 it("shows the saved connection-check interval on Overview, including when checks are off", async () => {

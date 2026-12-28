@@ -86,6 +86,9 @@ export const defaultRoutineOptions: RoutineOptions = {
 	storageCriticalPercent: 95,
 };
 
+/** Days before its end that a connection's certificate is reported, when nothing has renewed it. */
+export const certificateWarnDays = { unrenewed: 21, renewed: 7 } as const;
+
 export interface RoutineDef {
 	id: RoutineId;
 	title: string;

@@ -6,6 +6,7 @@ import { NotificationCenter } from "#/components/notifications";
 import { PushSettings } from "#/components/push-settings";
 import { setOnlineStatusForTests } from "#/lib/offline-status";
 import * as pushClient from "#/lib/push-client";
+import { certificateWarnDays } from "#/lib/routines/catalog";
 import type { BriefingFinding } from "./briefing";
 import type { DesktopPage, NavAccess } from "./hub-navigation";
 import { type RoutineRow, type RoutinesData, sampleRoutines } from "./routines";
@@ -220,6 +221,30 @@ it("derives cadence, disabled state, and storage limits without inventing certif
 	expect(html).not.toContain("Certificate expiry");
 	expect(html).not.toContain("14 days before");
 	expect(html).not.toContain("After 2 min");
+});
+
+it("says when a connection's certificate is reported, with the numbers the check uses", () => {
+	const rule: RoutineRow = {
+		...defaultRules[0],
+		id: "device-check",
+		title: "Device check",
+	};
+	const html = renderToStaticMarkup(
+		view({ model: { data: data({ routines: [rule] }), failed: false } }),
+	);
+	expect(html).toContain(
+		`${certificateWarnDays.unrenewed} days before it ends, or ${certificateWarnDays.renewed} days if it was renewed before`,
+	);
+});
+
+it("closes with Done", () => {
+	const onClose = vi.fn();
+	const tree = mount(view({ onClose }));
+	const done = tree.root
+		.findAllByType("button")
+		.find((button) => button.props.children === "Done");
+	act(() => done?.props.onClick());
+	expect(onClose).toHaveBeenCalledOnce();
 });
 
 it("closes the dialog and navigates to the accessible handling page", () => {

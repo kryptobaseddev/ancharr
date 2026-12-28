@@ -392,6 +392,18 @@ it("starts each part from the receipt with the name that was asked for", () => {
 	expect(text(failed)).not.toContain("Set up private address");
 });
 
+it("says where alerts appear, and shows no such line in the sample", () => {
+	const line = "Alerts appear in Ancharr. Push notifications need permission";
+	const real = mount({ receipt: saved });
+	expect(text(real)).toContain(line);
+	expect(
+		real.root.findAll(
+			({ props }) => props["data-device-receipt"] !== undefined,
+		),
+	).not.toHaveLength(0);
+	expect(text(mount({ receipt: saved, sample: true }))).not.toContain(line);
+});
+
 it("brings the typed form back after Connections", async () => {
 	const onConnections = vi.fn();
 	const typed: DeviceFormState = {

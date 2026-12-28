@@ -820,6 +820,20 @@ describe("HubNavRail, HubSubnav, HubAccountMenu, HubMobileTabs, and HubMoreView"
 		expect(notifications).toBe(1);
 	});
 
+	it("shows a known state under a More row and the fixed text otherwise", () => {
+		const html = renderToStaticMarkup(
+			<HubMoreView
+				groups={mobileMoreGroups(adminAccess)}
+				status={{ devices: "2 devices recorded" }}
+				onNavigate={noop}
+				onNotifications={noop}
+			/>,
+		);
+		expect(html).toContain("2 devices recorded");
+		expect(html).not.toContain("Storage and device health");
+		expect(html).toContain("Players, managers and clients");
+	});
+
 	it("opens sample More destinations and Notifications without fetching", () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);

@@ -1249,54 +1249,67 @@ export function AddDevice({
 			)}
 
 			{saved && savedHost && lines && (
-				<>
-					<p className="hub-caption wrap-anywhere">
-						{savedHost.url ?? savedHost.ip}
-						{savedHost.role !== UNKNOWN_KIND && ` · ${savedHost.role}`}
-						{saved.job && ` · Job ${saved.job.slice(0, 8)}`}
-					</p>
-					<DeviceReceiptList lines={lines} actions={partActions(lines)} />
-					{sample && (
-						<p className="hub-caption">
-							This is an example. Nothing was contacted or changed. Use Restart
-							setup demo in More to reset the sample.
+				<div
+					className="space-y-4 lg:grid lg:grid-cols-2 lg:gap-8 lg:space-y-0"
+					data-device-receipt
+				>
+					<div className="space-y-4">
+						<p className="hub-caption wrap-anywhere">
+							{savedHost.url ?? savedHost.ip}
+							{savedHost.role !== UNKNOWN_KIND && ` · ${savedHost.role}`}
+							{saved.job && ` · Job ${saved.job.slice(0, 8)}`}
 						</p>
-					)}
-					{!sample && saved.host.role === UNKNOWN_KIND && (
-						<KindChoice
-							hostId={saved.host.id}
-							kind={savedHost.role}
-							unknown={savedHost.role === UNKNOWN_KIND}
-							onSaved={() => onSaved(saved.host)}
-							onUnauthorized={onUnauthorized}
-						/>
-					)}
-					<Button
-						type="button"
-						className="h-12 w-full"
-						onClick={() => onView(saved.host)}
-					>
-						View device
-					</Button>
-					{onEnableAlerts && (
+						{sample && (
+							<p className="hub-caption">
+								This is an example. Nothing was contacted or changed. Use
+								Restart setup demo in More to reset the sample.
+							</p>
+						)}
+						{!sample && saved.host.role === UNKNOWN_KIND && (
+							<KindChoice
+								hostId={saved.host.id}
+								kind={savedHost.role}
+								unknown={savedHost.role === UNKNOWN_KIND}
+								onSaved={() => onSaved(saved.host)}
+								onUnauthorized={onUnauthorized}
+							/>
+						)}
+					</div>
+					<div className="space-y-4">
+						<DeviceReceiptList lines={lines} actions={partActions(lines)} />
+						{!sample && (
+							<p className="hub-caption">
+								Alerts appear in Ancharr. Push notifications need permission on
+								each phone.
+							</p>
+						)}
 						<Button
 							type="button"
-							variant="outline"
 							className="h-12 w-full"
-							onClick={onEnableAlerts}
+							onClick={() => onView(saved.host)}
 						>
-							Set up alerts
+							View device
 						</Button>
-					)}
-					<Button
-						type="button"
-						variant="ghost"
-						className="h-11 w-full"
-						onClick={another}
-					>
-						Add another device
-					</Button>
-				</>
+						{onEnableAlerts && (
+							<Button
+								type="button"
+								variant="outline"
+								className="h-12 w-full"
+								onClick={onEnableAlerts}
+							>
+								Set up alerts
+							</Button>
+						)}
+						<Button
+							type="button"
+							variant="ghost"
+							className="h-11 w-full"
+							onClick={another}
+						>
+							Add another device
+						</Button>
+					</div>
+				</div>
 			)}
 
 			{message && (
