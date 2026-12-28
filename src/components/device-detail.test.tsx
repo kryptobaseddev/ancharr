@@ -387,9 +387,14 @@ it("shows Beszel vitals only for one reporter at the device's own address", () =
 	expect(
 		vitals([reporter("Same name", [system(host.name, "agent.internal")])]),
 	).toBeUndefined();
+	// That name may lead to the proxy in front of the NAS.
 	expect(
 		vitals([reporter("Owner URL", [system("agent", "vault.lab.example")])]),
-	).toBeDefined();
+	).toBeUndefined();
+	for (const status of ["offline", "paused"])
+		expect(
+			vitals([reporter("Off", [{ ...system("agent", host.ip), status }])]),
+		).toBeUndefined();
 	expect(vitals([])).toBeUndefined();
 	expect(
 		vitals([reporter("Missing", [system("agent", "192.0.2.99")])]),

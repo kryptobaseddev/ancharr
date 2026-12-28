@@ -558,7 +558,10 @@ export function ProviderReadings({
 												provider.reading &&
 													new Date(provider.reading.checkedAt).toLocaleString(),
 											],
-											...Object.entries(item.labels ?? {}),
+											// Speeds have their own card, with units.
+											...Object.entries(item.labels ?? {}).filter(
+												([key]) => !key.startsWith("network"),
+											),
 										])
 									}
 								>

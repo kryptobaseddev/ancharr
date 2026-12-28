@@ -303,7 +303,7 @@ const reportedVital = (
 		: undefined;
 };
 
-/** Vitals from the one Beszel system whose address is this host's own. A shared name proves nothing. */
+/** Vitals from the one Beszel system whose address is this host's own. A name proves nothing: it may be shared, or lead to a proxy. */
 function beszelVitals(
 	host: HubHost,
 	inventory: Inventory,
@@ -314,25 +314,13 @@ function beszelVitals(
 	const matches = providers.flatMap((provider) => {
 		if (provider.driver !== "beszel" || !provider.reading?.ok) return [];
 		return provider.reading.items.flatMap((item) => {
-			if (item.kind !== "device") return [];
-			const address = item.labels?.host?.trim().toLowerCase() ?? "";
-			const matchedHosts = hosts.filter((candidate) => {
-				const ips = [candidate.ip, ...(candidate.aliasIps ?? [])].map((ip) =>
-					ip.toLowerCase(),
-				);
-				let adminName = "";
-				try {
-					adminName = candidate.url
-						? new URL(candidate.url).hostname.toLowerCase()
-						: "";
-				} catch {
-					// An invalid inventory URL proves no name.
-				}
-				return (
-					(Boolean(address) && ips.includes(address)) ||
-					(Boolean(address) && Boolean(adminName) && address === adminName)
-				);
-			});
+			// Beszel keeps the last values of a computer that is off.
+			if (item.kind !== "device" || item.status !== "online") return [];
+			const address = item.labels?.host?.trim().toLowerCase();
+			if (!address) return [];
+			const matchedHosts = hosts.filter(({ ip, aliasIps = [] }) =>
+				[ip, ...aliasIps].some((own) => own.toLowerCase() === address),
+			);
 			return matchedHosts.length === 1 && matchedHosts[0]?.id === host.id
 				? [{ provider, item, at: provider.reading?.checkedAt ?? "" }]
 				: [];

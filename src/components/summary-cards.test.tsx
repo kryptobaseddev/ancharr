@@ -118,7 +118,7 @@ it("shows summed per-system Beszel byte rates with source and age, never sample 
 	]);
 	expect(text).toContain("Download 3 MB/s Upload 2 MB/s");
 	expect(text).toContain(
-		"Home Beszel · 2 devices together · Reported 1 min ago",
+		"Home Beszel · 2 devices, including traffic between them · Reported 1 min ago",
 	);
 	expect(text).not.toMatch(/84\.2|12\.6|9 ms|Last hour/);
 });

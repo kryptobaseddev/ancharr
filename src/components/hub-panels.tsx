@@ -458,7 +458,9 @@ function currentTraffic(providers: Provider[], now: number) {
 							at,
 							source: provider.name,
 							systems: current.length,
-							old: connectionHealth(provider, now).state !== "ok",
+							old:
+								connectionHealth(provider, now).state !== "ok" ||
+								Date.parse(provider.reading.checkedAt) - at > 10 * 60_000,
 						},
 					]
 				: [];
@@ -497,8 +499,10 @@ export function Traffic({
 					</dl>
 					<p className="hub-caption mt-3 wrap-anywhere">
 						{traffic.source} · {traffic.systems}{" "}
-						{traffic.systems === 1 ? "device" : "devices"} together · Reported{" "}
-						{relativeTime(new Date(traffic.at).toISOString(), now)}
+						{traffic.systems === 1
+							? "device"
+							: "devices, including traffic between them"}{" "}
+						· Reported {relativeTime(new Date(traffic.at).toISOString(), now)}
 						{traffic.old && (
 							<span className="text-(--ancharr-warning)"> · Out of date</span>
 						)}

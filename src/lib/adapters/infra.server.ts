@@ -1228,7 +1228,7 @@ async function beszelNetworkRates(
 	const query = new URLSearchParams({
 		perPage: String(maxItems),
 		sort: "-created",
-		fields: "system,stats,created,type",
+		fields: "system,stats.b,stats.ns,stats.nr,created,type",
 		filter: 'type="1m"',
 	});
 	try {

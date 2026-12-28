@@ -12,7 +12,7 @@ const secret = "synthetic-secret-value";
 const beszelNetworkQuery = new URLSearchParams({
 	perPage: "200",
 	sort: "-created",
-	fields: "system,stats,created,type",
+	fields: "system,stats.b,stats.ns,stats.nr,created,type",
 	filter: 'type="1m"',
 });
 type Call = {
