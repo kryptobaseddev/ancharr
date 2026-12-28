@@ -1,5 +1,5 @@
 import { useCreateStore, useSelector } from "@tanstack/react-store";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 
 const STORAGE_KEY = "ancharr.desktopNavCollapsed";
 
@@ -18,8 +18,8 @@ export function useDesktopNavigation() {
 	const store = useCreateStore({ collapsed: false });
 	const collapsed = useSelector(store, (state) => state.collapsed);
 
-	useEffect(() => {
-		// Restore after hydration so storage cannot change the server and first client markup.
+	useLayoutEffect(() => {
+		// Restored before the first paint, so a collapsed menu never shows wide and snaps shut.
 		store.setState(() => ({ collapsed: readDesktopNavCollapsed() }));
 	}, [store]);
 

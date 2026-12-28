@@ -501,7 +501,7 @@ Keep the tracked `.npmrc` and `pnpm-workspace.yaml`. The `allowBuilds` list perm
 - **Input and navigation:** Form owns Add Device drafts and validation. Hotkeys owns workspace shortcuts and preserves local form keyboard behavior.
 - **AI content:** AI streams chat. Markdown renders assistant text with raw HTML and images disabled. Highlight lazy-loads code tokens after a fence completes.
 - **Visualization:** Charts renders Network service counts with an exact HTML table fallback.
-- **Runtime and client state:** Store owns each Workspace's desktop rail preference with deterministic SSR markup and restores local storage after hydration. It also provides internal state for AI, Table, and Pacer.
+- **Runtime and client state:** Store owns each Workspace's desktop rail preference and restores it from local storage before the first paint. It also provides internal state for AI, Table, and Pacer.
 - **Development tooling:** Devtools run only in development; `pnpm check:client-bundle` asserts their exclusion from real production browser output, including compressed assets. CLI inspects catalogs and documentation, Intent discovers package-provided skills, and Oracles checks page navigation in tests. These three are developer tools, not app runtime libraries.
 
 See the [TanStack CLI documentation](https://tanstack.com/cli/latest/docs/overview), [Intent documentation](https://tanstack.com/intent/latest/docs/overview), and [Nitro v3 documentation](https://v3.nitro.build/) for current workflows. Installed package types are the final API authority, especially for v0 libraries.

@@ -5,6 +5,7 @@ import {
 	createRoute,
 	createRouter,
 } from "@tanstack/react-router";
+import { hydrate } from "@tanstack/react-router/ssr/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
@@ -127,6 +128,55 @@ it.each([
 	expect(html).toContain("Search dashboard");
 	expect(html).toContain(label);
 	registration.unregister();
+});
+
+it("hydrates with the platform the server rendered, not the browser's own", async () => {
+	const root = createRootRoute({ loader: () => hotkeysPlatform() });
+	const routeTree = root.addChildren([
+		createRoute({ getParentRoute: () => root, path: "/" }),
+	]);
+	const start = (isServer: boolean) =>
+		createRouter({
+			routeTree,
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+			isServer,
+			origin: "http://localhost",
+		});
+	runtime.side = "server";
+	runtime.agent = "Windows NT 10.0";
+	vi.stubGlobal("self", globalThis);
+	const server = start(true);
+	await server.load();
+	const matches = server.state.matches.map((match) => ({
+		i: match.id.replaceAll("/", "#"),
+		l: match.loaderData,
+		s: match.status,
+		u: match.updatedAt,
+		ssr: true,
+	}));
+	expect(matches[0]?.l).toBe("windows");
+
+	runtime.side = "client";
+	document.querySelector = () => null;
+	vi.stubGlobal(
+		"window",
+		Object.assign(new EventTarget(), {
+			$_TSR: {
+				router: { manifest: undefined, matches },
+				buffer: [],
+				h: () => undefined,
+				e: () => undefined,
+				c: () => undefined,
+				p: (script: () => void) => script(),
+			},
+		}),
+	);
+	const client = start(false);
+	await hydrate(client);
+	expect(client.state.matches[0]?.loaderData).toBe("windows");
+	await client.invalidate();
+	expect(client.state.matches[0]?.loaderData).toBe("mac");
+	vi.unstubAllGlobals();
 });
 
 it("keeps the platform through navigation, a reload of the root and a failed page, without a request", async () => {

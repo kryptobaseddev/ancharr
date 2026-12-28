@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +60,29 @@ describe("Workspace desktop navigation Store", () => {
 			"ancharr.desktopNavCollapsed",
 			"false",
 		);
+	});
+
+	it("restores the saved choice before the browser paints", () => {
+		const order: string[] = [];
+		vi.stubGlobal("window", {
+			localStorage: {
+				getItem: () => {
+					order.push("restored");
+					return "true";
+				},
+			},
+		});
+		function Painted() {
+			// Runs after paint, and before any later passive effect of this component.
+			useEffect(() => {
+				order.push("painted");
+			}, []);
+			return <div data-collapsed={useDesktopNavigation().collapsed} />;
+		}
+		act(() => {
+			mounted.push(create(<Painted />));
+		});
+		expect(order).toEqual(["restored", "painted"]);
 	});
 
 	it("isolates mounted Workspaces and remains interactive when storage is denied", () => {
