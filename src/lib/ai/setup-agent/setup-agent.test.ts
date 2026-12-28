@@ -4685,3 +4685,69 @@ it("asks for another key only when the app refused the last one", async () => {
 	expect(reading.ok).toBe(true);
 	expect(repaired.ask()).toBe(repaired.card);
 });
+
+it("reopens a refused key card during setup without a model", async () => {
+	const h = await hub();
+	let status = 503;
+	const providers = {
+		fetchImpl: vi.fn(async () =>
+			status === 200 ? Response.json([]) : new Response("", { status }),
+		),
+	};
+	const cards = (runId: string) =>
+		h.store.listQuestions(runId).filter((q) => q.kind === "credential");
+	const tried = async (ip: string) => {
+		const run = h.newRun();
+		const fake = fakeEngine(
+			[candidate(ip, 7878, "radarr", "radarr", 0.9, true)],
+			[],
+		);
+		const deps = {
+			runDiscovery: fake.engine,
+			providers,
+			model: null,
+		};
+		const kick = async () => {
+			if (h.store.readRun(run.id)?.status === "completed") {
+				h.store.transition(run.id, ["completed"], "running");
+				h.store.setPhase(run.id, "connect");
+			}
+			await new h.runnerModule.SetupRunner({ deps }).kick(run.id);
+		};
+		await kick();
+		const [card] = cards(run.id);
+		if (!card?.workId) throw new Error("expected the first key card");
+		const [slot] = h.store.credentialSlotsFor(run.id, card.workId);
+		h.credentials.fillCredential(run.id, slot.id, { token: SECRET });
+		await kick();
+		return { run, kick };
+	};
+
+	// A failure that could be unrelated to the key leaves the original card alone.
+	const down = await tried("192.168.1.44");
+	expect(cards(down.run.id)).toHaveLength(1);
+
+	status = 401;
+	const refused = await tried("192.168.1.45");
+	const retry = cards(refused.run.id);
+	expect(retry).toHaveLength(2);
+	expect(retry[1].status).toBe("open");
+	await refused.kick();
+	expect(cards(refused.run.id)).toHaveLength(2);
+
+	// Entering another key does not itself make another card.
+	const workId = retry[1].workId;
+	if (!workId) throw new Error("expected work for the retry card");
+	const slot = h.store.credentialSlotsFor(refused.run.id, workId).at(-1);
+	if (!slot) throw new Error("expected the retry credential slot");
+	h.credentials.fillCredential(refused.run.id, slot.id, { token: SECRET });
+	expect(cards(refused.run.id)).toHaveLength(2);
+
+	// A connection repaired by hand does not make another card either.
+	status = 200;
+	const work = h.store.readWork(workId);
+	const { pollProvider } = await import("#/lib/adapters/registry.server");
+	await pollProvider(String(work?.detail.providerId), providers);
+	await refused.kick();
+	expect(cards(refused.run.id)).toHaveLength(2);
+});

@@ -620,7 +620,8 @@ async function connect(ctx: ToolContext): Promise<void> {
 				(!w.detail.providerId ||
 					w.detail.refusedTlsKey ||
 					(w.detail.connected !== true &&
-						unusedFilledSlotFor(ctx.run.id, w.id) !== null)),
+						(w.detail.signInRefused === true ||
+							unusedFilledSlotFor(ctx.run.id, w.id) !== null))),
 		)
 		// Direct finds first: a proxy connected now shows what the names behind it really are.
 		.sort(
@@ -687,6 +688,8 @@ async function connect(ctx: ToolContext): Promise<void> {
 		) {
 			try {
 				await connectCandidate(ctx, looked);
+				const saved = readWork(work.id);
+				if (saved?.detail.signInRefused === true) askCredential(ctx, saved);
 			} catch (error) {
 				if (stops(error)) throw error;
 				appendEvent(
