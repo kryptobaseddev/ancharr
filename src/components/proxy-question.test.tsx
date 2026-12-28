@@ -95,7 +95,10 @@ it("is asked in setup, Admin, the briefing and Knowledge, and both routes use th
 		expect(source(`components/${screen}.tsx`)).toMatch(
 			/canManage && <ProxyQuestion \/>/,
 		);
-	expect(source("routes/api.auth.$.ts")).toMatch(/isTrustedProxy,\s*\)/);
+	expect(source("routes/api.auth.$.ts")).toContain(
+		"handleAuthRequest(request)",
+	);
+	expect(source("lib/auth-request.server.ts")).toMatch(/isTrustedProxy,\s*\)/);
 	expect(source("routes/api.setup.ts")).toContain(
 		"handleProxyQuestion(request, getRequestIP())",
 	);
