@@ -9,7 +9,9 @@ export function authErrorText(code: string): string {
 		case "new_user_signup_disabled":
 			return notLinked;
 		case "email_not_verified":
-			return "The provider has not confirmed your email address, so the account was not linked. Confirm it there, then try again.";
+			return "Your email address was not confirmed in Ancharr yet. Try again. If it is refused again, sign in the usual way and confirm your email under Account.";
+		case "unable_to_link_account":
+			return "The account could not be linked. Check that the provider has confirmed your email address, then try again.";
 		case "email_does_not_match":
 			return "The account at the provider has a different email address than your Ancharr account, so it was not linked.";
 		case "account_already_linked_to_different_user":
