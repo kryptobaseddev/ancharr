@@ -214,7 +214,7 @@ export function OrganizationSettings({
 			)}
 			{data && data.organizations.length > 0 && (
 				<ul className={listClass} aria-label="Your organizations">
-					{data.organizations.map(({ id, name, role }) => (
+					{data.organizations.map(({ id, name, role, home }) => (
 						<li
 							key={id}
 							className={rowClass}
@@ -245,21 +245,24 @@ export function OrganizationSettings({
 									Open
 								</Button>
 							)}
-							<Button
-								type="button"
-								variant="ghost"
-								disabled={busy}
-								aria-label={`Leave ${name}`}
-								onClick={() =>
-									void change(
-										() => api.leave({ organizationId: id }),
-										`You left ${name}.`,
-										`Leave ${name}? You lose access to it until somebody invites you again.`,
-									)
-								}
-							>
-								Leave
-							</Button>
+							{/* Server administrators always own the home organization. */}
+							{!(home && data.canCreate) && (
+								<Button
+									type="button"
+									variant="ghost"
+									disabled={busy}
+									aria-label={`Leave ${name}`}
+									onClick={() =>
+										void change(
+											() => api.leave({ organizationId: id }),
+											`You left ${name}.`,
+											`Leave ${name}? You lose access to it until somebody invites you again.`,
+										)
+									}
+								>
+									Leave
+								</Button>
+							)}
 						</li>
 					))}
 				</ul>

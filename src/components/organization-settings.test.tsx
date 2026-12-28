@@ -309,6 +309,7 @@ it("keeps server administrators and the home organization out of reach", async (
 		},
 	});
 	expect(() => page.button("Delete Cabin")).toThrow();
+	expect(() => page.button("Leave Cabin")).toThrow();
 	expect(() => page.button("Remove mia@example.test")).toThrow();
 });
 

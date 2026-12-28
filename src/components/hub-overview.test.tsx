@@ -91,6 +91,7 @@ async function overview(
 		sample = false,
 		at = "#overview",
 		archive = sampleArchive as Props["privateArchive"],
+		organization = undefined as { id: string; name: string } | undefined,
 	} = {},
 ) {
 	let hash = at;
@@ -142,7 +143,21 @@ async function overview(
 		component: () => (
 			<QueryClientProvider client={client}>
 				<Workspace
-					session={session(role)}
+					session={
+						{
+							...session(role),
+							...(organization && {
+								access: {
+									canManageUsers: true,
+									organization: {
+										...organization,
+										role: "owner",
+										canManage: true,
+									},
+								},
+							}),
+						} as Props["session"]
+					}
 					privateArchive={archive}
 					sample={sample}
 					onSample={vi.fn()}
@@ -709,4 +724,17 @@ it("routes linked Container rows and preserves inspect for unlinked containers",
 		expect(sampleView.location.hash, `sample:${name}`).toBe(expectedHash);
 		expect(sampleView.fetched).not.toHaveBeenCalled();
 	}
+});
+
+it("names the open organization at the top of every page unless it is the home", async () => {
+	const top = async (organization?: { id: string; name: string }) => {
+		const { root } = await overview([], { organization });
+		return elementText(
+			root.findByProps({ className: "hub-toolbar" }).children as never,
+		);
+	};
+	expect(await top({ id: "org-1", name: "Cabin" })).toContain("Cabin");
+	expect(await top({ id: "org-1", name: "Cabin" })).not.toContain("Home lab");
+	expect(await top({ id: "home", name: "Home" })).toContain("Home lab");
+	expect(await top()).toContain("Home lab");
 });

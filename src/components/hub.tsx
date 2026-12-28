@@ -1936,6 +1936,10 @@ export function Workspace({
 	const backPage = mobileBackPage(page, navAccess);
 	const moreGroups = mobileMoreGroups(navAccess);
 	const title = sampleSetup ? "Home lab" : PAGE_LABELS[page];
+	const opened = sample ? undefined : session?.access?.organization;
+	// Every page says so when what it shows and changes is not the home's.
+	const otherOrganization =
+		opened && opened.id !== "home" ? opened.name : undefined;
 
 	const canAddDevice =
 		!sampleSetup &&
@@ -3733,6 +3737,11 @@ export function Workspace({
 					>
 						<Logo />
 					</button>
+					{otherOrganization && (
+						<span className="hub-caption ml-2 min-w-0 truncate md:hidden">
+							{otherOrganization}
+						</span>
+					)}
 					<div className="hidden min-w-0 items-center gap-2 text-[14px] md:flex">
 						<House
 							aria-hidden
@@ -3743,7 +3752,9 @@ export function Workspace({
 							className="shrink-0 font-medium hover:text-primary"
 							onClick={() => go("overview")}
 						>
-							Home lab
+							<span className="block max-w-48 truncate">
+								{otherOrganization ?? "Home lab"}
+							</span>
 						</button>
 						<span className="text-muted-foreground">/</span>
 						{activeGroup && activeGroup.label !== title && (

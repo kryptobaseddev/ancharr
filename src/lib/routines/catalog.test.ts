@@ -565,6 +565,9 @@ describe("briefing", () => {
 			"FAULTED",
 			"Removed",
 			"Crashed",
+			"Missing",
+			"SMART: failing",
+			"Predictive failure",
 		]) {
 			expect(storageProblems(pool(state, "volume"), emptyArchive)).toHaveLength(
 				1,
@@ -577,6 +580,7 @@ describe("briefing", () => {
 		}
 		for (const good of [
 			"no failed disks",
+			"no missing disks",
 			"not degraded",
 			"Repaired",
 			"Rebuild complete",

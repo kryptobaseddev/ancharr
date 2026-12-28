@@ -852,7 +852,7 @@ export interface StorageProblem {
 
 const lessRedundant = /degraded|\b(?:repairing|rebuilding|recovering)\b/i;
 const brokenStorage =
-	/degraded|\b(?:repairing|rebuilding|recovering)\b|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
+	/degraded|\b(?:repairing|rebuilding|recovering)\b|removed|missing|failed|\bfailing\b|predictive failure|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
 /** "no failed disks" and "not degraded" are good news. */
 const negated = /\b(?:no|not|without|never)\s+[\w-]+/gi;
 /** Inventory roles that denote a storage host even before pools or bays are recorded. */
