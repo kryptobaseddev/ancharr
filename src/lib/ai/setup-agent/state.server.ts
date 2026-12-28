@@ -756,9 +756,14 @@ export function reconfirmConnection(
 export async function testConnection(
 	providerId: string,
 	deps?: ProviderRegistryDeps,
-): Promise<{ ok: boolean; detail: string }> {
-	const { reading } = await pollProvider(providerId, deps, "manual", ACTOR);
-	return { ok: reading.ok, detail: reading.detail };
+): Promise<{ ok: boolean; detail: string; signInRefused: boolean }> {
+	const { reading, signInRefused = false } = await pollProvider(
+		providerId,
+		deps,
+		"manual",
+		ACTOR,
+	);
+	return { ok: reading.ok, detail: reading.detail, signInRefused };
 }
 
 export interface UndoReport {

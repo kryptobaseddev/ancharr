@@ -1053,7 +1053,12 @@ export async function pollProvider(
 	trigger: "manual" | "scheduled" = "manual",
 	/** Who asked for a manual check: the owner ("ui") or the setup agent ("hub-ai"). */
 	actor: "ui" | "hub-ai" = "ui",
-): Promise<{ provider: Provider; reading: Reading }> {
+): Promise<{
+	provider: Provider;
+	reading: Reading;
+	/** The app answered and refused the saved sign-in, so another key can help. */
+	signInRefused?: true;
+}> {
 	if (activePolls.has(id)) {
 		throw new ProviderError(409, CHECK_BUSY);
 	}
@@ -1091,9 +1096,14 @@ export async function pollProvider(
 					stored.credentialsEnc,
 					sealedFor(id, origin, stored.pin),
 				);
-		const secrets = [credentials.token, credentials.identity].filter(
-			(value): value is string => Boolean(value),
+		const present = (value?: string): value is string => Boolean(value);
+		const errorSecrets = [credentials.token, credentials.identity].filter(
+			present,
 		);
+		// Names are all these two report, and "home" in nas.home.example is not a user name.
+		const secrets = ["adguard", "traefik"].includes(driver)
+			? [credentials.token].filter(present)
+			: errorSecrets;
 		const config: ProviderConfig = {
 			driver,
 			baseUrl: origin,
@@ -1119,11 +1129,23 @@ export async function pollProvider(
 		let devices: SeenDevice[] | undefined;
 		let vitals: Vitals | undefined;
 		let noAnswer = false;
+		let signInRefused = false;
+		// Read here, before a reader puts the status in its own words. Beszel says 400.
+		const refusals = driver === "beszel" ? /HTTP 40[013]$/ : /HTTP 40[13]$/;
+		const watched: typeof request = async (...call) => {
+			try {
+				return await request(...call);
+			} catch (error) {
+				if (error instanceof ProviderError && refusals.test(error.message))
+					signInRefused = true;
+				throw error;
+			}
+		};
 		try {
 			if (refusal) throw new ProviderError(409, refusal);
 			const rawItems = await reader(
 				config,
-				request,
+				watched,
 				(seen) => {
 					devices = sanitizeDevices(seen, secrets);
 				},
@@ -1146,7 +1168,7 @@ export async function pollProvider(
 		} catch (error) {
 			const detail =
 				error instanceof ProviderError
-					? redactSecrets(error.message, secrets)
+					? redactSecrets(error.message, errorSecrets)
 					: "Provider check failed";
 			noAnswer = error instanceof ProviderError && error.noAnswer;
 			reading = {
@@ -1266,7 +1288,11 @@ export async function pollProvider(
 				},
 			).catch(() => undefined);
 		}
-		return { provider, reading: publicReading(driver, reading) };
+		return {
+			provider,
+			reading: publicReading(driver, reading),
+			...(!reading.ok && signInRefused && { signInRefused: true as const }),
+		};
 	} finally {
 		activePolls.delete(id);
 	}

@@ -4610,3 +4610,78 @@ it("accepts blank optional Traefik credentials and offers a fresh same-address c
 		connected: true,
 	});
 });
+
+it("asks for another key only when the app refused the last one", async () => {
+	const h = await hub();
+	const api = await agentApi();
+	const run = h.newRun();
+	h.store.claimLease(run.id, "owner", 60_000);
+	let status = 401;
+	const providers = {
+		fetchImpl: vi.fn(async () =>
+			status === 200 ? Response.json([]) : new Response("", { status }),
+		),
+	};
+	const ctx = {
+		run: h.store.readRun(run.id) as NonNullable<
+			ReturnType<typeof h.store.readRun>
+		>,
+		phase: "connect" as const,
+		signal: new AbortController().signal,
+		caller: "code" as const,
+		deps: { runDiscovery: fakeEngine([], []).engine, providers, model: null },
+	};
+	/** One Traefik whose first key was tried while it answered with `answered`. */
+	const tried = async (ip: string, answered: number) => {
+		const baseUrl = `http://${ip}:8080`;
+		const { item } = h.store.upsertWork(run.id, `cand:${ip}:8080`, {
+			kind: "candidate",
+			ip,
+			port: 8080,
+			driver: "traefik",
+			label: "Traefik",
+			confidence: 0.9,
+			detail: {
+				service: "traefik",
+				scheme: "http",
+				needsCredential: true,
+				baseUrl,
+			},
+		});
+		const read = () => h.store.readWork(item.id) as typeof item;
+		const ask = () => h.tools.askCredential(ctx, read());
+		const card = ask();
+		const filled = await api({
+			op: "credential",
+			runId: run.id,
+			questionId: card,
+			identity: "ops",
+			token: "traefik-wrong-password",
+		});
+		expect(filled.status).toBe(200);
+		status = answered;
+		const { providerId, ok } = await h.tools.connectCandidate(ctx, read());
+		expect(ok).toBe(false);
+		return { ask, card, providerId: String(providerId) };
+	};
+
+	// The key may be fine: the app was only out of order.
+	const down = await tried("192.168.1.44", 503);
+	expect(down.ask()).toBe(down.card);
+
+	// Refused: one new card. After Skip, that answer stands.
+	const refused = await tried("192.168.1.45", 401);
+	const second = refused.ask();
+	expect(second).not.toBe(refused.card);
+	expect(refused.ask()).toBe(second);
+	h.store.answerQuestion(second, { choice: "skip", text: null });
+	expect(refused.ask()).toBe(second);
+
+	// Repaired by the owner in Connections since: the working key is left alone.
+	const repaired = await tried("192.168.1.46", 401);
+	status = 200;
+	const { pollProvider } = await import("#/lib/adapters/registry.server");
+	const { reading } = await pollProvider(repaired.providerId, providers);
+	expect(reading.ok).toBe(true);
+	expect(repaired.ask()).toBe(repaired.card);
+});

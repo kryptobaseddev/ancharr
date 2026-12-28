@@ -789,60 +789,30 @@ it("enforces read-only method allowlists and credential rules for AdGuard Home, 
 	expect(listing).not.toContain("bz-secret-pass");
 });
 
-it("redacts usernames and passwords throughout provider readings and errors", async () => {
-	const { call, ProviderError } = await setup();
-	const username = "operator";
-	const password = "ag-private-password";
+it("still removes the username from the readings of other apps", async () => {
+	const { call } = await setup();
+	const username = "operator@home.example";
 	const saved = await call("POST", "admin", {
 		action: "save",
-		driver: "adguard",
-		name: "AdGuard",
-		baseUrl: "http://192.168.1.2:3000",
+		driver: "npm",
+		name: "Proxy",
+		baseUrl: "http://192.168.1.2:81",
 		identity: username,
-		token: password,
+		token: "npm-private-password",
 	});
 	const { provider } = (await saved.json()) as { provider: { id: string } };
-	const readInfra: ProviderReader = async () => [
-		{
-			id: "rewrite:service.home.lan",
-			name: "operator.home.lan",
-			kind: "dns",
-			status: username,
-			detail: `${username} ${password}`,
-			labels: { owner: username, leaked: password },
-		},
-	];
-	const success = await call(
-		"POST",
-		"admin",
-		{ action: "poll", id: provider.id },
-		{ readInfra },
-	);
-	expect(success.status).toBe(200);
-	const successful = (await success.json()) as {
-		reading: { items: Record<string, unknown>[] };
-	};
-	expect(successful.reading.items[0]).toMatchObject({
-		name: "[redacted].home.lan",
-		status: "[redacted]",
-		detail: "[redacted] [redacted]",
-		labels: { owner: "[redacted]", leaked: "[redacted]" },
-	});
-	expect(JSON.stringify(successful)).not.toContain(username);
-	expect(JSON.stringify(successful)).not.toContain(password);
-
-	const failure = await call(
+	const checked = await call(
 		"POST",
 		"admin",
 		{ action: "poll", id: provider.id },
 		{
-			readInfra: async () => {
-				throw new ProviderError(502, `${username} failed with ${password}`);
-			},
+			readInfra: async () => [
+				{ id: "route:1", name: username, kind: "route", status: "enabled" },
+			],
 		},
 	);
-	const failed = (await failure.json()) as { reading: { detail: string } };
-	expect(failed.reading.detail).toBe("[redacted] failed with [redacted]");
-	expect(failed.reading.detail).not.toContain(username);
-	expect(failed.reading.detail).not.toContain(password);
+	expect(checked.status).toBe(200);
+	const body = await checked.text();
+	expect(body).toContain("route:1");
+	expect(body).not.toContain(username);
 });

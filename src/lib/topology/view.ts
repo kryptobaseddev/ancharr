@@ -1,4 +1,3 @@
-import { matchAdGuardA } from "#/lib/adapters/adguard";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import {
 	type CheckedScope,
@@ -22,6 +21,7 @@ import {
 	type Observation,
 	type ObservationKind,
 } from "#/lib/discovery/types";
+import { matchAdGuardA } from "./adguard";
 import type {
 	TopologyEvidence,
 	TopologyInput,

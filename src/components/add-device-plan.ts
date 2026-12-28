@@ -1,8 +1,8 @@
-import { matchAdGuardA } from "#/lib/adapters/adguard";
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
 import { nameCovers } from "#/lib/discovery/seeds";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { matchAdGuardA } from "#/lib/topology/adguard";
 import { connectionHealth } from "./connection-health";
 import type { SetupDevice, SetupRunView } from "./setup-agent-client";
 
