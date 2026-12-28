@@ -392,6 +392,9 @@ it("creates, searches, and cursor-paginates assistant memory via AKB", async () 
 	).toBe(409);
 
 	// AKB cursor pagination (?format=memory&limit=1&after=...)
+	expect(
+		(await call(undefined, sessionHeaders("member"), "?format=memory")).status,
+	).toBe(403);
 	const page1 = (await (
 		await call(undefined, sessionHeaders("admin"), "?format=memory&limit=1")
 	).json()) as { items: { kind: string; topic?: string }[] };
