@@ -248,7 +248,13 @@ async function activeVolume() {
 
 afterEach(() => {
 	for (const dir of tempDirs.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
+		// A reader that was cut off may still be writing its last file.
+		rmSync(dir, {
+			recursive: true,
+			force: true,
+			maxRetries: 10,
+			retryDelay: 100,
+		});
 	}
 });
 
