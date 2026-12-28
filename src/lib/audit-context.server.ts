@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { currentOrganization, runInOrganization } from "#/db/tenant";
+import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
 
 // Server-owned: set only from a Better Auth session returned by authorize(), never from input or headers.
 export interface SignedInRequest {
@@ -31,8 +32,16 @@ export function openOrganization(session: object): string | undefined {
 	return organizations.get(session);
 }
 
+/** Another tab may have opened another organization. The page checks whose records an answer has. */
+function nameOrganization<T>(session: object, result: T): T {
+	const organization = organizations.get(session);
+	if (organization && result instanceof Response)
+		result.headers.set(ANSWERED_ORGANIZATION_HEADER, organization);
+	return result;
+}
+
 /**
- * Run fn on the data of the session's organization, with the authorized session's immutable internal user ID as audit context. The request
+ * Run fn on the data of the session's organization, which an answer it returns then names, with the authorized session's immutable internal user ID as audit context. The request
  * ends when fn returns, or when the promise it returns settles. Only with stillAdmin may an
  * assistant change anything directly for this person.
  */
@@ -63,8 +72,9 @@ export function runAsSignedInUser<T>(
 			pending = true;
 			// A handler that failed streams nothing, whatever it had announced.
 			void result.then(end, fail);
+			return result.then((answer) => nameOrganization(session, answer)) as T;
 		}
-		return result;
+		return nameOrganization(session, result);
 	} catch (error) {
 		fail();
 		throw error;

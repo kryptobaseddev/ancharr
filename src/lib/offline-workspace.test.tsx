@@ -890,6 +890,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 		windowListeners = new Map();
 		Object.defineProperty(globalThis, "window", {
 			value: {
+				dispatchEvent: vi.fn(),
 				localStorage: createMemoryStorage(),
 				location: { hash: "" },
 				setTimeout: globalThis.setTimeout,
@@ -1446,6 +1447,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 			await expect(
 				client.query({ ...query, staleTime: 0 }),
 			).rejects.toBeInstanceOf(OrganizationChangedError);
+			expect(window.dispatchEvent).toHaveBeenCalledTimes(1);
 			expect(fetch).toHaveBeenCalledTimes(1);
 			await expect(requestKnowledge("?format=export")).rejects.toBeInstanceOf(
 				OrganizationChangedError,

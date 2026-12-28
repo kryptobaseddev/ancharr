@@ -1,1 +1,1 @@
-export const ANCHARR_VERSION = "0.25.0";
+export const ANCHARR_VERSION = "0.26.0";

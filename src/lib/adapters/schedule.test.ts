@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -16,18 +16,31 @@ afterEach(() => {
 });
 
 /** Isolated temp DB, synthetic auth, fake clock and a counting mock reader; no network. */
-async function setup(reader?: ProviderReader) {
+async function setup(
+	reader?: ProviderReader,
+	options: { seedKb?: boolean } = {},
+) {
 	vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00.000Z") });
 	vi.resetModules();
 	stubAuth();
 	const dir = mkdtempSync(join(tmpdir(), "ancharr-schedule-"));
+	const kbDir = join(dir, "kb");
+	if (options.seedKb) {
+		mkdirSync(kbDir, { recursive: true });
+		writeFileSync(
+			join(kbDir, "inventory.json"),
+			JSON.stringify({ owner: "Synthetic" }),
+		);
+	}
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
+	vi.stubEnv("ANCHARR_KB_DIR", kbDir);
 	vi.stubEnv("ANCHARR_MASTER_KEY", TEST_MASTER_KEY);
 	const { db, sqlite } = await import("#/db");
 	const { providers, auditLog } = await import("#/db/schema");
 	const { handleProvidersRequest } = await import("./registry.server");
 	const { createProviderScheduler } = await import("./schedule.server");
 	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const { closePrimary } = await import("#/lib/kb/akb/runtime.server");
 
 	const readInfra = vi.fn<ProviderReader>(
 		reader ??
@@ -37,6 +50,8 @@ async function setup(reader?: ProviderReader) {
 	const scheduler = createProviderScheduler({ deps });
 	onTestFinished(async () => {
 		await scheduler.stop();
+		vi.useRealTimers();
+		await closePrimary();
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
@@ -226,6 +241,27 @@ it("tries a Home Assistant that keeps failing once a day at last", async () => {
 	await vi.advanceTimersByTimeAsync(7 * 24 * 60 * MINUTE);
 	// After 1, 3, 7, 15 and 31 hours, then daily.
 	expect(readInfra).toHaveBeenCalledTimes(10);
+});
+
+it("keeps scheduled cadence for KB-synced drivers while an existing KB folder imports", async () => {
+	const byDriver: Record<string, number> = {};
+	const { call, save, scheduler, config } = await setup(
+		async ({ driver }) => {
+			byDriver[driver] = (byDriver[driver] ?? 0) + 1;
+			if (driver === "home-assistant") throw new Error("synthetic outage");
+			return [{ id: "z1", name: "lan", kind: "dns", status: "ok" }];
+		},
+		{ seedKb: true },
+	);
+	await save({ driver: "synology" });
+	const ha = await save({ driver: "home-assistant" });
+	await call("POST", { action: "schedule", id: ha, intervalMinutes: 60 });
+	scheduler.start();
+	await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE);
+	expect(byDriver.synology).toBe(24);
+	// After 1, 3, 7 and 15 hours (next at 31 hours).
+	expect(byDriver["home-assistant"]).toBe(4);
+	expect(config(ha).schedule.failures).toBe(4);
 });
 
 it("runs one scheduled read-only check per due slot and exposes no credentials", async () => {

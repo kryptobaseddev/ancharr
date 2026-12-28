@@ -5,6 +5,10 @@ import {
 	type OrganizationSnapshot,
 	runsServer,
 } from "#/lib/organization-access";
+import {
+	clearExpectedOrganization,
+	setExpectedOrganization,
+} from "#/lib/owner-request";
 import { OrganizationSettings } from "./organization-settings";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -331,4 +335,39 @@ it("tells hub managers from server administrators, and gives nobody rights witho
 	expect(managesHub(manager)).toBe(true);
 	expect(runsServer(manager)).toBe(false);
 	expect(managesHub(null)).toBe(false);
+});
+
+it("never shows the people of an organization another tab opened, so nothing here can change them", async () => {
+	const dispatchEvent = vi.fn();
+	vi.stubGlobal("window", { confirm, dispatchEvent });
+	setExpectedOrganization("cabin");
+	try {
+		const page = await show(full);
+		expect(page.text()).toContain("mia@example.test");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				Response.json({
+					...full,
+					active: {
+						...full.active,
+						id: "home",
+						members: [{ ...member, email: "home-person@example.test" }],
+					},
+				}),
+			),
+		);
+		const refresh = page.root
+			.findAllByType("button")
+			.find(({ props }) => [props.children].flat().includes(" Refresh"));
+		await act(async () => refresh?.props.onClick());
+		expect(fetch).toHaveBeenCalledOnce();
+		expect(page.text()).toContain("mia@example.test");
+		expect(page.text()).not.toContain("home-person@example.test");
+		expect(page.text()).not.toContain("Could not load");
+		// The hub hears of it, reads the session again and opens the other organization.
+		expect(dispatchEvent).toHaveBeenCalledOnce();
+	} finally {
+		clearExpectedOrganization();
+	}
 });

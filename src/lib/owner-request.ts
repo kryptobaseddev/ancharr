@@ -110,6 +110,21 @@ export class OrganizationChangedError extends SessionChangedError {
 	override name = "OrganizationChangedError";
 }
 
+/** Sent to the window when an answer was from another organization, so the page reads its session again. */
+export const ORGANIZATION_CHANGED_EVENT = "ancharr:organization-changed";
+
+/** Have the page read its session again, and take in nothing of this answer. */
+function movedOrganization(): never {
+	window.dispatchEvent(new Event(ORGANIZATION_CHANGED_EVENT));
+	throw new OrganizationChangedError();
+}
+
+/** For an answer that says in its body which organization is open: it has to be the one of this tab. */
+export function assertSameOrganization(open: string | undefined): void {
+	const shown = expectedOrganization();
+	if (open && shown && open !== shown) movedOrganization();
+}
+
 /** Whether an answer names another organization than this tab's pin or the owner whose copy is saved. */
 function answersForAnotherOrganization(response: Response): boolean {
 	const answered = response.headers.get(ANSWERED_ORGANIZATION_HEADER);
@@ -145,8 +160,7 @@ export async function sessionFetch(
 		if (!isSessionRequestCurrent(session)) throw new SessionChangedError();
 		clearPrivateOfflineSnapshot();
 	}
-	if (answersForAnotherOrganization(response))
-		throw new OrganizationChangedError();
+	if (answersForAnotherOrganization(response)) movedOrganization();
 	return response;
 }
 

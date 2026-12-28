@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import type { AssistantReport } from "#/lib/actions/assistant-changes";
 import type { CuratorSummary as CuratorSummaryModel } from "#/lib/curator/types";
+import { sessionFetch } from "#/lib/owner-request";
 import type {
 	Briefing as BriefingModel,
 	Finding,
@@ -148,7 +149,7 @@ export function FindingEvidencePanel({
 }
 
 async function loadEvidence(fingerprint: string): Promise<EvidenceView> {
-	const response = await fetch(
+	const response = await sessionFetch(
 		`/api/routines?evidence=${encodeURIComponent(fingerprint)}`,
 		{ credentials: "same-origin", cache: "no-store", redirect: "error" },
 	);

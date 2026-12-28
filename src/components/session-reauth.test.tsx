@@ -144,6 +144,11 @@ function syntheticHub() {
 				{ version: 1, inventory: { owner: session.organization }, facts: [] },
 				{ headers: { "X-Ancharr-Organization": session.organization } },
 			);
+		if (path === "/api/providers")
+			return Response.json(
+				{ drivers: [], providers: [], readings: [] },
+				{ headers: { "X-Ancharr-Organization": session.organization } },
+			);
 		if (path === "/api/auth/list-sessions")
 			return session.fresh
 				? Response.json([
@@ -214,6 +219,11 @@ beforeEach(() => {
 		},
 		removeEventListener: (type: string, listener: (event: unknown) => void) =>
 			void windowListeners.get(type)?.delete(listener),
+		dispatchEvent: (event: Event) => {
+			for (const listener of windowListeners.get(event.type) ?? [])
+				listener(event);
+			return true;
+		},
 		location: {
 			origin: "http://localhost",
 			href: "http://localhost/",
@@ -563,6 +573,30 @@ it("never takes in records of an organization another tab opened, and moves ther
 	await settle();
 	stop();
 	expect(JSON.stringify(seen)).not.toContain('"owner":"home"');
+	expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it("refuses connections of an organization another tab opened, and moves there without a knowledge read", async () => {
+	const hub = await open("admin", true);
+	await shows("Issue MCP key");
+	const { OrganizationChangedError, sessionRequest } = await import(
+		"#/lib/owner-request"
+	);
+	await sessionRequest("/api/providers");
+	hub.session = { id: "s1", organization: "home", fresh: true };
+	const reads = hub.sessionReads.length;
+	await act(async () => {
+		await Promise.all(
+			Array.from({ length: 5 }, () =>
+				expect(sessionRequest("/api/providers")).rejects.toBeInstanceOf(
+					OrganizationChangedError,
+				),
+			),
+		);
+	});
+	await settle();
+	// One question to the hub settles it for all of them.
+	expect(hub.sessionReads.length).toBe(reads + 1);
 	expect(reload).toHaveBeenCalledTimes(1);
 });
 

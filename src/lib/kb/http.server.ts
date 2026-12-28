@@ -3,10 +3,7 @@ import { sqlite } from "#/db";
 
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { knownDevices } from "#/lib/adapters/registry.server";
-import {
-	openOrganization,
-	runAsSignedInUser,
-} from "#/lib/audit-context.server";
+import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import { deviceAt, withAsked } from "#/lib/discovery/identity";
@@ -51,7 +48,6 @@ import {
 	kbSearchInputSchema,
 } from "#/lib/mcp/tools";
 import { canManageHub } from "#/lib/organization.server";
-import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
 import { proveOwner } from "#/lib/owner-proof.server";
 
 const maxBodyBytes = 4 * 1024 * 1024;
@@ -301,14 +297,7 @@ export async function handleKbRequest(request: Request): Promise<Response> {
 			: "admin",
 	);
 	if (viewer instanceof Response) return viewer;
-	const response = await runAsSignedInUser(viewer, () =>
-		respond(request, viewer),
-	);
-	// Another tab may have opened another organization. The page checks whose records these are.
-	const organization = openOrganization(viewer);
-	if (organization)
-		response.headers.set(ANSWERED_ORGANIZATION_HEADER, organization);
-	return response;
+	return runAsSignedInUser(viewer, () => respond(request, viewer));
 }
 
 async function respond(

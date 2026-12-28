@@ -1128,6 +1128,38 @@ it("shows no organization another's hosts, services, facts, providers, keys, act
 	}
 });
 
+it("names the organization in every other signed-in answer, also after another tab opened another one", async () => {
+	const { hub, ada, cabin } = await twoOrganizations();
+	const { handleProvidersRequest } = await import("./adapters/registry.server");
+	const { handleAgentKeysRequest } = await import("./agent-keys.server");
+	const { handlePushRequest } = await import("./push.server");
+	const { handleRoutinesRequest } = await import("./routines/http.server");
+	const { handleActionRequest } = await import("./actions/http.server");
+	const named = async () => {
+		const answers = await Promise.all([
+			handleProvidersRequest(hub.request("/api/providers", ada)),
+			handleAgentKeysRequest(hub.request("/api/agent-keys", ada)),
+			handlePushRequest(hub.request("/api/push", ada)),
+			handleRoutinesRequest(hub.request("/api/routines", ada)),
+			handleActionRequest(hub.request("/api/actions", ada)),
+		]);
+		for (const { status } of answers) expect(status).toBe(200);
+		return new Set(
+			answers.map(({ headers }) => headers.get("X-Ancharr-Organization")),
+		);
+	};
+	expect(await named()).toEqual(new Set(["home"]));
+	await ok(
+		await hub.call("/organization/set-active", ada, { organizationId: cabin }),
+	);
+	expect(await named()).toEqual(new Set([cabin]));
+	expect(
+		(
+			await handleProvidersRequest(hub.request("/api/providers", ""))
+		).headers.has("X-Ancharr-Organization"),
+	).toBe(false);
+});
+
 it("names the organization in each knowledge answer, also after another tab opened another one", async () => {
 	const { hub, ada, cabin } = await twoOrganizations();
 	const { handleKbRequest } = await import("./kb/http.server");

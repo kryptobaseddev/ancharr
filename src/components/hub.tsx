@@ -61,7 +61,7 @@ import {
 	useSessionExpired,
 } from "#/lib/offline-snapshot";
 import { managesHub, runsServer } from "#/lib/organization-access";
-import { OrganizationChangedError } from "#/lib/owner-request";
+import { ORGANIZATION_CHANGED_EVENT } from "#/lib/owner-request";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import { isStorageHost } from "#/lib/routines/catalog";
 import { sampleServiceState } from "#/lib/routines/sample";
@@ -1248,10 +1248,23 @@ export function Hub() {
 	useEffect(() => {
 		if (archiveQuery.error instanceof WorkspaceUnauthorizedError)
 			expireSession();
-		// Another tab opened another organization. The session read again moves this page there.
-		else if (archiveQuery.error instanceof OrganizationChangedError)
-			void refetch();
-	}, [archiveQuery.error, expireSession, refetch]);
+	}, [archiveQuery.error, expireSession]);
+
+	// Another tab opened another organization. The session read again moves this page there.
+	useEffect(() => {
+		let reading = false;
+		const moved = async () => {
+			if (reading) return;
+			reading = true;
+			try {
+				await refetch();
+			} finally {
+				reading = false;
+			}
+		};
+		window.addEventListener(ORGANIZATION_CHANGED_EVENT, moved);
+		return () => window.removeEventListener(ORGANIZATION_CHANGED_EVENT, moved);
+	}, [refetch]);
 
 	// A subscription left by a session that expired while the browser was closed.
 	useEffect(() => {

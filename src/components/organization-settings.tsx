@@ -15,7 +15,11 @@ import {
 	type OrganizationSnapshot,
 	roleNames,
 } from "#/lib/organization-access";
-import { sessionRequest } from "#/lib/owner-request";
+import {
+	assertSameOrganization,
+	OrganizationChangedError,
+	sessionRequest,
+} from "#/lib/owner-request";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -75,9 +79,14 @@ export function OrganizationSettings({
 
 	const load = useCallback(async () => {
 		try {
-			setData(await sessionRequest<OrganizationSnapshot>("/api/organization"));
+			const next =
+				await sessionRequest<OrganizationSnapshot>("/api/organization");
+			assertSameOrganization(next.active?.id);
+			setData(next);
 			return true;
-		} catch {
+		} catch (error) {
+			// The page opens again in the other organization.
+			if (error instanceof OrganizationChangedError) return false;
 			setError("Could not load your organizations. Try again.");
 			return false;
 		}

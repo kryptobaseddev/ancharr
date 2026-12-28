@@ -1281,7 +1281,11 @@ export async function pollProvider(
 		}
 		if (isKbSyncedDriver(driver)) {
 			// The saved reading stands on its own: knowledge that cannot be written now is written later.
-			await syncProviderReadingToKb(provider, reading).catch(() => undefined);
+			// Scheduled checks hand off KB sync so a busy or initializing archive cannot stall cadence or backoff.
+			const synced = syncProviderReadingToKb(provider, reading).catch(
+				() => undefined,
+			);
+			if (trigger === "manual") await synced;
 		}
 		for (const event of changedPushEvents(stored.reading, reading)) {
 			// The curator may find the whole device silent soon. That is the same outage.
