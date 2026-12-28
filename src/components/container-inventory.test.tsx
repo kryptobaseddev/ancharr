@@ -68,7 +68,7 @@ it("offers Link service to admins only and hides the section in the sample", () 
 	expect(admin).toContain('data-container-link="dock:container:abc"');
 	expect(admin).toContain("1 container · 1 running");
 	expect(admin).toContain("6767 → 6767");
-	expect(admin).toContain("media");
+	expect(admin).toContain("Media stack");
 	expect(admin).toContain("12.5%");
 	expect(admin).toContain("800.0 MB");
 	expect(admin).toContain("This page only reads from Docker");

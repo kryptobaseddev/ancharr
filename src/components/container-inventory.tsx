@@ -38,7 +38,6 @@ const columns = column.columns([
 		id: "health",
 		header: "Docker healthcheck",
 	}),
-	column.accessor((row) => row.stack ?? "", { id: "stack", header: "Stack" }),
 	column.accessor((row) => row.cpu ?? -1, { id: "cpu", header: "CPU" }),
 	column.accessor((row) => row.memoryBytes ?? -1, {
 		id: "memory",
@@ -387,11 +386,11 @@ export function ContainerInventory({
 										<tbody key={group.key} data-container-stack={group.name}>
 											<tr>
 												<th
-													colSpan={9}
+													colSpan={8}
 													scope="colgroup"
 													className="bg-secondary/40 px-3 py-3"
 												>
-													<div className="flex flex-wrap items-center justify-between gap-2">
+													<div className="flex flex-wrap items-center gap-2">
 														<span>{group.name}</span>
 														<span className="hub-caption">
 															{group.rows.length}{" "}
@@ -436,9 +435,6 @@ export function ContainerInventory({
 													</td>
 													<td className="whitespace-nowrap px-3 py-2">
 														{healthText(row)}
-													</td>
-													<td className="px-3 py-2">
-														{row.stack ?? "Not reported"}
 													</td>
 													<td className="whitespace-nowrap px-3 py-2">
 														{percentText(row.cpu)}
@@ -499,9 +495,6 @@ export function ContainerInventory({
 														{stateText(row)} · Healthcheck{" "}
 														{healthText(row).toLowerCase()}
 														{` · ${portSummary(row.ports, row.portsKnown)}`}
-													</p>
-													<p className="hub-caption">
-														{row.stack ?? "No Compose stack reported"}
 													</p>
 													<p className="hub-caption">
 														CPU {percentText(row.cpu)} · Memory{" "}
