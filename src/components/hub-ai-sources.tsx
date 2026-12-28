@@ -6,7 +6,7 @@ export interface AnswerSource {
 	label: string;
 	href: string;
 	checkedAt?: string;
-	/** This host result includes volumes or drives, so its device page shows the storage used. */
+	/** Volumes or drives are part of this result, so its page shows the storage used. */
 	storage?: true;
 }
 
@@ -86,6 +86,7 @@ function readingSources(value: unknown): AnswerSource[] {
 				label: label(row, "Connection reading"),
 				href: `#${connectionHash(providerId)}`,
 				...(at && { checkedAt: at }),
+				...(row.kind === "drive" && { storage: true as const }),
 			});
 		}
 		for (const item of Object.values(row)) visit(item, providerId, at);
@@ -284,13 +285,16 @@ export function sourceAge(checkedAt: string | undefined, now = Date.now()) {
 	return `${Math.floor(hours / 24)}d old`;
 }
 
-/** Device storage link only when the answer's structured tool results include volumes or drives. */
+/** Only when the answer read volumes or drives; with several places it leads to all devices. */
 export function AnswerStorageLink({ sources }: { sources: AnswerSource[] }) {
-	const storage = sources.find((source) => source.storage);
-	if (!storage) return null;
+	const places = new Set(
+		sources.flatMap(({ storage, href }) => (storage ? [href] : [])),
+	);
+	if (!places.size) return null;
+	const [place] = places;
 	return (
 		<Button asChild variant="outline" className="min-h-11">
-			<a href={storage.href}>View storage</a>
+			<a href={places.size === 1 ? place : "#devices"}>View storage</a>
 		</Button>
 	);
 }

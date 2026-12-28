@@ -158,6 +158,44 @@ it("shows View storage only for answers whose tool results include storage", () 
 	).toBe("");
 });
 
+it("shows View storage for live drive readings, and all devices when there are several", () => {
+	const answer = (...providers: string[]) =>
+		renderToStaticMarkup(
+			<AnswerStorageLink
+				sources={answerSources(
+					[
+						{ role: "user", parts: [{ type: "text", content: "Space?" }] },
+						{
+							role: "assistant",
+							parts: [
+								{
+									type: "tool-result",
+									toolCallId: "call-readings",
+									name: "connections_readings",
+									state: "output-available",
+									content: JSON.stringify(
+										providers.map((providerId) => ({
+											providerId,
+											name: providerId,
+											checkedAt,
+											items: [
+												{ id: "v1", name: "Volume 1", kind: "drive" },
+												{ id: "v2", name: "Volume 2", kind: "drive" },
+											],
+										})),
+									),
+								},
+							],
+						},
+					],
+					1,
+				)}
+			/>,
+		);
+	expect(answer("nas")).toContain('href="#connections/nas"');
+	expect(answer("nas", "cabin")).toContain('href="#devices"');
+});
+
 it("does not leak sources or failed results into another answer", () => {
 	const messages = [
 		{ role: "user", parts: [{ type: "text", content: "First" }] },
