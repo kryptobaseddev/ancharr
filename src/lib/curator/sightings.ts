@@ -214,8 +214,8 @@ function foldPort(
 	seen: SeenPort,
 	at: string,
 	baseline: boolean,
-	/** The address did not answer the look before. */
-	away: boolean,
+	/** Since when the address answers without a gap. */
+	upSince: string,
 ): PortSighting {
 	if (!before)
 		return {
@@ -264,7 +264,10 @@ function foldPort(
 			tlsKey: seen.tlsKey,
 			shared: seen.shared,
 			keySeen: at,
-			...((away || before.misses > 0 || nextKey || !before.tlsKey) && {
+			...((!before.tlsKey ||
+				before.misses > 0 ||
+				nextKey ||
+				(before.keySeen ?? before.firstSeen) < upSince) && {
 				keySince: at,
 			}),
 		});
@@ -273,62 +276,63 @@ function foldPort(
 }
 
 /** Since when an address shows a key, on any port and also while it waits to be believed. */
-export function shownSince(row: Sighting, key: string): string | null {
+export function shownSince(
+	row: Sighting,
+	key: string,
+	/** For rows from before the start was kept. */
+	unknown = row.firstSeen,
+): string | null {
 	const times = Object.values(row.ports).flatMap((port) => [
-		...(port.tlsKey === key ? [port.keySince ?? row.firstSeen] : []),
+		...(port.tlsKey === key ? [port.keySince ?? unknown] : []),
 		...(port.nextKey?.value === key ? [port.nextKey.since] : []),
 	]);
 	return times.sort()[0] ?? null;
 }
 
 /**
- * Mark keys that two addresses showed at the same time. The mark stays when one of them is forgotten
- * or comes back later, so it is made at every look.
+ * Mark a key that two addresses showed at the same time, wherever it is. The mark goes with the key
+ * and stays when one of them is forgotten or comes back later, so it is made at every look.
  */
 function markCopies(
 	known: ReadonlyMap<string, Sighting>,
 	changed: readonly Sighting[],
 ): Sighting[] {
-	const rows = new Map([
-		...known,
-		...changed.map((row) => [row.ip, row] as const),
-	]);
-	const shown = new Map<string, { ip: string; from: string; to: string }[]>();
-	for (const row of rows.values()) {
+	const out = new Map(changed.map((row) => [row.ip, row]));
+	const rows = [...new Map([...known, ...out]).values()];
+	const spells = new Map<string, { from: string; to: string }[]>();
+	const copied = new Set<string>();
+	for (const row of rows) {
 		const last = new Map<string, string>();
 		const note = (key: string, at: string) =>
 			last.set(key, [last.get(key) ?? "", at].sort()[1]);
 		for (const port of Object.values(row.ports)) {
 			if (port.tlsKey) note(port.tlsKey, port.keySeen ?? port.firstSeen);
 			if (port.nextKey) note(port.nextKey.value, port.lastSeen);
+			if (port.tlsKey && port.copied) copied.add(port.tlsKey);
 		}
-		for (const [key, to] of last)
-			shown.set(key, [
-				...(shown.get(key) ?? []),
-				{ ip: row.ip, from: shownSince(row, key) ?? to, to },
-			]);
+		for (const [key, to] of last) {
+			// An old row does not tell of earlier gaps, and the mark is for good: only what is sure.
+			const from = shownSince(row, key, row.upSince) ?? to;
+			const others = spells.get(key) ?? [];
+			// One time in common is no proof: a look takes a while, and a device can move meanwhile.
+			if (others.some((other) => from < other.to && other.from < to))
+				copied.add(key);
+			spells.set(key, [...others, { from, to }]);
+		}
 	}
-	const out = new Map(changed.map((row) => [row.ip, row]));
-	for (const [key, spans] of shown)
-		for (const a of spans) {
-			if (!spans.some((b) => b.ip !== a.ip && a.from <= b.to && b.from <= a.to))
-				continue;
-			const row = out.get(a.ip) ?? rows.get(a.ip);
-			if (
-				!row ||
-				!Object.values(row.ports).some((p) => p.tlsKey === key && !p.copied)
-			)
-				continue;
-			out.set(a.ip, {
+	const isNew = ({ tlsKey, copied: marked }: PortSighting) =>
+		tlsKey !== null && copied.has(tlsKey) && !marked;
+	for (const row of rows)
+		if (Object.values(row.ports).some(isNew))
+			out.set(row.ip, {
 				...row,
 				ports: Object.fromEntries(
 					Object.entries(row.ports).map(([number, port]) => [
 						number,
-						port.tlsKey === key ? { ...port, copied: true as const } : port,
+						isNew(port) ? { ...port, copied: true as const } : port,
 					]),
 				),
 			});
-		}
 	return [...out.values()];
 }
 
@@ -365,7 +369,7 @@ export function foldLook(
 				value,
 				at,
 				!settled(ip),
-				!before?.streak,
+				before?.streak ? before.upSince : at,
 			);
 		out.push({
 			ip,

@@ -218,9 +218,31 @@ describe("a certificate key at several addresses", () => {
 		expect(moved(back, second, first)).toMatchObject({ sure: true });
 	});
 
+	it("follows it back when the first look there reads no key, and from before the update", () => {
+		const there = [
+			look(0, { [first]: here }),
+			...gone(60, first),
+			look(80, { [second]: here }, [first]),
+		];
+		const noKey = { 443: { ...web, service: null, tlsKey: null } };
+		const slow = [
+			look(220, { [first]: noKey }, [second]),
+			look(250, { [first]: here }, [second]),
+		];
+		const back = rowsAfter(...there, ...gone(200, second), ...slow);
+		expect(moved(back, second, first)).toMatchObject({ sure: true });
+		// Rows of an older version do not say since when they show the key.
+		const old = rowsAfter(...there, ...gone(200, second), slow[1]);
+		for (const row of old.values()) delete row.ports[443].keySince;
+		for (const row of foldLook(old, look(280, { [first]: here }, [second])))
+			old.set(row.ip, row);
+		expect(old.get(first)?.ports[443].copied).toBeUndefined();
+	});
+
 	it("remembers that two devices had it, also after one was forgotten", () => {
 		const rows = rowsAfter(
 			look(0, { [first]: here, [second]: here }),
+			look(30, { [first]: here, [second]: here }),
 			...gone(60, first, second),
 		);
 		rows.delete(second);
@@ -246,8 +268,16 @@ describe("a certificate key at several addresses", () => {
 
 	it("marks both addresses, and never one that only comes back", () => {
 		const both = { [first]: here, [second]: here };
-		const rows = rowsAfter(look(0, both));
-		expect(rows.get(first)?.ports[443].copied).toBe(true);
+		expect(rowsAfter(look(0, both)).get(first)?.ports[443].copied).toBe(
+			undefined,
+		);
+		const rows = rowsAfter(look(0, both), look(30, both));
+		for (const at of [first, second])
+			expect(rows.get(at)?.ports[443].copied).toBe(true);
+		// It goes with the key to the next address.
+		for (const row of foldLook(rows, look(60, { [third]: here })))
+			rows.set(row.ip, row);
+		expect(rows.get(third)?.ports[443].copied).toBe(true);
 		const alone = rowsAfter(
 			look(0, { [first]: here }),
 			...gone(60, first),
