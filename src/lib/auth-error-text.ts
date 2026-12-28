@@ -6,7 +6,10 @@ export function authErrorText(code: string): string {
 	switch (code) {
 		case "account_not_linked":
 		case "signup_disabled":
+		case "new_user_signup_disabled":
 			return notLinked;
+		case "email_not_verified":
+			return "The provider has not confirmed your email address, so the account was not linked. Confirm it there, then try again.";
 		case "email_does_not_match":
 			return "The account at the provider has a different email address than your Ancharr account, so it was not linked.";
 		case "account_already_linked_to_different_user":
@@ -14,7 +17,7 @@ export function authErrorText(code: string): string {
 		case "access_denied":
 			return "The sign-in was cancelled at the provider.";
 	}
-	return /^(state_|please_restart|no_code|invalid_code|oauth_|unable_to_|email_not_found)/.test(
+	return /^(state_|please_restart|no_code|invalid_code|oauth_|unable_to_|email_not_found|issuer_|nonce_|no_callback_url|invalid_callback_request|internal_server_error)/.test(
 		code,
 	)
 		? "The sign-in at the provider did not finish. Try again."

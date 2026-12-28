@@ -1317,15 +1317,16 @@
   .hub-skip { position: fixed; top: 8px; left: 8px; z-index: 60; min-height: 44px; padding: 0 16px; border-radius: 10px; background: var(--ancharr-accent); color: var(--ancharr-on-accent); font-size: 14px; font-weight: 600; }
   .hub-skip:not(:focus) { width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   @media (max-width: 767px) {
-    .hub-subnav-tab { min-height: 44px; }
     .ask-bar { padding-block: 4px; }
+    .ask-bar input { min-height: 44px; }
     .ask-bar button[type="submit"], .ask-bar .ask-bar-submit { width: 44px; height: 44px; }
     .ask-bar .ask-bar-trigger { min-width: 44px; height: 44px; }
-    /* Eight bays stay on one row: the space between them belongs to the buttons. */
+    /* The space between bays belongs to the buttons. */
     .hub-bays button { position: relative; overflow: visible; }
     .hub-bays button::after { content: ""; position: absolute; inset: -1px -4px; }
   }
-  @media (max-width: 400px) {
+  /* Eight bays of 44 px do not fit beside each other here: two rows of four. */
+  @media (max-width: 430px) {
     .hub-bays { gap: 6px; grid-template-columns: repeat(auto-fit, minmax(max(44px, 21%), 1fr)) !important; }
   }
 }

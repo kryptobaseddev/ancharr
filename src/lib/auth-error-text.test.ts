@@ -7,7 +7,10 @@ it("says in plain words why a sign-in or link was refused", () => {
 	expect(authErrorText("email_does_not_match")).toContain(
 		"different email address",
 	);
-	expect(authErrorText("state_mismatch")).toContain("did not finish");
+	expect(authErrorText("new_user_signup_disabled")).toContain("Access links");
+	expect(authErrorText("email_not_verified")).toContain("Confirm it there");
+	for (const failed of ["state_mismatch", "issuer_mismatch", "no_callback_url"])
+		expect(authErrorText(failed)).toContain("did not finish");
 	for (const link of ["INVALID_TOKEN", "EXPIRED_TOKEN", "<b>x</b>"])
 		expect(authErrorText(link)).toContain("invalid or expired");
 });
