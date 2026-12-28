@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { readMedia } from "./media.server";
 import { createProviderRequest } from "./provider-fetch.server";
-import type { Driver } from "./providers";
+import type { BackupReading, Driver } from "./providers";
 
 type Call = { path: string; options?: RequestInit };
 
@@ -14,8 +14,11 @@ async function read(
 	const request = vi.fn(async (path: string, options?: RequestInit) => {
 		calls.push({ path, options });
 		if (!responses.has(path)) throw new Error("Unexpected synthetic path");
-		return responses.get(path);
+		const response = responses.get(path);
+		if (response instanceof Error) throw response;
+		return response;
 	});
+	let backups: BackupReading[] | undefined;
 	const items = await readMedia(
 		{
 			driver,
@@ -25,8 +28,13 @@ async function read(
 			...options,
 		},
 		request,
+		undefined,
+		undefined,
+		(read) => {
+			backups = read;
+		},
 	);
-	return { items, calls };
+	return { items, calls, backups };
 }
 
 const arrCases = [
@@ -67,7 +75,7 @@ it.each(
 		const include = includes[driver];
 		const calendar = `/api/${version}/calendar?start=2026-01-10T00%3A00%3A00.000Z&end=2026-01-24T00%3A00%3A00.000Z${include}`;
 		const missing = `/api/${version}/wanted/missing?page=1&pageSize=20&monitored=true${include}`;
-		const { items, calls } = await read(
+		const { items, calls, backups } = await read(
 			driver,
 			new Map<string, unknown>([
 				[
@@ -103,6 +111,13 @@ it.each(
 				],
 				[missing, { totalRecords: 3, records: [{ id: 5, ...arrRecord }] }],
 				[
+					`/api/${version}/system/backup`,
+					[
+						{ name: "older.zip", time: "2026-01-08T00:00:00Z" },
+						{ name: "newest.zip", time: "2026-01-09T23:00:00Z" },
+					],
+				],
+				[
 					calendar,
 					[
 						{
@@ -123,6 +138,7 @@ it.each(
 				`/api/${version}/health`,
 				`/api/${version}/queue?pageSize=50${queueIncludes[driver]}`,
 				`/api/${version}/history?page=1&pageSize=50&sortKey=date&sortDirection=descending`,
+				`/api/${version}/system/backup`,
 				missing,
 				calendar,
 			].sort(),
@@ -131,6 +147,13 @@ it.each(
 			expect(call.options?.method).toBeUndefined();
 			expect(call.options?.headers).toEqual({ "X-Api-Key": "synthetic-token" });
 		}
+		expect(backups).toEqual([
+			{
+				name: "System backup",
+				lastSuccessAt: "2026-01-09T23:00:00.000Z",
+				lastAttemptAt: null,
+			},
+		]);
 		expect(items).toEqual([
 			{
 				id: `${driver}:health:2`,
@@ -171,6 +194,71 @@ it.each(
 			},
 		]);
 		expect(JSON.stringify(items)).not.toContain("/private/path");
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each(
+	arrCases,
+)("marks %s backup dates not known without losing other readings", async (driver, version) => {
+	vi.useFakeTimers({ now: new Date("2026-01-10T00:00:00.000Z") });
+	try {
+		const include = includes[driver];
+		const backupPath = `/api/${version}/system/backup`;
+		const base = new Map<string, unknown>([
+			[
+				`/api/${version}/queue?pageSize=50${queueIncludes[driver]}`,
+				{ records: [] },
+			],
+			[`/api/${version}/health`, []],
+			[
+				`/api/${version}/wanted/missing?page=1&pageSize=20&monitored=true${include}`,
+				{ totalRecords: 0, records: [] },
+			],
+			[
+				`/api/${version}/calendar?start=2026-01-10T00%3A00%3A00.000Z&end=2026-01-24T00%3A00%3A00.000Z${include}`,
+				[],
+			],
+		]);
+		const cases: [string, unknown][] = [
+			["empty", []],
+			["future", [{ name: "future.zip", time: "2026-01-11T00:00:00Z" }]],
+			["malformed", [{ name: "bad.zip", time: "yesterday" }]],
+			["invalid", { records: [] }],
+			...([401, 403, 404] as const).map((status): [string, unknown] => [
+				`HTTP ${status}`,
+				new Error(`Provider returned HTTP ${status}`),
+			]),
+		];
+		for (const [kind, response] of cases) {
+			const { items, backups } = await read(
+				driver,
+				new Map([...base, [backupPath, response]]),
+			);
+			expect(items, kind).toHaveLength(1);
+			expect(items[0]?.status, kind).toBe("0 missing");
+			expect(backups, kind).toEqual([
+				{
+					name: expect.any(String),
+					lastSuccessAt: null,
+					lastAttemptAt: null,
+				},
+			]);
+			expect(JSON.stringify(items), kind).not.toContain("backups");
+		}
+		// A file dated in the future does not hide the older one that is real.
+		const { backups } = await read(
+			driver,
+			new Map([
+				...base,
+				[
+					backupPath,
+					[{ time: "2026-01-11T00:00:00Z" }, { time: "2026-01-08T00:00:00Z" }],
+				],
+			]),
+		);
+		expect(backups?.[0]?.lastSuccessAt).toBe("2026-01-08T00:00:00.000Z");
 	} finally {
 		vi.useRealTimers();
 	}
@@ -397,8 +485,19 @@ it("reads Prowlarr alerts and enabled indexers, and the subtitles Bazarr still m
 					{ enable: true },
 				],
 			],
+			[
+				"/api/v1/system/backup",
+				[{ name: "prowlarr.zip", time: "2026-01-09T00:00:00Z" }],
+			],
 		]),
 	);
+	expect(prowlarr.backups).toEqual([
+		{
+			name: "System backup",
+			lastSuccessAt: "2026-01-09T00:00:00.000Z",
+			lastAttemptAt: null,
+		},
+	]);
 	expect(prowlarr.items[0]).toMatchObject({
 		kind: "service",
 		status: "Error",
@@ -477,6 +576,9 @@ it("keeps existing readings when optional metadata endpoints fail or are unsuppo
 	);
 	expect(prowlarr.items).toHaveLength(1);
 	expect(prowlarr.items[0].detail).toBe("Still here");
+	expect(prowlarr.backups).toEqual([
+		{ name: "System backup", lastSuccessAt: null, lastAttemptAt: null },
+	]);
 
 	const bazarr = await read(
 		"bazarr",
@@ -973,6 +1075,16 @@ const homeStateList = [
 	{ entity_id: "person.sam", state: "home", attributes: {} },
 	{ entity_id: "device_tracker.phone", state: "home" },
 	{ entity_id: "sensor.bedroom", state: "21.5" },
+	{
+		entity_id: "sensor.backup_last_successful_automatic_backup",
+		state: "2026-01-09T23:00:00+00:00",
+		attributes: { friendly_name: "Translated success name" },
+	},
+	{
+		entity_id: "sensor.backup_last_attempted_automatic_backup",
+		state: "2026-01-10T00:00:00Z",
+		attributes: { friendly_name: "Translated attempt name" },
+	},
 ];
 
 it.each([
@@ -980,7 +1092,14 @@ it.each([
 	[true, "100%"],
 ])("lists devices without asking for rooms unless told to, states saved: %s", async (homeStates, lamp) => {
 	const request = vi.fn(async (_path: string) => homeStateList);
-	const items = await readMedia({ ...homeConfig, homeStates }, request);
+	const onBackups = vi.fn();
+	const items = await readMedia(
+		{ ...homeConfig, homeStates },
+		request,
+		undefined,
+		undefined,
+		onBackups,
+	);
 	// A template request with an ordinary token would count as a failed sign-in at every check.
 	expect(request.mock.calls.map(([path]) => path)).toEqual(["/api/states"]);
 	expect(items.map(({ name, detail }) => [name, detail])).toEqual([
@@ -988,7 +1107,91 @@ it.each([
 		["Fan", "Not reachable"],
 		["Movie", undefined],
 	]);
-	expect(JSON.stringify(items)).not.toMatch(/2026-12-24|sam|phone|21\.5/);
+	expect(onBackups).toHaveBeenCalledWith([
+		{
+			name: "Home Assistant automatic backup",
+			lastSuccessAt: "2026-01-09T23:00:00.000Z",
+			lastAttemptAt: "2026-01-10T00:00:00.000Z",
+		},
+	]);
+	expect(JSON.stringify(items)).not.toMatch(
+		/2026-12-24|sam|phone|21\.5|Translated/,
+	);
+});
+
+it.each([
+	"unknown",
+	"unavailable",
+	"2026-01-11T00:00:00Z",
+	"not-a-date",
+])("marks a Home Assistant backup state of %s as not known", async (state) => {
+	vi.useFakeTimers({ now: new Date("2026-01-10T00:00:00.000Z") });
+	try {
+		const onBackups = vi.fn();
+		const items = await readMedia(
+			homeConfig,
+			async () => [
+				{
+					entity_id: "sensor.backup_last_successful_automatic_backup",
+					state,
+				},
+				{
+					entity_id: "sensor.backup_last_attempted_automatic_backup",
+					state: "unavailable",
+				},
+			],
+			undefined,
+			undefined,
+			onBackups,
+		);
+		expect(items).toEqual([]);
+		expect(onBackups).toHaveBeenCalledWith([
+			{
+				name: "Home Assistant automatic backup",
+				lastSuccessAt: null,
+				lastAttemptAt: null,
+			},
+		]);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("reads backup sensors beside, not inside, Home Assistant room items", async () => {
+	const onBackups = vi.fn();
+	const items = await readMedia(
+		{ ...homeConfig, homeRooms: true },
+		async (_path, options) => {
+			const template = JSON.parse(String(options?.body)).template;
+			expect(template).toContain(
+				"sensor.backup_last_successful_automatic_backup",
+			);
+			expect(template).toContain(
+				"sensor.backup_last_attempted_automatic_backup",
+			);
+			return {
+				total: 0,
+				entities: [],
+				backupEntities: [
+					{
+						entity_id: "sensor.backup_last_successful_automatic_backup",
+						state: "2026-01-09T23:00:00Z",
+					},
+				],
+			};
+		},
+		undefined,
+		undefined,
+		onBackups,
+	);
+	expect(items).toEqual([]);
+	expect(onBackups).toHaveBeenCalledWith([
+		{
+			name: "Home Assistant automatic backup",
+			lastSuccessAt: "2026-01-09T23:00:00.000Z",
+			lastAttemptAt: null,
+		},
+	]);
 });
 
 it.each([

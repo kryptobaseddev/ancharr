@@ -4,6 +4,13 @@ import { Dialog } from "radix-ui";
 import type { ComponentProps, Ref } from "react";
 import { Button } from "./ui/button";
 
+/** Moves focus to the heading of a new step, with the dialog's title and progress in view above it. */
+export function focusStep(heading: HTMLElement | null) {
+	const scroller = heading?.closest?.(".hub-dialog-scroll");
+	if (scroller) scroller.scrollTop = 0;
+	heading?.focus({ preventScroll: !!scroller });
+}
+
 /** Dialog frame that scrolls its content under a Close button that stays in place. Close stays last in the tab order. */
 export function HubDialogContent({
 	className,

@@ -15,7 +15,7 @@ import {
 	ScheduleOffer,
 	SignInAddress,
 } from "./connection-manager";
-import { ProviderReadings } from "./connections";
+import { Health, ProviderReadings } from "./connections";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -28,6 +28,39 @@ const reading = (ok: boolean, msAgo: number) => ({
 	items: [],
 });
 const hour = 60 * 60_000;
+
+it("shows when the last backup succeeded, and says so when that is not known", () => {
+	const shown = (
+		ok: boolean,
+		backups: NonNullable<Provider["reading"]>["backups"],
+	) =>
+		renderToStaticMarkup(
+			<Health
+				provider={
+					{
+						id: "p",
+						driver: "sonarr",
+						name: "Sonarr",
+						baseUrl: "http://192.0.2.1",
+						updatedAt: at(0),
+						reading: { ...reading(ok, 0), backups },
+					} as Provider
+				}
+			/>,
+		);
+	const backup = { name: "System backup", lastAttemptAt: null };
+	expect(shown(true, [{ ...backup, lastSuccessAt: at(hour) }])).toContain(
+		`Last backup: <time dateTime="${at(hour)}">`,
+	);
+	expect(shown(true, [{ ...backup, lastSuccessAt: null }])).toContain(
+		"Last backup: not known",
+	);
+	// A service that reports none, or that did not answer, claims nothing.
+	expect(shown(true, undefined)).not.toContain("backup");
+	expect(shown(false, [{ ...backup, lastSuccessAt: null }])).not.toContain(
+		"backup",
+	);
+});
 
 it("tells unchecked, working, stale and failed connections apart from saved readings only", () => {
 	expect(connectionHealth({}, now)).toMatchObject({

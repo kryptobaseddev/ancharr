@@ -30,6 +30,7 @@ import {
 } from "./device-receipt";
 import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubService } from "./hub-data";
+import { focusStep } from "./hub-dialog";
 import type { DesktopPage } from "./hub-navigation";
 import { Details } from "./hub-panels";
 import { receipt } from "./kind-choice";
@@ -288,7 +289,7 @@ export function AddService({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
-		if (moved.current) heading.current?.focus();
+		if (moved.current) focusStep(heading.current);
 		moved.current = true;
 	}, [step]);
 

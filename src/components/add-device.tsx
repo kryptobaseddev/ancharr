@@ -38,6 +38,7 @@ import {
 } from "./device-receipt";
 import { DeviceReceiptList } from "./device-receipt-list";
 import type { HubHost } from "./hub-data";
+import { focusStep } from "./hub-dialog";
 import { Details } from "./hub-panels";
 import { KindChoice, receipt } from "./kind-choice";
 import { OfflineReadOnlyNotice } from "./offline-notice";
@@ -398,7 +399,7 @@ export function AddDevice({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
-		if (moved.current) heading.current?.focus();
+		if (moved.current) focusStep(heading.current);
 		moved.current = true;
 	}, [step]);
 

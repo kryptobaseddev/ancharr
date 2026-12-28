@@ -3,8 +3,13 @@ import { z } from "zod";
 import { untrusted } from "#/lib/discovery/text";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { asHostName, seenDevice } from "./infra.server";
-import { ProviderError, type ProviderReader } from "./provider-fetch.server";
 import {
+	backupDate,
+	ProviderError,
+	type ProviderReader,
+} from "./provider-fetch.server";
+import {
+	type BackupReading,
 	type Driver,
 	folderLabel,
 	homeEntityPrefix,
@@ -109,6 +114,23 @@ async function optional<T>(read: () => Promise<T>): Promise<T | undefined> {
 	} catch {
 		return undefined;
 	}
+}
+
+/** The newest backup the service still has; a file with a date is a backup that finished. */
+const arrBackupSchema = z.array(z.object({ time: z.unknown().optional() }));
+
+function arrBackups(value: unknown, now: number): BackupReading[] {
+	const dates = (arrBackupSchema.safeParse(value).data ?? [])
+		.map(({ time }) => backupDate(time, now))
+		.filter((date) => date !== null)
+		.sort();
+	return [
+		{
+			name: "System backup",
+			lastSuccessAt: dates.at(-1) ?? null,
+			lastAttemptAt: null,
+		},
+	];
 }
 
 const healthSchema = z.array(
@@ -302,6 +324,7 @@ async function readArr(
 	config: Config,
 	request: Request,
 	version: "v1" | "v3",
+	onBackups: Parameters<ProviderReader>[4],
 ): Promise<ReadingItem[]> {
 	const driver = config.driver;
 	const options = { headers: apiKey(config.token) };
@@ -324,6 +347,9 @@ async function readArr(
 		end: new Date(end).toISOString(),
 	});
 	const queuePath = `/api/${version}/queue?pageSize=50`;
+	const backups = optional(() =>
+		request(`/api/${version}/system/backup`, options),
+	);
 	const [queue, health, missing, calendar, history] = await Promise.all([
 		// With the library folders the answer can pass the size limit; the queue matters more.
 		optional(() => request(`${queuePath}${queueInclude}`, options)).then(
@@ -403,6 +429,7 @@ async function readArr(
 			];
 		},
 	);
+	onBackups?.(arrBackups(await backups, now));
 	return [
 		// First, so a full list never cuts a warning off.
 		...healthItems(driver, health),
@@ -1268,11 +1295,40 @@ const homeReadingSchema = homeEntitySchema.extend({
 		.catch(undefined),
 });
 type HomeReading = z.output<typeof homeReadingSchema>;
+// Default IDs depend on the creation language; on other systems the sensors may be absent, so nothing is reported.
+const homeBackupEntities = {
+	lastSuccessAt: "sensor.backup_last_successful_automatic_backup",
+	lastAttemptAt: "sensor.backup_last_attempted_automatic_backup",
+} as const;
 /** `total` counts every device of the listed domains, also those past the cap. */
 const homeRoomsSchema = z.object({
 	total: z.number().int().min(0),
 	entities: z.array(homeReadingSchema),
+	backupEntities: z.array(homeReadingSchema).max(2).optional().catch(undefined),
 });
+
+function homeBackups(
+	entities: HomeReading[] | undefined,
+	now: number,
+): BackupReading[] | undefined {
+	if (
+		!entities?.some(
+			({ entity_id }) =>
+				entity_id === homeBackupEntities.lastSuccessAt ||
+				entity_id === homeBackupEntities.lastAttemptAt,
+		)
+	)
+		return;
+	const date = (id: string) =>
+		backupDate(entities.find((entity) => entity.entity_id === id)?.state, now);
+	return [
+		{
+			name: "Home Assistant automatic backup",
+			lastSuccessAt: date(homeBackupEntities.lastSuccessAt),
+			lastAttemptAt: date(homeBackupEntities.lastAttemptAt),
+		},
+	];
+}
 
 export const homeEntityName = ({
 	entity_id,
@@ -1355,12 +1411,13 @@ const activeStates = new Set([
 ]);
 
 /**
- * One documented, read-only template request returns JSON for the listed domains only, so no person or
- * tracker is asked about. Without states it still says which devices do not answer.
+ * One documented, read-only template request returns JSON for the listed domains and the two fixed backup
+ * sensors only, so no person or tracker is asked about. Without states it still says which devices do not answer.
  */
 function homeTemplate(includeStates: boolean): string {
 	return `{% set domains = ${JSON.stringify(namedDomains)} %}
-{% set ns = namespace(entities=[], total=0) %}
+{% set backupIds = ${JSON.stringify(Object.values(homeBackupEntities))} %}
+{% set ns = namespace(entities=[], total=0, backups=[]) %}
 {% for domain in domains %}
   {% for entity in states[domain] | sort(attribute="entity_id") %}
     {% set ns.total = ns.total + 1 %}
@@ -1377,7 +1434,10 @@ function homeTemplate(includeStates: boolean): string {
     {% endif %}
   {% endfor %}
 {% endfor %}
-{{ {"total": ns.total, "entities": ns.entities} | to_json }}`;
+{% for entity in states.sensor if entity.entity_id in backupIds %}
+  {% set ns.backups = ns.backups + [{"entity_id": entity.entity_id, "state": entity.state}] %}
+{% endfor %}
+{{ {"total": ns.total, "entities": ns.entities, "backupEntities": ns.backups} | to_json }}`;
 }
 
 function homeState(entity: HomeReading): string | undefined {
@@ -1440,11 +1500,17 @@ async function homeEntities(
 			if (!/HTTP 400$/.test(message)) throw error;
 		}
 	}
-	const listed = parse(
+	const states = parse(
 		z.array(homeReadingSchema),
 		await request("/api/states", { headers }),
 		"Home Assistant",
-	)
+	);
+	const backupEntities = states.filter(
+		({ entity_id }) =>
+			entity_id === homeBackupEntities.lastSuccessAt ||
+			entity_id === homeBackupEntities.lastAttemptAt,
+	);
+	const listed = states
 		.filter((entity) => homeRank(entity) >= 0)
 		.sort(
 			(a, b) =>
@@ -1455,7 +1521,7 @@ async function homeEntities(
 				? entity
 				: { ...entity, state: undefined },
 		);
-	return { total: listed.length, entities: listed };
+	return { total: listed.length, entities: listed, backupEntities };
 }
 
 /**
@@ -1511,8 +1577,13 @@ async function readHomeAssistant(
 	config: Config,
 	request: Request,
 	onDevices: Parameters<ProviderReader>[2],
+	onBackups: Parameters<ProviderReader>[4],
 ): Promise<ReadingItem[]> {
-	const { total, entities: listed } = await homeEntities(config, request);
+	const {
+		total,
+		entities: listed,
+		backupEntities,
+	} = await homeEntities(config, request);
 	if (config.homeNetwork === true && onDevices)
 		onDevices(await homeNetworkDevices(config, request));
 	const entities = listed
@@ -1578,6 +1649,8 @@ async function readHomeAssistant(
 			},
 		};
 	});
+	const backups = homeBackups(backupEntities, Date.now());
+	if (backups) onBackups?.(backups);
 	return [
 		...rooms,
 		...named,
@@ -1892,8 +1965,10 @@ const prowlarrIndexersSchema = z.array(z.object({ enable: z.boolean() }));
 async function readProwlarr(
 	config: Config,
 	request: Request,
+	onBackups: Parameters<ProviderReader>[4],
 ): Promise<ReadingItem[]> {
 	const options = { headers: apiKey(config.token) };
+	const backups = optional(() => request("/api/v1/system/backup", options));
 	const [health, indexers] = await Promise.all([
 		request("/api/v1/health", options),
 		optional(async () =>
@@ -1905,6 +1980,7 @@ async function readProwlarr(
 		),
 	]);
 	const enabled = indexers?.filter(({ enable }) => enable).length;
+	onBackups?.(arrBackups(await backups, Date.now()));
 	return [
 		...healthItems(config.driver, health),
 		...(enabled === undefined
@@ -1920,15 +1996,21 @@ async function readProwlarr(
 	];
 }
 
-export const readMedia: ProviderReader = async (config, request, onDevices) => {
+export const readMedia: ProviderReader = async (
+	config,
+	request,
+	onDevices,
+	_onVitals,
+	onBackups,
+) => {
 	switch (config.driver) {
 		case "radarr":
 		case "sonarr":
-			return readArr(config, request, "v3");
+			return readArr(config, request, "v3", onBackups);
 		case "lidarr":
-			return readArr(config, request, "v1");
+			return readArr(config, request, "v1", onBackups);
 		case "prowlarr":
-			return readProwlarr(config, request);
+			return readProwlarr(config, request, onBackups);
 		case "bazarr":
 			return readBazarr(config, request);
 		case "overseerr":
@@ -1940,7 +2022,7 @@ export const readMedia: ProviderReader = async (config, request, onDevices) => {
 		case "jellyfin":
 			return readJellyfin(config, request);
 		case "home-assistant":
-			return readHomeAssistant(config, request, onDevices);
+			return readHomeAssistant(config, request, onDevices, onBackups);
 		case "sabnzbd":
 			return readSabnzbd(config, request);
 		case "nzbget":

@@ -7,6 +7,7 @@ import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { checkHostname } from "./add-device-plan";
+import { focusStep } from "./hub-dialog";
 import { Details, type Fields } from "./hub-panels";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
@@ -523,7 +524,7 @@ export function RouteSetup({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: stage is the trigger; move focus to the new step heading.
 	useEffect(() => {
-		if (moved.current) heading.current?.focus();
+		if (moved.current) focusStep(heading.current);
 		moved.current = true;
 	}, [stage]);
 

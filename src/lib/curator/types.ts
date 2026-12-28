@@ -108,6 +108,13 @@ export const thresholds = {
 	fullWithinDays: 30,
 	/** A stopped backup tool is reported after this long. */
 	backupStoppedMs: day,
+	/** A backup is late after three times its usual gap, or after this long while that is unknown. */
+	backupLateMs: 8 * day,
+	/**
+	 * Backups closer together than this do not tell the usual gap, and an attempt younger than this
+	 * may still be running.
+	 */
+	backupApartMs: 0.5 * day,
 	/** A scan this late was missed. It then waits for a quiet moment. */
 	missedScanMs: 60 * minute,
 	/** A question can be answered with yes only while the last finished check is this recent. */

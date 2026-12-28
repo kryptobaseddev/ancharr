@@ -130,12 +130,14 @@ import {
 } from "./types";
 import { findDuplicates, overviewFact, overviewSlug } from "./upkeep";
 import {
+	type BackupHistory,
 	connectedHosts,
 	findProblems,
 	type OutageHistory,
 	originOf,
 	type Problem,
 	type StorageHistory,
+	trackBackupDates,
 	trackBackups,
 	trackConclusions,
 	trackOutages,
@@ -412,6 +414,7 @@ async function tellUnfinished(
 		conclusions: [],
 		forecasts: [],
 		stoppedBackups: [],
+		lateBackups: [],
 		neverSeen: [],
 		leftBehind: [],
 		recent: [],
@@ -1222,6 +1225,10 @@ async function report(
 		defaultRoutineOptions.storageWarnPercent,
 	);
 	const backups = trackBackups(readState("backups", {}), providers, now);
+	const backupDates = trackBackupDates(
+		readState<BackupHistory>("backupDates", {}),
+		providers,
+	);
 	const sightings = readSightings();
 	const enoughLooks =
 		looksSince(new Date(now.getTime() - 7 * day)) >= thresholds.absentLooks;
@@ -1252,6 +1259,7 @@ async function report(
 		conclusions: conclusions.confirmed,
 		forecasts: storage.forecasts,
 		stoppedBackups: backups.stopped,
+		lateBackups: backupDates.late,
 		neverSeen: enoughLooks
 			? (said.inventory.hosts ?? [])
 					.filter(
@@ -1304,6 +1312,7 @@ async function report(
 	writeState("conclusions", conclusions.since);
 	writeState("storage", storage.history);
 	writeState("backups", backups.since);
+	writeState("backupDates", backupDates.history);
 	// Watched devices that missed an answer and are not reported yet speak for their connections.
 	const usual = usualAddresses(archive, sightings);
 	writeState("held", {

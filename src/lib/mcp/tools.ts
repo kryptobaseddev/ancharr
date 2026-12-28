@@ -35,7 +35,7 @@ import {
 	overseerrReviewInputSchema,
 	prepareOverseerrReview,
 } from "#/lib/adapters/overseerr-review.server";
-import type { Driver, ReadingItem } from "#/lib/adapters/providers";
+import type { Driver, Provider, ReadingItem } from "#/lib/adapters/providers";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
 import {
 	approveSceneControl,
@@ -415,6 +415,16 @@ export const domainDrivers = {
 	storage: ["synology", "ugreen"],
 	smarthome: ["home-assistant"],
 } as const satisfies Record<string, readonly Driver[]>;
+/** Backup dates as the service reports them. An unknown one says so, so nobody reads it as fine. */
+const backupsOf = ({ reading }: Pick<Provider, "reading">) =>
+	reading?.backups && {
+		backups: reading.backups.map(({ name, lastSuccessAt, lastAttemptAt }) => ({
+			name,
+			lastSuccessAt: lastSuccessAt ?? "not known",
+			lastAttemptAt: lastAttemptAt ?? "not known",
+		})),
+	};
+
 export type HubDomain = keyof typeof domainDrivers;
 export const hubDomains = Object.keys(domainDrivers) as HubDomain[];
 
@@ -467,6 +477,7 @@ async function readDomainStatus(
 						? Math.max(0, Math.round((now - checked) / 60_000))
 						: null,
 					detail: provider.reading?.detail ?? "Never checked",
+					...backupsOf(provider),
 					items: items.length,
 					byStatus,
 				};
@@ -674,6 +685,7 @@ const routineActions: Action[] = [
 						ok: provider.reading?.ok ?? null,
 						checkedAt: provider.reading?.checkedAt ?? null,
 						detail: provider.reading?.detail ?? "Never checked",
+						...backupsOf(provider),
 						totalItems: matching.length,
 						nextOffset:
 							offset + limit < matching.length ? offset + limit : null,

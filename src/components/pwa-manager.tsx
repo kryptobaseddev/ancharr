@@ -247,7 +247,7 @@ export function PwaManager() {
 		wasOnline.current = online;
 		if (!online) {
 			setAnnouncement(
-				"You are offline. Showing last-known data in read-only mode; changes are disabled.",
+				"You are offline. What you see is the last known state, and changes are disabled.",
 			);
 		} else {
 			setAnnouncement("Connection restored. Refreshing workspace.");

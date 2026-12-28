@@ -379,6 +379,19 @@ export function Health({ provider }: { provider: Provider }) {
 					)}
 				</span>
 			)}
+			{reading?.ok &&
+				reading.backups?.slice(0, 5).map((backup, _, { length }) => (
+					<span key={backup.name} className="hub-caption">
+						{length > 1 ? `Last backup, ${backup.name}: ` : "Last backup: "}
+						{backup.lastSuccessAt ? (
+							<time dateTime={backup.lastSuccessAt}>
+								{new Date(backup.lastSuccessAt).toLocaleString()}
+							</time>
+						) : (
+							"not known"
+						)}
+					</span>
+				))}
 		</div>
 	);
 }

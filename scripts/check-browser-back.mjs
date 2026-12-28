@@ -237,6 +237,14 @@ async function check(b, name, owner) {
 					});
 				});
 			}
+			/** A new step shows the title of its window, also when the step before was scrolled down. */
+			const titleShown = async () => {
+				const [frame, title] = [
+					await dialog.boundingBox(),
+					await dialog.getByRole("heading").first().boundingBox(),
+				];
+				assert.ok(title.y >= frame.y, "the dialog title is out of view");
+			};
 			const start = async (hash) => {
 				await page.goto("about:blank");
 				await page.goto(base + "/" + hash);
@@ -267,6 +275,7 @@ async function check(b, name, owner) {
 				await h("Choose a hostname").waitFor();
 				await page.waitForTimeout(150);
 				assert.equal(await depth(), 2);
+				await titleShown();
 				const label = dialog.locator("input:visible").first();
 				await label.fill("proofbox");
 				await dialog.locator("button[type=submit]").click();

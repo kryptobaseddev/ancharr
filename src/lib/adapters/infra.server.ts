@@ -1668,6 +1668,7 @@ export const readInfra: ProviderReader = async (
 	request,
 	onDevices,
 	onVitals,
+	onBackups,
 ) => {
 	switch (config.driver) {
 		case "technitium":
@@ -1694,7 +1695,7 @@ export const readInfra: ProviderReader = async (
 			return opnsense(config.identity, config.token, request, onDevices);
 		case "synology":
 		case "ugreen":
-			return readNas(config, request, onDevices, onVitals);
+			return readNas(config, request, onDevices, onVitals, onBackups);
 		default:
 			throw new Error("Unsupported infrastructure driver");
 	}

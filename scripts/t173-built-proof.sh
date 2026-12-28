@@ -13,7 +13,7 @@ set -euo pipefail
 : "${BASE_URL:?}" "${COOKIE:?}" "${DB:?}"
 RANGE="${RANGE:-192.168.250.0/24}"
 API="$BASE_URL/api/ai/settings?agent"
-post() { curl -sS -X POST "$API" -H "Content-Type: application/json" -H "Cookie: $COOKIE" -H "Origin: $BASE_URL" --data "$1"; }
+post() { curl -sS -X POST "$API" -H "Content-Type: application/json" -H "Cookie: $COOKIE" -H "Origin: $BASE_URL" -H "X-Ancharr-Expected-Organization: home" --data "$1"; }
 get() { curl -sS "$API&run=$1" -H "Cookie: $COOKIE"; }
 field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=process.argv[1].split(".").reduce((o,k)=>o?.[k],JSON.parse(s));process.stdout.write(v==null?"":String(v))})' "$1"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -46,7 +46,7 @@ fi
 # the code twice, so the route's change must reach a scan it never saw. Setting the row to running
 # is what a restart leaves behind; the plugin's timer then takes the run (within 15 seconds).
 first_owner=$(sort -u "$owners" | head -1)
-ranges() { curl -sS -X POST "$BASE_URL/api/providers" -H "Content-Type: application/json" -H "Cookie: $COOKIE" -H "Origin: $BASE_URL" --data "{\"action\":\"$1\",\"cidr\":\"$RANGE\"}"; }
+ranges() { curl -sS -X POST "$BASE_URL/api/providers" -H "Content-Type: application/json" -H "Cookie: $COOKIE" -H "Origin: $BASE_URL" -H "X-Ancharr-Expected-Organization: home" --data "{\"action\":\"$1\",\"cidr\":\"$RANGE\"}"; }
 hosts() { sqlite3 "$DB" "SELECT COUNT(*) FROM discovery_hosts WHERE run_id = '$scan'"; }
 run_status() { sqlite3 "$DB" "SELECT status || ':' || COALESCE(pause_reason, '') FROM setup_runs WHERE id = '$run'"; }
 # Leave the run as a restart does, and wait until the plugins' copy scans it. $1: the last scan.

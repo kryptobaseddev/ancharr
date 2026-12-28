@@ -181,6 +181,15 @@ it("maps every connection driver to exactly one hub area and reports unknown are
 									ok: true,
 									checkedAt,
 									detail: "ok",
+									...(driver === "synology" && {
+										backups: [
+											{
+												name: "Nightly",
+												lastSuccessAt: null,
+												lastAttemptAt: checkedAt,
+											},
+										],
+									}),
 									items: [
 										{
 											id: "a",
@@ -230,6 +239,10 @@ it("maps every connection driver to exactly one hub area and reports unknown are
 	const nas = all
 		.flatMap((area: { connections: { driver: string }[] }) => area.connections)
 		.find((entry: { driver: string }) => entry.driver === "synology");
+	expect(nas.backups).toEqual([
+		{ name: "Nightly", lastSuccessAt: "not known", lastAttemptAt: checkedAt },
+	]);
+	expect(media[0].connections[0]).not.toHaveProperty("backups");
 	expect(nas.exportedAt).toBe("2025-01-01T00:00:00.000Z");
 	expect(nas.ageMinutes).toBeGreaterThan(60 * 24 * 300);
 	expect(JSON.stringify(all)).not.toMatch(/credential|password|token|apiKey/i);

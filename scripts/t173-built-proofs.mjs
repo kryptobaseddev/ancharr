@@ -111,7 +111,8 @@ function isolation(fresh) {
 		const rows = mounts.filter((row) => row.path === dir);
 		assert(rows.length === 1 && realpathSync(dir) === dir);
 		const [row] = rows;
-		assert(row.fs === "tmpfs" && row.source === "tmpfs" && row.root === "/");
+		// Docker engines name the source of a tmpfs mount "tmpfs" or "none".
+		assert(row.fs === "tmpfs" && ["tmpfs", "none"].includes(row.source) && row.root === "/");
 		assert(["rw", "nosuid", "nodev", "noexec"].every((flag) => row.flags.includes(flag)));
 		if (fresh) assert.equal(readdirSync(dir).length, 0);
 	}

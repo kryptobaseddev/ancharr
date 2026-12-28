@@ -424,6 +424,16 @@ it("exposes briefing tools to agents and turns custom-check proposals into owner
 		await tools.invokeAction("connections_readings", { kind: "drive" }, "mcp")
 	).result as { items: unknown[] }[];
 	expect(readings[0].items).toHaveLength(1);
+	expect(readings[0]).not.toHaveProperty("backups");
+	saveReading("nas", "ugreen", {
+		...volume(96),
+		backups: [{ name: "Nightly", lastSuccessAt: null, lastAttemptAt: null }],
+	});
+	expect(
+		(await tools.invokeAction("connections_readings", {}, "mcp")).result,
+	).toMatchObject([
+		{ backups: [{ name: "Nightly", lastSuccessAt: "not known" }] },
+	]);
 	saveReading("nas", "beszel", {
 		...volume(96),
 		items: [

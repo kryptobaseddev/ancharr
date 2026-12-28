@@ -5,7 +5,7 @@ import {
 	normalizeStoredNasReading,
 	readNas,
 } from "./nas.server";
-import type { Driver, Reading, ReadingItem } from "./providers";
+import type { BackupReading, Driver, Reading, ReadingItem } from "./providers";
 
 type Call = { path: string; options?: RequestInit };
 
@@ -22,11 +22,17 @@ async function read(driver: Driver, value: unknown, token?: string) {
 		calls.push({ path, options });
 		return value;
 	});
+	let backups: BackupReading[] | undefined;
 	const items = await readNas(
 		{ driver, baseUrl: "http://10.255.0.20:9180", token },
 		request,
+		undefined,
+		undefined,
+		(read) => {
+			backups = read;
+		},
 	);
-	return { items, calls };
+	return { items, calls, backups };
 }
 
 const synologyExport = {
@@ -56,9 +62,22 @@ const synologyExport = {
 };
 
 it("reads the Synology export with one GET and maps official MIB codes", async () => {
-	const { items, calls } = await read(
+	const { items, calls, backups } = await read(
 		"synology",
-		synologyExport,
+		{
+			...synologyExport,
+			backups: [
+				{
+					name: "Overdue but successful",
+					lastSuccessAt: "2025-12-01T00:00:00Z",
+				},
+				{
+					name: "Failed attempt",
+					lastSuccessAt: "2026-01-09T11:00:00Z",
+					lastAttemptAt: "2026-01-10T11:00:00Z",
+				},
+			],
+		},
 		"synthetic-export-token",
 	);
 	expect(calls).toEqual([
@@ -68,6 +87,18 @@ it("reads the Synology export with one GET and maps official MIB codes", async (
 		},
 	]);
 	const labels = { exported: "2026-01-10T11:58:00.000Z" };
+	expect(backups).toEqual([
+		{
+			name: "Overdue but successful",
+			lastSuccessAt: "2025-12-01T00:00:00.000Z",
+			lastAttemptAt: null,
+		},
+		{
+			name: "Failed attempt",
+			lastSuccessAt: "2026-01-09T11:00:00.000Z",
+			lastAttemptAt: "2026-01-10T11:00:00.000Z",
+		},
+	]);
 	expect(items).toEqual([
 		{
 			id: "synology:disk:Drive 1",
@@ -228,7 +259,7 @@ it("marks an old export stale instead of presenting it as current", async () => 
 });
 
 it("reads UGREEN volume usage without claiming drive health", async () => {
-	const { items, calls } = await read("ugreen", {
+	const { items, calls, backups } = await read("ugreen", {
 		format: "ancharr.nas-export.v1",
 		source: "ugreen-openapi",
 		generatedAt: "2026-01-10T11:59:00.000Z",
@@ -243,8 +274,21 @@ it("reads UGREEN volume usage without claiming drive health", async () => {
 			},
 			{ name: "volume2", total_bytes: 0, used_bytes: 0 },
 		],
+		backups: [
+			{
+				name: "UGREEN owner export",
+				lastSuccessAt: "2026-01-10T10:00:00Z",
+			},
+		],
 	});
 	expect(calls).toEqual([{ path: NAS_EXPORT_PATH, options: {} }]);
+	expect(backups).toEqual([
+		{
+			name: "UGREEN owner export",
+			lastSuccessAt: "2026-01-10T10:00:00.000Z",
+			lastAttemptAt: null,
+		},
+	]);
 	expect(items).toEqual([
 		{
 			id: "ugreen:volume:volume1",
@@ -269,6 +313,74 @@ it("reads UGREEN volume usage without claiming drive health", async () => {
 			labels: { exported: "2026-01-10T11:59:00.000Z", type: "volume" },
 		},
 	]);
+});
+
+it.each([
+	["unknown", "unknown"],
+	["future", "2026-01-11T00:00:00Z"],
+	["malformed", "yesterday"],
+	["wrong type", 42],
+] satisfies [
+	string,
+	unknown,
+][])("marks a %s NAS backup date as not known", async (_kind, lastSuccessAt) => {
+	const { backups } = await read("synology", {
+		...synologyExport,
+		backups: [{ name: "Unknown date", lastSuccessAt }],
+	});
+	expect(backups).toEqual([
+		{ name: "Unknown date", lastSuccessAt: null, lastAttemptAt: null },
+	]);
+});
+
+it.each([
+	["five minutes of clock difference", "2026-01-10T12:05:00.000Z", true],
+	["more than five minutes", "2026-01-10T12:05:00.001Z", false],
+] satisfies [
+	string,
+	string,
+	boolean,
+][])("accepts %s only within the shared backup date limit", async (_kind, lastSuccessAt, accepted) => {
+	const { backups } = await read("synology", {
+		...synologyExport,
+		backups: [{ name: "Clock check", lastSuccessAt }],
+	});
+	expect(backups?.[0]?.lastSuccessAt).toBe(accepted ? lastSuccessAt : null);
+});
+
+it("turns a malformed individual NAS backup entry into an unknown reading", async () => {
+	const { items, backups } = await read("synology", {
+		...synologyExport,
+		backups: [
+			"not-an-entry",
+			{ name: 42, lastSuccessAt: "yesterday" },
+			{ name: "Still readable", lastSuccessAt: "2026-01-10T10:00:00Z" },
+		],
+	});
+	expect(items).toHaveLength(5);
+	expect(backups).toEqual([
+		{ name: "Backup 1", lastSuccessAt: null, lastAttemptAt: null },
+		{ name: "Backup 2", lastSuccessAt: null, lastAttemptAt: null },
+		{
+			name: "Still readable",
+			lastSuccessAt: "2026-01-10T10:00:00.000Z",
+			lastAttemptAt: null,
+		},
+	]);
+});
+
+it("bounds owner-exported backups without changing NAS item counts", async () => {
+	const { items, backups } = await read("synology", {
+		...synologyExport,
+		backups: Array.from({ length: 201 }, (_, index) => ({
+			name: `Backup ${index}`,
+			lastSuccessAt: "2026-01-10T10:00:00Z",
+		})),
+	});
+	expect(items).toHaveLength(5);
+	expect(backups).toHaveLength(200);
+	expect(backups?.at(-1)?.name).toBe("Backup 199");
+	expect(JSON.stringify(items)).not.toContain("backups");
 });
 
 it.each([
@@ -458,6 +570,10 @@ it.each([
 	{ ...synologyV2, disks: [{ name: "Drive 1", state: "ok" }] },
 	{ ...synologyV2, disks: [{ name: "Drive 1" }] },
 	{ ...synologyV2, extra: true },
+	{
+		...synologyV2,
+		backups: [{ name: "Not v2", lastSuccessAt: "2026-01-10T10:00:00Z" }],
+	},
 	{ ...synologyV2, collectors: undefined },
 	{ ...synologyV2, pools: [{ ...synologyV2.pools[0], freeBytes: -1 }] },
 	{ ...synologyV2, generatedAt: "soon" },

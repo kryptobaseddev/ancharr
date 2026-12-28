@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { ProviderReader } from "./provider-fetch.server";
-import type { Reading, ReadingItem } from "./providers";
+import { backupDate, type ProviderReader } from "./provider-fetch.server";
+import type { BackupReading, Reading, ReadingItem } from "./providers";
 
 /**
  * Read-only NAS telemetry from a user-configured local export (no vendor firmware endpoints).
@@ -11,8 +11,11 @@ import type { Reading, ReadingItem } from "./providers";
  * - UGREEN documents storage volumes only through the UGOS Pro Local Open API, a Unix socket
  *   for native apps on the NAS (GET /v1/storage/volumes, permission STORAGE.GET_VOLUME).
  *
- * The admin runs their own exporter on the LAN that copies those official values unchanged into
- * this JSON document and serves it on a private address. Ancharr only GETs it:
+ * Neither vendor interface reports backup times. Only v1 accepts an optional owner-exported
+ * "backups": [{ "name", "lastSuccessAt", "lastAttemptAt"? }] list; v2 remains unchanged.
+ *
+ * The admin runs their own exporter on the LAN that copies those official values and any backup outcomes
+ * unchanged into this JSON document and serves it on a private address. Ancharr only GETs it:
  *
  *   GET <baseUrl>/ancharr-nas-export.json   (optional Authorization: Bearer <token>)
  *
@@ -81,6 +84,11 @@ const raidStatus: Record<number, string> = {
 };
 
 const name = z.string().trim().min(1).max(120);
+const backup = z.object({
+	name: z.unknown(),
+	lastSuccessAt: z.unknown().optional(),
+	lastAttemptAt: z.unknown().optional(),
+});
 const bytes = z.number().int().nonnegative().optional();
 const exportBase = {
 	format: z.literal("ancharr.nas-export.v1"),
@@ -119,6 +127,7 @@ const synologySchema = z.object({
 			temperature: z.number().min(-40).max(150).optional(),
 		})
 		.optional(),
+	backups: z.array(z.unknown()).optional().catch(undefined),
 });
 const ugreenSchema = z.object({
 	...exportBase,
@@ -136,6 +145,7 @@ const ugreenSchema = z.object({
 		)
 		.max(MAX_ITEMS)
 		.default([]),
+	backups: z.array(z.unknown()).optional().catch(undefined),
 });
 
 /** Shown when DSM reports a Healthy disk whose own state is failed, uninitialized or unknown. */
@@ -172,6 +182,28 @@ function freshness(generatedAt: string, now: number): Record<string, string> {
 		exported: generatedAt,
 		...(age > STALE_AFTER_MS && { freshness: "Stale export" }),
 	};
+}
+
+function nasBackups(
+	value: unknown[] | undefined,
+	now: number,
+): BackupReading[] | undefined {
+	const backups = value?.slice(0, MAX_ITEMS).map((entry, index) => {
+		const parsed = backup.safeParse(entry);
+		const fallback = `Backup ${index + 1}`;
+		if (!parsed.success)
+			return { name: fallback, lastSuccessAt: null, lastAttemptAt: null };
+		return {
+			name: name.safeParse(parsed.data.name).data ?? fallback,
+			lastSuccessAt: backupDate(parsed.data.lastSuccessAt, now),
+			lastAttemptAt: backupDate(parsed.data.lastAttemptAt, now),
+		};
+	});
+	// The name is what tells backups apart over time, so each counts once.
+	return backups?.filter(
+		({ name }, index) =>
+			backups.findIndex((other) => other.name === name) === index,
+	);
 }
 
 /**
@@ -248,10 +280,11 @@ function synology(
 	value: unknown,
 	now: number,
 	onVitals: Parameters<ProviderReader>[3],
+	onBackups: Parameters<ProviderReader>[4],
 ): ReadingItem[] {
 	const parsed = synologySchema.safeParse(value);
 	if (!parsed.success) throw new Error("Invalid Synology export");
-	const { disks, raids, system, generatedAt } = parsed.data;
+	const { disks, raids, system, generatedAt, backups } = parsed.data;
 	if (system)
 		onVitals?.({
 			cpu: system.cpuUtilization,
@@ -259,6 +292,8 @@ function synology(
 			temperature: system.temperature,
 		});
 	const labels = freshness(generatedAt, now);
+	const backupReadings = nasBackups(backups, now);
+	if (backupReadings) onBackups?.(backupReadings);
 	return [
 		...disks.map((disk): ReadingItem => {
 			const health =
@@ -303,11 +338,17 @@ function synology(
 	].slice(0, MAX_ITEMS);
 }
 
-function ugreen(value: unknown, now: number): ReadingItem[] {
+function ugreen(
+	value: unknown,
+	now: number,
+	onBackups: Parameters<ProviderReader>[4],
+): ReadingItem[] {
 	const parsed = ugreenSchema.safeParse(value);
 	if (!parsed.success) throw new Error("Invalid UGREEN export");
-	const { volumes, generatedAt } = parsed.data;
+	const { volumes, generatedAt, backups } = parsed.data;
 	const labels = freshness(generatedAt, now);
+	const backupReadings = nasBackups(backups, now);
+	if (backupReadings) onBackups?.(backupReadings);
 	return volumes.slice(0, MAX_ITEMS).map((volume) => {
 		const cap = capacity(volume.used_bytes, volume.total_bytes);
 		const progress =
@@ -554,6 +595,7 @@ export const readNas: ProviderReader = async (
 	request,
 	_onDevices,
 	onVitals,
+	onBackups,
 ) => {
 	const value = await request(
 		NAS_EXPORT_PATH,
@@ -569,8 +611,8 @@ export const readNas: ProviderReader = async (
 	if (config.driver === "synology")
 		return v2Export
 			? v2("synology", value, now)
-			: synology(value, now, onVitals);
+			: synology(value, now, onVitals, onBackups);
 	if (config.driver === "ugreen")
-		return v2Export ? v2("ugreen", value, now) : ugreen(value, now);
+		return v2Export ? v2("ugreen", value, now) : ugreen(value, now, onBackups);
 	throw new Error("Unsupported NAS driver");
 };

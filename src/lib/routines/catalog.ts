@@ -651,7 +651,7 @@ export const curatorRoutines: readonly (Omit<RoutineDef, "id" | "evaluate"> & {
 		id: "device-check",
 		title: "Device check",
 		description:
-			"Looks at your recorded devices and services, asks the ones that are always on for a sign of life every 10 minutes, and follows routes, certificates, storage growth and stopped backup tools. Ancharr cannot see backup dates yet, so it never calls a backup fine.",
+			"Looks at your recorded devices and services, asks the ones that are always on for a sign of life every 10 minutes, and follows routes, certificates, storage growth and backups. Where a service reports when its last backup succeeded, a late or failed one is reported. A date that is not known is never called fine.",
 		category: "health",
 		defaultIntervalMinutes: 60,
 	},

@@ -72,6 +72,7 @@ export interface WorkflowInput {
 	conclusions: readonly Conclusion[];
 	forecasts: readonly Forecast[];
 	stoppedBackups: readonly StoppedBackup[];
+	lateBackups: readonly LateBackup[];
 	/** Recorded devices no look has ever had an answer from. */
 	neverSeen: readonly string[];
 	/** Connections to a silent address that no recorded device has. */
@@ -452,6 +453,25 @@ export function findProblems(input: WorkflowInput): Problem[] {
 			{ over: `${f.name} is no longer filling up soon.` },
 		);
 
+	for (const b of input.lateBackups) {
+		const ago = duration(Date.parse(b.checkedAt) - Date.parse(b.lastSuccessAt));
+		add(
+			"device-check",
+			`backup:${b.name}`,
+			"warning",
+			{ type: "provider", id: b.providerId, name: b.provider },
+			{
+				title: b.failed
+					? `The last backup of ${b.provider} did not succeed`
+					: `The last backup of ${b.provider} is too old`,
+				detail: `${b.name}: at the last check, the last one that succeeded was ${ago} old.${b.usualMs ? ` It usually comes every ${duration(b.usualMs)}.` : ""}${b.failed ? " A later attempt did not end in a new backup." : ""}`,
+				ask: `The last successful backup of ${b.provider} (${b.name}) was ${ago} old at the last check${b.failed ? ", and a later attempt did not succeed" : ""}. How do I find out why, and get it running again?`,
+				source: `${b.provider} check at ${b.checkedAt}`,
+			},
+			{ over: `No backup problem is reported for ${b.provider} now.` },
+		);
+	}
+
 	for (const b of input.stoppedBackups)
 		add(
 			"device-check",
@@ -737,6 +757,117 @@ export function trackBackups(
 				});
 		}
 	return { since: next, stopped: out };
+}
+
+export interface LateBackup {
+	providerId: string;
+	provider: string;
+	name: string;
+	/** When the service was asked. The age of a backup counts up to then, never up to now. */
+	checkedAt: string;
+	lastSuccessAt: string;
+	/** The gap usually seen between two backups, once there are enough of them. */
+	usualMs: number | null;
+	/** An attempt a day or more after that success brought no new backup. */
+	failed: boolean;
+}
+
+/** What is known of each backup, per connection and name. */
+export type BackupHistory = Record<
+	string,
+	{
+		last: string;
+		/** Successes far enough apart to tell the usual gap, oldest first. */
+		spaced: string[];
+		/** Stays until a newer success is read: no answer is not a backup. */
+		late?: Pick<
+			LateBackup,
+			"checkedAt" | "lastSuccessAt" | "usualMs" | "failed"
+		>;
+	}
+>;
+
+const keptBackups = 10;
+
+/** One of the longer gaps seen, so a few extra backups change nothing. None before there are two. */
+function usualGap(spaced: readonly string[]): number | null {
+	const gaps = spaced
+		.slice(1)
+		.map((at, n) => Date.parse(at) - Date.parse(spaced[n]))
+		.sort((a, b) => a - b);
+	return gaps.length < 2 ? null : gaps[Math.floor(gaps.length * 0.75)];
+}
+
+/**
+ * Backups that are late or whose last attempt failed, by the dates the services themselves report.
+ * A date that is not known says nothing either way: no warning, and never that all is well.
+ */
+export function trackBackupDates(
+	history: BackupHistory,
+	providers: readonly Provider[],
+): { history: BackupHistory; late: LateBackup[] } {
+	const next: BackupHistory = {};
+	const late: LateBackup[] = [];
+	for (const { id, name: provider, reading } of providers) {
+		const backups = reading?.ok ? reading.backups : undefined;
+		for (const [key, known] of Object.entries(history)) {
+			if (!key.startsWith(`${id}/`)) continue;
+			// Gone from a list that is there: the service no longer has this backup.
+			if (backups && !backups.some(({ name }) => key === `${id}/${name}`))
+				continue;
+			next[key] = known;
+		}
+		for (const { name, lastSuccessAt, lastAttemptAt } of backups ?? []) {
+			if (!reading || !lastSuccessAt) continue;
+			const key = `${id}/${name}`;
+			const known = next[key];
+			const newer =
+				!known || Date.parse(lastSuccessAt) > Date.parse(known.last);
+			// The newest file may have been deleted. That backup was made all the same.
+			const last = newer ? lastSuccessAt : known.last;
+			const spaced = [...(known?.spaced ?? [])];
+			if (
+				!spaced.length ||
+				Date.parse(last) - Date.parse(spaced[spaced.length - 1]) >=
+					thresholds.backupApartMs
+			)
+				spaced.push(last);
+			const usualMs = usualGap(spaced);
+			const success = Date.parse(last);
+			const checked = Date.parse(reading.checkedAt);
+			const attempt = lastAttemptAt ? Date.parse(lastAttemptAt) : success;
+			const failed =
+				attempt - success >= day &&
+				// It may still be running.
+				checked - attempt >= thresholds.backupApartMs;
+			const isLate =
+				failed ||
+				checked - success > (usualMs ? 3 * usualMs : thresholds.backupLateMs);
+			next[key] = {
+				last,
+				spaced: spaced.slice(-keptBackups),
+				late: isLate
+					? {
+							checkedAt: reading.checkedAt,
+							lastSuccessAt: last,
+							usualMs,
+							failed: failed || (!newer && !!known.late?.failed),
+						}
+					: newer
+						? undefined
+						: known.late,
+			};
+		}
+		for (const [key, known] of Object.entries(next))
+			if (known.late && key.startsWith(`${id}/`))
+				late.push({
+					providerId: id,
+					provider,
+					name: key.slice(id.length + 1),
+					...known.late,
+				});
+	}
+	return { history: next, late };
 }
 
 const watched = new Set(Object.keys(topicNames));

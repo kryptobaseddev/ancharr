@@ -13,7 +13,7 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.27.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.28.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -144,7 +144,7 @@ Entries you confirmed are not overwritten; Ancharr asks you. A model only explai
 | Ancharr runs, but its automatic checks do not run at all | Not by an alert: **Overview** says *Automatic checks are not running. Restart Ancharr.* |
 | Ancharr is off, its database fails, or the program is blocked | **Nobody is told** |
 
-The times are calculated from the check intervals, not measured in real homes. The longest one is also tested in a simulation. Alerts appear in the briefing. They reach your phone only if you turned on push notifications in that browser, and they never contain a name or an address. Alerts for new devices are off unless you turn them on. Ancharr decides by itself which devices are always on; you can change that under **Expected to be always on**. It cannot see backup dates, so it never calls a backup fine.
+The times are calculated from the check intervals, not measured in real homes. The longest one is also tested in a simulation. Alerts appear in the briefing. They reach your phone only if you turned on push notifications in that browser, and they never contain a name or an address. Alerts for new devices are off unless you turn them on. Ancharr decides by itself which devices are always on; you can change that under **Expected to be always on**. For Home Assistant, Radarr, Sonarr, Lidarr, Prowlarr and a NAS export that lists them, it reads when the last backup succeeded and warns when one is late or a later attempt failed. It can only notice this when it checks the connection, so turn on automatic checks for these connections. A date it cannot see is shown as not known, never as fine.
 
 ### Machine keys for agents (MCP)
 
@@ -438,6 +438,14 @@ Ancharr does not sign in directly to Synology or UGREEN NAS devices. It reads a 
 - **Synology:** copy values unchanged from SNMP, as defined in Synology's *DiskStation MIB Guide*: `diskName`, `diskModel`, `diskStatus`, `diskHealthStatus` (DSM 7.1 and later), `diskTemperature`, `raidName`, `raidStatus`, `raidFreeSize` and `raidTotalSize`. Key rows by name, not by SNMP index. An optional `system` object with `cpuUtilization`, `memUtilization` (both in percent) and `temperature` (°C), from the *System MIB*, puts these on the page of the device.
 - **UGREEN:** copy `data.volumes` from the UGOS Pro Local Open API (`GET /v1/storage/volumes`). Only a native UGOS app with the `STORAGE.GET_VOLUME` permission can call it, over the NAS's Unix socket. It reports volume usage only, so Ancharr shows no drive or pool health for UGREEN.
 
+Neither vendor interface reports backup times. For both connection types, a version 1 export can include an optional `backups` list that your exporter fills in. Each row is `{name, lastSuccessAt, lastAttemptAt?}`:
+
+- `name`: 1 to 120 characters, different for each backup. Of two rows with the same name only the first counts.
+- `lastSuccessAt`: when the backup last succeeded, as an ISO 8601 date and time with a time zone (`Z` or an offset). A missing, malformed or future date is read as not known.
+- `lastAttemptAt` (optional): when the backup was last tried, in the same format.
+
+There is no `ok` field; if you send one, it is ignored. Ancharr reads at most 200 entries and ignores the rest. Only version 1 supports `backups`: a version 2 export that contains it fails the check.
+
 The Ancharr Agent is a Rust core that collects generic Linux sysfs and ZFS data and serves it on loopback only. It does not read Synology MIB or UGOS volume data, it is not packaged for any NAS yet, and it has been tested with synthetic data only. A real NAS still needs a vendor-specific collector and a separate HTTPS bridge before the hub can reach it, and neither is included.
 
 The reader accepts the agent's `ancharr.nas-export.v2` format for the same two connection types. Its `agent.platform` must be `synology-dsm` for a Synology connection or `ugreen-ugos` for a UGREEN connection, or the check fails. Ancharr shows each item's `state` as exported and lists a collector that reported `ok: false` as **Not collected**. Version 1 exports work as before.
@@ -454,6 +462,9 @@ Synthetic example (Synology):
   ],
   "raids": [
     { "raidName": "Storage Pool 1", "raidStatus": 1, "raidFreeSize": 250000000000, "raidTotalSize": 1000000000000 }
+  ],
+  "backups": [
+    { "name": "Nightly backup", "lastSuccessAt": "2026-01-09T23:00:00Z", "lastAttemptAt": "2026-01-10T11:00:00Z" }
   ]
 }
 ```

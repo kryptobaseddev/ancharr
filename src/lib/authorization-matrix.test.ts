@@ -11,6 +11,7 @@ import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
  * /api/setup   GET            anyone (reports needsSetup only)
  *              POST           configured HTTPS or direct localhost with one-time code (409 after enrollment)
  *              other          405
+ * /api/setup?wizard, ?proxy   admin only, in wizard-request.test.ts and trusted-proxy.test.ts
  * /api/push    GET POST DELETE member or admin (401 anonymous, 403 banned or cross-site write)
  *              other          405 after the same guard
  * /api/actions GET POST       admin only (401 anonymous, 403 member, banned or cross-site write)
@@ -291,7 +292,14 @@ it("actions: every method and command shape is admin-only, cross-site writes are
 		{ sceneAccess: { providerId: "missing", enabled: true } },
 		{ action: "home_turn_on_scene", input: {} },
 		{ routePreview: {} },
+		{ routeSuggestion: {} },
 		{ tailscaleTagPreview: {} },
+		{
+			reject: "00000000-0000-4000-8000-000000000000",
+			planHash: "0".repeat(64),
+		},
+		{ undo: "00000000-0000-4000-8000-000000000000" },
+		{ requestProgress: "00000000-0000-4000-8000-000000000000" },
 	];
 	const jobs = () =>
 		(sqlite.prepare("SELECT COUNT(*) AS n FROM jobs").get() as { n: number }).n;

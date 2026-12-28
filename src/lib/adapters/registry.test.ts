@@ -656,6 +656,63 @@ it("keeps a server's devices out of the public provider, and their coming and go
 	expect(knownDevices()).toEqual(heard);
 });
 
+it("keeps the backup dates a service reports, and an unusable one as not known", async () => {
+	const { rows } = await setup();
+	const { saveProvider, parseStoredConfig, pollProvider } = await import(
+		"./registry.server"
+	);
+	const { provider } = saveProvider({
+		action: "save",
+		driver: "prowlarr",
+		name: "Indexers",
+		baseUrl: "http://192.168.1.41:9696",
+		token: "k3y-z",
+	});
+	const time = new Date(Date.now() - 86_400_000).toISOString();
+	const poll = async (backup: () => Response) => {
+		const { reading } = await pollProvider(provider.id, {
+			fetchImpl: async (input) =>
+				String(input).endsWith("/system/backup") ? backup() : Response.json([]),
+		});
+		expect(reading.ok).toBe(true);
+		const saved = parseStoredConfig(rows()[0].configJson).reading?.backups;
+		expect(saved).toEqual(reading.backups);
+		return saved;
+	};
+	const known = { name: "System backup", lastAttemptAt: null };
+	expect(await poll(() => Response.json([{ time }]))).toEqual([
+		{ ...known, lastSuccessAt: time },
+	]);
+	for (const refused of [
+		() => new Response("", { status: 401 }),
+		() => Response.json([{ time: "yesterday" }]),
+		() => Response.json([{ time: "2999-01-01T00:00:00Z" }]),
+	])
+		expect(await poll(refused)).toEqual([{ ...known, lastSuccessAt: null }]);
+
+	// Whatever a reader hands over is checked again before it is kept.
+	const { reading } = await pollProvider(provider.id, {
+		readMedia: async (_config, _request, _devices, _vitals, onBackups) => {
+			onBackups?.([
+				{ name: "Odd", lastSuccessAt: "soon", lastAttemptAt: time },
+				{ ...known, lastSuccessAt: time },
+				{ ...known, name: `k3y-z${"x".repeat(113)}`, lastSuccessAt: time },
+			]);
+			return [];
+		},
+	});
+	expect(reading.backups).toEqual([
+		{ name: "Odd", lastSuccessAt: null, lastAttemptAt: time },
+		{ ...known, lastSuccessAt: time },
+		{ ...known, name: `[redacted]${"x".repeat(110)}`, lastSuccessAt: time },
+	]);
+	expect(parseStoredConfig(rows()[0].configJson).reading?.backups).toHaveLength(
+		3,
+	);
+	const none = await pollProvider(provider.id, { readMedia: async () => [] });
+	expect(none.reading).not.toHaveProperty("backups");
+});
+
 it("shortens a long warning or name instead of dropping it, and hides the key first", async () => {
 	await setup();
 	const { saveProvider, pollProvider } = await import("./registry.server");

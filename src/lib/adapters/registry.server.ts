@@ -63,6 +63,7 @@ import {
 	type ProviderRequest,
 } from "./provider-fetch.server";
 import {
+	type BackupReading,
 	certificateProblems,
 	type Driver,
 	defaultBackoffMinutes,
@@ -273,11 +274,23 @@ const vitalsSchema = z.object({
 	temperature: z.number().min(-40).max(150).optional(),
 });
 
+const backupsSchema = z
+	.array(
+		z.object({
+			name: z.string().trim().min(1).max(120),
+			// An odd date is not known; it does not take the other backups with it.
+			lastSuccessAt: z.iso.datetime().nullable().catch(null),
+			lastAttemptAt: z.iso.datetime().nullable().catch(null),
+		}),
+	)
+	.max(MAX_ITEMS);
+
 const readingSchema = z.object({
 	ok: z.boolean(),
 	checkedAt: z.iso.datetime(),
 	detail: z.string().max(240),
 	items: z.array(readingItemSchema).max(MAX_ITEMS),
+	backups: backupsSchema.optional().catch(undefined),
 	vitals: vitalsSchema.optional().catch(undefined),
 	certificate: z
 		.object({
@@ -1202,6 +1215,7 @@ export async function pollProvider(
 		let reading: Reading;
 		let devices: SeenDevice[] | undefined;
 		let vitals: Vitals | undefined;
+		let backups: BackupReading[] | undefined;
 		let noAnswer = false;
 		let signInRefused = false as boolean;
 		// Read here, before a reader puts the status in its own words. Beszel says 400.
@@ -1227,6 +1241,13 @@ export async function pollProvider(
 				(said) => {
 					vitals = vitalsSchema.safeParse(said).data;
 				},
+				(said) => {
+					backups = backupsSchema.safeParse(said).data?.map((backup) => ({
+						...backup,
+						// Hiding a key can make a name longer than what may be kept.
+						name: redactSecrets(backup.name, secrets).slice(0, 120).trim(),
+					}));
+				},
 			);
 			const items = sanitizeItems(rawItems, secrets, driver);
 			reading = {
@@ -1237,6 +1258,7 @@ export async function pollProvider(
 						? "1 item reported."
 						: `${items.length} items reported.`,
 				items,
+				...(backups && { backups }),
 				...(vitals && { vitals }),
 				trigger,
 			};

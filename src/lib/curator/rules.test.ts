@@ -15,6 +15,7 @@ import {
 import type { Conclusion } from "./topology.server";
 import {
 	findProblems,
+	trackBackupDates,
 	trackBackups,
 	trackConclusions,
 	trackStorage,
@@ -758,10 +759,137 @@ const quiet: WorkflowInput = {
 	conclusions: [],
 	forecasts: [],
 	stoppedBackups: [],
+	lateBackups: [],
 	neverSeen: [],
 	leftBehind: [],
 	recent: [],
 };
+
+describe("backup dates", () => {
+	const perDay = 24 * 60;
+	const iso = (days: number | null | undefined) =>
+		days == null ? null : at(days * perDay).toISOString();
+	type Known = [success: number | null, attempt?: number];
+	/** One look, all in days: when, then the last success and attempt, or no answer. */
+	type Seen = [now: number, ...known: Known] | [now: number, "down"];
+	const sonarr = (now: number, known: Known | "down" | "none") => {
+		const connection = provider("sonarr", []);
+		if (!connection.reading) throw new Error("no reading");
+		connection.reading.checkedAt = at(now * perDay).toISOString();
+		if (known === "down") connection.reading.ok = false;
+		else if (known !== "none")
+			connection.reading.backups = [
+				{
+					name: "System backup",
+					lastSuccessAt: iso(known[0]),
+					lastAttemptAt: iso(known[1]),
+				},
+			];
+		return connection;
+	};
+	const watch = (...looks: Seen[]) => {
+		let state = trackBackupDates({}, []);
+		for (const [now, success, attempt] of looks)
+			state = trackBackupDates(state.history, [
+				sonarr(now, success === "down" ? success : [success, attempt]),
+			]);
+		return state;
+	};
+	const late = (...looks: Seen[]) => watch(...looks).late.length;
+	const daily: Seen[] = [
+		[0, 0],
+		[1, 1],
+		[2, 2],
+	];
+	const weekly: Seen[] = [
+		[0, 0],
+		[7, 7],
+		[14, 14],
+	];
+
+	it("waits eight days while the usual gap is unknown, then three times that gap", () => {
+		expect(late([8, 0])).toBe(0);
+		expect(late([8.1, 0])).toBe(1);
+		expect(late(...daily, [5, 2])).toBe(0);
+		expect(late(...daily, [5.1, 2])).toBe(1);
+		expect(late(...weekly, [35, 14])).toBe(0);
+		expect(late(...weekly, [35.1, 14])).toBe(1);
+		// The next backup ends it.
+		expect(late(...weekly, [35.1, 14], [36, 36])).toBe(0);
+	});
+
+	it("does not take a few extra backups for the usual gap, and learns it from frequent ones", () => {
+		expect(late([1, 1], [1.1, 1.1], [1.2, 1.2], [9, 1.2])).toBe(0);
+		expect(late([0, 0], [7, 7], [8, 8], [9, 9], [16, 9])).toBe(0);
+		const often = Array.from(
+			{ length: 9 },
+			(_, n): Seen => [n * 0.25, n * 0.25],
+		);
+		expect(late(...often, [3.4, 2])).toBe(0);
+		expect(late(...often, [3.6, 2])).toBe(1);
+	});
+
+	it("counts the age up to the check, so a connection nobody checks is not a late backup", () => {
+		let state = trackBackupDates({}, [sonarr(0.1, [0])]);
+		// Weeks later the saved reading is still the same one.
+		for (let n = 0; n < 3; n++)
+			state = trackBackupDates(state.history, [sonarr(0.1, [0])]);
+		expect(state.late).toEqual([]);
+	});
+
+	it("reports a failed attempt once it cannot be running any more, and keeps it over the next one", () => {
+		expect(late([2, 1, 2])).toBe(0);
+		expect(late([2.4, 1, 2])).toBe(0);
+		expect(late([2.5, 1, 2])).toBe(1);
+		expect(late([2.9, 1.5, 2.4])).toBe(0);
+		// The next attempt starts. It has not succeeded yet.
+		expect(late([2.5, 1, 2], [3, 1, 3])).toBe(1);
+		expect(late([2.5, 1, 2], [3, 1, 3], [3.1, 3.05, 3])).toBe(0);
+	});
+
+	it("neither warns about an unknown date nor takes it for a backup", () => {
+		expect(late([100, null, 99])).toBe(0);
+		const open: Seen[] = [[9, 0]];
+		expect(late(...open)).toBe(1);
+		expect(late(...open, [10, "down"])).toBe(1);
+		expect(late(...open, [10, null])).toBe(1);
+		// The newest file was deleted, or the clock of the service went back.
+		expect(late(...open, [10, -3])).toBe(1);
+		expect(late(...open, [10, "down"], [11, 10.5])).toBe(0);
+		const { history } = watch(...open);
+		expect(trackBackupDates(history, [sonarr(10, "none")]).late).toHaveLength(
+			1,
+		);
+		// A removed connection, or a backup taken off the list, is no longer followed.
+		expect(trackBackupDates(history, []).late).toEqual([]);
+		const other = sonarr(10, [null]);
+		if (other.reading?.backups) other.reading.backups[0].name = "Other";
+		expect(trackBackupDates(history, [other]).late).toEqual([]);
+	});
+
+	it("says which connection, how old and what is usual, without waking anyone", () => {
+		const [overdue] = findProblems({
+			...quiet,
+			now: at(60 * perDay),
+			lateBackups: watch(...daily, [6, 2]).late,
+		});
+		expect(overdue.urgent).toBeNull();
+		expect(overdue.finding).toMatchObject({
+			severity: "warning",
+			subject: { type: "provider" },
+			detail:
+				"System backup: at the last check, the last one that succeeded was 4 days old. It usually comes every 24 hours.",
+		});
+		const [failed] = findProblems({
+			...quiet,
+			lateBackups: watch([2.5, 1, 2]).late,
+		});
+		expect(failed.finding.title).toMatch(/last backup of .* did not succeed$/);
+		expect(failed.finding.detail).toContain(
+			"A later attempt did not end in a new backup.",
+		);
+	});
+});
 
 it("tells of a broken route or an ended certificate once two passes agree", () => {
 	const seen = [

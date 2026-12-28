@@ -1055,6 +1055,189 @@ it("follows required, offline-allowed, and disabled breach-check policies", asyn
 	}
 });
 
+async function expectCompromisedPassword(
+	checker: ReturnType<typeof vi.fn>,
+	password: string,
+	request: () => Promise<Response>,
+) {
+	const digest = createHash("sha1")
+		.update(password)
+		.digest("hex")
+		.toUpperCase();
+	checker.mockClear();
+	checker.mockResolvedValue(
+		new Response(`${digest.slice(5)}:42`, {
+			status: 200,
+			headers: { "Content-Type": "text/plain" },
+		}),
+	);
+	const response = await request();
+	expect(response.status).toBe(400);
+	expect(await response.json()).toMatchObject({
+		code: "PASSWORD_COMPROMISED",
+		message:
+			"This password appears in a known breach. Choose a different password.",
+	});
+	expect(checker).toHaveBeenCalledTimes(1);
+	expect(String(checker.mock.calls[0][0])).toBe(
+		`https://api.pwnedpasswords.com/range/${digest.slice(0, 5)}`,
+	);
+	const outbound = JSON.stringify(checker.mock.calls[0]);
+	expect(outbound).not.toContain(password);
+	expect(outbound).not.toContain(digest);
+	expect(outbound).not.toContain(digest.slice(5));
+	expect([null, undefined]).toContain(checker.mock.calls[0][1]?.body);
+}
+
+async function expectOfflinePasswordCheck(
+	checker: ReturnType<typeof vi.fn>,
+	mode: "required" | "allow-offline",
+	request: () => Promise<Response>,
+) {
+	checker.mockClear();
+	checker.mockRejectedValue(new Error("Synthetic offline"));
+	const response = await request();
+	expect(response.status).toBe(mode === "required" ? 503 : 200);
+	expect(checker).toHaveBeenCalledTimes(1);
+	if (mode === "required")
+		expect(await response.json()).toMatchObject({
+			code: "PASSWORD_CHECK_UNAVAILABLE",
+			message:
+				"Password breach checking is unavailable. Try again when online.",
+		});
+}
+
+it("checks reset-password with k-anonymity and explicit offline policy", async () => {
+	const password = "reset-synthetic-passphrase-compromised";
+	for (const mode of ["required", "allow-offline", "disabled"] as const) {
+		vi.stubEnv("ANCHARR_HIBP_MODE", mode);
+		const checker = vi.fn().mockImplementation(
+			async () =>
+				new Response("0123456789ABCDEF:1", {
+					status: 200,
+					headers: { "Content-Type": "text/plain" },
+				}),
+		);
+		vi.stubGlobal("fetch", checker);
+		const { dir, setup, withCode, call } = await openAuth();
+		expect((await setup(withCode(owner))).status).toBe(201);
+		expect(
+			(
+				await call("/request-password-reset", {
+					email: owner.email,
+					redirectTo: `${origin}/#reset-password`,
+				})
+			).status,
+		).toBe(200);
+		const [message] = await waitForEmail(dir, "password-reset");
+		const link = new URL(emailLink(message));
+		const token =
+			link.searchParams.get("token") ??
+			link.pathname.split("/reset-password/")[1]?.split("/")[0];
+		expect(token).toBeTruthy();
+		const request = () =>
+			call("/reset-password", { newPassword: password, token });
+		if (mode === "disabled") {
+			expect((await request()).status).toBe(200);
+			expect(checker).not.toHaveBeenCalled();
+			continue;
+		}
+		await expectCompromisedPassword(checker, password, request);
+		await expectOfflinePasswordCheck(checker, mode, request);
+	}
+});
+
+it("checks admin create-user with k-anonymity and explicit offline policy", async () => {
+	const password = "create-synthetic-passphrase-compromised";
+	for (const mode of ["required", "allow-offline", "disabled"] as const) {
+		vi.stubEnv("ANCHARR_HIBP_MODE", mode);
+		const checker = vi.fn().mockImplementation(
+			async () =>
+				new Response("0123456789ABCDEF:1", {
+					status: 200,
+					headers: { "Content-Type": "text/plain" },
+				}),
+		);
+		vi.stubGlobal("fetch", checker);
+		const { setup, withCode, call } = await openAuth();
+		expect((await setup(withCode(owner))).status).toBe(201);
+		const adminCookie = cookieOf(
+			await call("/sign-in/email", {
+				email: owner.email,
+				password: owner.password,
+			}),
+		);
+		const request = () =>
+			call(
+				"/admin/create-user",
+				{
+					name: "Synthetic Member",
+					email: "member@example.test",
+					password,
+					role: "user",
+				},
+				adminCookie,
+				{ "X-Ancharr-Expected-Organization": "home" },
+			);
+		if (mode === "disabled") {
+			expect((await request()).status).toBe(200);
+			expect(checker).not.toHaveBeenCalled();
+			continue;
+		}
+		await expectCompromisedPassword(checker, password, request);
+		await expectOfflinePasswordCheck(checker, mode, request);
+	}
+});
+
+it("checks admin set-user-password with k-anonymity and explicit offline policy", async () => {
+	const password = "admin-synthetic-passphrase-compromised";
+	for (const mode of ["required", "allow-offline", "disabled"] as const) {
+		vi.stubEnv("ANCHARR_HIBP_MODE", mode);
+		const checker = vi.fn().mockImplementation(
+			async () =>
+				new Response("0123456789ABCDEF:1", {
+					status: 200,
+					headers: { "Content-Type": "text/plain" },
+				}),
+		);
+		vi.stubGlobal("fetch", checker);
+		const { setup, withCode, call } = await openAuth();
+		expect((await setup(withCode(owner))).status).toBe(201);
+		const adminCookie = cookieOf(
+			await call("/sign-in/email", {
+				email: owner.email,
+				password: owner.password,
+			}),
+		);
+		const created = await call(
+			"/admin/create-user",
+			{
+				name: "Synthetic Member",
+				email: "member@example.test",
+				password: "member-synthetic-passphrase-1",
+				role: "user",
+			},
+			adminCookie,
+			{ "X-Ancharr-Expected-Organization": "home" },
+		);
+		expect(created.status).toBe(200);
+		const member = (await created.json()).user as { id: string };
+		const request = () =>
+			call(
+				"/admin/set-user-password",
+				{ userId: member.id, newPassword: password },
+				adminCookie,
+			);
+		if (mode === "disabled") {
+			expect((await request()).status).toBe(200);
+			expect(checker).not.toHaveBeenCalled();
+			continue;
+		}
+		await expectCompromisedPassword(checker, password, request);
+		await expectOfflinePasswordCheck(checker, mode, request);
+	}
+});
+
 it("keeps username, guest, and username-availability endpoints disabled by default", async () => {
 	const { mod, setup, withCode, call } = await openAuth();
 	expect((await call("/sign-in/anonymous", {})).status).toBe(403);

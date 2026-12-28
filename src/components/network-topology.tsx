@@ -428,7 +428,9 @@ export function NetworkTopology({
 													</ul>
 												) : (
 													<p className="hub-caption topology-no-services">
-														No matching assigned services.
+														{query
+															? "No matching assigned services."
+															: "No services recorded here."}
 													</p>
 												)}
 											</article>

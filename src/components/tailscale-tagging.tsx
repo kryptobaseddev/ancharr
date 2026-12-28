@@ -6,6 +6,7 @@ import type { Provider } from "#/lib/adapters/providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import type { HubHost } from "./hub-data";
+import { focusStep } from "./hub-dialog";
 import { Details, type Fields } from "./hub-panels";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { FieldError, StepBar } from "./onboarding-parts";
@@ -536,7 +537,7 @@ export function TailscaleTagging({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: stage is the trigger; move focus to the new step heading.
 	useEffect(() => {
-		if (moved.current) heading.current?.focus();
+		if (moved.current) focusStep(heading.current);
 		moved.current = true;
 	}, [stage]);
 

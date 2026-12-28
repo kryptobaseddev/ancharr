@@ -1,6 +1,13 @@
 import net from "node:net";
+import { z } from "zod";
 import { isPrivateIpv4 } from "#/lib/kb/network-profile";
-import type { Driver, ReadingItem, SeenDevice, Vitals } from "./providers";
+import type {
+	BackupReading,
+	Driver,
+	ReadingItem,
+	SeenDevice,
+	Vitals,
+} from "./providers";
 
 /** Decrypted provider connection parameters passed only to server-side readers. */
 export interface ProviderConfig {
@@ -36,6 +43,8 @@ export type ProviderReader = (
 	onDevices?: (devices: SeenDevice[]) => void,
 	/** Receives the machine's processor, memory and temperature, when the service says them. */
 	onVitals?: (vitals: Vitals) => void,
+	/** Receives backup outcomes beside the items, when the service reports them. */
+	onBackups?: (backups: BackupReading[]) => void,
 ) => Promise<ReadingItem[]>;
 
 /** Optional transport controls for {@link createProviderRequest}. */
@@ -574,4 +583,17 @@ export function createProviderRequest(
 			throw new ProviderError(502, "Invalid JSON from provider");
 		}
 	};
+}
+
+/** A past ISO date, allowing five minutes of clock difference; anything else is not known. */
+export function backupDate(value: unknown, now: number): string | null {
+	if (
+		typeof value !== "string" ||
+		!z.iso.datetime({ offset: true }).safeParse(value).success
+	)
+		return null;
+	const time = Date.parse(value);
+	return Number.isFinite(time) && time <= now + 5 * 60_000
+		? new Date(time).toISOString()
+		: null;
 }

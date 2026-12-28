@@ -126,11 +126,19 @@ export interface Vitals {
 	temperature?: number;
 }
 
+export interface BackupReading {
+	name: string;
+	lastSuccessAt: string | null;
+	lastAttemptAt: string | null;
+}
+
 export interface Reading {
 	ok: boolean;
 	checkedAt: string;
 	detail: string;
 	items: ReadingItem[];
+	/** Backup outcomes beside the items; a null date means not known. */
+	backups?: BackupReading[];
 	/** Beside the items: values of a moment are no status, no alert, no count and no knowledge. */
 	vitals?: Vitals;
 	/** The certificate of a pinned HTTPS connection, as last seen on the connection itself. */
