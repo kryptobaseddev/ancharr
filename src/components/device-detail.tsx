@@ -11,7 +11,7 @@ import {
 	X,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import type { Driver, Provider } from "#/lib/adapters/providers";
+import type { Driver, Provider, Vitals } from "#/lib/adapters/providers";
 import {
 	type DeviceAt,
 	type DeviceObservation,
@@ -251,14 +251,8 @@ export interface DeviceDetailModel {
 
 const vitalsDrivers: readonly Driver[] = ["docker", "synology"];
 
-/** What one connection said last, with the time it was true: an export has its own. */
-function deviceVitals(
-	{ driver, name, reading, ...provider }: Provider,
-	now: number,
-): DeviceDetailModel["vitals"] {
-	if (!reading?.ok || !reading.vitals) return;
-	const { cpu, memory, temperature } = reading.vitals;
-	const values = [
+function vitalsValues({ cpu, memory, temperature }: Vitals) {
+	return [
 		["CPU", cpu, "%"],
 		["Memory", memory, "%"],
 		["Temperature", temperature, " °C"],
@@ -267,6 +261,15 @@ function deviceVitals(
 			? [[String(label), `${Math.round(value)}${unit}`]]
 			: [],
 	);
+}
+
+/** What one connection said last, with the time it was true: an export has its own. */
+function deviceVitals(
+	{ driver, name, reading, ...provider }: Provider,
+	now: number,
+): DeviceDetailModel["vitals"] {
+	if (!reading?.ok || !reading.vitals) return;
+	const values = vitalsValues(reading.vitals);
 	if (!values.length) return;
 	const exported = reading.items.find(({ labels }) => labels?.exported)?.labels
 		?.exported;
@@ -281,6 +284,74 @@ function deviceVitals(
 		old: exported
 			? nasFreshness(reading.items, now).state !== "fresh"
 			: connectionHealth({ ...provider, reading }, now).state !== "ok",
+	};
+}
+
+const reportedVital = (
+	raw: string | undefined,
+	unit: "%" | "°C",
+	max: number,
+): number | undefined => {
+	if (!raw?.endsWith(unit)) return;
+	const number = raw.slice(0, -unit.length);
+	if (!number) return;
+	const value = Number(number);
+	return Number.isFinite(value) &&
+		value >= (unit === "%" ? 0 : -40) &&
+		value <= max
+		? value
+		: undefined;
+};
+
+/** Vitals from the one Beszel system whose address is this host's own. A shared name proves nothing. */
+function beszelVitals(
+	host: HubHost,
+	inventory: Inventory,
+	providers: Provider[],
+	now: number,
+): DeviceDetailModel["vitals"] {
+	const hosts = inventory.hosts?.length ? inventory.hosts : [host];
+	const matches = providers.flatMap((provider) => {
+		if (provider.driver !== "beszel" || !provider.reading?.ok) return [];
+		return provider.reading.items.flatMap((item) => {
+			if (item.kind !== "device") return [];
+			const address = item.labels?.host?.trim().toLowerCase() ?? "";
+			const matchedHosts = hosts.filter((candidate) => {
+				const ips = [candidate.ip, ...(candidate.aliasIps ?? [])].map((ip) =>
+					ip.toLowerCase(),
+				);
+				let adminName = "";
+				try {
+					adminName = candidate.url
+						? new URL(candidate.url).hostname.toLowerCase()
+						: "";
+				} catch {
+					// An invalid inventory URL proves no name.
+				}
+				return (
+					(Boolean(address) && ips.includes(address)) ||
+					(Boolean(address) && Boolean(adminName) && address === adminName)
+				);
+			});
+			return matchedHosts.length === 1 && matchedHosts[0]?.id === host.id
+				? [{ provider, item, at: provider.reading?.checkedAt ?? "" }]
+				: [];
+		});
+	});
+	if (matches.length !== 1) return;
+	const match = matches[0];
+	if (!match) return;
+	const values = vitalsValues({
+		cpu: reportedVital(match.item.labels?.cpu, "%", 100),
+		memory: reportedVital(match.item.labels?.memory, "%", 100),
+		temperature: reportedVital(match.item.labels?.temperature, "°C", 150),
+	});
+	if (!values.length) return;
+	return {
+		values,
+		at: match.at,
+		source: `${match.provider.name} · ${match.item.name}`,
+		old: connectionHealth(match.provider, now).state !== "ok",
 	};
 }
 
@@ -440,15 +511,21 @@ export function deriveDeviceDetailModel({
 				}
 			: undefined;
 
-	const vitals = sample
+	const reportedVitals = sample
+		? []
+		: matchDeviceProviders(host, providers, vitalsDrivers).flatMap(
+				(provider) => deviceVitals(provider, now) ?? [],
+			);
+	const reporterVitals = sample
 		? undefined
-		: matchDeviceProviders(host, providers, vitalsDrivers)
-				.flatMap((provider) => deviceVitals(provider, now) ?? [])
-				.sort(
-					(a, b) =>
-						Number(a.old) - Number(b.old) ||
-						Date.parse(b.at) - Date.parse(a.at),
-				)[0];
+		: beszelVitals(host, inventory, providers, now);
+	const vitals = [
+		...reportedVitals,
+		...(reporterVitals ? [reporterVitals] : []),
+	].sort(
+		(a, b) =>
+			Number(a.old) - Number(b.old) || Date.parse(b.at) - Date.parse(a.at),
+	)[0];
 
 	const missing =
 		sample || planned
@@ -758,7 +835,7 @@ export function DeviceDetail({
 				<div className="space-y-4 min-w-0">
 					{model.vitals && (
 						<section className="hub-card" aria-label="Processor and memory">
-							<dl className="grid grid-cols-3 gap-3">
+							<dl className="grid grid-cols-2 gap-3 min-[360px]:grid-cols-3">
 								{model.vitals.values.map(([label, value]) => (
 									<div key={label} className="min-w-0">
 										<dt className="hub-caption">{label}</dt>

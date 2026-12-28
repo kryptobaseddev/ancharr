@@ -9,6 +9,12 @@ import {
 import { whereItLeads } from "./upstreams.server";
 
 const secret = "synthetic-secret-value";
+const beszelNetworkQuery = new URLSearchParams({
+	perPage: "200",
+	sort: "-created",
+	fields: "system,stats,created,type",
+	filter: 'type="1m"',
+});
 type Call = {
 	method: string;
 	path: string;
@@ -1456,7 +1462,7 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 								mp: 42.2,
 								dp: 61.1,
 								dt: 41.4,
-								v: "0.10.2",
+								v: "0.21.2",
 							},
 						},
 						{
@@ -1484,6 +1490,46 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 						},
 					],
 				},
+			[`GET /api/collections/system_stats/records?${beszelNetworkQuery}`]: {
+				items: [
+					{
+						system: "sys1",
+						type: "1m",
+						created: "2026-01-10 11:59:00.000Z",
+						stats: { b: [1_000_000, 2_000_000] },
+					},
+					{
+						system: "sys1",
+						type: "1m",
+						created: "2026-01-10 11:58:00.000Z",
+						stats: { b: [1_000, 2_000] },
+					},
+					{
+						system: "sys1",
+						type: "10m",
+						created: "2026-01-10 12:00:00.000Z",
+						stats: { b: [9_000_000, 9_000_000] },
+					},
+					{
+						system: "sys2",
+						type: "1m",
+						created: "2026-01-10 11:59:30.000Z",
+						stats: { ns: 0.5, nr: 2 },
+					},
+					{
+						system: "sys3",
+						type: "1m",
+						created: "2026-01-10 11:59:00.000Z",
+						stats: {},
+					},
+					{
+						system: "sys3",
+						type: "1m",
+						created: "2026-01-10 11:58:00.000Z",
+						stats: { b: [5_000_000, 5_000_000] },
+					},
+				],
+			},
 		},
 	);
 	expect(await result).toEqual([
@@ -1499,7 +1545,10 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 				memory: "42%",
 				disk: "61%",
 				temperature: "41°C",
-				agent: "0.10.2",
+				agent: "0.21.2",
+				networkUploadBytesPerSecond: "1000000",
+				networkDownloadBytesPerSecond: "2000000",
+				networkAt: "2026-01-10T11:59:00.000Z",
 			},
 		},
 		{
@@ -1514,6 +1563,9 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 				memory: "20%",
 				disk: "18%",
 				agent: "0.10.2",
+				networkUploadBytesPerSecond: "524288",
+				networkDownloadBytesPerSecond: "2097152",
+				networkAt: "2026-01-10T11:59:30.000Z",
 			},
 		},
 		{
@@ -1535,12 +1587,18 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 		path: "/api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info",
 		headers: { authorization: "Bearer pb-jwt-token" },
 	});
+	expect(calls).toHaveLength(3);
+	expect(calls[2]).toMatchObject({
+		method: "GET",
+		path: `/api/collections/system_stats/records?${beszelNetworkQuery}`,
+		headers: { authorization: "Bearer pb-jwt-token" },
+	});
 	expect(JSON.stringify(await result)).not.toContain(secret);
 	expect(JSON.stringify(await result)).not.toContain("pb-jwt-token");
 });
 
 it("accepts an empty Beszel inventory when PocketBase reports zero pages", async () => {
-	const { result } = read(
+	const { calls, result } = read(
 		{ driver: "beszel", identity: "readonly@home.example", token: secret },
 		{
 			"POST /api/collections/users/auth-with-password": {
@@ -1557,6 +1615,7 @@ it("accepts an empty Beszel inventory when PocketBase reports zero pages", async
 		},
 	);
 	expect(await result).toEqual([]);
+	expect(calls).toHaveLength(2);
 });
 
 it("marks capped Beszel systems as incomplete when PocketBase reports more pages", async () => {

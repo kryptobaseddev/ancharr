@@ -1197,11 +1197,88 @@ const beszelStatuses: Record<string, string> = {
 	pending: "pending",
 };
 
+interface BeszelNetworkRate {
+	upload: number;
+	download: number;
+	at: string;
+}
+
+const networkRate = (
+	value: unknown,
+	max: number,
+	scale = 1,
+): number | undefined =>
+	typeof value === "number" &&
+	Number.isFinite(value) &&
+	value >= 0 &&
+	value <= max
+		? Math.round(value * scale)
+		: undefined;
+
+/** One bounded PocketBase query: its access rule already limits it to the systems this user may read. */
+async function beszelNetworkRates(
+	systems: Record<string, unknown>[],
+	request: ProviderRequest,
+	token: string,
+): Promise<Map<string, BeszelNetworkRate>> {
+	const ids = systems
+		.map((system) => text(system.id))
+		.filter((id) => /^[\w-]{1,64}$/.test(id));
+	if (!ids.length) return new Map();
+	const query = new URLSearchParams({
+		perPage: String(maxItems),
+		sort: "-created",
+		fields: "system,stats,created,type",
+		filter: 'type="1m"',
+	});
+	try {
+		const body = record(
+			await request(
+				`/api/collections/system_stats/records?${query}`,
+				bearer(token),
+			),
+		);
+		if (!Array.isArray(body.items)) throw new Error("Invalid Beszel response");
+		const latest = new Map<string, BeszelNetworkRate>();
+		const newest = new Map<string, number>();
+		for (const entry of body.items.map(record)) {
+			const id = text(entry.system);
+			if (!ids.includes(id) || text(entry.type) !== "1m") continue;
+			const created = Date.parse(text(entry.created).replace(" ", "T"));
+			if (!Number.isFinite(created)) continue;
+			const newestAt = newest.get(id);
+			if (newestAt !== undefined && newestAt >= created) continue;
+			newest.set(id, created);
+			latest.delete(id);
+			const stats = record(entry.stats);
+			const bandwidth = list(stats.b);
+			// Older agents report MiB, often as a fraction.
+			const legacy = (value: unknown) =>
+				networkRate(value, 10_000, 1024 * 1024);
+			const upload =
+				networkRate(bandwidth[0], 10_000_000_000) ?? legacy(stats.ns);
+			const download =
+				networkRate(bandwidth[1], 10_000_000_000) ?? legacy(stats.nr);
+			if (upload === undefined || download === undefined) continue;
+			latest.set(id, {
+				upload,
+				download,
+				at: new Date(created).toISOString(),
+			});
+		}
+		return latest;
+	} catch {
+		return new Map();
+	}
+}
+
 /**
  * Beszel REST API (beszel.dev/guide/rest-api, PocketBase):
  * POST /api/collections/users/auth-with-password (least-privilege readonly user),
  * then GET /api/collections/systems/records with Authorization: Bearer <token>.
  * In Beszel system.Info (internal/entities/system/system.go), `t` is CPU threads and `dt` is DashboardTemp.
+ * Beszel v0.21.2 system.Stats uses `b` for [sent, received] bytes/second; its network chart
+ * falls back to legacy `ns`/`nr` MiB/second. See agent/network.go and system/charts/network-charts.tsx.
  */
 async function beszel(
 	identity: string | undefined,
@@ -1253,7 +1330,9 @@ async function beszel(
 	) {
 		throw new Error("Invalid Beszel response");
 	}
-	const systems = body.items.map(record).map((system, index): ReadingItem => {
+	const rawSystems = body.items.map(record);
+	const networkRates = await beszelNetworkRates(rawSystems, request, authToken);
+	const systems = rawSystems.map((system, index): ReadingItem => {
 		const id = text(system.id);
 		const host = text(system.host).trim();
 		const name = (
@@ -1282,6 +1361,7 @@ async function beszel(
 			.filter(Boolean)
 			.join(" · ")
 			.slice(0, 240);
+		const network = networkRates.get(id);
 		const labels: Record<string, string> = {
 			...(host && { host: host.slice(0, labelMax) }),
 			...(cpu !== undefined && { cpu: `${cpu}%` }),
@@ -1291,6 +1371,11 @@ async function beszel(
 				temperature: `${temperature}°C`,
 			}),
 			...(agent && { agent: agent.slice(0, labelMax) }),
+			...(network && {
+				networkUploadBytesPerSecond: String(network.upload),
+				networkDownloadBytesPerSecond: String(network.download),
+				networkAt: network.at,
+			}),
 		};
 		return {
 			id: boundedId(`system:${id || name}`),

@@ -147,6 +147,7 @@ import {
 	Details,
 	type Fields,
 	type Inspect,
+	SampleTraffic,
 	ServiceTile,
 	StoragePanel,
 	Traffic,
@@ -2293,6 +2294,7 @@ export function Workspace({
 		if (host) device(host, "onboarding");
 		else go("devices");
 	}
+	const trafficCard = <Traffic providers={connections.providers} />;
 	const networkCard = (
 		<section className="hub-card">
 			<h2 className="hub-heading">Local network</h2>
@@ -2907,7 +2909,8 @@ export function Workspace({
 						/>
 						<div className={setupOwns ? "hub-body" : "hub-top"}>
 							{storage}
-							{sample ? <Traffic /> : !setupOwns && networkCard}
+							{!sample && !setupOwns && networkCard}
+							{sample ? <SampleTraffic /> : !setupOwns && trafficCard}
 						</div>
 						<div className="hub-middle">
 							{serviceGrid(services.slice(0, 6), true)}
@@ -3133,7 +3136,7 @@ export function Workspace({
 								</Button>
 							</section>
 						)}
-						{sample && <Traffic />}
+						{sample ? <SampleTraffic /> : trafficCard}
 						{!sample && (
 							<SuspenseBoundary
 								fallback={

@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import { relativeTime } from "./briefing";
+import { connectionHealth } from "./connection-health";
 import {
 	type HubHost,
 	type HubService,
@@ -424,7 +426,96 @@ export function StoragePanel({
 	);
 }
 
-export function Traffic() {
+const reportedRate = (raw?: string): number | undefined => {
+	if (!raw || !/^\d+$/.test(raw)) return;
+	const value = Number(raw);
+	return Number.isSafeInteger(value) ? value : undefined;
+};
+
+/** The last saved speed, summed over the systems that still reported with the newest one. */
+function currentTraffic(providers: Provider[], now: number) {
+	return providers
+		.flatMap((provider) => {
+			if (provider.driver !== "beszel" || !provider.reading?.ok) return [];
+			const rates = provider.reading.items.flatMap(({ labels }) => {
+				const upload = reportedRate(labels?.networkUploadBytesPerSecond);
+				const download = reportedRate(labels?.networkDownloadBytesPerSecond);
+				const at = Date.parse(labels?.networkAt ?? "");
+				return upload === undefined ||
+					download === undefined ||
+					Number.isNaN(at)
+					? []
+					: [{ upload, download, at }];
+			});
+			const at = Math.max(...rates.map((rate) => rate.at));
+			// A computer that went off keeps its last speed in Beszel for a while.
+			const current = rates.filter((rate) => at - rate.at <= 5 * 60_000);
+			return current.length
+				? [
+						{
+							upload: current.reduce((sum, rate) => sum + rate.upload, 0),
+							download: current.reduce((sum, rate) => sum + rate.download, 0),
+							at,
+							source: provider.name,
+							systems: current.length,
+							old: connectionHealth(provider, now).state !== "ok",
+						},
+					]
+				: [];
+		})
+		.sort((a, b) => b.at - a.at)[0];
+}
+
+export function Traffic({
+	providers,
+	now = Date.now(),
+}: {
+	providers: Provider[];
+	now?: number;
+}) {
+	const traffic = currentTraffic(providers, now);
+	return (
+		<section className="hub-card" aria-labelledby="traffic-heading">
+			<h2 id="traffic-heading" className="hub-heading">
+				Network traffic
+			</h2>
+			{traffic ? (
+				<>
+					<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-lg font-semibold tracking-tight">
+						<div>
+							<dt className="hub-caption">Download</dt>
+							<dd className="text-primary">
+								{formatStorageBytes(traffic.download)}/s
+							</dd>
+						</div>
+						<div>
+							<dt className="hub-caption">Upload</dt>
+							<dd className="text-(--ancharr-blue)">
+								{formatStorageBytes(traffic.upload)}/s
+							</dd>
+						</div>
+					</dl>
+					<p className="hub-caption mt-3 wrap-anywhere">
+						{traffic.source} · {traffic.systems}{" "}
+						{traffic.systems === 1 ? "device" : "devices"} together · Reported{" "}
+						{relativeTime(new Date(traffic.at).toISOString(), now)}
+						{traffic.old && (
+							<span className="text-(--ancharr-warning)"> · Out of date</span>
+						)}
+					</p>
+				</>
+			) : (
+				<p className="hub-caption mt-3">
+					{providers.some((provider) => provider.driver === "beszel")
+						? "The last Beszel check brought no network speed. Check the connection again."
+						: "Connect Beszel to see download and upload speed."}
+				</p>
+			)}
+		</section>
+	);
+}
+
+export function SampleTraffic() {
 	return (
 		<section className="hub-card hub-traffic">
 			<div className="hidden items-center justify-between md:flex">

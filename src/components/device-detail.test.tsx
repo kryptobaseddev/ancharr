@@ -320,6 +320,116 @@ it("shows processor, memory and temperature only from a connection at the device
 	expect(vitals(synologyFresh)).toBeUndefined();
 });
 
+it("shows Beszel vitals only for one reporter at the device's own address", () => {
+	const host = {
+		id: "ugreen",
+		name: "UGREEN Vault",
+		role: "NAS",
+		os: "UGREEN NASync",
+		ip: "192.0.2.71",
+		aliasIps: ["192.0.2.72"],
+		url: "https://vault.lab.example",
+	};
+	const system = (
+		name: string,
+		reportedHost: string,
+		labels: Record<string, string> = {},
+	) => ({
+		id: `system:${name}`,
+		name,
+		kind: "device" as const,
+		status: "online",
+		labels: {
+			host: reportedHost,
+			cpu: "21%",
+			memory: "42%",
+			temperature: "41°C",
+			...labels,
+		},
+	});
+	const reporter = (
+		name: string,
+		items: ReturnType<typeof system>[],
+		checkedAt = at(2),
+		ok = true,
+	): Provider => ({
+		id: name,
+		driver: "beszel",
+		name,
+		baseUrl: "http://192.0.2.20:8090",
+		updatedAt: at(3),
+		reading: { ok, checkedAt, detail: "", items },
+	});
+	const vitals = (providers: Provider[], hosts = [host], selected = host) =>
+		deriveDeviceDetailModel({
+			host: selected,
+			inventory: { hosts },
+			providers,
+			sample: false,
+			now,
+		}).vitals;
+	expect(vitals([reporter("Home Beszel", [system("agent", host.ip)])])).toEqual(
+		{
+			values: [
+				["CPU", "21%"],
+				["Memory", "42%"],
+				["Temperature", "41 °C"],
+			],
+			at: at(2),
+			source: "Home Beszel · agent",
+			old: false,
+		},
+	);
+	expect(
+		vitals([reporter("Alias", [system("agent", "192.0.2.72")])]),
+	).toBeDefined();
+	// Another computer can have the same name.
+	expect(
+		vitals([reporter("Same name", [system(host.name, "agent.internal")])]),
+	).toBeUndefined();
+	expect(
+		vitals([reporter("Owner URL", [system("agent", "vault.lab.example")])]),
+	).toBeDefined();
+	expect(vitals([])).toBeUndefined();
+	expect(
+		vitals([reporter("Missing", [system("agent", "192.0.2.99")])]),
+	).toBeUndefined();
+	expect(
+		vitals([
+			reporter("Missing values", [
+				system("agent", host.ip, { cpu: "", memory: "", temperature: "" }),
+			]),
+		]),
+	).toBeUndefined();
+	expect(
+		vitals([
+			reporter("First", [system("agent", host.ip)]),
+			reporter("Second", [system(host.name, "192.0.2.72")]),
+		]),
+	).toBeUndefined();
+	const twin = { ...host, id: "twin" };
+	expect(
+		vitals(
+			[reporter("Ambiguous address", [system("agent", host.ip)])],
+			[host, twin],
+			twin,
+		),
+	).toBeUndefined();
+	expect(
+		vitals([reporter("Old", [system("agent", host.ip)], at(60 * 48))])?.old,
+	).toBe(true);
+	expect(
+		vitals([reporter("Failed", [system("agent", host.ip)], at(2), false)]),
+	).toBeUndefined();
+	expect(
+		vitals(
+			[reporter("Linux host", [system("agent", host.ip)])],
+			[{ ...host, os: "Linux" }],
+			{ ...host, os: "Linux" },
+		),
+	).toBeDefined();
+});
+
 describe("device detail hash helpers", () => {
 	it("parses devices list, encoded device IDs, source params, malformed encodings and other routes", () => {
 		expect(parseDevicesHash("#devices")).toEqual({ isDevices: true });

@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { act, create } from "react-test-renderer";
 import { expect, it, vi } from "vitest";
 import type { Provider, Reading, ReadingItem } from "#/lib/adapters/providers";
+import { Traffic } from "./hub-panels";
 import { ConnectedServices } from "./network-tables";
 import {
 	AvailableContainers,
@@ -91,6 +92,59 @@ const dns = (address: string) =>
 	connection("pihole", "Resolver", "192.168.1.2", [
 		item("dns", "nas.home.example", { status: "local", detail: address }),
 	]);
+const networkItem = (
+	id: string,
+	upload: number,
+	download: number,
+	minutesAgo = 1,
+): ReadingItem =>
+	item("device", id, {
+		labels: {
+			networkUploadBytesPerSecond: String(upload),
+			networkDownloadBytesPerSecond: String(download),
+			networkAt: new Date(now - minutesAgo * 60_000).toISOString(),
+		},
+	});
+const trafficText = (providers: Provider[]) =>
+	words(<Traffic providers={providers} now={now} />);
+
+it("shows summed per-system Beszel byte rates with source and age, never sample values", () => {
+	const text = trafficText([
+		connection("beszel", "Home Beszel", "192.0.2.20", [
+			networkItem("nas", 1_000_000, 2_000_000),
+			networkItem("compute", 1_000_000, 1_000_000),
+			networkItem("switched-off", 9_000_000, 9_000_000, 30),
+		]),
+	]);
+	expect(text).toContain("Download 3 MB/s Upload 2 MB/s");
+	expect(text).toContain(
+		"Home Beszel · 2 devices together · Reported 1 min ago",
+	);
+	expect(text).not.toMatch(/84\.2|12\.6|9 ms|Last hour/);
+});
+
+it("explains missing traffic and marks an old 1m reading without inventing values", () => {
+	expect(trafficText([])).toContain(
+		"Connect Beszel to see download and upload speed.",
+	);
+	expect(trafficText([])).not.toMatch(/MB\/s|Mbps|9 ms/);
+	const configured = connection("beszel", "Home Beszel", "192.0.2.20", []);
+	expect(trafficText([configured])).toContain(
+		"The last Beszel check brought no network speed.",
+	);
+	const stale = trafficText([
+		connection(
+			"beszel",
+			"Home Beszel",
+			"192.0.2.20",
+			[networkItem("nas", 1_000_000, 2_000_000, 48 * 60)],
+			{ checkedAt: new Date(now - 48 * 3_600_000).toISOString() },
+		),
+	]);
+	expect(stale).toContain("Out of date");
+	expect(stale).toContain("Download 2 MB/s Upload 1 MB/s");
+});
+
 const route = (providers: Provider[], rest = {}, recorded = hosts) =>
 	words(
 		<NasRoute
