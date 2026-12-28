@@ -47,6 +47,9 @@ export const QUEUE_SOURCE_DRIVERS: readonly Driver[] = [
 	"lidarr",
 ];
 
+/** Managers that report their history and the download each queue entry belongs to. */
+export const ARR_DRIVERS: readonly Driver[] = ["radarr", "sonarr", "lidarr"];
+
 /** Drivers that report pending media requests. */
 export const REQUEST_DRIVERS: readonly Driver[] = ["overseerr"];
 
@@ -305,6 +308,82 @@ export function collectDownloads(
 	};
 	for (const transfer of transfers) counts[transfer.transferState] += 1;
 	return { sources, transfers, queueSummaries, counts };
+}
+
+/** Download starts and completed library imports reported by Radarr, Sonarr or Lidarr. */
+export function collectQueueHistory(
+	providers: readonly Provider[],
+	now = Date.now(),
+): MediaReadingEntry[] {
+	return collectByKind(summarizeMediaSources(providers, ARR_DRIVERS, now), [
+		"activity",
+	]).sort((a, b) =>
+		(b.item.labels?.at ?? "").localeCompare(a.item.labels?.at ?? ""),
+	);
+}
+
+export interface TransferPathSegment {
+	role: "Manager" | "Download app" | "Device" | "Library folder";
+	value: string;
+}
+
+/** The address of a device, never a name: that can be a proxy or a container. */
+function deviceAddress(provider: Provider): string | undefined {
+	try {
+		const { hostname } = new URL(provider.baseUrl);
+		return /^\d+(?:\.\d+){3}$/.test(hostname) && !hostname.startsWith("127.")
+			? hostname
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The download both apps mean. Managers write a torrent's hash in capitals. */
+function downloadKey({ provider, item }: TransferEntry): string | undefined {
+	const prefix = `${provider.driver}:transfer:`;
+	const id = ARR_DRIVERS.includes(provider.driver)
+		? item.labels?.downloadId
+		: item.id.startsWith(prefix)
+			? item.id.slice(prefix.length)
+			: undefined;
+	return id?.trim().toLowerCase() || undefined;
+}
+
+/**
+ * The way of one download, joined only by its ID in the manager and in the download app.
+ * What no app reported, or more than one app claims, stays out.
+ */
+export function transferPath(
+	selected: TransferEntry,
+	transfers: readonly TransferEntry[],
+): TransferPathSegment[] {
+	const key = downloadKey(selected);
+	if (!key) return [];
+	const joined = transfers.filter((entry) => downloadKey(entry) === key);
+	const only = (drivers: readonly Driver[]) => {
+		if (drivers.includes(selected.provider.driver)) return selected;
+		const found = joined.filter(({ provider }) =>
+			drivers.includes(provider.driver),
+		);
+		return new Set(found.map(({ provider }) => provider.id)).size === 1
+			? found[0]
+			: undefined;
+	};
+	const manager = only(ARR_DRIVERS);
+	const client = only(DOWNLOAD_CLIENT_DRIVERS);
+	const address = client && deviceAddress(client.provider);
+	const folder = manager?.item.labels?.libraryFolder?.trim();
+	return [
+		...(manager
+			? [{ role: "Manager" as const, value: manager.provider.name }]
+			: []),
+		...(client
+			? [{ role: "Download app" as const, value: client.provider.name }]
+			: []),
+		...(address ? [{ role: "Device" as const, value: address }] : []),
+		...(folder ? [{ role: "Library folder" as const, value: folder }] : []),
+	];
 }
 
 /** Confirmed *arr missing counts, missing titles, upcoming calendar items, and health alerts. */

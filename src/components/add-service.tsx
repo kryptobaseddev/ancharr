@@ -862,35 +862,44 @@ export function AddService({
 			)}
 
 			{saved && savedService && lines && (
-				<>
-					<p className="hub-caption wrap-anywhere">
-						{savedService.domain ?? savedService.url}
-						{savedOn && ` · ${savedOn.name}`}
-						{saved.job && ` · Job ${saved.job.slice(0, 8)}`}
-					</p>
-					<DeviceReceiptList lines={lines} actions={partActions(lines)} />
-					{sample && (
-						<p className="hub-caption">
-							This is an example. Nothing was contacted or changed. Reload to
-							reset the sample.
+				<div
+					className="space-y-4 lg:grid lg:grid-cols-2 lg:gap-8 lg:space-y-0"
+					data-service-receipt
+				>
+					<div className="space-y-4">
+						<p className="hub-caption wrap-anywhere">
+							{savedService.domain ?? savedService.url}
+							{savedOn && ` · ${savedOn.name}`}
+							{saved.job && ` · Job ${saved.job.slice(0, 8)}`}
 						</p>
-					)}
-					<Button
-						type="button"
-						className="h-12 w-full"
-						onClick={() => onView(app ? appPages[app.driver].page : "services")}
-					>
-						{app ? appPages[app.driver].open : "View services"}
-					</Button>
-					<Button
-						type="button"
-						variant="ghost"
-						className="h-11 w-full"
-						onClick={another}
-					>
-						Add another service
-					</Button>
-				</>
+						{sample && (
+							<p className="hub-caption">
+								This is an example. Nothing was contacted or changed. Reload to
+								reset the sample.
+							</p>
+						)}
+					</div>
+					<div className="space-y-4">
+						<DeviceReceiptList lines={lines} actions={partActions(lines)} />
+						<Button
+							type="button"
+							className="h-12 w-full"
+							onClick={() =>
+								onView(app ? appPages[app.driver].page : "services")
+							}
+						>
+							{app ? appPages[app.driver].open : "View services"}
+						</Button>
+						<Button
+							type="button"
+							variant="ghost"
+							className="h-11 w-full"
+							onClick={another}
+						>
+							Add another service
+						</Button>
+					</div>
+				</div>
 			)}
 
 			{message && (

@@ -35,6 +35,7 @@ import {
 	collectLibraries,
 	collectLibraryActivity,
 	collectPendingRequests,
+	collectQueueHistory,
 	collectStreams,
 	type DownloadOperation,
 	downloadsControlQueryKey,
@@ -44,6 +45,7 @@ import {
 	type MediaSourceStatus,
 	type TransferEntry,
 	transferControlCapability,
+	transferPath,
 } from "./media-model";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
@@ -455,9 +457,17 @@ export function MediaView({
 
 			{streamSources.length > 0 && (
 				<section className="hub-card" aria-labelledby="media-library">
-					<h2 id="media-library" className="hub-heading">
-						Library
-					</h2>
+					<header className="flex items-center justify-between gap-2">
+						<h2 id="media-library" className="hub-heading">
+							Library
+						</h2>
+						{libraries.length > 0 && (
+							<span className="hub-caption">
+								{libraries.length}{" "}
+								{libraries.length === 1 ? "collection" : "collections"}
+							</span>
+						)}
+					</header>
 					{libraries.length === 0 && (
 						<p className="hub-caption mt-2">
 							{streamProblems.length === streamSources.length
@@ -1081,6 +1091,7 @@ function DownloadsViewBody({
 		model.providers,
 		now,
 	);
+	const queueHistory = collectQueueHistory(model.providers, now);
 	const { sources: requestSources, requests: pendingRequests } =
 		collectPendingRequests(model.providers, now);
 	const [selectedId, setSelectedId] = useState(initialId);
@@ -1338,6 +1349,7 @@ function DownloadsViewBody({
 	};
 
 	const selectedMeta = selected ? capabilityFor(selected) : undefined;
+	const selectedPath = selected ? transferPath(selected, transfers) : [];
 	const selectedActionReady = Boolean(
 		selectedMeta?.capability.supported &&
 			control &&
@@ -1689,6 +1701,30 @@ function DownloadsViewBody({
 							</Button>
 						</div>
 					</div>
+					{selectedPath.length > 1 && (
+						<nav aria-label="Transfer path" className="space-y-2">
+							<ol className="flex flex-wrap items-center gap-x-2 gap-y-3">
+								{selectedPath.map((segment, index) => (
+									<li
+										key={segment.role}
+										className="flex min-w-0 items-center gap-2"
+									>
+										{index > 0 && <span aria-hidden>→</span>}
+										<span className="min-w-0">
+											<span className="hub-caption block">{segment.role}</span>
+											<strong className="block wrap-anywhere text-sm font-medium">
+												{segment.value}
+											</strong>
+										</span>
+									</li>
+								))}
+							</ol>
+							{selectedPath[0].role === "Manager" &&
+								selectedPath[1]?.role === "Download app" && (
+									<p className="hub-caption">Matched by download ID</p>
+								)}
+						</nav>
+					)}
 					{selected.item.progress !== undefined ? (
 						<div className="flex items-center gap-3 text-sm">
 							<Meter
@@ -1741,7 +1777,7 @@ function DownloadsViewBody({
 				</section>
 			)}
 
-			{activityJobs.length > 0 && (
+			{(activityJobs.length > 0 || queueHistory.length > 0) && (
 				<section
 					className="hub-card space-y-3"
 					aria-labelledby="queue-activity-heading"
@@ -1750,6 +1786,36 @@ function DownloadsViewBody({
 						Queue activity
 					</h3>
 					<ul className="divide-y">
+						{queueHistory.slice(0, 10).map((entry) => {
+							const at = entry.item.labels?.at;
+							if (!at) return null;
+							const imported = entry.item.status === "Library import complete";
+							return (
+								<li
+									key={entry.id}
+									className="flex items-start gap-3 py-3 first:pt-0 last:pb-0"
+								>
+									<span className="hub-icon text-primary">
+										{imported ? (
+											<Check aria-hidden />
+										) : (
+											<Download aria-hidden />
+										)}
+									</span>
+									<div className="min-w-0">
+										<strong className="block font-medium">
+											{entry.item.status}
+										</strong>
+										<p className="hub-caption wrap-anywhere">
+											{entry.item.name} · {entry.provider.name}
+										</p>
+										<time className="hub-caption block" dateTime={at}>
+											{relativeTime(at, now)}
+										</time>
+									</div>
+								</li>
+							);
+						})}
 						{activityJobs.map((job) => {
 							const at = downloadActivityAt(job);
 							return (

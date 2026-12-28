@@ -498,7 +498,10 @@ function providerTrafficHistory(
 		const at = Date.parse(labels?.networkHistoryAt ?? "");
 		const upload = decodeNetworkHistory(labels?.networkUploadHistory);
 		const download = decodeNetworkHistory(labels?.networkDownloadHistory);
-		return Number.isFinite(at) && upload && download
+		// One that was off all hour has nothing to add, and no gap to make.
+		return Number.isFinite(at) &&
+			upload?.some((value) => value !== null) &&
+			download
 			? [{ at, upload, download }]
 			: [];
 	});

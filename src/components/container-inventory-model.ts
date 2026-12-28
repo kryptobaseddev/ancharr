@@ -108,22 +108,27 @@ export interface ContainerStack {
 	rows: ContainerRow[];
 }
 
-/** Visible Compose project groups, including one honest group for missing labels. */
+/** Compose projects as shown, one per Docker connection: an equal name elsewhere is another stack. */
 export function containerStacks(rows: ContainerRow[]): ContainerStack[] {
 	const groups = new Map<string, ContainerRow[]>();
 	for (const row of rows) {
-		const key = row.stack?.trim() ?? "";
+		const key = `${row.providerId}\n${row.stack?.trim() ?? ""}`;
 		const group = groups.get(key);
 		if (group) group.push(row);
 		else groups.set(key, [row]);
 	}
-	return [...groups].map(([key, grouped]) => ({
-		key,
-		name: key
-			? `${key[0]?.toUpperCase()}${key.slice(1)} stack`
-			: "No Compose stack reported",
-		rows: grouped,
-	}));
+	const several = new Set(rows.map((row) => row.providerId)).size > 1;
+	return [...groups].map(([key, grouped]) => {
+		const stack = grouped[0].stack?.trim();
+		const name = stack
+			? `${stack[0].toUpperCase()}${stack.slice(1)} stack`
+			: "No Compose stack reported";
+		return {
+			key,
+			name: several ? `${name} · ${grouped[0].source}` : name,
+			rows: grouped,
+		};
+	});
 }
 
 const isPort = (value: number) =>

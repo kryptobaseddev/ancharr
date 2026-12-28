@@ -89,6 +89,51 @@ it("renders confirmed lights, rooms, scenes and timestamps with inspect selector
 	expect(html).not.toContain("Start movie night");
 });
 
+it("shows confirmed current playback with a media link, and nothing when no stream is reported", () => {
+	const plex: Provider = {
+		id: "provider-plex",
+		driver: "plex",
+		name: "Synthetic Plex",
+		baseUrl: "http://192.0.2.30:32400",
+		updatedAt: "2026-01-10T12:00:00.000Z",
+		reading: {
+			ok: true,
+			checkedAt: "2026-01-10T12:00:00.000Z",
+			detail: "1 stream",
+			items: [
+				{
+					id: "plex:stream:synthetic",
+					name: "Synthetic feature",
+					kind: "stream",
+					status: "Playing",
+					progress: 40,
+				},
+			],
+		},
+	};
+	const html = renderToStaticMarkup(
+		<SmartHome
+			providers={[provider, plex]}
+			sample={false}
+			{...callbacks}
+			onMedia={() => undefined}
+		/>,
+	);
+	expect(html).toContain('aria-labelledby="smart-now-playing"');
+	expect(html).toContain("Synthetic feature");
+	expect(html).toContain("Playing · Synthetic Plex");
+	const empty = renderToStaticMarkup(
+		<SmartHome
+			providers={[provider]}
+			sample={false}
+			{...callbacks}
+			onMedia={() => undefined}
+		/>,
+	);
+	expect(empty).not.toContain("smart-now-playing");
+	expect(empty).not.toContain("Synthetic feature");
+});
+
 it("makes the administrator's states-off choice visible", () => {
 	const reading = provider.reading;
 	if (!reading) throw new Error("fixture reading missing");

@@ -40,6 +40,11 @@ const includes: Record<string, string> = {
 	sonarr: "&includeSeries=true",
 	lidarr: "&includeArtist=true",
 };
+const queueIncludes: Record<string, string> = {
+	radarr: "&includeMovie=true",
+	sonarr: "&includeSeries=true",
+	lidarr: "&includeArtist=true",
+};
 const arrTitles: Record<string, string> = {
 	radarr: "Synthetic Title (2025)",
 	sonarr: "Synthetic Show S01E02",
@@ -66,7 +71,7 @@ it.each(
 			driver,
 			new Map<string, unknown>([
 				[
-					`/api/${version}/queue?pageSize=50`,
+					`/api/${version}/queue?pageSize=50${queueIncludes[driver]}`,
 					{
 						records: [
 							{
@@ -116,7 +121,8 @@ it.each(
 		expect(calls.map((call) => call.path).sort()).toEqual(
 			[
 				`/api/${version}/health`,
-				`/api/${version}/queue?pageSize=50`,
+				`/api/${version}/queue?pageSize=50${queueIncludes[driver]}`,
+				`/api/${version}/history?page=1&pageSize=50&sortKey=date&sortDirection=descending`,
 				missing,
 				calendar,
 			].sort(),
@@ -170,13 +176,162 @@ it.each(
 	}
 });
 
+it.each(
+	arrCases,
+)("reads %s download history and ID-bound library paths", async (driver, version) => {
+	vi.useFakeTimers({ now: new Date("2026-01-10T00:00:00.000Z") });
+	try {
+		const include = includes[driver];
+		const calendar = `/api/${version}/calendar?start=2026-01-10T00%3A00%3A00.000Z&end=2026-01-24T00%3A00%3A00.000Z${include}`;
+		const missing = `/api/${version}/wanted/missing?page=1&pageSize=20&monitored=true${include}`;
+		const imported =
+			driver === "lidarr" ? "downloadImported" : "downloadFolderImported";
+		const entity =
+			driver === "radarr"
+				? { movie: { rootFolderPath: "/synthetic/movies" } }
+				: driver === "sonarr"
+					? { series: { rootFolderPath: "/synthetic/shows" } }
+					: { artist: { rootFolderPath: "/synthetic/music" } };
+		const { items } = await read(
+			driver,
+			new Map<string, unknown>([
+				[
+					`/api/${version}/queue?pageSize=50${queueIncludes[driver]}`,
+					{
+						records: [
+							{
+								id: 9,
+								title: "Synthetic queued title",
+								downloadId: "download-9",
+								outputPath: "/private/download/path",
+								size: 200,
+								sizeleft: 50,
+								...entity,
+							},
+						],
+					},
+				],
+				[`/api/${version}/health`, []],
+				[missing, { totalRecords: 0, records: [] }],
+				[calendar, []],
+				[
+					`/api/${version}/history?page=1&pageSize=50&sortKey=date&sortDirection=descending`,
+					{
+						records: [
+							{
+								id: 1,
+								eventType: "grabbed",
+								sourceTitle: "Synthetic start",
+								date: "2026-01-09T23:59:00Z",
+								downloadId: "download-9",
+							},
+							{
+								id: 2,
+								eventType: imported,
+								sourceTitle: "Synthetic import",
+								date: "2026-01-09T23:58:00Z",
+							},
+							// The next episode or track of the same import.
+							{
+								id: 5,
+								eventType: imported,
+								sourceTitle: "Synthetic import",
+								date: "2026-01-09T23:57:30Z",
+							},
+							{
+								id: 3,
+								eventType: "downloadFailed",
+								sourceTitle: "Not queue activity",
+								date: "2026-01-09T23:57:00Z",
+							},
+							{
+								id: 4,
+								eventType: "grabbed",
+								sourceTitle: "No event time",
+							},
+						],
+					},
+				],
+			]),
+		);
+		const transfer = items.find((item) => item.kind === "transfer");
+		expect(transfer?.labels).toMatchObject({
+			downloadId: "download-9",
+			libraryFolder:
+				driver === "radarr"
+					? "/synthetic/movies"
+					: driver === "sonarr"
+						? "/synthetic/shows"
+						: "/synthetic/music",
+		});
+		expect(JSON.stringify(items)).not.toContain("/private/download/path");
+		// Their totals need the whole library list; the media server reports them.
+		expect(items.some((item) => item.kind === "library")).toBe(false);
+		expect(items.filter((item) => item.kind === "activity")).toEqual([
+			{
+				id: `${driver}:history:1`,
+				name: "Synthetic start",
+				kind: "activity",
+				status: "Download started",
+				labels: {
+					eventType: "grabbed",
+					at: "2026-01-09T23:59:00.000Z",
+					downloadId: "download-9",
+				},
+			},
+			{
+				id: `${driver}:history:2`,
+				name: "Synthetic import",
+				kind: "activity",
+				status: "Library import complete",
+				labels: {
+					eventType: imported,
+					at: "2026-01-09T23:58:00.000Z",
+				},
+			},
+		]);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("still reads the queue when the answer with library folders is too large", async () => {
+	vi.useFakeTimers({ now: new Date("2026-01-10T00:00:00.000Z") });
+	try {
+		const { items } = await read(
+			"radarr",
+			new Map<string, unknown>([
+				[
+					"/api/v3/queue?pageSize=50",
+					{ records: [{ id: 9, title: "Synthetic download" }] },
+				],
+				["/api/v3/health", []],
+				[
+					"/api/v3/wanted/missing?page=1&pageSize=20&monitored=true",
+					{ totalRecords: 0, records: [] },
+				],
+				[
+					"/api/v3/calendar?start=2026-01-10T00%3A00%3A00.000Z&end=2026-01-24T00%3A00%3A00.000Z",
+					[],
+				],
+			]),
+		);
+		expect(items[0]).toMatchObject({
+			name: "Synthetic download",
+			kind: "transfer",
+		});
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("reports an empty missing list as zero without inventing items", async () => {
 	vi.useFakeTimers({ now: new Date("2026-01-10T00:00:00.000Z") });
 	try {
 		const { items } = await read(
 			"radarr",
 			new Map<string, unknown>([
-				["/api/v3/queue?pageSize=50", { records: [] }],
+				["/api/v3/queue?pageSize=50&includeMovie=true", { records: [] }],
 				["/api/v3/health", []],
 				[
 					"/api/v3/wanted/missing?page=1&pageSize=20&monitored=true",
@@ -208,7 +363,7 @@ it("rejects a malformed missing list instead of guessing", async () => {
 			read(
 				"sonarr",
 				new Map<string, unknown>([
-					["/api/v3/queue?pageSize=50", { records: [] }],
+					["/api/v3/queue?pageSize=50&includeSeries=true", { records: [] }],
 					["/api/v3/health", []],
 					[
 						"/api/v3/wanted/missing?page=1&pageSize=20&monitored=true&includeSeries=true",

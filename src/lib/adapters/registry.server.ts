@@ -251,6 +251,7 @@ const readingItemSchema = z.object({
 		"missing",
 		"upcoming",
 		"library",
+		"activity",
 	]),
 	status: z.string().trim().min(1).max(80),
 	detail: z.string().trim().max(240).optional(),

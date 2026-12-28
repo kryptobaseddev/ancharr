@@ -80,7 +80,8 @@ export interface ReadingItem {
 		| "room"
 		| "missing"
 		| "upcoming"
-		| "library";
+		| "library"
+		| "activity";
 	status: string;
 	detail?: string;
 	progress?: number;

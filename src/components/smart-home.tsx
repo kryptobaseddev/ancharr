@@ -1,8 +1,10 @@
 import { Lightbulb, MonitorPlay, Search } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import type { Fields, Inspect } from "./hub-panels";
+import { collectStreams } from "./media-model";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -243,6 +245,7 @@ export function SmartHome({
 			];
 		});
 	}, [homeProviders, query]);
+	const activeStreams = sample ? [] : collectStreams(providers).streams;
 
 	if (sample) return <DemoHome onMedia={onMedia} />;
 
@@ -289,6 +292,42 @@ export function SmartHome({
 			) : (
 				<>
 					{scenes}
+					{onMedia && activeStreams.length > 0 && (
+						<section className="hub-card" aria-labelledby="smart-now-playing">
+							<h3 id="smart-now-playing" className="hub-heading">
+								Now playing
+							</h3>
+							<div className="divide-y">
+								{activeStreams.slice(0, 3).map((entry) => (
+									<button
+										type="button"
+										key={entry.id}
+										className="hub-row min-h-14 w-full py-3"
+										onClick={onMedia}
+									>
+										<span className="hub-icon text-primary">
+											<MonitorPlay aria-hidden />
+										</span>
+										<span className="min-w-0 grow text-left">
+											<strong className="block wrap-anywhere">
+												{entry.item.name}
+											</strong>
+											<span className="hub-caption block wrap-anywhere">
+												{[
+													entry.item.status,
+													entry.provider.name,
+													entry.provider.reading &&
+														`Checked ${relativeTime(entry.provider.reading.checkedAt)}`,
+												]
+													.filter(Boolean)
+													.join(" · ")}
+											</span>
+										</span>
+									</button>
+								))}
+							</div>
+						</section>
+					)}
 					<div className="flex flex-wrap items-end gap-2">
 						<label className="relative block min-w-0 grow" htmlFor={filterId}>
 							<span className="sr-only">Filter Home Assistant readings</span>

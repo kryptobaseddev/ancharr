@@ -1341,12 +1341,14 @@ async function beszelNetworkRates(
 			series.set(id, values);
 		}
 		const at = new Date(endMinute * 60_000).toISOString();
-		for (const [id, values] of series)
+		for (const [id, values] of series) {
+			if (values.upload.every((value) => value === networkHistoryGap)) continue;
 			history.set(id, {
 				upload: encodeNetworkHistory(values.upload),
 				download: encodeNetworkHistory(values.download),
 				at,
 			});
+		}
 		return { latest, history };
 	} catch {
 		return empty();

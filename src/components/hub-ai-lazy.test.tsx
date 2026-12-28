@@ -477,6 +477,13 @@ it("loads active MCP key metadata through the admin session endpoint", async () 
 		);
 	});
 	expect(JSON.stringify(tree.toJSON())).toContain("Read + propose");
+	expect(JSON.stringify(tree.toJSON())).toContain(
+		"Read + propose · 1 active key",
+	);
+	expect(JSON.stringify(tree.toJSON())).toContain(
+		"Proposals allowed by an active key",
+	);
+	expect(JSON.stringify(tree.toJSON())).toContain("Allowed");
 	expect(fetchMock).toHaveBeenCalledWith(
 		"/api/agent-keys",
 		expect.objectContaining({ credentials: "same-origin", cache: "no-store" }),

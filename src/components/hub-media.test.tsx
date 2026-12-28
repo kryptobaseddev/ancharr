@@ -25,11 +25,13 @@ import {
 	collectLibraries,
 	collectLibraryActivity,
 	collectPendingRequests,
+	collectQueueHistory,
 	collectStreams,
 	downloadsHeaderSummary,
 	extractDownloadTransferId,
 	mediaHeaderSummary,
 	transferControlCapability,
+	transferPath,
 } from "./media-model";
 
 beforeEach(() => {
@@ -189,6 +191,53 @@ const sonarrStaleProvider: Provider = {
 				kind: "service",
 				status: "Warning",
 				detail: "One indexer unavailable",
+			},
+		],
+	},
+};
+
+const sonarrLineageProvider: Provider = {
+	id: "prov-sonarr-lineage",
+	driver: "sonarr",
+	name: "Synthetic Sonarr",
+	baseUrl: "http://192.0.2.16:8989",
+	updatedAt: FRESH_AT,
+	reading: {
+		ok: true,
+		checkedAt: FRESH_AT,
+		detail: "4 items reported.",
+		items: [
+			{
+				id: "sonarr:queue:77",
+				name: "Synthetic series download",
+				kind: "transfer",
+				status: "Downloading",
+				progress: 72,
+				labels: {
+					downloadId: "nzo-1",
+					libraryFolder: "/synthetic/tv",
+				},
+			},
+			{
+				id: "sonarr:history:1",
+				name: "Synthetic started title",
+				kind: "activity",
+				status: "Download started",
+				labels: {
+					eventType: "grabbed",
+					at: "2026-06-01T11:59:00.000Z",
+					downloadId: "nzo-1",
+				},
+			},
+			{
+				id: "sonarr:history:2",
+				name: "Synthetic imported title",
+				kind: "activity",
+				status: "Library import complete",
+				labels: {
+					eventType: "downloadFolderImported",
+					at: "2026-06-01T11:56:00.000Z",
+				},
 			},
 		],
 	},
@@ -379,7 +428,10 @@ it("lists each library once with its source and age, and none from a failed chec
 	expect(show([plexProvider])).toContain("holds no library totals");
 	const failed = { ...plex, reading: { ...plex.reading, ok: false } };
 	expect(show([failed])).toContain("unknown until a check succeeds");
-	expect(show([radarrFailedProvider])).not.toContain("media-library");
+	expect(show([failed])).not.toContain("0 collections");
+	expect(show([radarrFailedProvider])).not.toContain(
+		"Should never render from failed reading",
+	);
 	// Another server's library of the same name has another total: both stay.
 	const cabin = {
 		...tautulli,
@@ -388,6 +440,96 @@ it("lists each library once with its source and age, and none from a failed chec
 		]),
 	};
 	expect(listed([plex, cabin])).toEqual(["plex Movies", "tautulli Movies"]);
+});
+
+it("joins a selected transfer only by its download ID, from either app", () => {
+	const providers = [sonarrLineageProvider, sabProvider];
+	const { transfers } = collectDownloads(providers, NOW);
+	const selected = transfers.find(
+		(entry) => entry.provider.id === sonarrLineageProvider.id,
+	);
+	if (!selected) throw new Error("synthetic manager transfer missing");
+	expect(transferPath(selected, transfers)).toEqual([
+		{ role: "Manager", value: "Synthetic Sonarr" },
+		{ role: "Download app", value: "Main SABnzbd" },
+		{ role: "Device", value: "192.0.2.11" },
+		{ role: "Library folder", value: "/synthetic/tv" },
+	]);
+	const html = renderToStaticMarkup(
+		<DownloadsView
+			model={makeModel({ isAdmin: false, providers })}
+			inspect={() => undefined}
+			onOpenRequests={() => undefined}
+			now={NOW}
+		/>,
+	);
+	expect(html).toContain('aria-label="Transfer path"');
+	expect(html).toContain("Matched by download ID");
+	const client = transfers.find(({ item }) => item.id.endsWith(":nzo-1"));
+	if (!client) throw new Error("synthetic client transfer missing");
+	expect(transferPath(client, transfers)).toEqual(
+		transferPath(selected, transfers),
+	);
+	// A second manager with the same ID proves neither, and a name is no device.
+	const cabin = {
+		...selected,
+		provider: { ...selected.provider, id: "prov-sonarr-cabin" },
+	};
+	const named = {
+		...client,
+		provider: { ...client.provider, baseUrl: "https://sab.home.example" },
+	};
+	expect(transferPath(named, [named, selected, cabin])).toEqual([
+		{ role: "Download app", value: "Main SABnzbd" },
+	]);
+	// Radarr and Sonarr write the hash of a torrent in capitals, qBittorrent does not.
+	const hash = "0123456789abcdef0123456789abcdef01234567";
+	const torrent = {
+		provider: { ...client.provider, driver: "qbittorrent" as const },
+		item: { ...client.item, id: `qbittorrent:transfer:${hash}` },
+	};
+	const queued = {
+		...selected,
+		item: {
+			...selected.item,
+			labels: { downloadId: hash.toUpperCase() },
+		},
+	};
+	expect(
+		transferPath(queued, [{ ...client, ...torrent }]).map(({ role }) => role),
+	).toEqual(["Manager", "Download app", "Device"]);
+	expect(html).toContain("Download started");
+	expect(html).toContain("Synthetic started title · Synthetic Sonarr");
+	expect(html).toContain("Library import complete");
+	expect(html).toContain("4 min ago");
+
+	const withoutId = {
+		...selected,
+		item: {
+			...selected.item,
+			labels: { libraryFolder: "/synthetic/tv" },
+		},
+	};
+	expect(transferPath(withoutId, transfers)).toEqual([]);
+	expect(
+		transferPath(
+			{
+				...selected,
+				item: {
+					...selected.item,
+					labels: { ...selected.item.labels, downloadId: "different-id" },
+				},
+			},
+			transfers,
+		),
+	).toEqual([
+		{ role: "Manager", value: "Synthetic Sonarr" },
+		{ role: "Library folder", value: "/synthetic/tv" },
+	]);
+	expect(
+		collectQueueHistory(providers, NOW).map((entry) => entry.item.status),
+	).toEqual(["Download started", "Library import complete"]);
+	expect(collectQueueHistory([radarrFailedProvider], NOW)).toEqual([]);
 });
 
 it("enforces admin opt-in, supported-driver, and driver-specific status boundaries in transferControlCapability", () => {

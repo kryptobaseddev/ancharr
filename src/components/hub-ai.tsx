@@ -31,7 +31,11 @@ import {
 } from "#/components/ai-setup";
 import { AssistantChanges } from "#/components/assistant-changes";
 import { AssistantMessage } from "#/components/hub-ai-message";
-import { AnswerSources, answerSources } from "#/components/hub-ai-sources";
+import {
+	AnswerSources,
+	AnswerStorageLink,
+	answerSources,
+} from "#/components/hub-ai-sources";
 import {
 	type AssistantContext,
 	AssistantContextBanner,
@@ -81,7 +85,12 @@ import {
 	sessionRequest,
 } from "#/lib/owner-request";
 import type { AgentKeySummary } from "./agent-keys";
-import { McpActiveKeys } from "./mcp-active-keys";
+import {
+	activeAgentKeys,
+	agentToolPermission,
+	McpActiveKeys,
+	mcpAccessSummary,
+} from "./mcp-active-keys";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
 const actionsPath = "/api/actions";
@@ -316,7 +325,7 @@ export function HubAI({
 	const mcpKeysQuery = useQuery({
 		queryKey: [...hubAiQueryKey(userId ?? "signed-out"), "mcp-keys"],
 		// Only administrators may list keys; onAdminKeys is given to them alone.
-		enabled: !!userId && !!onAdminKeys && view === "mcp",
+		enabled: !!userId && !!onAdminKeys && view !== "settings",
 		queryFn: async () => {
 			const response = await sessionFetch("/api/agent-keys", {
 				credentials: "same-origin",
@@ -330,6 +339,14 @@ export function HubAI({
 	});
 	const settings = userId ? settingsQuery.data : undefined;
 	const catalog = userId ? catalogQuery.data : undefined;
+	const activeMcpKeys = activeAgentKeys(mcpKeysQuery.data ?? []);
+	const mcpSummary = onAdminKeys
+		? mcpAccessSummary({
+				keys: mcpKeysQuery.data ?? [],
+				loading: mcpKeysQuery.isPending,
+				failed: mcpKeysQuery.isError,
+			})
+		: "External key access is managed by administrators";
 	const [notice, setNotice] = useState("");
 	const [busy, setBusy] = useState(false);
 	const online = useOnlineStatus();
@@ -470,7 +487,7 @@ export function HubAI({
 							: !settings
 								? "Loading access…"
 								: view === "mcp"
-									? "Scoped agent keys in Admin settings  ·  Read, or propose for your approval"
+									? mcpSummary
 									: hubAiHeaderSummary(settings)}
 					</p>
 				</div>
@@ -626,27 +643,59 @@ export function HubAI({
 									Open Admin settings for scoped MCP keys
 								</Button>
 							)}
+							<p className="hub-caption">
+								Built-in tools work automatically. A key is only for external
+								agent clients.
+							</p>
 							{settings && catalog && (
 								<>
 									<Heading className="hub-heading">Available tools</Heading>
 									<div className="hub-card space-y-4">
-										{agentTools(catalog).map((action) => (
-											<div
-												className="flex justify-between gap-2 text-sm"
-												key={action.name}
-											>
-												<span>{action.name}</span>
-												<span
-													className={
-														action.risk === "read"
-															? "text-primary"
-															: "text-[var(--ancharr-warning)]"
-													}
+										{agentTools(catalog).map((action) => {
+											const permission = agentToolPermission(
+												action.risk,
+												activeMcpKeys,
+											);
+											const unknown =
+												onAdminKeys &&
+												(mcpKeysQuery.isPending || mcpKeysQuery.isError);
+											return (
+												<div
+													className="flex min-h-11 flex-wrap items-center justify-between gap-2 text-sm"
+													key={action.name}
 												>
-													{action.risk === "read" ? "Read" : "Propose only"}
-												</span>
-											</div>
-										))}
+													<span className="min-w-0 wrap-anywhere">
+														{action.name}
+														{onAdminKeys && (
+															<span className="hub-caption block">
+																{mcpKeysQuery.isPending
+																	? "Checking active keys"
+																	: mcpKeysQuery.isError
+																		? "Active-key permission unavailable"
+																		: permission.detail}
+															</span>
+														)}
+													</span>
+													<span
+														className={
+															onAdminKeys &&
+															permission.label === "Allowed" &&
+															!unknown
+																? "text-primary"
+																: "text-[var(--ancharr-warning)]"
+														}
+													>
+														{onAdminKeys
+															? unknown
+																? "Unknown"
+																: permission.label
+															: action.risk === "read"
+																? "Read"
+																: "Propose only"}
+													</span>
+												</div>
+											);
+										})}
 									</div>
 									<Heading className="hub-heading">Recent activity</Heading>
 									<div className="hub-card space-y-4">
@@ -793,8 +842,7 @@ export function HubAI({
 						<span className="flex-1 text-left">
 							MCP server
 							<span className="block text-sm text-muted-foreground">
-								Built-in tools work automatically. A key is only for external
-								agent clients.
+								{mcpSummary}
 							</span>
 						</span>
 						<ChevronRight
@@ -955,11 +1003,13 @@ function Conversation({
 					if (!text) return null;
 					if (message.role === "assistant") {
 						const streaming = isLoading && index === messages.length - 1;
+						const sources = answerSources(messages, index);
 						return (
 							<div key={message.id} className="hub-card space-y-2">
 								<p className="font-semibold text-primary">Hub AI</p>
 								<AssistantMessage text={text} streaming={streaming} />
-								<AnswerSources sources={answerSources(messages, index)} />
+								<AnswerSources sources={sources} />
+								<AnswerStorageLink sources={sources} />
 							</div>
 						);
 					}

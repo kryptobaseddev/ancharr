@@ -134,9 +134,28 @@ const queueSchema = z.object({
 				title: z.string().optional(),
 				status: z.string().optional(),
 				trackedDownloadState: z.string().optional(),
+				downloadId: z.union([z.string(), z.number()]).optional(),
 				size: z.number().optional(),
 				sizeleft: z.number().optional(),
 				errorMessage: z.string().optional(),
+				movie: z
+					.object({
+						rootFolderPath: z.string().optional(),
+						path: z.string().optional(),
+					})
+					.optional(),
+				series: z
+					.object({
+						rootFolderPath: z.string().optional(),
+						path: z.string().optional(),
+					})
+					.optional(),
+				artist: z
+					.object({
+						rootFolderPath: z.string().optional(),
+						path: z.string().optional(),
+					})
+					.optional(),
 				statusMessages: z
 					.array(
 						z.object({
@@ -149,6 +168,66 @@ const queueSchema = z.object({
 		)
 		.default([]),
 });
+
+const downloadIdLabel = (value: string | number | undefined) => {
+	const text = String(value ?? "").trim();
+	return text ? untrusted(text, 120).text : undefined;
+};
+
+const historySchema = z.object({
+	records: z
+		.array(
+			z.object({
+				id: z.union([z.string(), z.number()]).optional(),
+				eventType: z.string().optional(),
+				sourceTitle: z.string().optional(),
+				title: z.string().optional(),
+				date: z.string().optional(),
+				downloadId: z.union([z.string(), z.number()]).optional(),
+			}),
+		)
+		.default([]),
+});
+
+/** Radarr and Sonarr use the first name for a finished import, Lidarr the second. */
+const importEvents = new Set(["downloadFolderImported", "downloadImported"]);
+
+/** Only the two history facts the queue shows, with the app's own title and event time. */
+function arrHistory(driver: string, value: unknown): ReadingItem[] {
+	const seen = new Set<string>();
+	return parse(historySchema, value, driver).records.flatMap((item, index) => {
+		const event = item.eventType;
+		const status =
+			event === "grabbed"
+				? "Download started"
+				: event && importEvents.has(event)
+					? "Library import complete"
+					: undefined;
+		const time = Date.parse(item.date ?? "");
+		if (!status || !event || !Number.isFinite(time)) return [];
+		const at = new Date(time).toISOString();
+		const downloadId = downloadIdLabel(item.downloadId);
+		// A season or an album has one event per episode or track, newest first: one line each.
+		const once = `${event}:${downloadId ?? item.sourceTitle ?? item.id ?? index}`;
+		if (seen.has(once)) return [];
+		seen.add(once);
+		return [
+			{
+				id: `${driver}:history:${item.id ?? index}`,
+				name:
+					untrusted(item.sourceTitle || item.title || "", 160).text ||
+					`History item ${item.id ?? index + 1}`,
+				kind: "activity" as const,
+				status,
+				labels: {
+					eventType: event,
+					at,
+					...(downloadId && { downloadId }),
+				},
+			},
+		];
+	});
+}
 
 const pagingSchema = z.object({
 	totalRecords: z.number().int().nonnegative().optional(),
@@ -228,24 +307,54 @@ async function readArr(
 			: driver === "lidarr"
 				? "&includeArtist=true"
 				: "";
+	const queueInclude =
+		driver === "radarr"
+			? "&includeMovie=true"
+			: driver === "sonarr"
+				? "&includeSeries=true"
+				: "&includeArtist=true";
 	const now = Date.now();
 	const end = now + CALENDAR_DAYS * 86_400_000;
 	const range = new URLSearchParams({
 		start: new Date(now).toISOString(),
 		end: new Date(end).toISOString(),
 	});
-	const [queue, health, missing, calendar] = await Promise.all([
-		request(`/api/${version}/queue?pageSize=50`, options),
+	const queuePath = `/api/${version}/queue?pageSize=50`;
+	const [queue, health, missing, calendar, history] = await Promise.all([
+		// With the library folders the answer can pass the size limit; the queue matters more.
+		optional(() => request(`${queuePath}${queueInclude}`, options)).then(
+			(full) => full ?? request(queuePath, options),
+		),
 		request(`/api/${version}/health`, options),
 		request(
 			`/api/${version}/wanted/missing?page=1&pageSize=20&monitored=true${include}`,
 			options,
 		),
 		request(`/api/${version}/calendar?${range}${include}`, options),
+		optional(async () =>
+			arrHistory(
+				driver,
+				await request(
+					`/api/${version}/history?page=1&pageSize=50&sortKey=date&sortDirection=descending`,
+					options,
+				),
+			),
+		),
 	]);
 	const transfers = parse(queueSchema, queue, driver).records.map(
 		(item, index) => {
-			const labels = transferLabels(item.size, item.sizeleft);
+			const downloadId = downloadIdLabel(item.downloadId);
+			const libraryFolder = untrusted(
+				(item.movie ?? item.series ?? item.artist)?.rootFolderPath ||
+					(item.movie ?? item.series ?? item.artist)?.path ||
+					"",
+				120,
+			).text;
+			const labels = {
+				...transferLabels(item.size, item.sizeleft),
+				...(downloadId && { downloadId }),
+				...(downloadId && libraryFolder && { libraryFolder }),
+			};
 			return {
 				id: `${driver}:queue:${item.id ?? index}`,
 				name: item.title || `Queue item ${item.id ?? index + 1}`,
@@ -260,7 +369,7 @@ async function readArr(
 						item.statusMessages?.find(({ title }) => title)?.title ??
 						undefined),
 				progress: percentage(item.size, item.sizeleft),
-				...(labels && { labels }),
+				...(Object.keys(labels).length > 0 && { labels }),
 			};
 		},
 	);
@@ -294,6 +403,7 @@ async function readArr(
 		// First, so a full list never cuts a warning off.
 		...healthItems(driver, health),
 		...transfers,
+		...(history ?? []),
 		{
 			id: `${driver}:missing:total`,
 			name: "Missing monitored items",

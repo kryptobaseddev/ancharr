@@ -1,6 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { AnswerSources, answerSources, sourceAge } from "./hub-ai-sources";
+import {
+	AnswerSources,
+	AnswerStorageLink,
+	answerSources,
+	sourceAge,
+} from "./hub-ai-sources";
 
 const now = Date.parse("2030-01-02T12:00:00Z");
 const checkedAt = "2030-01-02T10:30:00Z";
@@ -99,6 +104,58 @@ it("uses tool-call names when results omit them and reports undated record age",
 		},
 	]);
 	expect(sourceAge(undefined, now)).toBe("age not reported");
+});
+
+it("shows View storage only for answers whose tool results include storage", () => {
+	const messages = [
+		{ role: "user", parts: [{ type: "text", content: "How much space?" }] },
+		{
+			role: "assistant",
+			parts: [
+				{
+					type: "tool-result",
+					toolCallId: "call-storage",
+					name: "kb_list_hosts",
+					state: "output-available",
+					content: JSON.stringify([
+						{
+							id: "nas 1",
+							name: "Synthetic NAS",
+							volumes: [{ name: "Volume 1", capacity: "8 TB" }],
+							drives: [],
+						},
+					]),
+				},
+				{ type: "text", content: "Storage answer" },
+			],
+		},
+	];
+	const sources = answerSources(messages, 1);
+	expect(sources[0]).toMatchObject({ storage: true });
+	const html = renderToStaticMarkup(<AnswerStorageLink sources={sources} />);
+	expect(html).toContain("View storage");
+	expect(html).toContain('href="#devices/nas%201"');
+	expect(html).toContain("min-h-11");
+	const withoutStorage = answerSources(
+		[
+			messages[0],
+			{
+				...messages[1],
+				parts: [
+					{
+						...messages[1].parts[0],
+						content: JSON.stringify([{ id: "nas 1", name: "Synthetic NAS" }]),
+					},
+					messages[1].parts[1],
+				],
+			},
+		],
+		1,
+	);
+	expect(withoutStorage[0]?.storage).toBeUndefined();
+	expect(
+		renderToStaticMarkup(<AnswerStorageLink sources={withoutStorage} />),
+	).toBe("");
 });
 
 it("does not leak sources or failed results into another answer", () => {

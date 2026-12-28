@@ -748,6 +748,11 @@ export function Connections({ model }: { model: Model }) {
 					))}
 				</div>
 			)}
+			{!form && (
+				<Button asChild variant="outline" className="min-h-11 w-full">
+					<a href="#services">Review media services</a>
+				</Button>
+			)}
 		</>
 	);
 }

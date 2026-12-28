@@ -12,6 +12,42 @@ export function activeAgentKeys(
 	});
 }
 
+/** Mode and active-key count for the Hub AI MCP row and page subtitle. */
+export function mcpAccessSummary({
+	keys,
+	loading = false,
+	failed = false,
+	now,
+}: {
+	keys: AgentKeySummary[];
+	loading?: boolean;
+	failed?: boolean;
+	now?: number;
+}): string {
+	if (loading) return "Loading MCP mode and active keys…";
+	if (failed) return "MCP mode and active-key count unavailable";
+	const active = activeAgentKeys(keys, now);
+	if (active.length === 0) return "0 active keys · No external MCP access";
+	const mode = active.some((key) => key.scope === "propose")
+		? "Read + propose"
+		: "Read only";
+	return `${mode} · ${active.length} active ${active.length === 1 ? "key" : "keys"}`;
+}
+
+/** Whether any active key permits this tool; proposal tools require proposal scope. */
+export function agentToolPermission(
+	risk: "read" | "write",
+	active: AgentKeySummary[],
+): { label: "Allowed" | "Blocked"; detail: string } {
+	if (active.length === 0)
+		return { label: "Blocked", detail: "No active MCP keys" };
+	if (risk === "read")
+		return { label: "Allowed", detail: "Allowed by an active key" };
+	return active.some((key) => key.scope === "propose")
+		? { label: "Allowed", detail: "Proposals allowed by an active key" }
+		: { label: "Blocked", detail: "Active keys are read only" };
+}
+
 const lastUse = (value: string | null) => {
 	if (!value) return "Never";
 	const time = Date.parse(value);

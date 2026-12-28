@@ -384,10 +384,7 @@ export function ContainerInventory({
 									{containerStacks(
 										table.getRowModel().rows.map(({ original }) => original),
 									).map((group) => (
-										<tbody
-											key={group.key ? `stack:${group.key}` : "unstacked"}
-											data-container-stack={group.name}
-										>
+										<tbody key={group.key} data-container-stack={group.name}>
 											<tr>
 												<th
 													colSpan={9}
@@ -469,10 +466,7 @@ export function ContainerInventory({
 							</div>
 							<ul data-container-list className="space-y-4 md:hidden">
 								{containerStacks(visible).map((group) => (
-									<li
-										key={group.key ? `stack:${group.key}` : "unstacked"}
-										data-container-stack={group.name}
-									>
+									<li key={group.key} data-container-stack={group.name}>
 										<header className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
 											<h3 className="font-semibold">{group.name}</h3>
 											<span className="hub-caption">

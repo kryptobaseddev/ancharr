@@ -3320,7 +3320,7 @@ export function Workspace({
 						sample={sample}
 						inspect={inspect}
 						manage={manageConnections}
-						onMedia={sample ? () => go("media") : undefined}
+						onMedia={() => go("media")}
 						busy={connections.busy}
 						failed={connections.failed}
 						scenes={

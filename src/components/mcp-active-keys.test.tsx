@@ -1,7 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { AgentKeySummary } from "./agent-keys";
-import { activeAgentKeys, McpActiveKeys } from "./mcp-active-keys";
+import {
+	activeAgentKeys,
+	agentToolPermission,
+	McpActiveKeys,
+	mcpAccessSummary,
+} from "./mcp-active-keys";
 
 const now = Date.parse("2030-01-02T12:00:00Z");
 const key = (
@@ -43,6 +48,36 @@ it("lists only active keys by name, mode and last use without key material", () 
 	expect(html).not.toContain("Disabled agent");
 	expect(html).not.toContain("Expired agent");
 	expect(html).not.toContain("ak_");
+});
+
+it("summarizes MCP mode and active count, and derives each tool's permission from active keys", () => {
+	expect(mcpAccessSummary({ keys, now })).toBe("Read + propose · 1 active key");
+	expect(mcpAccessSummary({ keys: [], now })).toBe(
+		"0 active keys · No external MCP access",
+	);
+	expect(mcpAccessSummary({ keys: [], loading: true, now })).toContain(
+		"Loading",
+	);
+	expect(mcpAccessSummary({ keys: [], failed: true, now })).toContain(
+		"unavailable",
+	);
+	const active = activeAgentKeys(keys, now);
+	expect(agentToolPermission("read", active)).toEqual({
+		label: "Allowed",
+		detail: "Allowed by an active key",
+	});
+	expect(agentToolPermission("write", active)).toEqual({
+		label: "Allowed",
+		detail: "Proposals allowed by an active key",
+	});
+	const readOnly = [key("Reader", { scope: "read" })];
+	expect(agentToolPermission("read", readOnly).label).toBe("Allowed");
+	expect(agentToolPermission("write", readOnly)).toEqual({
+		label: "Blocked",
+		detail: "Active keys are read only",
+	});
+	expect(agentToolPermission("read", []).label).toBe("Blocked");
+	expect(agentToolPermission("write", []).detail).toBe("No active MCP keys");
 });
 
 it("shows empty, loading and failed states", () => {

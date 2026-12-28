@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { act, create } from "react-test-renderer";
 import { expect, it, vi } from "vitest";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
@@ -268,6 +269,30 @@ it("shows only examples in the sample", () => {
 		sample: true,
 	});
 	expect(all.map(({ state }) => state)).toEqual(Array(5).fill("example"));
+});
+
+it("uses two desktop columns for a completed service receipt and no grid without one", () => {
+	const view = (receipt?: ServiceReceipt) =>
+		renderToStaticMarkup(
+			<AddService
+				inventory={{
+					...inventory,
+					services: [...(inventory.services ?? []), service],
+				}}
+				sample={false}
+				receipt={receipt}
+				onReceipt={() => {}}
+				providers={[]}
+				onSaved={async () => {}}
+				onView={() => {}}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	const html = view(saved);
+	expect(html).toContain("data-service-receipt");
+	expect(html).toContain("lg:grid-cols-2");
+	expect(html).toContain("View services");
+	expect(view(undefined)).not.toContain("data-service-receipt");
 });
 
 it("starts each open part from the receipt and opens the page that shows the app", async () => {

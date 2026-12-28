@@ -168,6 +168,17 @@ it("groups Compose projects from Docker labels and keeps invalid metrics unknown
 		["No Compose stack reported", ["unstacked"]],
 	]);
 	expect(containerStacks([])).toEqual([]);
+	// The same project name on another Docker host is another stack.
+	expect(
+		containerStacks([
+			...rows,
+			{ ...rows[0], key: "other", providerId: "b", source: "Cabin Docker" },
+		]).map(({ name, rows }) => [name, rows.length]),
+	).toEqual([
+		[`Media stack · ${rows[0].source}`, 2],
+		[`No Compose stack reported · ${rows[0].source}`, 1],
+		["Media stack · Cabin Docker", 1],
+	]);
 	expect(rows[1]).toMatchObject({
 		stack: "media",
 		cpu: 12.5,

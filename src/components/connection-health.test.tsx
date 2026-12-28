@@ -311,6 +311,40 @@ it("does not promise that only Check contacts a service", () => {
 	);
 });
 
+it("ends Connections with a touch-sized media services link with and without providers", () => {
+	const show = (providers: Provider[]) =>
+		renderToStaticMarkup(
+			<Connections
+				model={{
+					sample: false,
+					failed: false,
+					busy: false,
+					notice: "",
+					isAdmin: true,
+					canSave: true,
+					signInOrigin: undefined,
+					userId: undefined,
+					providers,
+					load: async () => undefined,
+					change: async () => false,
+				}}
+			/>,
+		);
+	const provider: Provider = {
+		id: "media",
+		name: "Synthetic media",
+		driver: "sonarr",
+		baseUrl: "http://192.0.2.40:8989",
+		updatedAt: at(0),
+	};
+	for (const html of [show([]), show([provider])]) {
+		expect(html).toContain('href="#services"');
+		expect(html).toContain("Review media services");
+		expect(html).toContain("min-h-11");
+		expect(html.trim().endsWith("</a>")).toBe(true);
+	}
+});
+
 it("gives pairing preflight only where Ancharr's readers define the requirement", () => {
 	expect(Object.keys(pairingPreflight).sort()).toEqual([
 		"adguard",

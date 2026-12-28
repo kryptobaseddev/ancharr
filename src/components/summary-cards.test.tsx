@@ -254,6 +254,7 @@ it("draws full and partial desktop history with gaps, and no line without record
 	expect(seriesCount(two(steady), "upload")).toBe(1);
 	expect(seriesCount(two([...steady].fill(null, 30, 31)), "upload")).toBe(2);
 	expect(seriesCount(two([...steady].fill(null, 30)), "upload")).toBe(1);
+	expect(seriesCount(two([...steady].fill(null)), "upload")).toBe(1);
 
 	const missing = trafficMarkup(
 		historyNetworkItem(

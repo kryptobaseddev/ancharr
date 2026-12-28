@@ -670,9 +670,11 @@ function summarizeReadingItems(
 	reported: ReadingItem[],
 ): string {
 	// Prowlarr and Bazarr report plain counts under this kind, not libraries.
-	const items = ["prowlarr", "bazarr"].includes(driver)
-		? reported.filter(({ kind }) => kind !== "library")
-		: reported;
+	const items = reported.filter(
+		({ kind }) =>
+			kind !== "activity" &&
+			(kind !== "library" || !["prowlarr", "bazarr"].includes(driver)),
+	);
 	if (!items.length) return "Confirmed check · no items reported";
 	const byKind = new Map<string, number>();
 	for (const item of items) {

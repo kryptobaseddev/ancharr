@@ -1689,7 +1689,7 @@ it("stores a full Beszel hour in bounded labels with one request below the answe
 
 it("covers the hour of many computers, holds a record until the next and keeps real gaps", async () => {
 	const end = Date.parse("2026-01-10T12:00:30Z");
-	const systems = ["a", "b", "c", "d", "e"];
+	const systems = ["a", "b", "c", "d", "e", "off"];
 	const every = (system: string, seconds: number, skip: number[] = []) =>
 		Array.from({ length: 61 }, (_, index) => ({
 			system,
@@ -1698,7 +1698,7 @@ it("covers the hour of many computers, holds a record until the next and keeps r
 			stats: { b: [1000, 1000] },
 		})).filter((_, index) => !skip.includes(index));
 	const query = new URLSearchParams(beszelNetworkQuery);
-	query.set("perPage", "305");
+	query.set("perPage", "366");
 	const { result } = read(
 		{ driver: "beszel", identity: "readonly@home.example", token: secret },
 		{
@@ -1716,15 +1716,26 @@ it("covers the hour of many computers, holds a record until the next and keeps r
 					...["c", "d"].flatMap((id) => every(id, 60)),
 					// Has not reported in the newest minute yet.
 					...every("e", 60, [0]),
+					// Off for longer than the hour.
+					...every("off", 60).map((entry) => ({
+						...entry,
+						created: new Date(
+							Date.parse(entry.created) - 70 * 60_000,
+						).toISOString(),
+					})),
 				].sort((one, two) => two.created.localeCompare(one.created)),
 			},
 		},
 	);
-	const gaps = (await result).map(({ labels }) =>
-		(labels?.networkUploadHistory?.match(/../g) ?? []).flatMap((code, index) =>
-			code === "ff" ? [index] : [],
-		),
-	);
+	const answer = await result;
+	expect(answer.at(-1)?.labels?.networkUploadHistory).toBeUndefined();
+	const gaps = answer
+		.slice(0, 5)
+		.map(({ labels }) =>
+			(labels?.networkUploadHistory?.match(/../g) ?? []).flatMap(
+				(code, index) => (code === "ff" ? [index] : []),
+			),
+		);
 	expect(gaps).toEqual([[], [47, 48, 49], [], [], []]);
 });
 
