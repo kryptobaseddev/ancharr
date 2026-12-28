@@ -1,5 +1,6 @@
 import type { Provider } from "#/lib/adapters/providers";
 import { connectionHealth } from "./connection-health";
+import { containerInventory, matchesFilter } from "./container-inventory-model";
 import type { HubPage } from "./hub-navigation";
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -23,18 +24,23 @@ export function moreStatus({
 		provider,
 		state: connectionHealth(provider, now).state,
 	}));
-	const docker = health.filter(
-		({ provider, state }) => provider.driver === "docker" && state === "ok",
+	const fresh = health.flatMap(({ provider, state }) =>
+		state === "ok" ? [provider] : [],
 	);
-	if (docker.length) {
-		const containers = docker.flatMap(({ provider }) =>
-			(provider.reading?.items ?? []).filter(
-				({ kind }) => kind === "container",
-			),
-		);
-		const running = containers.filter(({ status }) => status === "running");
-		status.containers = `${running.length} of ${count(containers.length, "container")} running`;
+	const { sources, rows } = containerInventory(fresh, [], now);
+	if (sources.length) {
+		const running = rows.filter((row) => matchesFilter(row, "running")).length;
+		status.containers = sources.some((source) => source.truncated)
+			? `At least ${running} running`
+			: `${running} of ${count(rows.length, "container")} running`;
 	}
+	const rooms = fresh.flatMap((provider) =>
+		provider.driver === "home-assistant"
+			? (provider.reading?.items ?? []).filter(({ kind }) => kind === "room")
+			: [],
+	).length;
+	// A long reading may leave rooms out, so this is what it lists, not what the home has.
+	if (rooms) status.smart = `Home Assistant · ${count(rooms, "room")} listed`;
 	if (health.length) {
 		const failed = health.filter(({ state }) => state === "failed").length;
 		const stale = health.filter(({ state }) => state === "stale").length;
