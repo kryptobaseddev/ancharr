@@ -1847,7 +1847,7 @@ export function Workspace({
 	const subnav = localSubnavForPage(page, navAccess);
 	const mobileTabs = visibleMobileTabs();
 	const currentMobileTab = activeMobileTab(activePage, navAccess);
-	const backPage = mobileBackPage(activePage, navAccess);
+	const backPage = mobileBackPage(page, navAccess);
 	const moreGroups = mobileMoreGroups(navAccess);
 	const title = sampleSetup ? "Home lab" : PAGE_LABELS[page];
 

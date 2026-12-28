@@ -1324,6 +1324,32 @@ it("isolates sample NowPlaying, Queue, and RequestReview with explicit sample la
 	expect(sampleHtml).not.toContain("<iframe");
 });
 
+it("gives every signed-in transfer one cell per column, also without a control", () => {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<DownloadsView
+				model={makeModel({ isAdmin: false })}
+				inspect={() => undefined}
+				onOpenRequests={() => undefined}
+				now={NOW}
+			/>,
+		);
+	});
+	const table = tree?.root.findByType("table");
+	expect(
+		table?.findAllByType("th").map((head) => head.children.join("")),
+	).toEqual(["Title", "Source", "Progress", "Status", ""]);
+	const rows = table?.findByType("tbody").findAllByType("tr") ?? [];
+	expect(rows.length).toBeGreaterThan(1);
+	for (const row of rows) {
+		const cells = row.findAllByType("td");
+		expect(cells).toHaveLength(5);
+		expect(cells[4].findAllByType("button")).toHaveLength(0);
+	}
+	act(() => tree?.unmount());
+});
+
 it("gives the sample queue real table rows and says aloud what was paused", () => {
 	let paused: string[] = [];
 	const queue = () => (

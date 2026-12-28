@@ -366,6 +366,8 @@ export function mobileBackPage(
 ): HubPage | undefined {
 	if (activePage === "more") return undefined;
 	if (activePage === "requests") return "media";
+	// Account and Admin open from the avatar menu, on every page.
+	if (activePage === "settings" || activePage === "admin") return "overview";
 	return activeMobileTab(activePage, access) === "more" ? "more" : undefined;
 }
 

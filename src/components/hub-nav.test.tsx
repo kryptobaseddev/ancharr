@@ -1345,8 +1345,8 @@ describe("overview counts and Add devices panel handoff", () => {
 			["knowledge", "more"],
 			["connections", "more"],
 			["ai", "more"],
-			["settings", undefined],
-			["admin", undefined],
+			["settings", "overview"],
+			["admin", "overview"],
 		]);
 		expect(mobileBackPage("more", access)).toBeUndefined();
 	});

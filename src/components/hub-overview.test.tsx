@@ -86,9 +86,9 @@ const transfer = {
 
 async function overview(
 	providers: Provider[] | "error",
-	{ role = "admin" as "admin" | "user", sample = false } = {},
+	{ role = "admin" as "admin" | "user", sample = false, at = "#overview" } = {},
 ) {
-	let hash = "#overview";
+	let hash = at;
 	const location = {
 		get hash() {
 			return hash;
@@ -152,7 +152,7 @@ async function overview(
 	});
 	const router = createRouter({
 		routeTree: root,
-		history: createMemoryHistory({ initialEntries: ["/"] }),
+		history: createMemoryHistory({ initialEntries: [`/${at}`] }),
 	});
 	await router.load();
 	let tree: ReactTestRenderer | undefined;
@@ -205,7 +205,13 @@ async function overview(
 		)[0];
 		return panel ? textOf(panel).replace(/\s+/g, " ").trim() : "";
 	};
-	return { words, press, card, location, fetched, storageText };
+	const back = () =>
+		shown.root.findAll(
+			({ type, props }) =>
+				type === "button" &&
+				String(props.className ?? "").includes("device-back"),
+		);
+	return { words, press, card, location, fetched, storageText, back };
 }
 const playing = "overview-playing";
 const queue = "overview-downloads";
@@ -344,4 +350,22 @@ it("shows matched NAS capacity and bay temperatures on the signed-in overview, o
 	const emptyText = empty.storageText();
 	expect(emptyText).not.toContain(" of ");
 	expect(emptyText).not.toContain("°");
+});
+
+it("offers one way back on phone subpages, and leaves device details its own", async () => {
+	const label = ({ props }: { props: Record<string, unknown> }) =>
+		props["aria-label"];
+	const devices = await overview([], { sample: true, at: "#devices" });
+	expect(devices.back().map(label)).toEqual(["Back to More"]);
+	expect(devices.back()[0].props.className).toContain("md:hidden");
+	await act(async () => devices.back()[0].props.onClick());
+	expect(devices.location.hash).toBe("#more");
+
+	const requests = await overview([], { sample: true, at: "#requests" });
+	expect(requests.back().map(label)).toEqual(["Back to Media"]);
+	expect((await overview([], { sample: true })).back()).toHaveLength(0);
+
+	const id = sampleArchive.inventory.hosts?.[0]?.id;
+	const details = await overview([], { sample: true, at: `#devices/${id}` });
+	expect(details.back().map(label)).toEqual(["Back to devices"]);
 });
