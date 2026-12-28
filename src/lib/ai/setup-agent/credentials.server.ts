@@ -32,13 +32,13 @@ import {
  */
 export interface Credential {
 	identity?: string;
-	token: string;
+	token?: string;
 }
 
 const purpose = (slotId: string) => `setup-credential:${slotId}`;
 const credentialSchema = z.strictObject({
 	identity: z.string().min(1).max(256).optional(),
-	token: z.string().min(1).max(4096),
+	token: z.string().min(1).max(4096).optional(),
 });
 
 export class CredentialFailure extends Error {
@@ -89,6 +89,17 @@ export function fillCredential(
 	const parsed = credentialSchema.safeParse(value);
 	if (!parsed.success)
 		throw new CredentialFailure(400, "Enter the key or password");
+	if (slot.driver === "traefik") {
+		const hasIdentity = Boolean(parsed.data.identity);
+		const hasToken = Boolean(parsed.data.token);
+		if (hasIdentity !== hasToken)
+			throw new CredentialFailure(
+				400,
+				"Enter both username and password, or leave both blank",
+			);
+	} else if (!parsed.data.token) {
+		throw new CredentialFailure(400, "Enter the key or password");
+	}
 	if (
 		!fillCredentialSlot(
 			slotId,
@@ -163,6 +174,30 @@ export function filledSlotFor(
 }
 
 /**
+ * The newest filled, not-yet-used slot for a work item and origin. Used when retrying a saved
+ * connection after the owner supplies a new credential.
+ */
+export function unusedFilledSlotFor(
+	runId: string,
+	workId: string,
+	target?: { baseUrl: string; tlsKeySha256?: string | null },
+): string | null {
+	return (
+		credentialSlotsFor(runId, workId)
+			.reverse()
+			.find(
+				(s) =>
+					s.filled &&
+					!s.used &&
+					(!target ||
+						(s.baseUrl === target.baseUrl &&
+							(target.tlsKeySha256 === undefined ||
+								s.tlsKeySha256 === target.tlsKeySha256))),
+			)?.id ?? null
+	);
+}
+
+/**
  * Every secret this run holds, for refusing tool input that would copy one into knowledge or
  * events. Server-only and never returned.
  */
@@ -176,7 +211,8 @@ export function runSecrets(runId: string): string[] {
 				const value = credentialSchema.parse(
 					JSON.parse(openSecret(sealed, purpose(slot.id))),
 				);
-				values.push(value.token, ...(value.identity ? [value.identity] : []));
+				if (value.token) values.push(value.token);
+				if (value.identity) values.push(value.identity);
 			} catch {
 				// An unreadable envelope cannot leak; skip it.
 			}

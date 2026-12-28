@@ -210,7 +210,14 @@ export function CredentialCard({
 	const [error, setError] = useState("");
 	const target = keyRequest(question);
 	const name = target ? driverLabels[target.driver] : "";
-	const identity = target?.driver === "npm" || target?.driver === "nzbget";
+	const identity =
+		target?.driver === "npm" ||
+		target?.driver === "nzbget" ||
+		target?.driver === "adguard" ||
+		target?.driver === "traefik" ||
+		target?.driver === "beszel";
+	const emailIdentity = target?.driver === "npm" || target?.driver === "beszel";
+	const optional = target?.driver === "traefik";
 	const secret =
 		identity || target?.driver === "pihole" ? "Password" : "API key or token";
 	const clearText = target?.origin.startsWith("http:");
@@ -233,13 +240,18 @@ export function CredentialCard({
 		// Empty the inputs before anything else, so the key does not linger on the page.
 		form.reset();
 		const user = String(data.get("identity") ?? "").trim();
+		const token = String(data.get("token") ?? "");
+		if (optional && Boolean(user) !== Boolean(token)) {
+			setError("Enter both username and password, or leave both blank.");
+			return;
+		}
 		void run(
 			{
 				op: "credential",
 				runId,
 				questionId: question.id,
 				...(user && { identity: user }),
-				token: String(data.get("token") ?? ""),
+				...(token && { token }),
 			},
 			" Enter it again to retry.",
 		);
@@ -366,31 +378,35 @@ export function CredentialCard({
 			{identity && (
 				<div className="space-y-1.5">
 					<Label htmlFor={`${id}-identity`}>
-						{target.driver === "npm" ? "Email" : "Username"}
+						{emailIdentity ? "Email" : "Username"}
+						{optional ? " (optional)" : ""}
 					</Label>
 					<Input
 						id={`${id}-identity`}
 						name="identity"
-						type={target.driver === "npm" ? "email" : "text"}
+						type={emailIdentity ? "email" : "text"}
 						autoComplete="off"
-						required
+						required={!optional}
 						maxLength={256}
 						className="h-11"
 					/>
 				</div>
 			)}
 			<div className="space-y-1.5">
-				<Label htmlFor={`${id}-token`}>{secret}</Label>
+				<Label htmlFor={`${id}-token`}>
+					{optional ? `${secret} (optional)` : secret}
+				</Label>
 				<SecretInput
 					id={`${id}-token`}
 					name="token"
-					required
+					required={!optional}
 					maxLength={4096}
 					aria-describedby={`${id}-target ${id}-storage`}
 				/>
 				<p id={`${id}-storage`} className="hub-caption">
-					Encrypted on the hub. Your AI model never sees it. Use a read-only
-					account when the service offers one.
+					{optional
+						? "Leave both fields blank if your private Traefik API does not use Basic Auth. Encrypted on the hub when provided; your AI model never sees it."
+						: "Encrypted on the hub. Your AI model never sees it. Use a read-only account when the service offers one."}
 				</p>
 			</div>
 			<CardError id={`${id}-error`} error={error} />

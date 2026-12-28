@@ -158,7 +158,7 @@ const commandSchema = z.discriminatedUnion("op", [
 		runId,
 		questionId: z.string().uuid(),
 		identity: z.string().trim().min(1).max(256).optional(),
-		token: z.string().min(1).max(4096),
+		token: z.string().min(1).max(4096).optional(),
 	}),
 	z.strictObject({
 		op: z.literal("undo"),
@@ -579,7 +579,7 @@ export async function handleSetupAgent(
 					.transaction(() => {
 						fillCredential(run.id, slot.id, {
 							...(command.identity && { identity: command.identity }),
-							token: command.token,
+							...(command.token && { token: command.token }),
 						});
 						requestPhase(run.id, "connect");
 					})
@@ -593,7 +593,9 @@ export async function handleSetupAgent(
 				run.id,
 				"question",
 				run.phase,
-				"You provided a key. It is sealed on the hub.",
+				command.token
+					? "You provided a key. It is sealed on the hub."
+					: "You confirmed keyless access for this service.",
 				{
 					reference: slot.id,
 				},

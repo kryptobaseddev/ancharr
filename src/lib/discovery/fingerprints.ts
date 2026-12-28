@@ -390,10 +390,14 @@ const caddyUpstreams: Rule = {
  *
  * technitium      /api/zones/list answers invalid-token with an errorMessage
  * pihole          /api/auth reports the session state and the time taken
+ * adguard         /login.html serves AdGuard Home's public login markup (assets/safari-pinned-tab.svg
+ *                 with #67B279 and assets/apple-touch-icon-180x180.png), or /control/status returns ServerStatus JSON
  * npm             /api/ answers status OK with a version
  * caddy           /reverse_proxy/upstreams on the admin API (never /config/); the Server
  *                 header alone is a proxy with no driver
+ * traefik         /api/version reports Version and Codename
  * docker          /version with ApiVersion and the api-version header
+ * beszel          / titles Beszel and /api/health answers PocketBase healthy JSON
  * radarr, sonarr,
  * lidarr, prowlarr  the exact /ping and a 401 on /api/v3 or /api/v1; which app it is comes
  *                 from its own title or words, never from the port, else only possible
@@ -629,21 +633,38 @@ export const fingerprints: readonly Fingerprint[] = [
 		]),
 		requires: ["/", "/desktop/?os=ugospro"],
 	},
-	unsupported(
-		"adguard",
-		"AdGuard Home",
-		[3000, 80],
-		[
-			title("/", /AdGuard Home/i, 0.85),
-			// "/" redirects to the login page, which names the product.
-			body("/login.html", /AdGuard Home/, 0.85),
-		],
-	),
-	unsupported(
-		"traefik",
-		"Traefik",
-		[8080],
-		[
+	supported("adguard", [3000, 80], true, [
+		title("/", /AdGuard Home/i, 0.75),
+		// Real AdGuard Home client/public/login.html has <title>Login</title> and no "AdGuard Home" text,
+		// while private paths (/, /control/status, and unknown paths) share the same 302/401/403 auth gate.
+		// Its public /login.html always carries AdGuard's pinned-tab mask-icon (#67B279) and touch icon assets.
+		{
+			path: "/login.html",
+			rule: "/login.html serves AdGuard Home login assets (#67B279 mask-icon and touch icon)",
+			weight: 0.85,
+			specific: true,
+			test: (r) =>
+				r.status === 200 &&
+				/<link\b[^>]*href=["']assets\/safari-pinned-tab\.svg["'][^>]*color=["']#67B279["']/i.test(
+					r.untitled,
+				) &&
+				/href=["']assets\/apple-touch-icon-180x180\.png["']/i.test(r.untitled)
+					? "safari-pinned-tab.svg#67B279"
+					: null,
+		},
+		json(
+			"/control/status",
+			"AdGuard Home status API",
+			(j) =>
+				typeof j.protection_enabled === "boolean" &&
+				typeof j.running === "boolean"
+					? String(j.version ?? "running")
+					: null,
+			0.9,
+		),
+	]),
+	{
+		...supported("traefik", [8080], false, [
 			json(
 				"/api/version",
 				"Traefik version API",
@@ -652,8 +673,22 @@ export const fingerprints: readonly Fingerprint[] = [
 				0.9,
 			),
 			title("/dashboard/", /Traefik/i, 0.7),
-		],
-	),
+		]),
+		requires: ["/api/version"],
+	},
+	{
+		...supported("beszel", [8090], true, [
+			title("/", /^Beszel$/i, 0.75),
+			json(
+				"/api/health",
+				"Beszel PocketBase health API",
+				(j) =>
+					j.code === 200 && j.message === "API is healthy." ? "healthy" : null,
+				0.5,
+			),
+		]),
+		requires: ["/", "/api/health"],
+	},
 	supported("jellyfin", [8096, 8920], true, [
 		json(
 			"/System/Info/Public",

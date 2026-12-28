@@ -863,6 +863,8 @@ const onePerHost: ReadonlySet<Driver> = new Set([
 	"caddy",
 	"synology",
 	"ugreen",
+	"adguard",
+	"traefik",
 ]);
 
 function monitoring(view: View): Conclusion[] {

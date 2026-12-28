@@ -206,7 +206,11 @@ it("offers hourly checks in one press where Ancharr would forget the device name
 			/>,
 		);
 	const offer = "Check every hour";
-	for (const html of [shown("pihole"), shown("technitium", 1440)]) {
+	for (const html of [
+		shown("pihole"),
+		shown("adguard"),
+		shown("technitium", 1440),
+	]) {
 		expect(html).toContain("forgets device names a day after the last check");
 		expect(html).toContain(offer);
 	}
@@ -308,13 +312,29 @@ it("does not promise that only Check contacts a service", () => {
 });
 
 it("gives pairing preflight only where Ancharr's readers define the requirement", () => {
-	expect(Object.keys(pairingPreflight).sort()).toEqual(["npm", "technitium"]);
+	expect(Object.keys(pairingPreflight).sort()).toEqual([
+		"adguard",
+		"beszel",
+		"npm",
+		"technitium",
+		"traefik",
+	]);
 	expect(pairingPreflight.technitium?.join(" ")).toContain("Bearer");
 	const npm = pairingPreflight.npm?.join(" ") ?? "";
 	expect(npm).toContain("keep two-factor on");
 	expect(npm).not.toMatch(
 		/\b(disable|without two-factor|turn off two-factor)\b/i,
 	);
+	const adguard = pairingPreflight.adguard?.join(" ") ?? "";
+	expect(adguard).toContain("Basic Auth");
+	expect(adguard).toContain("HTTPS");
+	const traefik = pairingPreflight.traefik?.join(" ") ?? "";
+	expect(traefik).toContain("Basic Auth");
+	expect(traefik).toContain("add it manually");
+	expect(traefik).toContain("HTTPS");
+	const beszel = pairingPreflight.beszel?.join(" ") ?? "";
+	expect(beszel).toContain("role: readonly");
+	expect(beszel).toContain("HTTPS");
 	for (const line of Object.values(pairingPreflight).flat())
 		expect(line).not.toMatch(/\d+\.\d+\.\d+\.\d+|\.local\b|https?:\/\//);
 });

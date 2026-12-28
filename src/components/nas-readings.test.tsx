@@ -304,6 +304,53 @@ it("devices view shows NAS detail once beside unchanged Tailscale rows and no em
 	expect(html.match(/data-nas-disk="sata1"/g)).toHaveLength(1);
 });
 
+it("shows a truncated Beszel inventory in the devices view", () => {
+	const checkedAt = at(1);
+	const model: Model = {
+		sample: false,
+		failed: false,
+		busy: false,
+		isAdmin: false,
+		notice: "",
+		canSave: false,
+		signInOrigin: undefined,
+		userId: undefined,
+		load: async () => undefined,
+		change: async () => false,
+		providers: [
+			{
+				id: "beszel",
+				name: "Beszel",
+				driver: "beszel",
+				baseUrl: "http://192.0.2.10:8090",
+				updatedAt: checkedAt,
+				reading: {
+					ok: true,
+					checkedAt,
+					detail: "Partial inventory",
+					items: [
+						{
+							id: "beszel:status",
+							name: "System inventory",
+							kind: "service",
+							status: "Partial",
+							detail:
+								"More than 200 Beszel systems reported; list is incomplete",
+							labels: { truncated: "true" },
+						},
+					],
+				},
+			},
+		],
+	};
+	const html = renderToStaticMarkup(
+		<ProviderReadings view="devices" model={model} inspect={inspect} />,
+	);
+	expect(html).toContain("System inventory");
+	expect(html).toContain("Beszel · Partial");
+	expect(html).toContain("list is incomplete");
+});
+
 describe("storage capacity and drive-bay temperature helpers and StoragePanel", () => {
 	it("formats byte counts and rejects incomplete or inconsistent capacity labels", () => {
 		expect(formatStorageBytes(0)).toBe("0 B");

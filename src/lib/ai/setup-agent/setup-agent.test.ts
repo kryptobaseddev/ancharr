@@ -4470,3 +4470,113 @@ it("stops a plan halfway when whoever approved it is no longer an administrator"
 		"proposed",
 	]);
 });
+
+it("accepts blank optional Traefik credentials and updates a saved failed provider when a credential is entered later", async () => {
+	const h = await hub();
+	const api = await agentApi();
+	const run = h.newRun();
+	h.store.claimLease(run.id, "owner", 60_000);
+	const { item: work } = h.store.upsertWork(run.id, "cand:192.168.1.44:8080", {
+		kind: "candidate",
+		ip: "192.168.1.44",
+		port: 8080,
+		driver: "traefik",
+		label: "Traefik",
+		confidence: 0.9,
+		detail: {
+			service: "traefik",
+			scheme: "http",
+			needsCredential: true,
+			baseUrl: "http://192.168.1.44:8080",
+		},
+	});
+	const authHeader = `Basic ${Buffer.from("ops:traefik-secret-999").toString("base64")}`;
+	const fetchImpl = vi.fn(
+		async (input: string | URL | Request, init?: RequestInit) => {
+			const auth = new Headers(init?.headers).get("authorization");
+			if (auth !== authHeader)
+				return new Response("Unauthorized", { status: 401 });
+			const url = String(input);
+			if (url.includes("/api/http/routers")) {
+				return Response.json([
+					{
+						name: "media@docker",
+						provider: "docker",
+						status: "enabled",
+						entryPoints: ["websecure"],
+						service: "media-svc@docker",
+						rule: "Host(`media.home.example`)",
+						tls: {},
+					},
+				]);
+			}
+			return Response.json([
+				{
+					name: "media-svc@docker",
+					loadBalancer: { servers: [{ url: "http://192.168.1.20:8096" }] },
+				},
+			]);
+		},
+	);
+	const ctx = {
+		run: h.store.readRun(run.id) as NonNullable<
+			ReturnType<typeof h.store.readRun>
+		>,
+		phase: "connect" as const,
+		signal: new AbortController().signal,
+		caller: "code" as const,
+		deps: {
+			runDiscovery: fakeEngine([], []).engine,
+			providers: { fetchImpl },
+			model: null,
+		},
+	};
+	const firstQuestionId = h.tools.askCredential(ctx, work);
+
+	// Partial username-only Traefik submission is refused with 400.
+	const partialRes = await api({
+		op: "credential",
+		runId: run.id,
+		questionId: firstQuestionId,
+		identity: "ops",
+	});
+	expect(partialRes.status).toBe(400);
+
+	// Blank Traefik submission is accepted and saves the keyless connection, whose check fails (401).
+	const blankRes = await api({
+		op: "credential",
+		runId: run.id,
+		questionId: firstQuestionId,
+	});
+	expect(blankRes.status).toBe(200);
+	const firstTry = await h.tools.connectCandidate(ctx, work);
+	expect(firstTry.ok).toBe(false);
+	const savedWork = h.store.readWork(work.id);
+	expect(savedWork?.detail).toMatchObject({
+		providerId: firstTry.providerId,
+		connected: false,
+	});
+
+	// When credentials are later entered for that saved provider, connectCandidate updates it and retries instead of returning early.
+	const retrySlot = h.credentials.requestCredentialSlot({
+		runId: run.id,
+		workId: work.id,
+		questionId: null,
+		driver: "traefik",
+		baseUrl: "http://192.168.1.44:8080",
+		tlsKeySha256: null,
+	});
+	h.credentials.fillCredential(run.id, retrySlot, {
+		identity: "ops",
+		token: "traefik-secret-999",
+	});
+	const retry = await h.tools.connectCandidate(
+		ctx,
+		savedWork as NonNullable<typeof savedWork>,
+	);
+	expect(retry).toEqual({ providerId: firstTry.providerId, ok: true });
+	expect(h.store.readWork(work.id)?.detail).toMatchObject({
+		providerId: firstTry.providerId,
+		connected: true,
+	});
+});

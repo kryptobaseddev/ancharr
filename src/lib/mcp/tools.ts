@@ -383,8 +383,17 @@ export const assistantGuidance = [
 
 /** Which hub area each connection driver reports on. Every driver belongs to exactly one. */
 export const domainDrivers = {
-	network: ["technitium", "pihole", "npm", "caddy", "tailscale"],
+	network: [
+		"technitium",
+		"pihole",
+		"adguard",
+		"npm",
+		"caddy",
+		"traefik",
+		"tailscale",
+	],
 	containers: ["docker"],
+	monitoring: ["beszel"],
 	media: ["plex", "tautulli", "jellyfin"],
 	automation: ["radarr", "sonarr", "lidarr", "bazarr", "prowlarr"],
 	requests: ["overseerr"],
@@ -398,6 +407,7 @@ export const hubDomains = Object.keys(domainDrivers) as HubDomain[];
 const domainLabels: Record<HubDomain, string> = {
 	network: "DNS, proxy or Tailscale",
 	containers: "Docker",
+	monitoring: "Beszel",
 	media: "Plex, Jellyfin or Tautulli",
 	automation: "Radarr, Sonarr or another *arr",
 	requests: "Overseerr",

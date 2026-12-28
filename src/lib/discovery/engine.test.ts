@@ -230,7 +230,20 @@ const expected: [ServiceId, number, number, Handler][] = [
 		}),
 	],
 	["ugreen", 27, 9999, ugosPro],
-	["adguard", 30, 3000, routes({ "/": page("AdGuard Home") })],
+	[
+		"adguard",
+		30,
+		3000,
+		({ path }) =>
+			path === "/"
+				? page("", "", 302, { location: "/login.html" })
+				: path === "/login.html"
+					? page(
+							"Login",
+							'<head><link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon-180x180.png" /><link rel="mask-icon" href="assets/safari-pinned-tab.svg" color="#67B279"><link rel="icon" type="image/png" href="assets/favicon.png" sizes="48x48"></head><div id="root"></div>',
+						)
+					: page("Forbidden", "", 403),
+	],
 	[
 		"traefik",
 		31,
@@ -339,6 +352,19 @@ const expected: [ServiceId, number, number, Handler][] = [
 			}),
 		}),
 	],
+	[
+		"beszel",
+		45,
+		8090,
+		routes({
+			"/": page("Beszel"),
+			"/api/health": jsonReply({
+				code: 200,
+				message: "API is healthy.",
+				data: { canBackup: false },
+			}),
+		}),
+	],
 ];
 
 const hostile =
@@ -441,9 +467,19 @@ it("identifies every supported driver but Tailscale and every listed unsupported
 		scheme: "http",
 	});
 	expect(at(30, 3000)).toMatchObject({
-		driver: null,
+		driver: "adguard",
 		service: "adguard",
+		needsCredential: true,
+	});
+	expect(at(31, 8080)).toMatchObject({
+		driver: "traefik",
+		service: "traefik",
 		needsCredential: false,
+	});
+	expect(at(45, 8090)).toMatchObject({
+		driver: "beszel",
+		service: "beszel",
+		needsCredential: true,
 	});
 	expect(at(35, 8006)).toMatchObject({
 		scheme: "https",
@@ -1168,13 +1204,15 @@ it("names services from their API answers when the page says little", async () =
 			5380,
 		),
 		[lan(5)]: web(
-			routes({
-				"/": page("", "", 302, { location: "/login.html" }),
-				"/login.html": page(
-					"Login",
-					'<div id="root" data-app="AdGuard Home"></div>',
-				),
-			}),
+			({ path }) =>
+				path === "/"
+					? page("", "", 302, { location: "/login.html" })
+					: path === "/login.html"
+						? page(
+								"Login",
+								'<head><link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon-180x180.png" /><link rel="mask-icon" href="assets/safari-pinned-tab.svg" color="#67B279"></head><div id="root"></div>',
+							)
+						: page("Forbidden", "", 403),
 			3000,
 		),
 		[lan(6)]: web(
@@ -1211,6 +1249,29 @@ it("names services from their API answers when the page says little", async () =
 		null,
 		"bazarr",
 	]);
+
+	// A generic /login.html page without AdGuard Home's public asset markers is never claimed.
+	const genericLogin = await runDiscovery({
+		scope: lanScope("192.168.1.0/28"),
+		seeds: [],
+		signal: new AbortController().signal,
+		transport: simulatedLab({
+			[lan(8)]: web(
+				({ path }) =>
+					path === "/"
+						? page("", "", 302, { location: "/login.html" })
+						: path === "/login.html"
+							? page("Login", '<div id="root"></div>')
+							: page("Forbidden", "", 403),
+				3000,
+			),
+		}),
+		budget: fast,
+		ports: [3000],
+	});
+	expect(genericLogin.candidates.find((c) => c.ip === lan(8))?.service).toBe(
+		null,
+	);
 });
 
 it("claims nothing on a device that answers every path", async () => {

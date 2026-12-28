@@ -103,27 +103,39 @@ const mediaKinds = new Set<ReadingItem["kind"]>([
 const infraDrivers = new Set<Driver>([
 	"technitium",
 	"pihole",
+	"adguard",
 	"npm",
 	"caddy",
+	"traefik",
 	"docker",
 	"tailscale",
 	"synology",
 	"ugreen",
+	"beszel",
 ]);
 
 const optionalCredentialDrivers = new Set<Driver>([
 	"caddy",
+	"traefik",
 	"docker",
 	"synology",
 	"ugreen",
 ]);
-const identityDrivers = new Set<Driver>(["npm", "nzbget"]);
+const identityDrivers = new Set<Driver>([
+	"npm",
+	"nzbget",
+	"adguard",
+	"traefik",
+	"beszel",
+]);
 
 const driverKinds: Record<Driver, ProviderKind> = {
 	technitium: "dns",
 	pihole: "dns",
+	adguard: "dns",
 	npm: "proxy",
 	caddy: "proxy",
+	traefik: "proxy",
 	docker: "docker",
 	tailscale: "vpn",
 	radarr: "arr",
@@ -141,6 +153,7 @@ const driverKinds: Record<Driver, ProviderKind> = {
 	qbittorrent: "downloader",
 	synology: "nas",
 	ugreen: "nas",
+	beszel: "monitoring",
 };
 
 const driverSchema = z.enum(drivers);
@@ -1078,7 +1091,10 @@ export async function pollProvider(
 					stored.credentialsEnc,
 					sealedFor(id, origin, stored.pin),
 				);
-		const secrets = [credentials.token, credentials.identity].filter(
+		const secrets = [credentials.token].filter((value): value is string =>
+			Boolean(value),
+		);
+		const errorSecrets = [credentials.token, credentials.identity].filter(
 			(value): value is string => Boolean(value),
 		);
 		const config: ProviderConfig = {
@@ -1133,7 +1149,7 @@ export async function pollProvider(
 		} catch (error) {
 			const detail =
 				error instanceof ProviderError
-					? redactSecrets(error.message, secrets)
+					? redactSecrets(error.message, errorSecrets)
 					: "Provider check failed";
 			noAnswer = error instanceof ProviderError && error.noAnswer;
 			reading = {

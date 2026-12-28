@@ -29,7 +29,7 @@ export function upstreamsOf(
 }
 
 /** The connections that pass names on. */
-const forwards: ReadonlySet<string> = new Set(["npm", "caddy"]);
+const forwards: ReadonlySet<string> = new Set(["npm", "caddy", "traefik"]);
 
 /** The same, and whether the proxies' own readings name every device the name may lead to. */
 export function whereItLeads(
@@ -83,7 +83,10 @@ export function whereItLeads(
 	const told =
 		complete &&
 		proxies.every(
-			({ reading }) => reading?.ok && reading.items.length < maxItems,
+			({ reading }) =>
+				reading?.ok &&
+				reading.items.length < maxItems &&
+				!reading.items.some((item) => item.labels?.truncated === "true"),
 		) &&
 		all.every((r) => !r.labels?.unread && placesOf(r).length);
 	const devices = told ? unique(all.flatMap(placesOf)) : null;

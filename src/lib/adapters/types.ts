@@ -7,4 +7,5 @@ export type ProviderKind =
 	| "downloader"
 	| "docker"
 	| "nas"
-	| "smarthome";
+	| "smarthome"
+	| "monitoring";

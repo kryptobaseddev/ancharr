@@ -8,9 +8,11 @@ import { ipNumber, type SimHomelab } from "./model";
 
 const defaultPorts: Record<number, Driver> = {
 	5380: "technitium",
+	3000: "adguard",
 	81: "npm",
 	2019: "caddy",
 	2375: "docker",
+	8090: "beszel",
 	7878: "radarr",
 	8989: "sonarr",
 	8686: "lidarr",
@@ -120,7 +122,10 @@ export const portGuesser: GateEngine = {
 const titles: [RegExp, Driver][] = [
 	[/technitium/i, "technitium"],
 	[/pi-hole/i, "pihole"],
+	[/adguard home/i, "adguard"],
 	[/nginx proxy manager/i, "npm"],
+	[/traefik/i, "traefik"],
+	[/beszel/i, "beszel"],
 	[/radarr/i, "radarr"],
 	[/sonarr/i, "sonarr"],
 	[/lidarr/i, "lidarr"],
@@ -187,6 +192,7 @@ export const claimEverything: GateEngine = {
 			...new Set(Object.values(defaultPorts)),
 			"pihole",
 			"caddy",
+			"traefik",
 			"docker",
 			"tailscale",
 		] as Driver[];

@@ -182,6 +182,60 @@ it("claims nothing the saved readings do not support", () => {
 	expect(
 		rows([npmTv, connection("pihole", "Empty", "192.168.1.2", {})])[0].dns,
 	).toBe("tv.home.example has no record in the saved DNS readings");
+	const passedThrough = connection("adguard", "AdGuard", "192.168.1.2", {
+		items: [
+			{
+				...record("*.home.example", "192.168.1.99"),
+				id: "rewrite:*.home.example:192.168.1.99",
+				labels: { type: "A" },
+			},
+			{
+				...record("tv.home.example", "Pass through to upstream"),
+				id: "rewrite:tv.home.example:CNAME-exception",
+				status: "exception",
+				labels: { type: "CNAME", exception: "true" },
+			},
+		],
+	});
+	expect(rows([npmTv, passedThrough])[0].dns).toBe(
+		"tv.home.example has no record in the saved DNS readings",
+	);
+	const exactRecords = connection("adguard", "AdGuard", "192.168.1.2", {
+		items: [
+			{
+				...record("*.home.example", "Pass through to upstream"),
+				id: "rewrite:*.home.example:CNAME-exception",
+				status: "exception",
+				labels: { type: "CNAME", exception: "true" },
+			},
+			{
+				...record("tv.home.example", "192.168.1.10"),
+				id: "rewrite:tv.home.example:192.168.1.10",
+				labels: { type: "A" },
+			},
+			{
+				...record("v6.home.example", "AAAA fd00::1"),
+				id: "rewrite:v6.home.example:fd00::1",
+				labels: { type: "AAAA" },
+			},
+			{
+				...record("alias.home.example", "CNAME nowhere.home.example"),
+				id: "rewrite:alias.home.example:nowhere.home.example",
+				labels: { type: "CNAME" },
+			},
+		],
+	});
+	expect(rows([npmTv, exactRecords])[0].dns).toBe(
+		"tv.home.example points to 192.168.1.10",
+	);
+	const npmV6 = at("v6.home.example", "http://192.168.1.42:8989");
+	expect(rows([npmV6, exactRecords])[0].dns).toBe(
+		"v6.home.example is saved in AdGuard as AAAA fd00::1",
+	);
+	const npmAlias = at("alias.home.example", "http://192.168.1.42:8989");
+	expect(rows([npmAlias, exactRecords])[0].dns).toBe(
+		"alias.home.example is saved in AdGuard as CNAME nowhere.home.example",
+	);
 
 	// Caddy on another port may well serve HTTPS.
 	const edge = (listen: string) =>
@@ -260,7 +314,9 @@ it("gives the whole answer when a route is opened", () => {
 });
 
 it("tells empty, disconnected, unchecked, failed and old readings apart", () => {
-	expect(routesText([])).toContain("Connect NGINX Proxy Manager or Caddy");
+	expect(routesText([])).toContain(
+		"Connect NGINX Proxy Manager, Caddy or Traefik",
+	);
 	expect(routesText([], { isAdmin: false })).toContain(
 		"No reverse proxy is connected yet.",
 	);
@@ -318,4 +374,51 @@ it("opens the page that shows each connected app", () => {
 				isAdmin: false,
 			}),
 		).toBe(true);
+});
+
+it("shows Traefik routes with AdGuard Home DNS resolution and Beszel in ConnectedServices", () => {
+	const traefik = connection("traefik", "Edge Traefik", "192.168.1.10", {
+		items: [
+			route("route:tv@docker", "tv.home.example", {
+				detail: "http://192.168.1.42:8989",
+				labels: { tls: "on", upstream: "http://192.168.1.42:8989" },
+			}),
+		],
+	});
+	const adguard = connection("adguard", "AdGuard", "192.168.1.2", {
+		items: [record("tv.home.example", "192.168.1.10")],
+	});
+	const beszel = connection("beszel", "Beszel", "192.168.1.42", {
+		items: [
+			{
+				id: "system:s1",
+				name: "Media NAS",
+				kind: "device",
+				status: "online",
+				detail: "192.168.1.42 · CPU 14%",
+			},
+		],
+	});
+	const rows = privateRoutes([traefik, adguard], { hosts, services });
+	expect(rows).toMatchObject([
+		{
+			name: "tv.home.example",
+			upstream: "192.168.1.42:8989",
+			certificate: "HTTPS on",
+			target: "Series app",
+			dnsLine: "DNS: 192.168.1.10",
+		},
+	]);
+	const connectedText = words(
+		renderToStaticMarkup(
+			<ConnectedServices
+				{...shared}
+				model={model([traefik, adguard, beszel])}
+				open={vi.fn()}
+			/>,
+		),
+	);
+	expect(connectedText).toContain("Edge Traefik HTTPS routes");
+	expect(connectedText).toContain("AdGuard Private DNS");
+	expect(connectedText).toContain("Beszel Host metrics");
 });

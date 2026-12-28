@@ -1,3 +1,4 @@
+import { matchAdGuardA } from "#/lib/adapters/adguard";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import {
 	type CheckedScope,
@@ -137,6 +138,7 @@ export function buildView(input: TopologyInput) {
 	const routes: ProxyRoute[] = [
 		...items("npm", "route"),
 		...items("caddy", "route"),
+		...items("traefik", "route"),
 	]
 		.filter(({ item }) => item.status !== "disabled")
 		.map(({ connection, item }) => {
@@ -171,8 +173,35 @@ export function buildView(input: TopologyInput) {
 		});
 
 	/** Address and alias records from the DNS servers' own readings. */
-	const records = [...items("technitium", "dns"), ...items("pihole", "dns")]
-		.filter(({ item }) => !item.id.startsWith("zone:"))
+	const dnsItems = [
+		...items("technitium", "dns"),
+		...items("pihole", "dns"),
+		...items("adguard", "dns"),
+	].filter(
+		({ item }) =>
+			!item.id.startsWith("zone:") &&
+			item.status.trim().toLowerCase() !== "disabled",
+	);
+	const exceptions = dnsItems
+		.filter(
+			({ item }) =>
+				item.labels?.exception === "true" &&
+				["A", "CNAME"].includes(item.labels?.type ?? ""),
+		)
+		.map(({ connection, item }) => ({
+			connectionId: connection.id,
+			name: item.name.trim().toLowerCase(),
+			type: item.labels?.type,
+		}));
+	const passesThrough = (name: string, connectionId: string, type?: string) =>
+		exceptions.some(
+			(exception) =>
+				exception.connectionId === connectionId &&
+				(exception.type === "CNAME" || exception.type === type) &&
+				nameCovers(exception.name, name.toLowerCase()),
+		);
+	const records = dnsItems
+		.filter(({ item }) => item.labels?.exception !== "true")
 		.flatMap(({ connection, item }) => {
 			const wildcard = item.name.startsWith("*.");
 			const base = leadHost(wildcard ? item.name.slice(2) : item.name);
@@ -184,8 +213,30 @@ export function buildView(input: TopologyInput) {
 			return [
 				{
 					name: wildcard ? `*.${base}` : base,
+					type: item.labels?.type,
 					...(target && { target }),
 					...(address && { address }),
+					connection,
+					evidence: readingEvidence(connection, item, "DNS record"),
+				},
+			];
+		});
+	const adguardRecords = dnsItems
+		.filter(({ connection }) => connection.driver === "adguard")
+		.flatMap(({ connection, item }) => {
+			const wildcard = item.name.startsWith("*.");
+			const base = leadHost(wildcard ? item.name.slice(2) : item.name);
+			if (!base) return [];
+			const alias = /^CNAME\s+(\S+)$/i.exec(item.detail ?? "")?.[1];
+			const target = alias ? (leadHost(alias) ?? undefined) : undefined;
+			const address = isIpv4(item.detail ?? "") ? item.detail : undefined;
+			return [
+				{
+					name: wildcard ? `*.${base}` : base,
+					type: item.labels?.type,
+					exception: item.labels?.exception === "true",
+					target,
+					address,
 					connection,
 					evidence: readingEvidence(connection, item, "DNS record"),
 				},
@@ -202,11 +253,11 @@ export function buildView(input: TopologyInput) {
 	function missingFromDns(name: string): TopologyEvidence | null {
 		if (fromRecords(name) || fromLookup(name)?.addresses.length) return null;
 		// Any other record for the name, or one that hands its branch to another server.
-		const elsewhere = [
-			...items("technitium", "dns"),
-			...items("pihole", "dns"),
-		].some(({ item }) => {
-			if (item.id.startsWith("zone:")) return false;
+		const elsewhere = dnsItems.some(({ connection, item }) => {
+			if (connection.driver === "adguard") {
+				return nameCovers(item.name.toLowerCase(), name);
+			}
+			if (item.labels?.exception === "true") return false;
 			const own = item.name.toLowerCase();
 			return (
 				nameCovers(own, name) ||
@@ -230,13 +281,18 @@ export function buildView(input: TopologyInput) {
 		);
 	}
 
-	/** What one DNS server's records say about a name, following aliases inside them. */
-	function fromRecords(name: string, connectionId?: string): Resolution | null {
+	/** What non-AdGuard records say about a name, following aliases inside them. */
+	function fromStandardRecords(
+		name: string,
+		connectionId?: string,
+	): Resolution | null {
 		const evidence: TopologyEvidence[] = [];
 		let current = name;
 		for (let hop = 0; hop < 8; hop++) {
 			const own = records.filter(
-				(r) => !connectionId || r.connection.id === connectionId,
+				(r) =>
+					r.connection.driver !== "adguard" &&
+					(!connectionId || r.connection.id === connectionId),
 			);
 			const exact = own.filter((r) => r.name === current);
 			const found = exact.length
@@ -252,6 +308,53 @@ export function buildView(input: TopologyInput) {
 			current = found[0].target ?? "";
 		}
 		return null;
+	}
+
+	function fromAdGuardRecords(
+		name: string,
+		connectionId: string,
+	): Resolution | null {
+		const evidence: TopologyEvidence[] = [];
+		const seen = new Set<string>();
+		let current = name;
+		for (let hop = 0; hop < 8; hop++) {
+			if (seen.has(current)) return null;
+			seen.add(current);
+			const found = matchAdGuardA(
+				current,
+				adguardRecords.filter(
+					(record) => record.connection.id === connectionId,
+				),
+			);
+			if (found.kind === "none" || found.kind === "upstream") return null;
+			evidence.push(...found.rows.map((row) => row.evidence));
+			if (found.kind === "empty") return { addresses: [], evidence };
+			if (found.kind === "answer")
+				return { addresses: found.addresses, evidence };
+			current = found.target;
+		}
+		return null;
+	}
+
+	/** What one DNS server's records say about a name, following aliases inside them. */
+	function fromRecords(name: string, connectionId?: string): Resolution | null {
+		if (connectionId) {
+			const connection = connections.find(({ id }) => id === connectionId);
+			return connection?.driver === "adguard"
+				? fromAdGuardRecords(name, connectionId)
+				: fromStandardRecords(name, connectionId);
+		}
+		const answers = [
+			fromStandardRecords(name),
+			...[...new Set(adguardRecords.map((record) => record.connection.id))].map(
+				(id) => fromAdGuardRecords(name, id),
+			),
+		].filter((answer) => answer !== null);
+		if (!answers.length) return null;
+		return {
+			addresses: [...new Set(answers.flatMap((answer) => answer.addresses))],
+			evidence: answers.flatMap((answer) => answer.evidence),
+		};
 	}
 
 	/** What the scan's one lookup of a name returned; null when it never asked. */
@@ -291,6 +394,7 @@ export function buildView(input: TopologyInput) {
 		missingFromDns,
 		fromRecords,
 		fromLookup,
+		passesThrough,
 		resolve: (name: string) => fromRecords(name) ?? fromLookup(name),
 		candidates: discovery?.candidates ?? [],
 	};

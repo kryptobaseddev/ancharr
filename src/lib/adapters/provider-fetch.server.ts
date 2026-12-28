@@ -14,10 +14,16 @@ export interface ProviderConfig {
 	homeRooms?: boolean;
 }
 
+/** Fixed-origin JSON request options with optional server-only response header inspection. */
+export interface ProviderRequestInit extends RequestInit {
+	/** Called on 2xx responses before JSON parsing so readers can inspect pagination headers. */
+	onHeaders?: (headers: Headers) => void;
+}
+
 /** Fixed-origin JSON request helper passed to provider readers. */
 export type ProviderRequest = (
 	path: string,
-	options?: RequestInit,
+	options?: ProviderRequestInit,
 ) => Promise<unknown>;
 
 /** Shared read-only adapter contract implemented by infra and media readers. */
@@ -104,8 +110,10 @@ const DEFAULT_ALLOWED_METHODS = ["GET", "HEAD", "POST", "DELETE"] as const;
 const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	technitium: ["GET"],
 	pihole: ["GET", "POST", "DELETE"],
+	adguard: ["GET"],
 	npm: ["GET", "POST"],
 	caddy: ["GET"],
+	traefik: ["GET"],
 	docker: ["GET"],
 	tailscale: ["GET"],
 	radarr: ["GET"],
@@ -123,6 +131,7 @@ const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	qbittorrent: ["GET"],
 	synology: ["GET"],
 	ugreen: ["GET"],
+	beszel: ["GET", "POST"],
 };
 
 const STRIPPED_HEADERS = new Set([
@@ -498,7 +507,10 @@ export function createProviderRequest(
 		),
 	);
 
-	return async (path: string, options?: RequestInit): Promise<unknown> => {
+	return async (
+		path: string,
+		options?: ProviderRequestInit,
+	): Promise<unknown> => {
 		const href = resolveRelativePath(origin, path);
 		const method = (options?.method ?? "GET").toUpperCase();
 		if (!allowed.has(method)) {
@@ -546,6 +558,7 @@ export function createProviderRequest(
 			await response.body?.cancel();
 			throw new ProviderError(502, `Provider returned HTTP ${response.status}`);
 		}
+		options?.onHeaders?.(response.headers);
 		if (response.status === 204 || method === "HEAD") {
 			await response.body?.cancel();
 			return null;

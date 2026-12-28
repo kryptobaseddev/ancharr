@@ -689,3 +689,158 @@ it("shortens a long warning or name instead of dropping it, and hides the key fi
 	expect(warning?.detail).not.toContain("synthetic");
 	expect(queued?.name).toHaveLength(160);
 });
+
+it("enforces read-only method allowlists and credential rules for AdGuard Home, Traefik and Beszel", async () => {
+	const { call, allowedMethodsForDriver } = await setup();
+	expect(allowedMethodsForDriver("adguard")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("traefik")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("beszel")).toEqual(["GET", "POST"]);
+
+	// AdGuard Home requires username + password and starts with an hourly schedule.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "adguard",
+				name: "AdGuard",
+				baseUrl: "http://192.168.1.2:3000",
+				token: "only-pass",
+			})
+		).status,
+	).toBe(400);
+	const savedAdguard = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "AdGuard",
+		baseUrl: "http://192.168.1.2:3000",
+		identity: "admin",
+		token: "ag-secret-pass",
+	});
+	expect(savedAdguard.status).toBe(201);
+	expect(await savedAdguard.json()).toMatchObject({
+		provider: {
+			driver: "adguard",
+			schedule: { intervalMinutes: 60 },
+		},
+	});
+
+	// Traefik allows keyless or Basic Auth (both username and password), never partial.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "traefik",
+				name: "Traefik",
+				baseUrl: "http://192.168.1.5:8080",
+				identity: "ops",
+			})
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "traefik",
+				name: "Traefik LAN",
+				baseUrl: "http://192.168.1.5:8080",
+			})
+		).status,
+	).toBe(201);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "traefik",
+				name: "Traefik Auth",
+				baseUrl: "https://192.168.1.6:8443",
+				identity: "ops",
+				token: "tr-secret-pass",
+			})
+		).status,
+	).toBe(201);
+
+	// Beszel requires readonly email + password.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "beszel",
+				name: "Beszel",
+				baseUrl: "http://192.168.1.8:8090",
+			})
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "save",
+				driver: "beszel",
+				name: "Beszel",
+				baseUrl: "http://192.168.1.8:8090",
+				identity: "readonly@home.example",
+				token: "bz-secret-pass",
+			})
+		).status,
+	).toBe(201);
+
+	const listing = await (await call("GET", "admin")).text();
+	expect(listing).not.toContain("ag-secret-pass");
+	expect(listing).not.toContain("tr-secret-pass");
+	expect(listing).not.toContain("bz-secret-pass");
+});
+
+it("redacts a username only from provider errors while passwords stay redacted everywhere", async () => {
+	const { call, ProviderError } = await setup();
+	const username = "operator";
+	const password = "ag-private-password";
+	const saved = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "AdGuard",
+		baseUrl: "http://192.168.1.2:3000",
+		identity: username,
+		token: password,
+	});
+	const { provider } = (await saved.json()) as { provider: { id: string } };
+	const readInfra: ProviderReader = async () => [
+		{
+			id: "rewrite:operator.home.lan",
+			name: "operator.home.lan",
+			kind: "dns",
+			status: username,
+			detail: `${username} ${password}`,
+			labels: { owner: username, leaked: password },
+		},
+	];
+	const success = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readInfra },
+	);
+	expect(success.status).toBe(200);
+	const successful = (await success.json()) as {
+		reading: { items: Record<string, unknown>[] };
+	};
+	expect(successful.reading.items[0]).toMatchObject({
+		name: "operator.home.lan",
+		status: username,
+		detail: `${username} [redacted]`,
+		labels: { owner: username, leaked: "[redacted]" },
+	});
+
+	const failure = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{
+			readInfra: async () => {
+				throw new ProviderError(502, `${username} failed with ${password}`);
+			},
+		},
+	);
+	const failed = (await failure.json()) as { reading: { detail: string } };
+	expect(failed.reading.detail).toBe("[redacted] failed with [redacted]");
+	expect(failed.reading.detail).not.toContain(username);
+	expect(failed.reading.detail).not.toContain(password);
+});

@@ -15,6 +15,7 @@ import { assessTopology } from "./assess";
 import { proposeFixes, proposeLinks, routeNote, routeRefusal } from "./propose";
 import { relationsOf } from "./relations";
 import type { Conclusion, TopologyInput, TopologySnapshot } from "./types";
+import { buildView } from "./view";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -1069,4 +1070,136 @@ it("says in plain words that it does not know the router's address range", () =>
 	);
 	expect(found?.summary).toMatch(/^Ancharr does not know which addresses/);
 	expect(JSON.stringify(found)).not.toMatch(/container|Network record/);
+});
+
+it("ignores disabled AdGuard rewrites and honors exact A wildcard exceptions in topology view", () => {
+	const input = homelab();
+	input.connections = [
+		connection("adguard-1", "adguard", A(2), [
+			{
+				id: "rewrite:*.home.lan:10.20.0.5",
+				name: "*.home.lan",
+				kind: "dns",
+				status: "local",
+				detail: A(5),
+				labels: { type: "A" },
+			},
+			{
+				id: "rewrite:exempt.home.lan:A",
+				name: "exempt.home.lan",
+				kind: "dns",
+				status: "exception",
+				detail: "Exclude A rewrite",
+				labels: { type: "A", exception: "true" },
+			},
+			{
+				id: "rewrite:pass.home.lan:CNAME-exception",
+				name: "pass.home.lan",
+				kind: "dns",
+				status: "exception",
+				detail: "Pass CNAME requests through to upstream",
+				labels: { type: "CNAME", exception: "true" },
+			},
+			{
+				id: "rewrite:*.internal.home.lan:A",
+				name: "*.internal.home.lan",
+				kind: "dns",
+				status: "exception",
+				detail: "Pass A requests through to upstream",
+				labels: { type: "A", exception: "true" },
+			},
+			{
+				id: "rewrite:off.home.lan:10.20.0.9",
+				name: "off.home.lan",
+				kind: "dns",
+				status: "disabled",
+				detail: A(9),
+				labels: { type: "A" },
+			},
+		]),
+	];
+	const view = buildView(input);
+	expect(view.fromRecords("app.home.lan")?.addresses).toEqual([A(5)]);
+	expect(view.fromRecords("exempt.home.lan")).toBeNull();
+	expect(view.fromRecords("pass.home.lan")).toBeNull();
+	expect(view.fromRecords("api.internal.home.lan")).toBeNull();
+	expect(view.fromRecords("off.home.lan")?.addresses).toEqual([A(5)]);
+});
+
+it("resolves known AdGuard answers and leaves unknown A answers unresolved", () => {
+	const rewrite = (
+		name: string,
+		detail: string,
+		type: string,
+		exception = false,
+	): ReadingItem => ({
+		id: `rewrite:${name}:${type}`,
+		name,
+		kind: "dns",
+		status: exception ? "exception" : "local",
+		detail,
+		labels: { type, ...(exception && { exception: "true" }) },
+	});
+	const input = homelab();
+	input.connections = [
+		connection("adguard-1", "adguard", A(2), [
+			rewrite("alias.home.lan", "CNAME target.home.lan", "CNAME"),
+			rewrite("target.home.lan", A(5), "A"),
+			rewrite("empty.home.lan", "Preserve upstream AAAA records", "AAAA", true),
+			rewrite("v6.home.lan", "AAAA fd00::1", "AAAA"),
+			rewrite("loop-a.home.lan", "CNAME loop-b.home.lan", "CNAME"),
+			rewrite("loop-b.home.lan", "CNAME loop-a.home.lan", "CNAME"),
+			rewrite("missing-target.home.lan", "CNAME nowhere.home.lan", "CNAME"),
+		]),
+	];
+	input.discovery.leads.push(lead("missing-target.home.lan", [A(7)]));
+	const view = buildView(input);
+	expect(view.fromRecords("alias.home.lan")?.addresses).toEqual([A(5)]);
+	expect(view.fromRecords("empty.home.lan")?.addresses).toEqual([]);
+	expect(view.fromRecords("v6.home.lan")).toBeNull();
+	expect(view.fromRecords("loop-a.home.lan")).toBeNull();
+	expect(view.fromRecords("missing-target.home.lan")).toBeNull();
+	expect(view.resolve("missing-target.home.lan")?.addresses).toEqual([A(7)]);
+});
+
+it("does not turn unknown AdGuard A answers into topology warnings", () => {
+	const input = homelab();
+	const alias = {
+		...record("alias.home.lan", "CNAME nowhere.home.lan"),
+		labels: { type: "CNAME" },
+	};
+	const v6 = {
+		...record("v6.home.lan", "AAAA fd00::1"),
+		labels: { type: "AAAA" },
+	};
+	input.connections = [
+		connection("npm-1", "npm", `http://${A(5)}:81`, [
+			route(1, "v6.home.lan", `http://${A(40)}:8123`),
+			route(2, "alias.home.lan", `http://${A(40)}:8123`),
+		]),
+		connection("dns-1", "technitium", `http://${A(2)}:5380`, [
+			zone(),
+			record("alias.home.lan", A(5)),
+		]),
+		connection("adguard-1", "adguard", A(2), [alias, v6]),
+	];
+	const found = assessTopology(input);
+	expect(byCode(found, "route-name-missing-in-dns")).toEqual([]);
+	expect(byCode(found, "dns-servers-disagree")).toEqual([]);
+});
+
+it("counts AdGuard and Traefik once per host across candidate ports", () => {
+	for (const driver of ["adguard", "traefik"] as const) {
+		const input = homelab();
+		const port = driver === "adguard" ? 3000 : 8080;
+		input.connections = [
+			connection("saved", driver, `http://${A(30)}:${port + 1}`, []),
+		];
+		input.discovery.candidates = [candidate(A(30), port, driver)];
+		expect(byCode(assessTopology(input), "service-not-connected")).toEqual([]);
+		input.connections = [];
+		expect(byCode(assessTopology(input), "service-not-connected")).toHaveLength(
+			1,
+		);
+	}
 });

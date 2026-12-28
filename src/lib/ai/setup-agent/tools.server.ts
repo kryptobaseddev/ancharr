@@ -41,6 +41,7 @@ import {
 	openCredential,
 	requestCredentialSlot,
 	runSecrets,
+	unusedFilledSlotFor,
 } from "./credentials.server";
 import {
 	candidateTlsKey,
@@ -208,6 +209,7 @@ export const categories: Record<string, string> = {
 	truenas: "Storage",
 	unraid: "Storage",
 	"home-assistant": "Smart home",
+	beszel: "Monitoring",
 	grafana: "Monitoring",
 };
 
@@ -671,14 +673,18 @@ export async function connectCandidate(
 		throw new ToolDenied("Ancharr has no driver for this service.");
 	const known = work.detail.providerId ? String(work.detail.providerId) : null;
 	const refusedKey = (work.detail.refusedTlsKey as string | null) ?? null;
-	if (known && !refusedKey)
-		return { providerId: known, ok: work.detail.connected === true };
+	if (known && !refusedKey && work.detail.connected === true)
+		return { providerId: known, ok: true };
 	const target = workTarget(ctx.run, work);
 	if (target.kind === "refused") throw new ToolDenied(target.reason);
 	if (awaitsLook(work, target)) throw new ToolDenied(notLooked);
 	const { baseUrl } = target;
 	const ref =
-		reference ?? filledSlotFor(ctx.run.id, work.id, { baseUrl }) ?? undefined;
+		reference ??
+		unusedFilledSlotFor(ctx.run.id, work.id, { baseUrl }) ??
+		(!known ? filledSlotFor(ctx.run.id, work.id, { baseUrl }) : null) ??
+		undefined;
+	if (known && !refusedKey && !ref) return { providerId: known, ok: false };
 	const book = playbooks[work.driver];
 	if (work.detail.needsCredential === true && !ref)
 		throw new ToolDenied(
@@ -701,7 +707,10 @@ export async function connectCandidate(
 		}),
 	};
 	// Still the certificate that was refused: only a new card, or the owner, can confirm another.
-	if (known && (!credential || pin?.tlsKeySha256 === refusedKey))
+	if (
+		known &&
+		(!credential || (refusedKey !== null && pin?.tlsKeySha256 === refusedKey))
+	)
 		return { providerId: known, ok: false };
 	// Several services on one device each get their own name, so none waits for the owner.
 	const place = target.kind === "named" ? work.detail.hostHeader : work.ip;
@@ -716,7 +725,7 @@ export async function connectCandidate(
 		name: named ? `${plainName}:${work.port}` : plainName,
 		baseUrl,
 		...(credential?.identity && { identity: credential.identity }),
-		...(credential && { token: credential.token }),
+		...(credential?.token && { token: credential.token }),
 		...(pin && { pin }),
 	};
 	const change = known

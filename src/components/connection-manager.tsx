@@ -37,8 +37,10 @@ type Model = ReturnType<typeof useConnections>;
 const capabilities: Record<Driver, string> = {
 	technitium: "DNS zones",
 	pihole: "Local DNS",
+	adguard: "DNS protection, rewrites and DHCP leases",
 	npm: "Proxy hosts",
 	caddy: "Private routes",
+	traefik: "HTTP routers, TLS state and backend upstreams",
 	docker: "Container state via a scoped connector",
 	tailscale:
 		"Enrolled nodes · tag:nas only in the separate server-opt-in admin flow",
@@ -58,9 +60,15 @@ const capabilities: Record<Driver, string> = {
 		"Download queue. Needs version 5.2 or newer and an API key from its WebUI options",
 	synology: "Drive and storage pool health from your local export",
 	ugreen: "Volume usage from your local export",
+	beszel: "Host CPU, memory, disk and temperature via a read-only user",
 };
 
-const homeDrivers: Driver[] = ["docker", "home-assistant", ...nasDrivers];
+const homeDrivers: Driver[] = [
+	"docker",
+	"beszel",
+	"home-assistant",
+	...nasDrivers,
+];
 const groups = [
 	{ title: "Network", items: networkDrivers },
 	{ title: "Home and compute", items: homeDrivers },
@@ -88,9 +96,16 @@ export function PairForm({
 	const [origin, setOrigin] = useState(
 		provider?.baseUrl ?? (fixedOrigin ? "https://api.tailscale.com" : ""),
 	);
-	const identity = driver === "npm" || driver === "nzbget";
+	const identity =
+		driver === "npm" ||
+		driver === "nzbget" ||
+		driver === "adguard" ||
+		driver === "traefik" ||
+		driver === "beszel";
+	const emailIdentity = driver === "npm" || driver === "beszel";
 	const nasExport = nasDrivers.includes(driver);
-	const optionalToken = driver === "docker" || nasExport;
+	const optionalToken =
+		driver === "docker" || driver === "traefik" || nasExport;
 	const credential =
 		identity || driver === "pihole"
 			? "Password"
@@ -172,22 +187,29 @@ export function PairForm({
 						? "Uses https://api.tailscale.com to read enrolled nodes only when you select Check. Saving or checking never changes tags; tag:nas requires server opt-in and the separate admin approval flow."
 						: driver === "docker"
 							? "Use a separately configured, private read-only socket proxy on a private port. Direct Docker daemon ports are blocked."
-							: nasExport
-								? "Address of your own local export on a private address. Ancharr only reads /ancharr-nas-export.json there and never signs in to the NAS."
-								: "Use a private RFC 1918 IPv4 address with protocol and port only. Use HTTPS for credentials."}
+							: driver === "traefik"
+								? "Address of your private Traefik API on a private port (for example port 8080 or behind a private Basic Auth router). Automatic discovery only detects unauthenticated APIs, so add Basic-Auth-protected Traefik manually here and prefer HTTPS on your LAN. Never expose the Traefik API to the internet."
+								: driver === "beszel"
+									? "Address of your private Beszel hub (default port 8090). Create a dedicated read-only user in Beszel, share only the systems you want Ancharr to monitor, and prefer HTTPS on your LAN."
+									: driver === "adguard"
+										? "Address of your private AdGuard Home web console (for example port 3000 or 80). Prefer HTTPS on your LAN so Basic Auth credentials stay encrypted."
+										: nasExport
+											? "Address of your own local export on a private address. Ancharr only reads /ancharr-nas-export.json there and never signs in to the NAS."
+											: "Use a private RFC 1918 IPv4 address with protocol and port only. Use HTTPS for credentials."}
 				</p>
 				{driver !== "caddy" && (
 					<div className="space-y-3" key={origin}>
 						{identity && (
 							<>
 								<Label htmlFor="connection-user">
-									{driver === "npm" ? "Email" : "Username"}
+									{emailIdentity ? "Email" : "Username"}
+									{optionalToken ? " (optional)" : ""}
 								</Label>
 								<Input
 									id="connection-user"
 									name="identity"
-									type={driver === "npm" ? "email" : "text"}
-									required={!keep}
+									type={emailIdentity ? "email" : "text"}
+									required={!keep && !optionalToken}
 									autoComplete="off"
 									className="h-11"
 								/>
@@ -214,9 +236,11 @@ export function PairForm({
 						<p className="hub-caption">
 							{keep
 								? "Leave credentials blank to keep the saved values for this address."
-								: optionalToken
-									? "Leave blank if your private read-only connector or export does not use a bearer token."
-									: "Credentials are encrypted on the server. Use a read-only account."}
+								: driver === "traefik"
+									? "Leave both blank if your private Traefik API has no Basic Auth middleware, or enter the Basic Auth username and password."
+									: optionalToken
+										? "Leave blank if your private read-only connector or export does not use a bearer token."
+										: "Credentials are encrypted on the server. Use a read-only account."}
 						</p>
 					</div>
 				)}
@@ -481,9 +505,9 @@ export function Connections({ model }: { model: Model }) {
 			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
-					Read-only checks · New Pi-hole and Technitium connections are checked
-					every hour, others only if you pick an interval · Credentials stay
-					encrypted on your server
+					Read-only checks · New Technitium, Pi-hole and AdGuard Home
+					connections are checked every hour, others only if you pick an
+					interval · Credentials stay encrypted on your server
 				</p>
 				<Button
 					type="button"
@@ -599,10 +623,15 @@ export function Connections({ model }: { model: Model }) {
 									className="h-11"
 									variant="outline"
 									disabled={
-										(item.driver !== "caddy" && !model.canSave) || model.busy
+										(item.driver !== "caddy" &&
+											item.driver !== "traefik" &&
+											!model.canSave) ||
+										model.busy
 									}
 									aria-describedby={
-										item.driver !== "caddy" && !model.canSave
+										item.driver !== "caddy" &&
+										item.driver !== "traefik" &&
+										!model.canSave
 											? "connections-key-note"
 											: model.busy
 												? "connections-status"
@@ -679,6 +708,7 @@ export function Connections({ model }: { model: Model }) {
 										model.busy ||
 										model.failed ||
 										(driver !== "caddy" &&
+											driver !== "traefik" &&
 											driver !== "docker" &&
 											!nasDrivers.includes(driver) &&
 											!model.canSave);

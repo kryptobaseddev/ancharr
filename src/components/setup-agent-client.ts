@@ -307,7 +307,7 @@ export type SetupCommand =
 			runId: string;
 			questionId: string;
 			identity?: string;
-			token: string;
+			token?: string;
 	  }
 	| {
 			op: "plan";

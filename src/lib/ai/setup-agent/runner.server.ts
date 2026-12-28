@@ -29,7 +29,10 @@ import { proposeFixes, proposeLinks } from "#/lib/topology/propose";
 import type { LinkProposal } from "#/lib/topology/types";
 import { lookBehindProxy } from "./behind-proxy.server";
 import { awaitsLook, workTarget } from "./connection-target.server";
-import { readArrKeysFromOverseerr } from "./credentials.server";
+import {
+	readArrKeysFromOverseerr,
+	unusedFilledSlotFor,
+} from "./credentials.server";
 import { covers } from "./discovery.server";
 import {
 	addLeads,
@@ -614,7 +617,10 @@ async function connect(ctx: ToolContext): Promise<void> {
 				w.driver &&
 				// A connection held for the owner is theirs to add; it is not tried again.
 				!w.detail.connectionHeld &&
-				(!w.detail.providerId || w.detail.refusedTlsKey),
+				(!w.detail.providerId ||
+					w.detail.refusedTlsKey ||
+					(w.detail.connected !== true &&
+						unusedFilledSlotFor(ctx.run.id, w.id) !== null)),
 		)
 		// Direct finds first: a proxy connected now shows what the names behind it really are.
 		.sort(
@@ -672,7 +678,13 @@ async function connect(ctx: ToolContext): Promise<void> {
 			updateWork(work.id, { detail: { connectSkipped: true } });
 			continue;
 		}
-		if (work.detail.needsCredential !== true || answer === "provided") {
+		const hasUnusedCredential =
+			unusedFilledSlotFor(ctx.run.id, work.id) !== null;
+		if (
+			work.detail.needsCredential !== true ||
+			answer === "provided" ||
+			hasUnusedCredential
+		) {
 			try {
 				await connectCandidate(ctx, looked);
 			} catch (error) {

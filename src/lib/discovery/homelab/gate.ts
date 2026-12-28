@@ -397,10 +397,13 @@ function readerFor(driver: Driver): typeof readInfra {
 	return [
 		"technitium",
 		"pihole",
+		"adguard",
 		"npm",
 		"caddy",
+		"traefik",
 		"tailscale",
 		"docker",
+		"beszel",
 		"synology",
 		"ugreen",
 	].includes(driver)

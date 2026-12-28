@@ -1,4 +1,6 @@
+import { matchAdGuardA } from "#/lib/adapters/adguard";
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
+import { nameCovers } from "#/lib/discovery/seeds";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { connectionHealth } from "./connection-health";
@@ -178,7 +180,9 @@ function dnsOwners(
 		};
 	const connections = providers.filter(
 		(provider) =>
-			provider.driver === "technitium" || provider.driver === "pihole",
+			provider.driver === "technitium" ||
+			provider.driver === "pihole" ||
+			provider.driver === "adguard",
 	);
 	if (!connections.length)
 		return {
@@ -208,19 +212,43 @@ function dnsOwners(
 		}
 		const reading = provider.reading;
 		if (!reading?.ok) continue;
-		for (const item of reading.items) {
-			if (
-				item.kind === "dns" &&
-				!item.id.startsWith("zone:") &&
-				item.name.trim().toLowerCase() === fqdn
-			) {
-				const type = item.labels?.type;
-				owners.push({
-					owner: provider.name,
-					existing: item.detail ?? item.status,
-					source: `Saved DNS reading · ${provider.name}${type ? ` · ${type}` : ""}`,
-				});
-			}
+		const matching =
+			provider.driver === "adguard"
+				? matchAdGuardA(
+						fqdn,
+						reading.items
+							.filter(
+								(item) => item.kind === "dns" && !item.id.startsWith("zone:"),
+							)
+							.map((item) => ({
+								item,
+								name: item.name,
+								type: item.labels?.type,
+								disabled: item.status.trim().toLowerCase() === "disabled",
+								exception: item.labels?.exception === "true",
+								address:
+									item.labels?.type === "A" ? (item.detail ?? "") : undefined,
+								target:
+									item.labels?.type === "CNAME"
+										? /^CNAME\s+(\S+)$/i.exec(item.detail ?? "")?.[1]
+										: undefined,
+							})),
+					).rows.map(({ item }) => item)
+				: reading.items.filter(
+						(item) =>
+							item.kind === "dns" &&
+							!item.id.startsWith("zone:") &&
+							item.status.trim().toLowerCase() !== "disabled" &&
+							item.labels?.exception !== "true" &&
+							nameCovers(item.name.trim().toLowerCase(), fqdn),
+					);
+		for (const item of matching) {
+			const type = item.labels?.type;
+			owners.push({
+				owner: provider.name,
+				existing: item.detail ?? item.status,
+				source: `Saved DNS reading · ${provider.name}${type ? ` · ${type}` : ""}`,
+			});
 		}
 		if (provider.driver === "technitium") {
 			const zone = reading.items.find(

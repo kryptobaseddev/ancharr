@@ -294,6 +294,64 @@ it("shows a key card with fixed copy and the exact address", () => {
 		"Another NGINX Proxy Manager was found at http://192.168.50.22:81.",
 	);
 	expect(moved).toContain('type="email"');
+	const beszelCard = renderToStaticMarkup(
+		<CredentialCard
+			runId="run"
+			question={{
+				...keyQuestion,
+				credential: {
+					driver: "beszel",
+					origin: "http://192.168.50.48:8090",
+					tlsKeySha256: null,
+					previousOrigin: null,
+				},
+			}}
+			send={send}
+			onDone={none}
+		/>,
+	);
+	expect(beszelCard).toContain("Connect Beszel");
+	expect(beszelCard).toContain('type="email"');
+	expect(beszelCard).toContain("role: readonly");
+	const adguardCard = renderToStaticMarkup(
+		<CredentialCard
+			runId="run"
+			question={{
+				...keyQuestion,
+				credential: {
+					driver: "adguard",
+					origin: "http://192.168.50.43:3000",
+					tlsKeySha256: null,
+					previousOrigin: null,
+				},
+			}}
+			send={send}
+			onDone={none}
+		/>,
+	);
+	expect(adguardCard).toContain("Connect AdGuard Home");
+	expect(adguardCard).toContain("Username");
+	expect(adguardCard).toContain("Password");
+	const traefikCard = renderToStaticMarkup(
+		<CredentialCard
+			runId="run"
+			question={{
+				...keyQuestion,
+				credential: {
+					driver: "traefik",
+					origin: "http://192.168.50.44:8080",
+					tlsKeySha256: null,
+					previousOrigin: null,
+				},
+			}}
+			send={send}
+			onDone={none}
+		/>,
+	);
+	expect(traefikCard).toContain("Connect Traefik");
+	expect(traefikCard).toContain("Username (optional)");
+	expect(traefikCard).toContain("Password (optional)");
+	expect(traefikCard).not.toContain("required=");
 	const refused = renderToStaticMarkup(
 		<CredentialCard
 			runId="run"
@@ -304,6 +362,81 @@ it("shows a key card with fixed copy and the exact address", () => {
 	);
 	expect(refused).not.toContain("<input");
 	expect(refused).toContain("Skip this service");
+});
+
+it("allows blank Traefik credentials on CredentialCard while refusing partial username-only input", async () => {
+	const sendTraefik = vi.fn(async () => null);
+	const onDone = vi.fn();
+	const traefikQuestion: SetupQuestion = {
+		...keyQuestion,
+		credential: {
+			driver: "traefik",
+			origin: "http://192.168.50.44:8080",
+			tlsKeySha256: null,
+			previousOrigin: null,
+		},
+	};
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<CredentialCard
+				runId="run"
+				question={traefikQuestion}
+				send={sendTraefik}
+				onDone={onDone}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("CredentialCard did not mount");
+	const form = tree.root.findByType("form");
+	const originalFormData = globalThis.FormData;
+	try {
+		// Blank submission succeeds without token or identity.
+		vi.stubGlobal(
+			"FormData",
+			class {
+				get() {
+					return "";
+				}
+			},
+		);
+		await act(async () => {
+			form.props.onSubmit({
+				preventDefault() {},
+				currentTarget: { reset() {} },
+			});
+		});
+		expect(sendTraefik).toHaveBeenCalledWith({
+			op: "credential",
+			runId: "run",
+			questionId: traefikQuestion.id,
+		});
+		expect(onDone).toHaveBeenCalledOnce();
+
+		// Partial username-only submission is refused inline without calling send.
+		sendTraefik.mockClear();
+		vi.stubGlobal(
+			"FormData",
+			class {
+				get(name: string) {
+					return name === "identity" ? "ops" : "";
+				}
+			},
+		);
+		await act(async () => {
+			form.props.onSubmit({
+				preventDefault() {},
+				currentTarget: { reset() {} },
+			});
+		});
+		expect(sendTraefik).not.toHaveBeenCalled();
+		expect(JSON.stringify(tree.toJSON())).toContain(
+			"Enter both username and password, or leave both blank.",
+		);
+	} finally {
+		globalThis.FormData = originalFormData;
+		act(() => tree?.unmount());
+	}
 });
 
 it("shows none of a key question's own words, whatever they say", () => {

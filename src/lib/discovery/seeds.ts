@@ -253,7 +253,12 @@ export function leadsFromReading(
 						...(upstream && { upstream: upstream.host }),
 					});
 		} else if (item.kind === "dns") {
-			if (item.id.startsWith("zone:")) continue;
+			if (
+				item.id.startsWith("zone:") ||
+				item.status === "disabled" ||
+				item.labels?.exception === "true"
+			)
+				continue;
 			// Other record types say nothing about an IPv4 address.
 			if (!["A", "CNAME", undefined].includes(item.labels?.type)) continue;
 			if (isIpv4(item.detail ?? ""))

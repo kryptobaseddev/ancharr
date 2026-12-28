@@ -1,9 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { publishedPorts, readInfra } from "./infra.server";
 import {
+	allowedMethodsForDriver,
 	createProviderRequest,
 	type ProviderConfig,
+	ProviderError,
 } from "./provider-fetch.server";
+import { whereItLeads } from "./upstreams.server";
 
 const secret = "synthetic-secret-value";
 type Call = {
@@ -904,4 +907,785 @@ it("reads the devices Pi-hole knows, last seen first, and keeps DNS records when
 	expect(await refused.result).toMatchObject([{ id: "host:nas" }]);
 	expect(devices).not.toHaveBeenCalled();
 	expect(refused.calls.at(-1)?.method).toBe("DELETE");
+});
+
+it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET only", async () => {
+	const devices = vi.fn();
+	const { calls, result } = read(
+		{ driver: "adguard", identity: "admin", token: secret },
+		{
+			"GET /control/status": {
+				version: "v0.107.68",
+				running: true,
+				protection_enabled: true,
+			},
+			"GET /control/rewrite/settings": { enabled: true },
+			"GET /control/rewrite/list": [
+				{ domain: "public.example", answer: "198.51.100.10", enabled: true },
+				{ domain: "nas.home.example", answer: "192.168.1.10", enabled: true },
+				{
+					domain: "media.home.example",
+					answer: "nas.home.example",
+					enabled: true,
+				},
+				{ domain: "six.home.example", answer: "fd00::10", enabled: true },
+				{ domain: "off.home.example", answer: "192.168.1.99", enabled: false },
+				{ domain: "blocked.example", answer: "A", enabled: true },
+				{ domain: "blocked-v6.example", answer: "AAAA", enabled: true },
+				{ domain: "a", answer: "A", enabled: true },
+				{ domain: "aaaa", answer: "AAAA", enabled: true },
+				{
+					domain: "pass.home.example",
+					answer: "PASS.HOME.EXAMPLE",
+					enabled: true,
+				},
+			],
+			"GET /control/dhcp/status": {
+				enabled: true,
+				static_leases: [
+					{
+						mac: "AA:BB:CC:DD:EE:01",
+						ip: "192.168.1.10",
+						hostname: "nas.home.example",
+					},
+				],
+				leases: [
+					{
+						mac: "AA:BB:CC:DD:EE:02",
+						ip: "192.168.1.25",
+						hostname: "tv",
+						expires: "2999-01-01T00:00:00Z",
+					},
+					{
+						mac: "AA:BB:CC:DD:EE:03",
+						ip: "192.168.1.26",
+						hostname: "expired",
+						expires: "2020-01-01T00:00:00Z",
+					},
+				],
+			},
+		},
+		devices,
+	);
+	expect(await result).toEqual([
+		{
+			id: "adguard:status",
+			name: "DNS protection",
+			kind: "service",
+			status: "Active",
+			detail: "v0.107.68 · 4 rewrites",
+		},
+		{
+			id: "rewrite:blocked.example:A",
+			name: "blocked.example",
+			kind: "dns",
+			status: "exception",
+			detail: "Preserve upstream A records",
+			labels: { type: "A", exception: "true" },
+		},
+		{
+			id: "rewrite:blocked-v6.example:AAAA",
+			name: "blocked-v6.example",
+			kind: "dns",
+			status: "exception",
+			detail: "Preserve upstream AAAA records",
+			labels: { type: "AAAA", exception: "true" },
+		},
+		{
+			id: "rewrite:a:A",
+			name: "a",
+			kind: "dns",
+			status: "exception",
+			detail: "Preserve upstream A records",
+			labels: { type: "A", exception: "true" },
+		},
+		{
+			id: "rewrite:aaaa:AAAA",
+			name: "aaaa",
+			kind: "dns",
+			status: "exception",
+			detail: "Preserve upstream AAAA records",
+			labels: { type: "AAAA", exception: "true" },
+		},
+		{
+			id: "rewrite:pass.home.example:CNAME-exception",
+			name: "pass.home.example",
+			kind: "dns",
+			status: "exception",
+			detail: "Pass CNAME requests through to upstream",
+			labels: { type: "CNAME", exception: "true" },
+		},
+		{
+			id: "rewrite:nas.home.example:192.168.1.10",
+			name: "nas.home.example",
+			kind: "dns",
+			status: "local",
+			detail: "192.168.1.10",
+			labels: { type: "A" },
+		},
+		{
+			id: "rewrite:public.example:198.51.100.10",
+			name: "public.example",
+			kind: "dns",
+			status: "local",
+			detail: "198.51.100.10",
+			labels: { type: "A" },
+		},
+		{
+			id: "rewrite:media.home.example:nas.home.example",
+			name: "media.home.example",
+			kind: "dns",
+			status: "local",
+			detail: "CNAME nas.home.example",
+			labels: { type: "CNAME" },
+		},
+		{
+			id: "rewrite:six.home.example:fd00::10",
+			name: "six.home.example",
+			kind: "dns",
+			status: "local",
+			detail: "AAAA fd00::10",
+			labels: { type: "AAAA" },
+		},
+	]);
+	const expectedBasic = `Basic ${Buffer.from(`admin:${secret}`).toString("base64")}`;
+	expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+		"GET /control/status",
+		"GET /control/rewrite/list",
+		"GET /control/rewrite/settings",
+		"GET /control/dhcp/status",
+	]);
+	for (const call of calls)
+		expect(call.headers.authorization).toBe(expectedBasic);
+	expect(devices.mock.calls).toEqual([
+		[
+			[
+				{
+					mac: "aa:bb:cc:dd:ee:01",
+					addresses: [
+						{ ip: "192.168.1.10", name: "nas.home.example", leased: true },
+					],
+				},
+				{
+					mac: "aa:bb:cc:dd:ee:02",
+					addresses: [{ ip: "192.168.1.25", name: "tv", leased: true }],
+				},
+			],
+		],
+	]);
+
+	// Global rewrite switch disabled emits no active rewrites and records rewrites off.
+	const globalOff = await read(
+		{ driver: "adguard", identity: "admin", token: secret },
+		{
+			"GET /control/status": {
+				version: "v0.107.68",
+				running: true,
+				protection_enabled: true,
+			},
+			"GET /control/rewrite/settings": { enabled: false },
+			"GET /control/rewrite/list": [
+				{ domain: "nas.home.example", answer: "192.168.1.10", enabled: true },
+			],
+			"GET /control/dhcp/status": { enabled: false },
+		},
+	).result;
+	expect(globalOff).toEqual([
+		{
+			id: "adguard:status",
+			name: "DNS protection",
+			kind: "service",
+			status: "Active",
+			detail: "v0.107.68 · rewrites off",
+			labels: { rewrites: "disabled" },
+		},
+	]);
+
+	// Older AdGuard Home releases without /control/rewrite/settings (404) still read active rewrites.
+	const olderAgh = await read(
+		{ driver: "adguard", identity: "admin", token: secret },
+		{
+			"GET /control/status": {
+				version: "v0.107.52",
+				running: true,
+				protection_enabled: true,
+			},
+			"GET /control/rewrite/settings": new ProviderError(
+				502,
+				"Provider returned HTTP 404",
+			),
+			"GET /control/rewrite/list": [
+				{ domain: "nas.home.example", answer: "192.168.1.10" },
+			],
+			"GET /control/dhcp/status": { enabled: false },
+		},
+	).result;
+	expect(olderAgh).toMatchObject([
+		{ id: "adguard:status", detail: "v0.107.52 · 1 rewrite" },
+		{ id: "rewrite:nas.home.example:192.168.1.10", detail: "192.168.1.10" },
+	]);
+});
+
+it("reads Traefik HTTP routers and service upstreams keyless or with Basic Auth", async () => {
+	const routes = {
+		"GET /api/http/routers?per_page=201": [
+			{
+				name: "api@internal",
+				provider: "internal",
+				status: "enabled",
+				rule: "PathPrefix(`/api`)",
+				service: "api@internal",
+			},
+			{
+				name: "media@docker",
+				provider: "docker",
+				status: "enabled",
+				entryPoints: ["websecure"],
+				service: "media-svc",
+				rule: "Host(`media.home.example`) && PathPrefix(`/`)",
+				tls: { certResolver: "le" },
+			},
+			{
+				name: "multi@file",
+				provider: "file",
+				status: "warning",
+				entryPoints: ["web"],
+				service: "pool@file",
+				rule: "Host(`a.home.example`, `b.home.example`) || HostRegexp(`.+`)",
+				error: ["middleware missing"],
+			},
+			{
+				name: "negated@file",
+				provider: "file",
+				status: "enabled",
+				entryPoints: ["websecure"],
+				service: "media-svc@docker",
+				rule: "Host(`ok.home.example`) && !Host(`excluded.home.example`) && !(Host(`grouped.home.example`))",
+				tls: {},
+			},
+			{
+				name: "old@file",
+				provider: "file",
+				status: "disabled",
+				entryPoints: ["web"],
+				service: "old-svc@file",
+				rule: "Host(`old.home.example`)",
+			},
+		],
+		"GET /api/http/services?per_page=201": [
+			{
+				name: "media-svc@docker",
+				loadBalancer: { servers: [{ url: "http://192.168.1.20:8096" }] },
+			},
+			{
+				name: "pool@file",
+				loadBalancer: {
+					servers: [
+						{ url: "https://192.168.1.21:8443" },
+						{ url: "https://192.168.1.22:8443" },
+					],
+				},
+			},
+		],
+	};
+	const keyless = read({ driver: "traefik" }, routes);
+	const items = await keyless.result;
+	expect(items).toEqual([
+		{
+			id: "route:media@docker",
+			name: "media.home.example",
+			kind: "route",
+			status: "online",
+			detail: "http://192.168.1.20:8096",
+			labels: {
+				tls: "on",
+				upstream: "http://192.168.1.20:8096",
+				provider: "docker",
+				entryPoints: "websecure",
+				unread: "names",
+			},
+		},
+		{
+			id: "route:multi@file",
+			name: "a.home.example, b.home.example",
+			kind: "route",
+			status: "error",
+			detail: "https://192.168.1.21:8443",
+			labels: {
+				tls: "off",
+				upstream: "https://192.168.1.21:8443",
+				provider: "file",
+				entryPoints: "web",
+				unread: "names",
+			},
+		},
+		{
+			id: "route:negated@file",
+			name: "ok.home.example",
+			kind: "route",
+			status: "online",
+			detail: "http://192.168.1.20:8096",
+			labels: {
+				tls: "on",
+				upstream: "http://192.168.1.20:8096",
+				provider: "file",
+				entryPoints: "websecure",
+				unread: "names",
+			},
+		},
+		{
+			id: "route:old@file",
+			name: "old.home.example",
+			kind: "route",
+			status: "disabled",
+			detail: "web",
+			labels: {
+				tls: "off",
+				provider: "file",
+				entryPoints: "web",
+			},
+		},
+	]);
+	// Negated hosts are never claimed as positive names, and unread:"names" prevents claiming complete reachability.
+	expect(JSON.stringify(items)).not.toContain("excluded.home.example");
+	expect(JSON.stringify(items)).not.toContain("grouped.home.example");
+	expect(
+		whereItLeads("https://media.home.example", { address: "192.168.1.10" }, [
+			{
+				id: "traefik-1",
+				driver: "traefik",
+				baseUrl: "http://192.168.1.10:8080",
+				reading: {
+					ok: true,
+					checkedAt: "2030-01-01T00:00:00Z",
+					detail: "",
+					items,
+				},
+			},
+		]),
+	).toEqual({ ips: ["192.168.1.20"], devices: null, partly: true });
+	for (const call of keyless.calls)
+		expect(call.headers.authorization).toBeUndefined();
+
+	const withAuth = read(
+		{ driver: "traefik", identity: "ops", token: secret },
+		routes,
+	);
+	expect(await withAuth.result).toHaveLength(4);
+	const expectedBasic = `Basic ${Buffer.from(`ops:${secret}`).toString("base64")}`;
+	for (const call of withAuth.calls)
+		expect(call.headers.authorization).toBe(expectedBasic);
+
+	// Traefik X-Next-Page header and >200 over-limit responses both flag truncation and never claim complete reachability.
+	const pagedItems = await readInfra(
+		{ baseUrl: "http://192.168.1.10:8080", driver: "traefik" },
+		createProviderRequest("http://192.168.1.10:8080", {
+			allowedMethods: allowedMethodsForDriver("traefik"),
+			fetchImpl: async (input) => {
+				const url = String(input);
+				if (url.includes("/api/http/routers")) {
+					return Response.json(
+						[
+							{
+								name: "media@docker",
+								provider: "docker",
+								status: "enabled",
+								entryPoints: ["websecure"],
+								service: "media-svc@docker",
+								rule: "Host(`media.home.example`)",
+								tls: {},
+							},
+						],
+						{ headers: { "X-Next-Page": "2" } },
+					);
+				}
+				return Response.json(
+					[
+						{
+							name: "media-svc@docker",
+							loadBalancer: {
+								servers: [{ url: "http://192.168.1.20:8096" }],
+							},
+						},
+					],
+					{ headers: { "X-Next-Page": "1" } },
+				);
+			},
+		}),
+	);
+	expect(pagedItems).toMatchObject([
+		{ id: "route:media@docker", labels: { truncated: "true" } },
+	]);
+	expect(
+		whereItLeads("https://media.home.example", { address: "192.168.1.10" }, [
+			{
+				id: "traefik-paged",
+				driver: "traefik",
+				baseUrl: "http://192.168.1.10:8080",
+				reading: {
+					ok: true,
+					checkedAt: "2030-01-01T00:00:00Z",
+					detail: "",
+					items: pagedItems,
+				},
+			},
+		]),
+	).toEqual({ ips: ["192.168.1.20"], devices: null, partly: true });
+
+	// Over-limit (>200) without X-Next-Page and all-internal page 1 both report truncation.
+	const overLimit = await read(
+		{ driver: "traefik" },
+		{
+			"GET /api/http/routers?per_page=201": Array.from(
+				{ length: 201 },
+				(_, i) => ({
+					name: `internal-${i}@internal`,
+					provider: "internal",
+					status: "enabled",
+					rule: "PathPrefix(`/api`)",
+					service: "api@internal",
+				}),
+			),
+			"GET /api/http/services?per_page=201": [],
+		},
+	).result;
+	expect(overLimit).toEqual([
+		{
+			id: "traefik:truncated",
+			name: "Traefik routes",
+			kind: "service",
+			status: "Partial",
+			detail:
+				"More than 200 Traefik routers or services reported; list is incomplete",
+			labels: { truncated: "true" },
+		},
+	]);
+});
+
+it("reads Beszel monitored systems with a read-only user token", async () => {
+	const { calls, result } = read(
+		{ driver: "beszel", identity: "readonly@home.example", token: secret },
+		{
+			"POST /api/collections/users/auth-with-password": {
+				token: "pb-jwt-token",
+				record: { id: "u1", role: "readonly" },
+			},
+			"GET /api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info":
+				{
+					page: 1,
+					perPage: 200,
+					totalItems: 3,
+					totalPages: 1,
+					items: [
+						{
+							id: "sys1",
+							name: "nas",
+							host: "192.168.1.10",
+							port: "45876",
+							status: "up",
+							// In Beszel system.Info, `t` is CPU thread count (`Threads`) and `dt` is DashboardTemp.
+							info: {
+								c: 8,
+								t: 16,
+								cpu: 14.4,
+								mp: 42.2,
+								dp: 61.1,
+								dt: 41.4,
+								v: "0.10.2",
+							},
+						},
+						{
+							id: "sys2",
+							name: "compute",
+							host: "192.168.1.12",
+							status: "up",
+							// `t: 32` is 32 threads, NOT 32°C; `dt: 0` means no temperature sensor reported.
+							info: {
+								c: 16,
+								t: 32,
+								cpu: 5.2,
+								mp: 20.1,
+								dp: 18.0,
+								dt: 0,
+								v: "0.10.2",
+							},
+						},
+						{
+							id: "sys3",
+							name: "backup",
+							host: "192.168.1.11",
+							status: "down",
+							info: {},
+						},
+					],
+				},
+		},
+	);
+	expect(await result).toEqual([
+		{
+			id: "system:sys1",
+			name: "nas",
+			kind: "device",
+			status: "online",
+			detail: "192.168.1.10 · CPU 14% · Mem 42% · Disk 61% · 41°C",
+			labels: {
+				host: "192.168.1.10",
+				cpu: "14%",
+				memory: "42%",
+				disk: "61%",
+				temperature: "41°C",
+				agent: "0.10.2",
+			},
+		},
+		{
+			id: "system:sys2",
+			name: "compute",
+			kind: "device",
+			status: "online",
+			detail: "192.168.1.12 · CPU 5% · Mem 20% · Disk 18%",
+			labels: {
+				host: "192.168.1.12",
+				cpu: "5%",
+				memory: "20%",
+				disk: "18%",
+				agent: "0.10.2",
+			},
+		},
+		{
+			id: "system:sys3",
+			name: "backup",
+			kind: "device",
+			status: "offline",
+			detail: "192.168.1.11",
+			labels: { host: "192.168.1.11" },
+		},
+	]);
+	expect(calls[0]).toMatchObject({
+		method: "POST",
+		path: "/api/collections/users/auth-with-password",
+		body: { identity: "readonly@home.example", password: secret },
+	});
+	expect(calls[1]).toMatchObject({
+		method: "GET",
+		path: "/api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info",
+		headers: { authorization: "Bearer pb-jwt-token" },
+	});
+	expect(JSON.stringify(await result)).not.toContain(secret);
+	expect(JSON.stringify(await result)).not.toContain("pb-jwt-token");
+});
+
+it("accepts an empty Beszel inventory when PocketBase reports zero pages", async () => {
+	const { result } = read(
+		{ driver: "beszel", identity: "readonly@home.example", token: secret },
+		{
+			"POST /api/collections/users/auth-with-password": {
+				token: "pb-jwt-token",
+			},
+			"GET /api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info":
+				{
+					page: 1,
+					perPage: 200,
+					totalItems: 0,
+					totalPages: 0,
+					items: [],
+				},
+		},
+	);
+	expect(await result).toEqual([]);
+});
+
+it("marks capped Beszel systems as incomplete when PocketBase reports more pages", async () => {
+	const systems = Array.from({ length: 200 }, (_, index) => ({
+		id: `sys${index + 1}`,
+		name: `system-${index + 1}`,
+		host: `192.0.2.${(index % 254) + 1}`,
+		status: "up",
+		info: {},
+	}));
+	const { result } = read(
+		{ driver: "beszel", identity: "readonly@home.example", token: secret },
+		{
+			"POST /api/collections/users/auth-with-password": {
+				token: "pb-jwt-token",
+			},
+			"GET /api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info":
+				{
+					page: 1,
+					perPage: 200,
+					totalItems: 201,
+					totalPages: 2,
+					items: systems,
+				},
+		},
+	);
+	const reading = await result;
+	expect(reading).toHaveLength(200);
+	expect(reading[0]).toMatchObject({
+		id: "beszel:status",
+		kind: "service",
+		status: "Partial",
+		labels: { truncated: "true" },
+	});
+	expect(reading.at(-1)?.id).toBe("system:sys199");
+});
+
+it("refuses auth failures, redirects, oversized answers and malformed payloads for AdGuard Home, Traefik and Beszel", async () => {
+	const answer = (
+		config: Pick<ProviderConfig, "driver" | "identity" | "token">,
+		response: (url: string) => Response,
+	) =>
+		readInfra(
+			{ baseUrl: "http://192.168.1.20:8080", ...config },
+			createProviderRequest("http://192.168.1.20:8080", {
+				allowedMethods: allowedMethodsForDriver(config.driver),
+				fetchImpl: async (input) => response(String(input)),
+			}),
+		).then(
+			() => "read",
+			(error: Error) => error.message,
+		);
+
+	const configs = [
+		{ driver: "adguard" as const, identity: "admin", token: secret },
+		{ driver: "traefik" as const, identity: "ops", token: secret },
+		{
+			driver: "beszel" as const,
+			identity: "readonly@home.example",
+			token: secret,
+		},
+	];
+
+	for (const status of [401, 403]) {
+		expect(
+			await answer(configs[0], () => new Response(secret, { status })),
+		).toMatch(/AdGuard Home refused the username or password/);
+		expect(
+			await answer(configs[1], () => new Response(secret, { status })),
+		).toMatch(/Traefik refused the request.*Basic Auth/);
+		expect(
+			await answer(configs[2], () => new Response(secret, { status })),
+		).toMatch(/Beszel refused the sign-in.*read-only/);
+	}
+	expect(
+		await answer(configs[2], () => new Response(secret, { status: 400 })),
+	).toMatch(/Beszel refused the sign-in.*read-only/);
+	expect(
+		await answer(configs[2], (url) =>
+			url.includes("auth-with-password")
+				? Response.json({ token: "pb-jwt" })
+				: new Response("", { status: 403 }),
+		),
+	).toMatch(/Beszel refused access to systems/);
+
+	for (const config of configs) {
+		const redirected = await answer(
+			config,
+			() =>
+				new Response(null, {
+					status: 302,
+					headers: { Location: "http://169.254.169.254/latest/meta-data" },
+				}),
+		);
+		expect(redirected).toBe("Provider redirect rejected");
+
+		const oversized = await answer(
+			config,
+			() => new Response("x".repeat(1024 * 1024 + 64), { status: 200 }),
+		);
+		expect(oversized).toBe("Provider response too large");
+
+		const wrongPath = await answer(
+			config,
+			() => new Response("", { status: 404 }),
+		);
+		expect(wrongPath).toMatch(/address/);
+		expect(wrongPath).not.toContain(secret);
+	}
+
+	// Oversized response on Beszel's systems GET after successful auth.
+	expect(
+		await answer(configs[2], (url) =>
+			url.includes("auth-with-password")
+				? Response.json({ token: "pb-jwt" })
+				: new Response("x".repeat(1024 * 1024 + 64), { status: 200 }),
+		),
+	).toBe("Provider response too large");
+
+	// Missing / partial credentials fail before any network request.
+	const missingAdguard = read({ driver: "adguard", identity: "admin" }, {});
+	await expect(missingAdguard.result).rejects.toThrow(
+		"Password is not configured",
+	);
+	expect(missingAdguard.calls).toHaveLength(0);
+
+	const partialTraefik = read({ driver: "traefik", identity: "ops" }, {});
+	await expect(partialTraefik.result).rejects.toThrow(
+		"Password is not configured",
+	);
+	expect(partialTraefik.calls).toHaveLength(0);
+
+	const missingBeszel = read({ driver: "beszel", token: secret }, {});
+	await expect(missingBeszel.result).rejects.toThrow("Email is not configured");
+	expect(missingBeszel.calls).toHaveLength(0);
+
+	// Malformed JSON payloads are rejected explicitly.
+	await expect(
+		read(
+			{ driver: "adguard", identity: "admin", token: secret },
+			{
+				"GET /control/status": { unexpected: true },
+				"GET /control/rewrite/list": [],
+				"GET /control/rewrite/settings": { enabled: true },
+			},
+		).result,
+	).rejects.toThrow("Invalid AdGuard Home response");
+	await expect(
+		read(
+			{ driver: "traefik" },
+			{
+				"GET /api/http/routers?per_page=201": { notAnArray: true },
+				"GET /api/http/services?per_page=201": [],
+			},
+		).result,
+	).rejects.toThrow("Invalid Traefik response");
+	await expect(
+		read(
+			{ driver: "beszel", identity: "readonly@home.example", token: secret },
+			{
+				"POST /api/collections/users/auth-with-password": { token: "jwt" },
+				"GET /api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info":
+					{ items: "bad" },
+			},
+		).result,
+	).rejects.toThrow("Invalid Beszel response");
+});
+
+it("marks every Traefik rule except Host-only disjunctions as incomplete", async () => {
+	const router = (name: string, rule: string) => ({
+		name: `${name}@docker`,
+		provider: "docker",
+		status: "enabled",
+		rule,
+		service: "unused",
+	});
+	const items = await read(
+		{ driver: "traefik" },
+		{
+			"GET /api/http/routers?per_page=201": [
+				router(
+					"complete",
+					'Host(`a.home.example`) || Host(`b.home.example`, "c.home.example")',
+				),
+				router("path", "Host(`a.home.example`) && PathPrefix(`/`)"),
+				router("grouped", "(Host(`a.home.example`) || Host(`b.home.example`))"),
+			],
+			"GET /api/http/services?per_page=201": [],
+		},
+	).result;
+	expect(items.map((item) => item.labels?.unread)).toEqual([
+		undefined,
+		"names",
+		"names",
+	]);
+	expect(items[0]?.name).toBe("a.home.example, b.home.example, c.home.example");
 });

@@ -135,7 +135,7 @@ it("tells a missing, unchecked, failed and unreadable route apart", () => {
 	expect(
 		at(proxy.reading?.items, { checkedAt: "2026-01-01T00:00:00Z" }),
 	).toMatch(/nas\.home\.example.*Reading is out of date/);
-	expect(route([])).toContain("Connect NGINX Proxy Manager or Caddy");
+	expect(route([])).toContain("Connect NGINX Proxy Manager, Caddy or Traefik");
 	expect(route([], { isAdmin: false })).toContain("No reverse proxy");
 	expect(route([proxy], { failed: true, notice: "Unavailable." })).toBe(
 		"Route to Media NAS Unavailable.",
@@ -173,6 +173,94 @@ it("counts what each network connection reported, and only that", () => {
 	expect(text).toContain("Mesh Private mesh Last check failed");
 	expect(text).toContain("Edge HTTPS routes Not checked yet");
 	expect(text).not.toContain("Plex");
+
+	const catalogText = words(
+		<NetworkAdapters
+			title="Adapters"
+			now={now}
+			model={model([
+				connection("adguard", "AdGuard", "192.168.1.4", [
+					item("service", "DNS protection"),
+					item("dns", "nas.home.example", {
+						status: "local",
+						detail: "192.168.1.10",
+					}),
+					item("dns", "exempt.home.example", {
+						status: "exception",
+						detail: "Preserve upstream A records",
+						labels: { type: "A", exception: "true" },
+					}),
+				]),
+				connection("traefik", "Edge Traefik", "192.168.1.10", [
+					item("route", "nas.home.example", {
+						detail: "https://192.168.1.42:9443",
+						labels: {
+							tls: "on",
+							upstream: "https://192.168.1.42:9443",
+							truncated: "true",
+						},
+					}),
+				]),
+				connection("traefik", "Internal Only", "192.168.1.12", [
+					{
+						id: "traefik:truncated",
+						name: "Traefik routes",
+						kind: "service",
+						status: "Partial",
+						labels: { truncated: "true" },
+					},
+				]),
+			])}
+		/>,
+	);
+	expect(catalogText).toContain(
+		"AdGuard Private DNS · 1 record Checked 2 h ago",
+	);
+	expect(catalogText).toContain(
+		"Edge Traefik HTTPS routes · 1+ route Checked 2 h ago",
+	);
+	expect(catalogText).toContain("Internal Only HTTPS routes Checked 2 h ago");
+
+	const traefikNas = route([
+		connection("traefik", "Edge Traefik", "192.168.1.10", [
+			item("route", "nas.home.example", {
+				detail: "https://192.168.1.42:9443",
+				labels: { tls: "on", upstream: "https://192.168.1.42:9443" },
+			}),
+		]),
+		connection("adguard", "AdGuard", "192.168.1.4", [
+			item("dns", "nas.home.example", {
+				status: "local",
+				detail: "192.168.1.10",
+			}),
+		]),
+	]);
+	expect(traefikNas).toContain("Route to Media NAS");
+	expect(traefikNas).toContain("Edge Traefik");
+	expect(traefikNas).toContain("DNS: 192.168.1.10");
+});
+
+it("keeps the NAS route truthful when AdGuard passes a name upstream", () => {
+	const text = route([
+		proxy,
+		connection("adguard", "AdGuard", "192.168.1.4", [
+			item("dns", "*.home.example", {
+				status: "local",
+				detail: "192.168.1.99",
+				labels: { type: "A" },
+			}),
+			item("dns", "nas.home.example", {
+				status: "exception",
+				detail: "Pass through to upstream",
+				labels: { type: "CNAME", exception: "true" },
+			}),
+		]),
+	]);
+	expect(text).toContain("Route to Media NAS");
+	expect(text).toContain(
+		"nas.home.example has no record in the saved DNS readings",
+	);
+	expect(text).not.toContain("192.168.1.99");
 });
 
 it("sums up the NAS from its record and its connections", () => {

@@ -209,6 +209,126 @@ it("checks saved DNS records, names their source, and suggests a name free in bo
 	expect(both.hostname.source).toContain("Saved DNS reading · Private DNS · A");
 });
 
+it("checks AdGuard Home rewrites including wildcards, CNAMEs, disabled entries and A exceptions", () => {
+	const checkedAt = "2026-01-02T03:04:05.000Z";
+	const adguardProvider = (
+		items: NonNullable<Provider["reading"]>["items"],
+	): Provider => ({
+		id: "adguard-1",
+		name: "AdGuard Home",
+		driver: "adguard",
+		baseUrl: "http://192.0.2.53:3000",
+		updatedAt: checkedAt,
+		reading: {
+			ok: true,
+			checkedAt,
+			detail: "Active",
+			items: [
+				{
+					id: "adguard:status",
+					name: "DNS protection",
+					kind: "service",
+					status: "Active",
+					detail: "v0.107.68 · 2 rewrites",
+				},
+				...items,
+			],
+		},
+	});
+	const checkWith = (items: NonNullable<Provider["reading"]>["items"]) =>
+		previewOnboarding(inventory, device, {
+			dns: { providers: [adguardProvider(items)], now: Date.parse(checkedAt) },
+		}).hostname;
+
+	// Wildcard rewrite covers backup.lab.example via nameCovers.
+	expect(
+		checkWith([
+			{
+				id: "rewrite:*.lab.example:192.0.2.10",
+				name: "*.lab.example",
+				kind: "dns",
+				status: "local",
+				detail: "192.0.2.10",
+				labels: { type: "A" },
+			},
+		]),
+	).toMatchObject({
+		state: "taken",
+		owner: "AdGuard Home",
+		existing: "192.0.2.10",
+		source: "Saved DNS reading · AdGuard Home · A",
+	});
+
+	// CNAME rewrite also blocks the name.
+	expect(
+		checkWith([
+			{
+				id: "rewrite:backup.lab.example:nas.lab.example",
+				name: "backup.lab.example",
+				kind: "dns",
+				status: "local",
+				detail: "CNAME nas.lab.example",
+				labels: { type: "CNAME" },
+			},
+		]),
+	).toMatchObject({
+		state: "taken",
+		owner: "AdGuard Home",
+		existing: "CNAME nas.lab.example",
+		source: "Saved DNS reading · AdGuard Home · CNAME",
+	});
+
+	// A disabled rewrite alone leaves the name available.
+	expect(
+		checkWith([
+			{
+				id: "rewrite:backup.lab.example:192.0.2.99",
+				name: "backup.lab.example",
+				kind: "dns",
+				status: "disabled",
+				detail: "192.0.2.99",
+				labels: { type: "A" },
+			},
+		]),
+	).toEqual({ state: "available", fqdn: "backup.lab.example" });
+
+	// Every enabled match, including an upstream or empty-answer exception, blocks availability.
+	for (const exception of [
+		{
+			id: "rewrite:backup.lab.example:A",
+			labels: { type: "A", exception: "true" },
+		},
+		{
+			id: "rewrite:backup.lab.example:AAAA",
+			labels: { type: "AAAA", exception: "true" },
+		},
+		{
+			id: "rewrite:backup.lab.example:CNAME-exception",
+			labels: { type: "CNAME", exception: "true" },
+		},
+	]) {
+		expect(
+			checkWith([
+				{
+					id: "rewrite:*.lab.example:192.0.2.10",
+					name: "*.lab.example",
+					kind: "dns",
+					status: "local",
+					detail: "192.0.2.10",
+					labels: { type: "A" },
+				},
+				{
+					...exception,
+					name: "backup.lab.example",
+					kind: "dns",
+					status: "exception",
+					detail: "Pass through to upstream",
+				},
+			]),
+		).toMatchObject({ state: "taken", owner: "AdGuard Home" });
+	}
+});
+
 it("distinguishes missing, stale, failed, and incomplete DNS readings from availability", () => {
 	const now = Date.parse("2026-01-03T03:04:05.000Z");
 	const stale = syntheticDnsProvider({ checkedAt: "2026-01-01T03:04:05.000Z" });

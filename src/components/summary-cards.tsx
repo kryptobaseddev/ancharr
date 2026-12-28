@@ -28,8 +28,10 @@ interface CardProps {
 const networkDrivers = [
 	"technitium",
 	"pihole",
+	"adguard",
 	"npm",
 	"caddy",
+	"traefik",
 	"tailscale",
 ] as const;
 
@@ -48,18 +50,24 @@ function heldBy({ driver, reading }: Provider): string | undefined {
 	const [kind, one] =
 		driver === "tailscale"
 			? ["device", "device"]
-			: driver === "npm" || driver === "caddy"
+			: driver === "npm" || driver === "caddy" || driver === "traefik"
 				? ["route", "route"]
 				: ["dns", "record"];
 	const count = reading.items.filter(
-		(item) => item.kind === kind && !item.id.startsWith("zone:"),
+		(item) =>
+			item.kind === kind &&
+			!item.id.startsWith("zone:") &&
+			item.labels?.exception !== "true",
 	).length;
-	// A zone whose records could not be read may hold more.
+	// A zone whose records could not be read, or a truncated proxy list, may hold more.
 	const unread = reading.items.some(
 		({ id, labels }) => id.startsWith("zone:") && labels?.records !== "read",
 	);
-	if (!count && unread) return undefined;
-	return `${count}${unread || reading.items.length >= containerCap ? "+" : ""} ${one}${count === 1 ? "" : "s"}`;
+	const truncated =
+		reading.items.length >= containerCap ||
+		reading.items.some((item) => item.labels?.truncated === "true");
+	if (!count && (unread || truncated)) return undefined;
+	return `${count}${unread || truncated ? "+" : ""} ${one}${count === 1 ? "" : "s"}`;
 }
 
 /** Name servers, proxies and the private mesh (offline screens 1 & 25), from saved readings. */
@@ -155,8 +163,16 @@ export function NasRoute({
 		({ ends, target, state }) =>
 			!state && target === nas.name && ends.some(({ ip }) => ips.includes(ip)),
 	);
-	const sources = summarizeMediaSources(providers, ["npm", "caddy"], now);
-	const names = summarizeMediaSources(providers, ["technitium", "pihole"], now);
+	const sources = summarizeMediaSources(
+		providers,
+		["npm", "caddy", "traefik"],
+		now,
+	);
+	const names = summarizeMediaSources(
+		providers,
+		["technitium", "pihole", "adguard"],
+		now,
+	);
 	const used = [
 		...sources.filter(({ provider }) => provider.id === route?.connection.id),
 		...names,
@@ -225,7 +241,7 @@ export function NasRoute({
 				manage={manage}
 				empty={route ? undefined : `No route to ${nas.name} in the last check.`}
 				unknown="The route is unknown until a check succeeds."
-				connect="Connect NGINX Proxy Manager or Caddy to see the route."
+				connect="Connect NGINX Proxy Manager, Caddy or Traefik to see the route."
 				disconnected="No reverse proxy is connected yet."
 			/>
 		</section>
