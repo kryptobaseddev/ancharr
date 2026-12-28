@@ -1570,7 +1570,9 @@ async function readBazarr(
 	request: Request,
 ): Promise<ReadingItem[]> {
 	// Bazarr authenticates the X-API-KEY header (bazarr/api/utils.py), keeping the key out of URLs.
-	const headers = config.token ? { "X-API-KEY": config.token } : {};
+	const headers: Record<string, string> = config.token
+		? { "X-API-KEY": config.token }
+		: {};
 	const [value, ...wanted] = await Promise.all([
 		request("/api/system/status", { headers }),
 		bazarrWanted(headers, request, "movies"),
