@@ -211,6 +211,7 @@ it("enforces strict private IPv4 origins, minimal per-driver method allowlists, 
 	expect(allowedMethodsForDriver("synology")).toEqual(["GET"]);
 	expect(allowedMethodsForDriver("ugreen")).toEqual(["GET"]);
 	expect(allowedMethodsForDriver("caddy")).toEqual(["GET"]);
+	expect(allowedMethodsForDriver("home-assistant")).toEqual(["GET", "POST"]);
 	expect(allowedMethodsForDriver("pihole")).toEqual(["GET", "POST", "DELETE"]);
 	const getOnlyReq = createProviderRequest("http://10.7.64.11:8080", {
 		allowedMethods: allowedMethodsForDriver("docker"),
@@ -246,6 +247,80 @@ it("enforces strict private IPv4 origins, minimal per-driver method allowlists, 
 			{ method: "DELETE" },
 		),
 	).toBeNull();
+});
+
+it("persists the Home Assistant state choice and hides people and presence from members", async () => {
+	const { call, rows } = await setup();
+	const saved = await call("POST", "admin", {
+		action: "save",
+		driver: "home-assistant",
+		name: "Home hub",
+		baseUrl: "http://192.168.1.50:8123",
+		token: "synthetic-ha-token",
+		homeStates: true,
+	});
+	expect(saved.status).toBe(201);
+	const { provider } = (await saved.json()) as {
+		provider: { id: string; homeStates?: boolean };
+	};
+	expect(provider.homeStates).toBe(true);
+	const choices: boolean[] = [];
+	const readMedia: ProviderReader = async (config) => {
+		choices.push(config.homeStates === true);
+		return [
+			{
+				id: "home-assistant:person",
+				name: "Private person",
+				kind: "service",
+				status: "Home",
+			},
+			{
+				id: "home-assistant:entity:device_tracker.phone",
+				name: "Private phone",
+				kind: "service",
+				status: "Home",
+			},
+			{
+				id: "home-assistant:entity:light.lamp",
+				name: "Synthetic lamp",
+				kind: "service",
+				status: "Light",
+			},
+		];
+	};
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readMedia },
+	);
+	expect(polled.status).toBe(200);
+	expect(JSON.stringify(await polled.json())).not.toMatch(
+		/Private person|Private phone|"status":"Home"/,
+	);
+	expect(rows()[0].configJson).not.toMatch(/Private person|Private phone/);
+
+	const member = await (await call("GET", "member")).text();
+	expect(member).not.toMatch(/Private person|Private phone|"Home"/);
+	expect(member).toContain("Synthetic lamp");
+
+	const omitted = await call("POST", "admin", {
+		action: "save",
+		id: provider.id,
+		driver: "home-assistant",
+		name: "Home hub",
+		baseUrl: "http://192.168.1.50:8123",
+		homeStates: false,
+	});
+	expect(omitted.status).toBe(200);
+	expect((await omitted.json()).provider.homeStates).toBe(false);
+	await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readMedia },
+	);
+	expect(choices).toEqual([true, false]);
 });
 
 it("encrypts credentials at rest, never exposes secrets, and handles concurrent edits/deletes during polls safely", async () => {

@@ -1128,6 +1128,32 @@ export function homeAssistant(
 					return respond(text("401: Unauthorized", 401));
 				if (request.path === "/api/")
 					return respond(json({ message: "API running." }));
+				if (request.path === "/api/template")
+					return respond(
+						json([
+							{
+								entity_id: "light.kitchen",
+								area_id: "kitchen",
+								area_name: "Kitchen",
+								attributes: { friendly_name: "Kitchen light" },
+								...(request.body.includes("{% if true %}") && { state: "on" }),
+							},
+							{
+								entity_id: "light.hall",
+								area_id: "hall",
+								area_name: "Hall",
+								attributes: { friendly_name: "Hall light" },
+								...(request.body.includes("{% if true %}") && { state: "off" }),
+							},
+							{
+								entity_id: "scene.movie",
+								attributes: {},
+								...(request.body.includes("{% if true %}") && {
+									state: "scening",
+								}),
+							},
+						]),
+					);
 				if (request.path === "/api/states")
 					return respond(
 						json([

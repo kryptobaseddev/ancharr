@@ -10,6 +10,7 @@ import {
 } from "./connection-health";
 import {
 	Connections,
+	PairForm,
 	revealOnce,
 	ScheduleOffer,
 	SignInAddress,
@@ -316,6 +317,50 @@ it("gives pairing preflight only where Ancharr's readers define the requirement"
 	);
 	for (const line of Object.values(pairingPreflight).flat())
 		expect(line).not.toMatch(/\d+\.\d+\.\d+\.\d+|\.local\b|https?:\/\//);
+});
+
+it("lets an administrator leave Home Assistant states out", () => {
+	const provider: Provider = {
+		id: "home",
+		name: "Home hub",
+		driver: "home-assistant",
+		baseUrl: "http://192.0.2.20:8123",
+		updatedAt: at(0),
+	};
+	const model = {
+		sample: false,
+		failed: false,
+		busy: false,
+		notice: "",
+		isAdmin: true,
+		canSave: true,
+		signInOrigin: undefined,
+		userId: undefined,
+		providers: [provider],
+		load: async () => undefined,
+		change: async () => false,
+	};
+	const off = renderToStaticMarkup(
+		<PairForm
+			driver="home-assistant"
+			provider={provider}
+			model={model}
+			close={() => undefined}
+		/>,
+	);
+	expect(off).toContain("Include room and entity states");
+	expect(off).toContain('name="homeStates"');
+	expect(off).not.toContain('checked=""');
+	expect(off).toContain("People and presence are never saved");
+	const on = renderToStaticMarkup(
+		<PairForm
+			driver="home-assistant"
+			provider={{ ...provider, homeStates: true }}
+			model={model}
+			close={() => undefined}
+		/>,
+	);
+	expect(on).toContain('checked=""');
 });
 
 it("shows the configured secure sign-in address and explains the HTTP shortcut", () => {

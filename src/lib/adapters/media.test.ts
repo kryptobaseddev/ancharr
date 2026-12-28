@@ -5,7 +5,11 @@ import type { Driver } from "./providers";
 
 type Call = { path: string; options?: RequestInit };
 
-async function read(driver: Driver, responses: Map<string, unknown>) {
+async function read(
+	driver: Driver,
+	responses: Map<string, unknown>,
+	options?: { homeStates?: boolean },
+) {
 	const calls: Call[] = [];
 	const request = vi.fn(async (path: string, options?: RequestInit) => {
 		calls.push({ path, options });
@@ -18,6 +22,7 @@ async function read(driver: Driver, responses: Map<string, unknown>) {
 			baseUrl: "https://provider.example.test",
 			identity: "synthetic-user",
 			token: "synthetic-token",
+			...options,
 		},
 		request,
 	);
@@ -613,62 +618,75 @@ it("maps Tautulli activity and rejects an unsuccessful result safely", async () 
 	).rejects.toThrow("Tautulli activity request failed");
 });
 
-it("summarizes Home Assistant entities without exposing attributes", async () => {
+it("reads named Home Assistant rooms without states, people or presence", async () => {
 	const { items, calls } = await read(
 		"home-assistant",
 		new Map([
 			[
-				"/api/states",
+				"/api/template",
 				[
 					{
 						entity_id: "light.one",
-						state: "on",
-						attributes: { friendly_name: "Kitchen lamp", brightness: 200 },
+						area_id: "living",
+						area_name: "Living room",
+						attributes: { friendly_name: "Kitchen lamp" },
 					},
-					{ entity_id: "light.two_left", state: "unavailable" },
+					{ entity_id: "light.two_left", attributes: {} },
 					{
 						entity_id: "person.sam",
 						state: "home",
 						attributes: { friendly_name: "Private person" },
 					},
+					{ entity_id: "device_tracker.phone", state: "home" },
+					{ entity_id: "presence.sam", state: "home" },
 					{
 						entity_id: "sensor.bedroom",
 						state: "21.5",
 						attributes: { friendly_name: "Private sensor" },
 					},
-					{ entity_id: "scene.movie", state: "unknown" },
+					{
+						entity_id: "scene.movie",
+						attributes: { entity_id: ["light.one"] },
+					},
 				],
 			],
 		]),
 	);
-	expect(calls[0].options?.headers).toEqual({
-		Authorization: "Bearer synthetic-token",
+	expect(calls).toHaveLength(1);
+	expect(calls[0]).toMatchObject({
+		path: "/api/template",
+		options: {
+			method: "POST",
+			headers: {
+				Authorization: "Bearer synthetic-token",
+				"Content-Type": "application/json",
+			},
+		},
 	});
-	const group = (domain: string, name: string, active: number) => ({
-		id: `home-assistant:${domain}`,
-		name,
-		kind: domain === "scene" ? "scene" : "service",
-		status: domain === "light" ? "2 entities" : "1 entity",
-		detail: `${active} active`,
-	});
+	const template = JSON.parse(String(calls[0].options?.body)).template;
+	expect(template).toContain("{% if false %}");
+	expect(template).toContain("length < 200");
+	expect(template).not.toMatch(/person|device_tracker|presence/);
 	expect(items).toEqual([
-		group("light", "Light", 1),
-		group("person", "Person", 1),
-		group("sensor", "Sensor", 0),
-		group("scene", "Scene", 0),
+		{
+			id: "home-assistant:room:living",
+			name: "Living room",
+			kind: "room",
+			status: "1 entity",
+			labels: { area: "living" },
+		},
 		{
 			id: "home-assistant:entity:light.one",
 			name: "Kitchen lamp",
 			kind: "service",
 			status: "Light",
-			labels: { domain: "light" },
+			labels: { domain: "light", area: "living" },
 		},
 		{
 			id: "home-assistant:entity:light.two_left",
 			name: "Two left",
 			kind: "service",
 			status: "Light",
-			detail: "Not reachable",
 			labels: { domain: "light" },
 		},
 		{
@@ -678,11 +696,152 @@ it("summarizes Home Assistant entities without exposing attributes", async () =>
 			status: "Scene",
 			labels: {
 				domain: "scene",
+				changes: "light.one",
 				members: expect.stringMatching(/^[0-9a-f]{64}$/),
 			},
 		},
 	]);
-	expect(JSON.stringify(items)).not.toMatch(/Private|21\.5|brightness/);
+	expect(JSON.stringify(items)).not.toMatch(
+		/Private|21\.5|brightness|sam|phone/i,
+	);
+});
+
+it.each([
+	401, 403,
+])("lists devices without rooms when Home Assistant answers a template with %i", async (status) => {
+	const states = [
+		{
+			entity_id: "switch.fan",
+			state: "on",
+			attributes: { friendly_name: "Fan" },
+		},
+		{
+			entity_id: "light.one",
+			state: "on",
+			attributes: { friendly_name: "Lamp", brightness: 255 },
+		},
+		{ entity_id: "person.sam", state: "home", attributes: {} },
+		{ entity_id: "device_tracker.phone", state: "home" },
+		{ entity_id: "sensor.bedroom", state: "21.5" },
+	];
+	const list = async (homeStates: boolean) => {
+		const paths: string[] = [];
+		const items = await readMedia(
+			{
+				driver: "home-assistant",
+				baseUrl: "https://provider.example.test",
+				token: "synthetic-token",
+				homeStates,
+			},
+			async (path) => {
+				paths.push(path);
+				if (path === "/api/template")
+					throw new Error(`Provider returned HTTP ${status}`);
+				return states;
+			},
+		);
+		expect(paths).toEqual(["/api/template", "/api/states"]);
+		return items.map(({ name, detail }) => [name, detail]);
+	};
+	expect(await list(false)).toEqual([
+		["Lamp", undefined],
+		["Fan", undefined],
+	]);
+	expect(await list(true)).toEqual([
+		["Lamp", "100%"],
+		["Fan", "On"],
+	]);
+});
+
+it("does not try the state list when the template request fails otherwise", async () => {
+	const request = vi.fn(async () => {
+		throw new Error("Provider returned HTTP 500");
+	});
+	await expect(
+		readMedia(
+			{
+				driver: "home-assistant",
+				baseUrl: "https://provider.example.test",
+				token: "synthetic-token",
+			},
+			request,
+		),
+	).rejects.toThrow("HTTP 500");
+	expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("shows only selected state attributes when an administrator opts in", async () => {
+	const { items, calls } = await read(
+		"home-assistant",
+		new Map([
+			[
+				"/api/template",
+				[
+					{
+						entity_id: "light.lamps",
+						state: "on",
+						area_id: "living",
+						area_name: "Living room",
+						attributes: { friendly_name: "Lamps", brightness: 204 },
+					},
+					{
+						entity_id: "cover.shades",
+						state: "open",
+						area_id: "living",
+						area_name: "Living room",
+						attributes: { friendly_name: "Shades", private: "not returned" },
+					},
+					{
+						entity_id: "climate.thermostat",
+						state: "heat",
+						area_id: "living",
+						area_name: "Living room",
+						attributes: {
+							friendly_name: "Thermostat",
+							current_temperature: 71,
+							unit_of_measurement: "°F",
+						},
+					},
+				],
+			],
+		]),
+		{ homeStates: true },
+	);
+	expect(JSON.parse(String(calls[0].options?.body)).template).toContain(
+		"{% if true %}",
+	);
+	expect(items[0]).toMatchObject({
+		name: "Living room",
+		status: "3 entities",
+		detail: "2 active",
+	});
+	expect(items.map((item) => item.detail)).toEqual([
+		"2 active",
+		"80%",
+		"Open",
+		"71°F",
+	]);
+	expect(JSON.stringify(items)).not.toContain("private");
+});
+
+it("bounds Home Assistant readings to 200 items including rooms", async () => {
+	const { items } = await read(
+		"home-assistant",
+		new Map([
+			[
+				"/api/template",
+				Array.from({ length: 205 }, (_, index) => ({
+					entity_id: `light.lamp_${index}`,
+					area_id: "living",
+					area_name: "Living room",
+					attributes: {},
+				})),
+			],
+		]),
+	);
+	expect(items).toHaveLength(200);
+	expect(items[0]?.kind).toBe("room");
+	expect(items.filter((item) => item.kind === "service")).toHaveLength(199);
 });
 
 it("reads SABnzbd queue status and clamps transfer progress", async () => {
@@ -1139,7 +1298,7 @@ it("handles empty and unsupported providers without inventing activity", async (
 it("rejects malformed responses without exposing provider payloads", async () => {
 	const error = await read(
 		"home-assistant",
-		new Map([["/api/states", { private: "synthetic-raw-payload" }]]),
+		new Map([["/api/template", { private: "synthetic-raw-payload" }]]),
 	).catch((cause: unknown) => cause);
 	expect(error).toBeInstanceOf(Error);
 	expect((error as Error).message).toBe("Invalid Home Assistant response");

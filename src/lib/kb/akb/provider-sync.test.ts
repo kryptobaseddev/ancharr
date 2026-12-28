@@ -204,9 +204,13 @@ it("synchronizes Plex/Tautulli streams, read-only NAS RAID health, and Home Assi
 	const haPoll = await t.pollProvider(ha.id, {
 		fetchImpl: async () =>
 			Response.json([
-				{ entity_id: "light.living_room", state: "on" },
-				{ entity_id: "light.kitchen", state: "off" },
-				{ entity_id: "scene.movie_night", state: "active" },
+				{
+					entity_id: "light.living_room",
+					area_id: "living",
+					area_name: "Living room",
+				},
+				{ entity_id: "light.kitchen" },
+				{ entity_id: "scene.movie_night" },
 			]),
 	});
 	expect(haPoll.reading.ok).toBe(true);
@@ -247,10 +251,10 @@ it("synchronizes Plex/Tautulli streams, read-only NAS RAID health, and Home Assi
 			}),
 			expect.objectContaining({
 				providerId: ha.id,
-				itemId: "home-assistant:light",
+				itemId: "home-assistant:entity:light.living_room",
 				checkedAt: haPoll.reading.checkedAt,
-				status: "2 entities",
-				summary: expect.stringContaining("1 active"),
+				status: "Light",
+				summary: expect.stringContaining("Living room"),
 			}),
 		]),
 	);
@@ -313,7 +317,9 @@ it("synchronizes Plex/Tautulli streams, read-only NAS RAID health, and Home Assi
 	const aiReadings = (await aiTool?.execute?.({
 		providerId: ha.id,
 	})) as { itemId: string; checkedAt: string }[];
-	expect(aiReadings.map((r) => r.itemId)).toContain("home-assistant:light");
+	expect(aiReadings.map((r) => r.itemId)).toContain(
+		"home-assistant:entity:light.living_room",
+	);
 	expect(aiReadings[0]?.checkedAt).toBe(haPoll.reading.checkedAt);
 
 	const mcpResp = await t.handleMcpRequest(
@@ -714,33 +720,34 @@ it("keeps the switchable things of a large home by name, without states, noise o
 		baseUrl: "http://192.168.1.50:8123",
 		token: "synthetic-ha-secret",
 	});
-	const home = (lamps: number, state: (index: number) => string) => async () =>
+	const home = (lamps: number) => async () =>
 		Response.json([
 			...Array.from({ length: lamps }, (_, index) => ({
 				entity_id: `light.lamp_${String(index).padStart(3, "0")}`,
-				state: state(index),
 				attributes: {
 					friendly_name: index ? `Lamp ${index}` : "Desk - latest (old)",
 				},
 			})),
 			...["climate", "cover", "fan", "sensor", "sun", "update"].map(
-				(domain) => ({ entity_id: `${domain}.one`, state: "on" }),
+				(domain) => ({ entity_id: `${domain}.one` }),
 			),
 			{
 				entity_id: "lock.front_door",
-				state: "unlocked",
 				attributes: { friendly_name: "Front door" },
 			},
-			{ entity_id: "person.sam", state: "home" },
+			{ entity_id: "person.sam" },
 		]);
 	const kept = async () =>
 		t.listSyncedProviderReadings({ providerId: ha.id, limit: 1000 });
 
 	const { reading } = await t.pollProvider(ha.id, {
-		fetchImpl: home(250, () => "on"),
+		fetchImpl: home(250),
 	});
 	expect(reading.items).toHaveLength(200);
-	expect(reading.items[0]?.detail).toBe("250 active · 63 not listed by name");
+	expect(reading.items[0]).toMatchObject({
+		name: "Desk - latest (old)",
+		status: "Light",
+	});
 	expect(await kept()).toHaveLength(200);
 	// With nothing asked, the assistant still hears about the storage, and a cut list keeps it.
 	expect(await t.compileAgentContextPack()).toContain("Volume 1");
@@ -751,27 +758,26 @@ it("keeps the switchable things of a large home by name, without states, noise o
 	).toContain(nas.id);
 
 	// Removed lamps go, and what is switched is no new knowledge.
-	await t.pollProvider(ha.id, { fetchImpl: home(3, () => "on") });
+	await t.pollProvider(ha.id, { fetchImpl: home(3) });
 	const lamp = "home-assistant:entity:light.lamp_001";
 	const before = await historyOf(ha.id, lamp);
 	const { reading: later } = await t.pollProvider(ha.id, {
-		fetchImpl: home(3, (index) => (index === 1 ? "unavailable" : "off")),
+		fetchImpl: home(3),
 	});
 	expect(await historyOf(ha.id, lamp)).toHaveLength(before.length);
 	const rows = await kept();
-	expect(rows).toHaveLength(16);
+	expect(rows).toHaveLength(7);
 	expect(rows.find(({ itemId }) => itemId === lamp)).toMatchObject({
 		status: "Light",
-		summary: expect.stringContaining("Not reachable"),
 		checkedAt: later.checkedAt,
 	});
 	expect(rows.map(({ summary }) => summary).join()).toContain(
 		"Desk - latest (old)",
 	);
-	expect(
-		await t.compileAgentContextPack(undefined, "Lamp Not reachable"),
-	).toContain("Not reachable");
+	expect(await t.compileAgentContextPack(undefined, "Lamp")).toContain(
+		"Desk - latest (old)",
+	);
 	const door = await historyOf(ha.id, "home-assistant:entity:lock.front_door");
 	expect(door.length).toBeGreaterThan(0);
-	expect(JSON.stringify([rows, door])).not.toMatch(/unlocked|"home"|sam/i);
+	expect(JSON.stringify([rows, door])).not.toMatch(/unlocked|sam/i);
 });

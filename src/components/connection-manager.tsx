@@ -73,7 +73,7 @@ const groups = [
 	},
 ];
 
-function PairForm({
+export function PairForm({
 	driver,
 	provider,
 	model,
@@ -122,6 +122,9 @@ function PairForm({
 			baseUrl: origin,
 			...(user && { identity: user }),
 			...(token && { token }),
+			...(driver === "home-assistant" && {
+				homeStates: data.get("homeStates") === "on",
+			}),
 		});
 		if (saved) close();
 	}
@@ -212,9 +215,29 @@ function PairForm({
 								? "Leave credentials blank to keep the saved values for this address."
 								: optionalToken
 									? "Leave blank if your private read-only connector or export does not use a bearer token."
-									: "Credentials are encrypted on the server. Use a read-only account."}
+									: driver === "home-assistant"
+										? "Home Assistant tells rooms only to an administrator's token. With another token, devices are listed without rooms. Ancharr sends only fixed read-only questions."
+										: "Credentials are encrypted on the server. Use a read-only account."}
 						</p>
 					</div>
+				)}
+				{driver === "home-assistant" && (
+					<label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm">
+						<input
+							type="checkbox"
+							name="homeStates"
+							defaultChecked={provider?.homeStates === true}
+							className="mt-1 size-4 shrink-0 accent-primary"
+							aria-describedby="home-states-hint"
+						/>
+						<span>
+							<strong className="block">Include room and entity states</strong>
+							<span id="home-states-hint" className="hub-caption block">
+								Off saves names, rooms and scene contents without values such as
+								brightness or temperature. People and presence are never saved.
+							</span>
+						</span>
+					</label>
 				)}
 				<div className="flex flex-wrap justify-end gap-2 pt-2">
 					<Button

@@ -70,6 +70,7 @@ type SaveCommand = Pick<Provider, "driver" | "name" | "baseUrl"> & {
 	id?: string;
 	identity?: string;
 	token?: string;
+	homeStates?: boolean;
 };
 type ProviderCommand =
 	| SaveCommand

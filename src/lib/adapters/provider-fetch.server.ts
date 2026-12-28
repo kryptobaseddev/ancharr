@@ -8,6 +8,8 @@ export interface ProviderConfig {
 	baseUrl: string;
 	identity?: string;
 	token?: string;
+	/** Home Assistant room/entity values are read only after an administrator opts in. */
+	homeStates?: boolean;
 }
 
 /** Fixed-origin JSON request helper passed to provider readers. */
@@ -113,7 +115,7 @@ const DRIVER_ALLOWED_METHODS: Record<Driver, readonly string[]> = {
 	plex: ["GET"],
 	tautulli: ["GET"],
 	jellyfin: ["GET"],
-	"home-assistant": ["GET"],
+	"home-assistant": ["GET", "POST"],
 	sabnzbd: ["GET"],
 	nzbget: ["POST"],
 	qbittorrent: ["GET"],

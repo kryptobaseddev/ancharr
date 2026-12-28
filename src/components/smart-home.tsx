@@ -28,8 +28,9 @@ export function demoScene(movieNight: boolean) {
 /** Filter only fields returned in a confirmed provider reading. */
 export function filterHomeItems(provider: Provider, query: string) {
 	const term = query.trim().toLowerCase();
-	if (!term) return provider.reading?.items ?? [];
-	return (provider.reading?.items ?? []).filter((item) =>
+	const all = provider.reading?.items ?? [];
+	if (!term) return all;
+	const matches = all.filter((item) =>
 		[
 			item.id,
 			item.name,
@@ -42,6 +43,15 @@ export function filterHomeItems(provider: Provider, query: string) {
 			.join(" ")
 			.toLowerCase()
 			.includes(term),
+	);
+	const matchingRooms = new Set(
+		matches
+			.filter((item) => item.kind === "room")
+			.map((item) => item.labels?.area)
+			.filter(Boolean),
+	);
+	return all.filter(
+		(item) => matches.includes(item) || matchingRooms.has(item.labels?.area),
 	);
 }
 
@@ -132,26 +142,50 @@ function DemoHome({ onMedia }: { onMedia?: () => void }) {
 	);
 }
 
-function groupReadings(items: ReadingItem[]) {
-	const groups = [
-		{ id: "lights", title: "Lights", items: [] as ReadingItem[] },
-		{ id: "rooms", title: "Rooms", items: [] as ReadingItem[] },
-		{ id: "scenes", title: "Scenes", items: [] as ReadingItem[] },
-		{ id: "other", title: "Other entities", items: [] as ReadingItem[] },
+type HomeGroup = {
+	id: string;
+	title: string;
+	items: ReadingItem[];
+	room?: ReadingItem;
+};
+
+function groupReadings(items: ReadingItem[], allItems: ReadingItem[]) {
+	const roomGroups: HomeGroup[] = allItems
+		.filter((item) => item.kind === "room")
+		.map((room) => ({
+			id: room.id,
+			title: room.name,
+			room,
+			items: items.filter(
+				(item) =>
+					item.kind !== "room" &&
+					room.labels?.area !== undefined &&
+					item.labels?.area === room.labels.area,
+			),
+		}))
+		.filter(
+			(group) =>
+				items.some((item) => item === group.room) || group.items.length > 0,
+		);
+	const assigned = new Set(roomGroups.flatMap((group) => group.items));
+	const remaining = items.filter(
+		(item) => item.kind !== "room" && !assigned.has(item),
+	);
+	const groups: HomeGroup[] = [
+		{ id: "lights", title: "Lights", items: [] },
+		{ id: "scenes", title: "Scenes", items: [] },
+		{ id: "other", title: "Other entities", items: [] },
 	];
-	for (const item of items) {
+	for (const item of remaining) {
 		const group =
-			item.kind === "room"
+			item.kind === "scene"
 				? groups[1]
-				: item.kind === "scene"
-					? groups[2]
-					: item.id.startsWith("home-assistant:light") ||
-							item.labels?.domain === "light"
-						? groups[0]
-						: groups[3];
+				: item.labels?.domain === "light"
+					? groups[0]
+					: groups[2];
 		group.items.push(item);
 	}
-	return groups.filter((group) => group.items.length > 0);
+	return [...roomGroups, ...groups.filter((group) => group.items.length > 0)];
 }
 
 function readingFields(provider: Provider, item: ReadingItem): Fields {
@@ -331,49 +365,65 @@ export function SmartHome({
 									</p>
 								) : (
 									<>
-										{!provider.reading.items.some(
-											(item) => item.kind === "room",
-										) && (
-											<p className="smart-reading-note">
-												Room-level names and states are not included in this
-												reading. Things you can switch are listed by name,
-												sensors and people are only counted.
-											</p>
-										)}
+										<p className="smart-reading-note">
+											People, device trackers and presence states are never
+											saved.
+											{provider.homeStates !== true &&
+												" Room and entity states are off for this connection."}
+											{!provider.reading.items.some(
+												(item) => item.kind === "room",
+											) &&
+												" No rooms were returned. Home Assistant tells them only to an administrator's token."}
+										</p>
 										<div className="smart-reading-groups">
-											{groupReadings(items).map((group) => (
-												<section key={group.id} aria-label={group.title}>
-													<h4>{group.title}</h4>
-													<div className="divide-y">
-														{group.items.map((item) => (
-															<button
-																type="button"
-																className="hub-row min-h-14 w-full justify-between gap-3 py-3"
-																key={item.id}
-																aria-label={`Inspect ${item.name} reading`}
-																onClick={() =>
-																	inspect(
-																		item.name,
-																		readingFields(provider, item),
-																	)
-																}
-															>
-																<span className="min-w-0 text-left">
-																	<strong className="block">{item.name}</strong>
-																	<span className="hub-caption block">
-																		{[item.status, item.detail]
-																			.filter(Boolean)
-																			.join(" · ")}
+											{groupReadings(items, provider.reading.items).map(
+												(group) => (
+													<section key={group.id} aria-label={group.title}>
+														{group.room ? (
+															<div className="smart-room-heading">
+																<h4>{group.title}</h4>
+																<span className="hub-caption">
+																	{[group.room.status, group.room.detail]
+																		.filter(Boolean)
+																		.join(" · ")}
+																</span>
+															</div>
+														) : (
+															<h4>{group.title}</h4>
+														)}
+														<div className="divide-y">
+															{group.items.map((item) => (
+																<button
+																	type="button"
+																	className="hub-row min-h-14 w-full justify-between gap-3 py-3"
+																	key={item.id}
+																	aria-label={`Inspect ${item.name} reading`}
+																	onClick={() =>
+																		inspect(
+																			item.name,
+																			readingFields(provider, item),
+																		)
+																	}
+																>
+																	<span className="min-w-0 text-left">
+																		<strong className="block">
+																			{item.name}
+																		</strong>
+																		<span className="hub-caption block">
+																			{[item.status, item.detail]
+																				.filter(Boolean)
+																				.join(" · ")}
+																		</span>
 																	</span>
-																</span>
-																<span className="hub-caption shrink-0">
-																	Details
-																</span>
-															</button>
-														))}
-													</div>
-												</section>
-											))}
+																	<span className="hub-caption shrink-0">
+																		Details
+																	</span>
+																</button>
+															))}
+														</div>
+													</section>
+												),
+											)}
 										</div>
 									</>
 								)}

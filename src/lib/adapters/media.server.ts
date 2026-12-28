@@ -989,22 +989,34 @@ async function readJellyfin(
 	return [...streams, ...libraries];
 }
 
+const homeAttributesSchema = z.object({
+	friendly_name: z.string().max(160).nullish().catch(undefined),
+	/** What a scene switches; not every maker's scenes say it. */
+	entity_id: z.array(z.string().max(160)).max(200).optional().catch(undefined),
+	brightness: z.number().min(0).max(255).nullish().catch(undefined),
+	temperature: z.number().min(-100).max(100).nullish().catch(undefined),
+	current_temperature: z.number().min(-100).max(100).nullish().catch(undefined),
+	unit_of_measurement: z.string().max(16).nullish().catch(undefined),
+});
 export const homeEntitySchema = z.object({
 	entity_id: z.string(),
 	state: z.string(),
-	attributes: z
-		.object({
-			friendly_name: z.string().optional().catch(undefined),
-			/** What a scene switches; not every maker's scenes say it. */
-			entity_id: z.array(z.string()).optional().catch(undefined),
-		})
-		.optional()
-		.catch(undefined),
+	attributes: homeAttributesSchema.optional().catch(undefined),
 });
 type HomeEntity = z.output<typeof homeEntitySchema>;
-const homeSchema = z.array(homeEntitySchema);
+const homeReadingSchema = z.array(
+	homeEntitySchema.extend({
+		state: z.string().max(160).optional().catch(undefined),
+		area_id: z.string().max(120).nullish().catch(undefined),
+		area_name: z.string().max(160).nullish().catch(undefined),
+	}),
+);
+type HomeReading = z.output<typeof homeReadingSchema>[number];
 
-export const homeEntityName = ({ entity_id, attributes }: HomeEntity) =>
+export const homeEntityName = ({
+	entity_id,
+	attributes,
+}: Pick<HomeEntity, "entity_id" | "attributes">) =>
 	(
 		attributes?.friendly_name?.trim() ||
 		human(entity_id.slice(entity_id.indexOf(".") + 1), entity_id)
@@ -1033,7 +1045,7 @@ const kindRank = (id: string) => {
  * `changes` names as many things as fit; `kinds` has every kind that opens the home, may open it or stands
  * for other things, also when its name did not fit; `members` changes with any member, shown or not.
  */
-export function sceneContents({ attributes }: HomeEntity) {
+export function sceneContents({ attributes }: Pick<HomeEntity, "attributes">) {
 	const ids = [...new Set(attributes?.entity_id)].sort(
 		(a, b) => kindRank(a) - kindRank(b) || (a < b ? -1 : 1),
 	);
@@ -1054,11 +1066,7 @@ export function sceneContents({ attributes }: HomeEntity) {
 		members: createHash("sha256").update(JSON.stringify(ids)).digest("hex"),
 	};
 }
-/**
- * Entities listed by name: things in the home that can be switched. People, trackers and
- * calendars never are, sensors are only counted, and what a listed one is doing is not read.
- * In this order when there are too many: a home has few locks and many lamps.
- */
+/** Only controllable devices and scenes; people, trackers, sensors and calendars are never kept. */
 const namedDomains = [
 	"climate",
 	"lock",
@@ -1072,11 +1080,12 @@ const namedDomains = [
 	"switch",
 	"scene",
 ];
-/** What one saved reading may hold, groups included. */
+const namedDomainSet = new Set<string>(namedDomains);
+/** What one saved reading may hold, rooms included. */
 const homeItems = 200;
+const homeAreas = 40;
 const activeStates = new Set([
 	"active",
-	"home",
 	"on",
 	"open",
 	"playing",
@@ -1085,65 +1094,153 @@ const activeStates = new Set([
 	"unlocked",
 ]);
 
+/**
+ * One documented, read-only template request returns JSON for selected domains only. The fixed
+ * query caps entities before the shared transport caps its response; no person or tracker state is read.
+ */
+function homeTemplate(includeStates: boolean): string {
+	return `{% set domains = ${JSON.stringify(namedDomains)} %}
+{% set ns = namespace(entities=[]) %}
+{% for domain in domains %}
+  {% for entity in states[domain] | sort(attribute="entity_id") %}
+    {% if ns.entities | length < ${homeItems} %}
+      {% set attributes = {"friendly_name": entity.attributes.get("friendly_name"), "entity_id": entity.attributes.get("entity_id", [])} %}
+      {% if ${includeStates ? "true" : "false"} %}
+        {% set attributes = dict(attributes, brightness=entity.attributes.get("brightness"), temperature=entity.attributes.get("temperature"), current_temperature=entity.attributes.get("current_temperature"), unit_of_measurement=entity.attributes.get("unit_of_measurement")) %}
+      {% endif %}
+      {% set item = {"entity_id": entity.entity_id, "area_id": area_id(entity.entity_id), "area_name": area_name(entity.entity_id), "attributes": attributes} %}
+      {% if ${includeStates ? "true" : "false"} %}
+        {% set item = dict(item, state=entity.state) %}
+      {% endif %}
+      {% set ns.entities = ns.entities + [item] %}
+    {% endif %}
+  {% endfor %}
+{% endfor %}
+{{ ns.entities | to_json }}`;
+}
+
+function homeState(entity: HomeReading): string | undefined {
+	if (entity.state === undefined) return;
+	const state = entity.state.toLowerCase();
+	if (state === "unavailable") return "Not reachable";
+	if (entity.entity_id.startsWith("light.")) {
+		if (state === "off") return "Off";
+		if (
+			entity.attributes?.brightness !== null &&
+			entity.attributes?.brightness !== undefined
+		) {
+			return `${Math.round((entity.attributes.brightness / 255) * 100)}%`;
+		}
+	}
+	if (entity.entity_id.startsWith("climate.")) {
+		const temperature =
+			entity.attributes?.current_temperature ?? entity.attributes?.temperature;
+		if (temperature !== null && temperature !== undefined) {
+			return `${temperature}${entity.attributes?.unit_of_measurement ?? ""}`;
+		}
+	}
+	return human(entity.state, "Unknown").slice(0, 80);
+}
+
+/**
+ * Home Assistant answers templates, and so rooms, only to an administrator's token. Any other token
+ * still gets the plain state list, from which only the listed domains are kept.
+ */
+async function homeEntities(
+	config: Config,
+	request: Request,
+): Promise<HomeReading[]> {
+	const headers = config.token
+		? { Authorization: `Bearer ${config.token}` }
+		: undefined;
+	try {
+		const value = await request("/api/template", {
+			method: "POST",
+			headers: { ...headers, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				template: homeTemplate(config.homeStates === true),
+			}),
+		});
+		return parse(homeReadingSchema, value, "Home Assistant");
+	} catch (error) {
+		if (!(error instanceof Error && /HTTP 40[13]$/.test(error.message)))
+			throw error;
+	}
+	const listed = parse(
+		homeReadingSchema,
+		await request("/api/states", { headers }),
+		"Home Assistant",
+	);
+	const rank = ({ entity_id }: HomeReading) =>
+		namedDomains.indexOf(entity_id.slice(0, entity_id.indexOf(".")));
+	return listed
+		.filter((entity) => rank(entity) >= 0)
+		.sort((a, b) => rank(a) - rank(b) || (a.entity_id < b.entity_id ? -1 : 1))
+		.map((entity) =>
+			config.homeStates === true
+				? entity
+				: {
+						entity_id: entity.entity_id,
+						attributes: {
+							friendly_name: entity.attributes?.friendly_name,
+							entity_id: entity.attributes?.entity_id,
+						},
+					},
+		);
+}
+
 async function readHomeAssistant(
 	config: Config,
 	request: Request,
 ): Promise<ReadingItem[]> {
-	const value = await request("/api/states", {
-		headers: config.token ? { Authorization: `Bearer ${config.token}` } : {},
-	});
-	const groups = new Map<string, { total: number; active: number }>();
-	const entities = parse(homeSchema, value, "Home Assistant");
+	const entities = (await homeEntities(config, request))
+		.filter((entity) => {
+			const [domain, id] = entity.entity_id.split(".");
+			return namedDomainSet.has(domain) && /^[a-z0-9_]+$/.test(id ?? "");
+		})
+		.slice(0, homeItems);
+	const areas = new Map<string, { name: string; entities: HomeReading[] }>();
 	for (const entity of entities) {
-		const domain = entity.entity_id.split(".")[0];
-		if (!domain) continue;
-		const group = groups.get(domain) ?? { total: 0, active: 0 };
-		group.total += 1;
-		if (activeStates.has(entity.state.toLowerCase())) group.active += 1;
-		groups.set(domain, group);
+		const id = entity.area_id?.trim();
+		const name = entity.area_name?.trim().slice(0, 160);
+		if (!id || !name || (!areas.has(id) && areas.size >= homeAreas)) continue;
+		const area = areas.get(id) ?? { name, entities: [] };
+		area.entities.push(entity);
+		areas.set(id, area);
 	}
-	const named = namedDomains
-		.flatMap((domain) =>
-			entities
-				.filter(({ entity_id }) => entity_id.startsWith(`${domain}.`))
-				.sort((a, b) => (a.entity_id < b.entity_id ? -1 : 1))
-				.map((entity) => ({ domain, ...entity })),
-		)
-		.map((entity, index) => ({
-			...entity,
-			listed: index < homeItems - groups.size,
-		}));
-	return [
-		...[...groups.entries()].map(([domain, group]) => {
-			const left = named.filter(
-				(entity) => entity.domain === domain && !entity.listed,
-			).length;
-			return {
-				id: `home-assistant:${domain}`,
-				name: human(domain, "Entities"),
-				kind: domain === "scene" ? ("scene" as const) : ("service" as const),
-				status: `${group.total} ${group.total === 1 ? "entity" : "entities"}`,
-				detail: [`${group.active} active`, left && `${left} not listed by name`]
-					.filter(Boolean)
-					.join(" · "),
-			};
-		}),
-		...named
-			.filter(({ listed }) => listed)
-			.map(({ domain, entity_id, state, attributes }) => ({
-				id: `${homeEntityPrefix}${entity_id}`,
-				name: homeEntityName({ entity_id, state, attributes }),
-				kind: domain === "scene" ? ("scene" as const) : ("service" as const),
-				// Its type, not its state: a lamp that is unplugged is no alert and no new knowledge.
-				status: human(domain, "Entity"),
-				...(state === "unavailable" && { detail: "Not reachable" }),
-				labels: {
-					domain,
-					...(domain === "scene" &&
-						sceneContents({ entity_id, state, attributes })),
-				},
-			})),
-	];
+	const rooms: ReadingItem[] = [...areas.entries()].map(([id, area]) => {
+		const active = area.entities.filter(
+			(entity) =>
+				entity.state !== undefined &&
+				activeStates.has(entity.state.toLowerCase()),
+		).length;
+		return {
+			id: `home-assistant:room:${id}`,
+			name: area.name,
+			kind: "room",
+			status: `${area.entities.length} ${area.entities.length === 1 ? "entity" : "entities"}`,
+			...(config.homeStates === true && { detail: `${active} active` }),
+			labels: { area: id },
+		};
+	});
+	const named = entities.slice(0, homeItems - rooms.length).map((entity) => {
+		const domain = entity.entity_id.slice(0, entity.entity_id.indexOf("."));
+		const state = homeState(entity);
+		return {
+			id: `${homeEntityPrefix}${entity.entity_id}`,
+			name: homeEntityName(entity),
+			kind: domain === "scene" ? ("scene" as const) : ("service" as const),
+			status: human(domain, "Entity"),
+			...(state && { detail: state }),
+			labels: {
+				domain,
+				...(entity.area_id &&
+					areas.has(entity.area_id) && { area: entity.area_id }),
+				...(domain === "scene" && sceneContents(entity)),
+			},
+		};
+	});
+	return [...rooms, ...named];
 }
 
 const sabSchema = z.object({

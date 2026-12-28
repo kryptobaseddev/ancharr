@@ -14,6 +14,7 @@ const provider: Provider = {
 	name: "Home hub",
 	baseUrl: "http://192.0.2.20:8123",
 	updatedAt: "2026-01-10T11:00:00.000Z",
+	homeStates: true,
 	reading: {
 		ok: true,
 		checkedAt: "2026-01-10T12:00:00.000Z",
@@ -33,6 +34,14 @@ const provider: Provider = {
 				status: "4 entities",
 				detail: "3 active",
 				labels: { area: "living" },
+			},
+			{
+				id: "home-assistant:entity:light.lamps",
+				name: "Lamps",
+				kind: "service",
+				status: "Light",
+				detail: "80%",
+				labels: { domain: "light", area: "living" },
 			},
 			{
 				id: "home-assistant:scene",
@@ -66,22 +75,53 @@ it("renders confirmed lights, rooms, scenes and timestamps with inspect selector
 	);
 	expect(html).toContain('dateTime="2026-01-10T12:00:00.000Z"');
 	expect(html).toContain('aria-label="Inspect Lights reading"');
-	expect(html).toContain('aria-label="Inspect Living room reading"');
+	expect(html).toContain('aria-label="Living room"');
+	expect(html).toContain('aria-label="Inspect Lamps reading"');
 	expect(html).toContain('aria-label="Inspect Scenes reading"');
 	expect(html).toContain('aria-label="Inspect Climate reading"');
 	expect(html).toContain("4 entities · 2 active");
-	expect(html).not.toContain("Room-level names and states are not included");
+	expect(html).toContain("4 entities · 3 active");
+	expect(html).toContain("80%");
+	expect(html).toContain(
+		"People, device trackers and presence states are never saved",
+	);
+	expect(html).not.toContain("Room and entity states are off");
 	expect(html).not.toContain("Start movie night");
+});
+
+it("makes the administrator's states-off choice visible", () => {
+	const reading = provider.reading;
+	if (!reading) throw new Error("fixture reading missing");
+	const html = renderToStaticMarkup(
+		<SmartHome
+			providers={[
+				{
+					...provider,
+					homeStates: false,
+					reading: {
+						...reading,
+						items: reading.items.map(({ detail: _detail, ...item }) => item),
+					},
+				},
+			]}
+			sample={false}
+			{...callbacks}
+		/>,
+	);
+	expect(html).toContain("Room and entity states are off for this connection");
+	expect(html).not.toContain("80%");
+	expect(html).not.toContain("3 active");
 });
 
 it("filters only returned reading fields", () => {
 	expect(filterHomeItems(provider, "living").map((item) => item.name)).toEqual([
 		"Living room",
+		"Lamps",
 	]);
 	expect(
 		filterHomeItems(provider, "2 active").map((item) => item.name),
 	).toEqual(["Lights"]);
-	expect(filterHomeItems(provider, "")).toHaveLength(4);
+	expect(filterHomeItems(provider, "")).toHaveLength(5);
 	expect(filterHomeItems(provider, "not-returned")).toEqual([]);
 });
 
@@ -103,7 +143,8 @@ it("makes aggregate-only, failed, unchecked and unavailable states explicit", ()
 			{...callbacks}
 		/>,
 	);
-	expect(aggregate).toContain("Room-level names and states are not included");
+	expect(aggregate).toContain("No rooms were returned");
+	expect(aggregate).toContain("People, device trackers and presence states");
 
 	const failedReading = renderToStaticMarkup(
 		<SmartHome

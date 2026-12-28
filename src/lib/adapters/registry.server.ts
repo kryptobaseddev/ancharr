@@ -202,6 +202,7 @@ const commandSchema = z.discriminatedUnion("action", [
 		baseUrl: z.string().trim().min(1).max(256),
 		identity: z.string().trim().min(1).max(256).optional(),
 		token: z.string().min(1).max(4096).optional(),
+		homeStates: z.boolean().optional(),
 	}),
 	z.strictObject({
 		action: z.literal("poll"),
@@ -297,6 +298,8 @@ interface StoredProviderConfig {
 	/** Kept only while checks fail: what the last one that worked said, and when. */
 	lastGood?: Reading;
 	schedule?: ProviderSchedule;
+	/** Home Assistant only: the administrator's choice to save room/entity states. */
+	homeStates?: boolean;
 	/** The one address, and for HTTPS the certificate key, this connection may use. */
 	pin?: OriginPin;
 }
@@ -389,6 +392,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 		const scheduleParsed = scheduleSchema.safeParse(record.schedule);
 		const lastOkParsed = z.iso.datetime().safeParse(record.lastOkAt);
 		const lastGoodParsed = readingSchema.safeParse(record.lastGood);
+		const homeStates = z.boolean().safeParse(record.homeStates);
 		// A damaged pin is dropped, and a name without a pin is refused.
 		const pinParsed = pinSchema.safeParse(record.pin);
 		return {
@@ -398,6 +402,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 			...(lastOkParsed.success && { lastOkAt: lastOkParsed.data }),
 			...(lastGoodParsed.success && { lastGood: lastGoodParsed.data }),
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
+			...(homeStates.success && { homeStates: homeStates.data }),
 			...(pinParsed.success && { pin: pinParsed.data }),
 		};
 	} catch {
@@ -405,9 +410,21 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 	}
 }
 
-/** Members, routines, AI and agent keys all read this, so it never says who asked for a title or where it goes. */
+const privateHomeItem = (id: string) =>
+	/^home-assistant:(?:entity:)?(?:person|device_tracker|presence)(?:\.|$)/.test(
+		id,
+	);
+
+/** Members, routines, AI and agent keys all read this: never who asked for a title, where it goes or who is home. */
 function publicReading(driver: Driver, reading: Reading): Reading {
-	const shown = normalizeStoredNasReading(driver, reading);
+	const normalized = normalizeStoredNasReading(driver, reading);
+	const shown =
+		driver === "home-assistant"
+			? {
+					...normalized,
+					items: normalized.items.filter((item) => !privateHomeItem(item.id)),
+				}
+			: normalized;
 	if (driver !== "overseerr") return shown;
 	return {
 		...shown,
@@ -431,6 +448,9 @@ function toPublicProvider(
 		baseUrl: row.baseUrl,
 		...(stored.pin && { address: stored.pin.address }),
 		updatedAt: (row.updatedAt ?? new Date(0)).toISOString(),
+		...(driver.data === "home-assistant" && {
+			homeStates: stored.homeStates === true,
+		}),
 		...(stored.reading && {
 			// Older saved Synology v1 disk rows are rewritten to the current shape for every consumer.
 			reading: publicReading(driver.data, stored.reading),
@@ -495,9 +515,11 @@ function redactSecrets(text: string, secrets: string[]): string {
 function sanitizeItems(
 	rawItems: ReadingItem[],
 	secrets: string[],
+	driver: Driver,
 ): ReadingItem[] {
 	const clean: ReadingItem[] = [];
 	for (const candidate of rawItems.slice(0, MAX_ITEMS)) {
+		if (driver === "home-assistant" && privateHomeItem(candidate.id)) continue;
 		// A long explanation is shortened. Dropping it would hide the warning it explains.
 		const detail = redactSecrets(candidate.detail ?? "", secrets);
 		const parsed = readingItemSchema.safeParse({
@@ -786,6 +808,9 @@ export function saveProvider(
 				...(credentialsEnc && { credentialsEnc }),
 				...(target && { pin: target }),
 				...(schedule && { schedule }),
+				...(input.driver === "home-assistant" && {
+					homeStates: input.homeStates ?? priorConfig.homeStates ?? false,
+				}),
 			};
 			const values = {
 				id,
@@ -1053,6 +1078,9 @@ export async function pollProvider(
 			driver,
 			baseUrl: origin,
 			...credentials,
+			...(driver === "home-assistant" && {
+				homeStates: stored.homeStates === true,
+			}),
 		};
 
 		const reader = await resolveReader(driver, deps);
@@ -1082,7 +1110,7 @@ export async function pollProvider(
 					vitals = vitalsSchema.safeParse(said).data;
 				},
 			);
-			const items = sanitizeItems(rawItems, secrets);
+			const items = sanitizeItems(rawItems, secrets, driver);
 			reading = {
 				ok: true,
 				checkedAt: new Date().toISOString(),

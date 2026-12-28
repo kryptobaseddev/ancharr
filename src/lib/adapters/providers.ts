@@ -172,6 +172,8 @@ export interface Provider {
 	address?: string;
 	updatedAt: string;
 	reading?: Reading;
+	/** Home Assistant only: whether the administrator chose to save room/entity states. */
+	homeStates?: boolean;
 	/** When a check last succeeded against the saved target; kept when a later check fails. */
 	lastOkAt?: string;
 	schedule?: ProviderSchedule;
