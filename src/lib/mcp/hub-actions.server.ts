@@ -35,6 +35,7 @@ import {
 	tailscaleTagProposalSchema,
 } from "#/lib/actions/tailscale-tag.server";
 import { type Change, needsOwner } from "#/lib/actions/watching";
+import { dockerRestartTokenConflict } from "#/lib/adapters/docker-token.server";
 import type { OriginPin } from "#/lib/adapters/named-origin";
 import { ProviderError } from "#/lib/adapters/provider-fetch.server";
 import {
@@ -445,6 +446,10 @@ async function approveSave(
 			);
 		if (credential && needs.identity && !credential.identity)
 			throw new ActionFailure(400, "Enter the user name for this connection");
+		if (input.driver === "docker") {
+			const conflict = dockerRestartTokenConflict(credential?.token);
+			if (conflict) throw new ActionFailure(409, conflict);
+		}
 		if (credential && !hasMasterKey())
 			throw new ActionFailure(
 				409,
@@ -1261,7 +1266,7 @@ const actions: Action[] = [
 		capability: "docker.restart.propose",
 		propose: async (raw, actor) => (await proposeDockerRestart(raw, actor)).job,
 		approve: (id, planHash, _owner, deps) =>
-			approveDockerRestart(id, planHash, stored(id), deps),
+			approveDockerRestart(id, planHash, deps),
 	},
 	{
 		...writeAction(

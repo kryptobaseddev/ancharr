@@ -41,6 +41,7 @@ import {
 	sealSecret,
 	secretDigest,
 } from "#/lib/secrets.server";
+import { dockerRestartCredentialsConflict } from "./docker-token.server";
 import {
 	namedOrigin,
 	type OriginPin,
@@ -661,6 +662,31 @@ export function decodeCredentials(
 	}
 }
 
+/** Refuse restart key reuse by saved Docker or plaintext providers. */
+export function savedDockerRestartCredentialConflict(
+	restartToken = process.env.ANCHARR_DOCKER_RESTART_TOKEN,
+): string | null {
+	if (!restartToken?.trim()) return null;
+	for (const row of db.select().from(providersTable).all()) {
+		const driver = driverSchema.safeParse(row.driver);
+		if (!driver.success) continue;
+		const stored = parseStoredConfig(row.configJson);
+		if (!stored.credentialsEnc) continue;
+		const origin = connectionOrigin(driver.data, row.baseUrl, stored.pin);
+		if (driver.data !== "docker" && !origin.startsWith("http://")) continue;
+		const conflict = dockerRestartCredentialsConflict(
+			decodeCredentials(
+				row.id,
+				stored.credentialsEnc,
+				sealedFor(row.id, origin, stored.pin),
+			),
+			restartToken,
+		);
+		if (conflict) return conflict;
+	}
+	return null;
+}
+
 /**
  * The origin a save would store. A name is accepted only for the connection already saved under
  * it, whose pin a scan recorded; everything else needs a private address.
@@ -799,6 +825,13 @@ export function saveProvider(
 				if (!input.token || (needsIdentity && !input.identity)) {
 					throw new ProviderError(400, "Provider credentials are required");
 				}
+				if (input.driver === "docker" || origin.startsWith("http://")) {
+					const conflict = dockerRestartCredentialsConflict({
+						token: input.token,
+						identity: input.identity,
+					});
+					if (conflict) throw new ProviderError(409, conflict);
+				}
 				if (!hasMasterKey()) {
 					throw new ProviderError(
 						409,
@@ -813,6 +846,19 @@ export function saveProvider(
 					sealedFor(id, origin, target),
 				);
 			} else if (sameTarget && priorConfig.credentialsEnc) {
+				if (
+					(input.driver === "docker" || origin.startsWith("http://")) &&
+					process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim()
+				) {
+					const existingCredentials = decodeCredentials(
+						id,
+						priorConfig.credentialsEnc,
+						sealedFor(id, origin, target),
+					);
+					const conflict =
+						dockerRestartCredentialsConflict(existingCredentials);
+					if (conflict) throw new ProviderError(409, conflict);
+				}
 				credentialsEnc = priorConfig.credentialsEnc;
 			} else if (credentialOptional) {
 				credentialsEnc = undefined;
@@ -1042,17 +1088,22 @@ export function openSavedConnection(
 	if (!row.enabled) throw new ProviderError(409, PROVIDER_DISABLED);
 	const { pin, credentialsEnc } = parseStoredConfig(row.configJson);
 	const origin = approvedOrigin(driver.data, row.baseUrl, pin);
+	const credentials = decodeCredentials(
+		id,
+		credentialsEnc,
+		sealedFor(id, origin, pin),
+	);
+	if (driver.data === "docker" || origin.startsWith("http://")) {
+		const conflict = dockerRestartCredentialsConflict(credentials);
+		if (conflict) throw new ProviderError(409, conflict);
+	}
 	const fetchImpl = transportFor(origin, pin, {
 		...deps,
 		remember: (next, used) => rememberPin(id, next, used),
 	});
 	return {
 		fetchImpl,
-		credentials: decodeCredentials(
-			id,
-			credentialsEnc,
-			sealedFor(id, origin, pin),
-		),
+		credentials,
 		request: connectionRequest(driver.data, origin, pin, {
 			fetchImpl,
 			allowedMethods: ["GET"],
@@ -1110,10 +1161,18 @@ export async function pollProvider(
 					stored.credentialsEnc,
 					sealedFor(id, origin, stored.pin),
 				);
+		const credentialConflict =
+			driver === "docker" || origin.startsWith("http://")
+				? dockerRestartCredentialsConflict(credentials)
+				: null;
 		const present = (value?: string): value is string => Boolean(value);
-		const errorSecrets = [credentials.token, credentials.identity].filter(
-			present,
-		);
+		const errorSecrets = [
+			credentials.token,
+			credentials.identity,
+			...(driver === "docker" || origin.startsWith("http://")
+				? [process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim()]
+				: []),
+		].filter(present);
 		// Names are all these two report, and "home" in nas.home.example is not a user name.
 		const secrets = ["adguard", "traefik"].includes(driver)
 			? [credentials.token].filter(present)
@@ -1158,6 +1217,7 @@ export async function pollProvider(
 		};
 		try {
 			if (refusal) throw new ProviderError(409, refusal);
+			if (credentialConflict) throw new ProviderError(409, credentialConflict);
 			const rawItems = await reader(
 				config,
 				watched,

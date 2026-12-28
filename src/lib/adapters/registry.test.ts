@@ -8,6 +8,7 @@ import type { ProviderReader } from "./provider-fetch.server";
 const TEST_MASTER_KEY = "0123456789abcdef".repeat(4);
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 });
 
@@ -24,7 +25,7 @@ async function setup() {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	const { providers } = await import("#/db/schema");
+	const { auditLog, providers } = await import("#/db/schema");
 	const { handleProvidersRequest } = await import("./registry.server");
 	const {
 		allowedMethodsForDriver,
@@ -71,6 +72,7 @@ async function setup() {
 	return {
 		call,
 		rows: () => db.select().from(providers).all(),
+		audits: () => db.select().from(auditLog).all(),
 		allowedMethodsForDriver,
 		validateProviderOrigin,
 		createProviderRequest,
@@ -875,4 +877,267 @@ it("still removes the username from the readings of other apps", async () => {
 	const body = await checked.text();
 	expect(body).toContain("route:1");
 	expect(body).not.toContain(username);
+});
+
+const DOCKER_RESTART_TOKEN = "synthetic-docker-restart-key-".padEnd(44, "w");
+const DOCKER_READ_TOKEN = "synthetic-docker-read-key-".padEnd(44, "r");
+
+const CONFLICTING_DOCKER_TOKENS: [string, string, string][] = [
+	["the same", DOCKER_RESTART_TOKEN, DOCKER_RESTART_TOKEN],
+	["padded in front", DOCKER_RESTART_TOKEN, `  ${DOCKER_RESTART_TOKEN}`],
+	["padded behind", DOCKER_RESTART_TOKEN, `${DOCKER_RESTART_TOKEN} \t`],
+	["behind a scheme", DOCKER_RESTART_TOKEN, `Bearer ${DOCKER_RESTART_TOKEN}`],
+	["with base64 padding", DOCKER_RESTART_TOKEN, `${DOCKER_RESTART_TOKEN}==`],
+	[
+		"with padding on the configured restart token",
+		`  ${DOCKER_RESTART_TOKEN}==  `,
+		DOCKER_RESTART_TOKEN,
+	],
+	[
+		"embedded inside another value",
+		DOCKER_RESTART_TOKEN,
+		`prefix-${DOCKER_RESTART_TOKEN}-suffix`,
+	],
+];
+
+it.each(
+	CONFLICTING_DOCKER_TOKENS,
+)("refuses saving a Docker read token that conflicts with ANCHARR_DOCKER_RESTART_TOKEN (%s)", async (_, configuredRestart, candidateRead) => {
+	const { call, rows, audits } = await setup();
+	const logged = (["log", "info", "warn", "error", "debug"] as const).map(
+		(level) => vi.spyOn(console, level).mockImplementation(() => undefined),
+	);
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", configuredRestart);
+
+	const refused = await call("POST", "admin", {
+		action: "save",
+		driver: "docker",
+		name: "Docker Proxy",
+		baseUrl: "http://192.168.10.20:2377",
+		token: candidateRead,
+	});
+	expect(refused.status).toBe(409);
+	const body = await refused.text();
+	expect(body).toContain("must differ");
+	expect(rows()).toHaveLength(0);
+
+	const observable = JSON.stringify([
+		body,
+		rows(),
+		audits(),
+		logged.map(({ mock }) => mock.calls.map((c) => c.map(String))),
+	]);
+	expect(observable).not.toContain(DOCKER_RESTART_TOKEN);
+	expect(observable).not.toContain(candidateRead);
+});
+
+it.each(
+	CONFLICTING_DOCKER_TOKENS,
+)("blocks manual Docker poll, re-save, and direct readInfra before sending Authorization on token conflict (%s)", async (_, configuredRestart, savedRead) => {
+	const { call, rows, audits } = await setup();
+	const logged = (["log", "info", "warn", "error", "debug"] as const).map(
+		(level) => vi.spyOn(console, level).mockImplementation(() => undefined),
+	);
+
+	// Simulate a read token saved before ANCHARR_DOCKER_RESTART_TOKEN was configured/rotated.
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", undefined);
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "docker",
+		name: "Docker Proxy",
+		baseUrl: "http://192.168.10.20:2377",
+		token: savedRead,
+	});
+	expect(created.status).toBe(201);
+	const { provider } = (await created.json()) as { provider: { id: string } };
+
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", configuredRestart);
+
+	// Re-saving without replacing the conflicting token is also refused.
+	const renamed = await call("POST", "admin", {
+		action: "save",
+		id: provider.id,
+		driver: "docker",
+		name: "Renamed Docker Proxy",
+		baseUrl: "http://192.168.10.20:2377",
+	});
+	expect(renamed.status).toBe(409);
+	const renamedBody = await renamed.text();
+	expect(renamedBody).toContain("must differ");
+
+	// Manual poll makes zero outbound requests and records a credential-free failure.
+	const fetchImpl = vi.fn<typeof fetch>(() =>
+		Promise.reject(new Error("Should never contact Docker on token conflict")),
+	);
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ fetchImpl },
+	);
+	expect(polled.status).toBe(200);
+	const polledBody = await polled.text();
+	expect(JSON.parse(polledBody)).toMatchObject({
+		reading: {
+			ok: false,
+			trigger: "manual",
+			detail: expect.stringContaining("must differ"),
+			items: [],
+		},
+	});
+	expect(fetchImpl).not.toHaveBeenCalled();
+
+	// Direct readInfra Docker call also refuses before issuing any request.
+	const { readInfra } = await import("./infra.server");
+	const directRequest = vi.fn(() =>
+		Promise.reject(new Error("Should never call Docker request")),
+	);
+	await expect(
+		readInfra(
+			{
+				driver: "docker",
+				baseUrl: "http://192.168.10.20:2377",
+				token: savedRead,
+			},
+			directRequest,
+		),
+	).rejects.toMatchObject({ status: 409 });
+	expect(directRequest).not.toHaveBeenCalled();
+
+	const observable = JSON.stringify([
+		renamedBody,
+		polledBody,
+		rows(),
+		audits(),
+		logged.map(({ mock }) => mock.calls.map((c) => c.map(String))),
+	]);
+	expect(observable).not.toContain(DOCKER_RESTART_TOKEN);
+	expect(observable).not.toContain(savedRead);
+});
+
+it.each([
+	"token",
+	"identity",
+] as const)("blocks restart-key reuse in saved plaintext provider %s before any request, while HTTPS remains usable", async (field) => {
+	const { call, rows, audits } = await setup();
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", undefined);
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+		token: field === "token" ? DOCKER_RESTART_TOKEN : "distinct-password",
+		identity: field === "identity" ? DOCKER_RESTART_TOKEN : "admin",
+	});
+	expect(created.status).toBe(201);
+	const { provider } = (await created.json()) as { provider: { id: string } };
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", DOCKER_RESTART_TOKEN);
+
+	const refused = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Another Plaintext AdGuard",
+		baseUrl: "http://192.168.10.31:3000",
+		token:
+			field === "token" ? `Bearer ${DOCKER_RESTART_TOKEN}==` : "other-password",
+		identity:
+			field === "identity" ? `Bearer ${DOCKER_RESTART_TOKEN}==` : "admin",
+	});
+	expect(refused.status).toBe(409);
+	expect(rows()).toHaveLength(1);
+
+	const { openSavedConnection } = await import("./registry.server");
+	expect(() => openSavedConnection(provider.id)).toThrow(/must differ/);
+	const renamed = await call("POST", "admin", {
+		action: "save",
+		id: provider.id,
+		driver: "adguard",
+		name: "Renamed Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+	});
+	expect(renamed.status).toBe(409);
+
+	const fetchImpl = vi.fn<typeof fetch>(() =>
+		Promise.reject(new Error("Should never contact a plaintext provider")),
+	);
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ fetchImpl },
+	);
+	expect(polled.status).toBe(200);
+	expect(JSON.stringify(await polled.json())).toContain("must differ");
+	expect(fetchImpl).not.toHaveBeenCalled();
+
+	const https = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "TLS AdGuard",
+		baseUrl: "https://192.168.10.32:3000",
+		token: DOCKER_RESTART_TOKEN,
+		identity: field === "identity" ? DOCKER_RESTART_TOKEN : "admin",
+	});
+	expect(https.status).toBe(201);
+	const observable = JSON.stringify([
+		await refused.text(),
+		await renamed.text(),
+		rows(),
+		audits(),
+	]);
+	expect(observable).not.toContain(DOCKER_RESTART_TOKEN);
+});
+
+it("preserves normal Docker save and manual poll when read and restart tokens are distinct", async () => {
+	const { call } = await setup();
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", DOCKER_RESTART_TOKEN);
+
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "docker",
+		name: "Docker Proxy",
+		baseUrl: "http://192.168.10.20:2377",
+		token: DOCKER_READ_TOKEN,
+	});
+	expect(created.status).toBe(201);
+	const { provider } = (await created.json()) as { provider: { id: string } };
+
+	const seenAuth: Array<string | null> = [];
+	const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+		seenAuth.push(new Headers(init?.headers).get("authorization"));
+		const { pathname } = new URL(String(input));
+		if (pathname === "/containers/json") {
+			return Response.json([
+				{
+					Id: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+					Names: ["/jellyfin"],
+					Image: "jellyfin/jellyfin:latest",
+					State: "running",
+					Status: "Up 1 hour",
+				},
+			]);
+		}
+		if (pathname === "/version") {
+			return Response.json({ ApiVersion: "1.41" });
+		}
+		throw new Error(`Unexpected path ${pathname}`);
+	});
+
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ fetchImpl },
+	);
+	expect(polled.status).toBe(200);
+	expect(await polled.json()).toMatchObject({
+		reading: {
+			ok: true,
+			items: [expect.objectContaining({ name: "jellyfin", kind: "container" })],
+		},
+	});
+	expect(fetchImpl).toHaveBeenCalled();
+	expect(
+		seenAuth.every((header) => header === `Bearer ${DOCKER_READ_TOKEN}`),
+	).toBe(true);
 });

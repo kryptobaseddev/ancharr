@@ -1,8 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gte, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { currentOrganization, db, HOME_ORGANIZATION } from "#/db";
 import { jobSteps, jobs, providers as providersTable } from "#/db/schema";
+import {
+	DOCKER_RESTART_TOKEN_CONFLICT,
+	dockerRestartCredentialsConflict,
+} from "#/lib/adapters/docker-token.server";
 import { connectionOrigin } from "#/lib/adapters/pinned-fetch.server";
 import {
 	createProviderRequest,
@@ -12,12 +16,17 @@ import {
 import {
 	openSavedConnection,
 	parseStoredConfig,
+	savedDockerRestartCredentialConflict,
 } from "#/lib/adapters/registry.server";
+import { signedInRequest } from "#/lib/audit-context.server";
+import { isStillAdmin } from "#/lib/auth.server";
 import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
+import { accountAccess } from "#/lib/organization.server";
 import {
 	type ActionActor,
 	ActionFailure,
 	auditAction,
+	checkApproval,
 	claimAction,
 	proposeAction,
 	recordRunningStep,
@@ -29,6 +38,7 @@ export const DOCKER_RESTART_ACTION = "docker_container_restart";
 const VERSION = 1;
 const RESTART_STATES = new Set(["created", "running", "paused", "exited"]);
 const CONTAINER_ID_PATTERN = /^(?:[0-9a-f]{12}|[0-9a-f]{64})$/;
+const RESTART_TOKEN_PATTERN = /^[A-Za-z0-9._~+/-]{32,512}=*$/;
 const RESTART_TIMEOUT_MS = 15_000;
 const WRITE_LOCK_MS = 2 * 60_000;
 
@@ -66,6 +76,8 @@ export interface DockerRestartDeps {
 
 interface RestartConfig {
 	endpoint: string;
+	/** Sent to `endpoint` only. Never part of a plan, fingerprint, response, audit entry or log. */
+	token: string;
 	ancharrId: string | null;
 	ingressId: string | null;
 	fingerprint: string;
@@ -75,6 +87,28 @@ interface Prepared {
 	provider: ReturnType<typeof loadProvider>;
 	config: RestartConfig;
 	observed: Observed;
+}
+
+/** What a plan is bound to, with the Docker daemon both connections proved to reach. */
+interface Proven extends Prepared {
+	daemon: string;
+}
+
+/**
+ * The administrator whose own open request this is, asked anew each time: the actor is only a label
+ * a caller passes, and a session, role or open organization can change while Docker is being read.
+ * What is checked last is not awaited, so a caller that goes on without awaiting acts on it.
+ */
+async function requireAdmin(): Promise<void> {
+	const request = signedInRequest();
+	if (
+		!request ||
+		!(await isStillAdmin(request.session)) ||
+		request.ended ||
+		request.organization !== currentOrganization() ||
+		!accountAccess(request.userId)?.canManage
+	)
+		throw new ActionFailure(403, "Admin role required");
 }
 
 function digest(value: unknown): string {
@@ -116,6 +150,29 @@ function restartConfig(required = false): RestartConfig | null {
 	} catch {
 		throw new ActionFailure(500, "Docker restart endpoint is invalid");
 	}
+	if (!endpoint.startsWith("https://"))
+		throw new ActionFailure(500, "Docker restart endpoint must use HTTPS");
+	if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0")
+		throw new ActionFailure(
+			500,
+			"Docker restart needs certificate checks, which NODE_TLS_REJECT_UNAUTHORIZED turns off",
+		);
+	const token = process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim();
+	if (!token) {
+		if (required)
+			throw new ActionFailure(
+				409,
+				"Docker restart requires ANCHARR_DOCKER_RESTART_TOKEN",
+			);
+		return null;
+	}
+	if (!RESTART_TOKEN_PATTERN.test(token))
+		throw new ActionFailure(
+			500,
+			"ANCHARR_DOCKER_RESTART_TOKEN must be a bearer token of at least 32 characters",
+		);
+	const savedConflict = savedDockerRestartCredentialConflict(token);
+	if (savedConflict) throw new ActionFailure(409, savedConflict);
 	const ancharrId = configuredId(
 		"ANCHARR_DOCKER_ANCHARR_CONTAINER_ID",
 		process.env.ANCHARR_DOCKER_ANCHARR_CONTAINER_ID,
@@ -134,6 +191,7 @@ function restartConfig(required = false): RestartConfig | null {
 	}
 	return {
 		endpoint,
+		token,
 		ancharrId,
 		ingressId,
 		fingerprint: digest({ endpoint, ancharrId, ingressId }),
@@ -219,24 +277,166 @@ function observed(raw: unknown): Observed {
 	};
 }
 
+/** One GET through the saved read-only connection, with that connection's own key. */
+async function readDocker(
+	provider: Prepared["provider"],
+	path: string,
+	deps?: DockerRestartDeps,
+): Promise<unknown> {
+	let saved: ReturnType<typeof openSavedConnection>;
+	try {
+		saved = openSavedConnection(provider.id, {
+			fetchImpl: deps?.dockerFetch,
+		});
+	} catch (error) {
+		if (
+			error instanceof ProviderError &&
+			error.message === DOCKER_RESTART_TOKEN_CONFLICT
+		)
+			throw new ActionFailure(error.status, error.message);
+		throw error;
+	}
+	// The saved key may travel over plain HTTP, so it must not carry the restart key in any form:
+	// a header drops spaces around it, and its "=" padding is no secret.
+	const conflict = dockerRestartCredentialsConflict(
+		saved.credentials,
+		restartConfig(true).token,
+	);
+	if (conflict) throw new ActionFailure(409, conflict);
+	const read = createProviderRequest(provider.origin, {
+		fetchImpl: saved.fetchImpl,
+		allowedMethods: ["GET"],
+	});
+	return read(path, {
+		headers: saved.credentials.token
+			? { Authorization: `Bearer ${saved.credentials.token}` }
+			: undefined,
+	});
+}
+
+/** One request to the owner's restart endpoint, with its own key. */
+async function callRestartEndpoint(
+	config: RestartConfig,
+	method: "GET" | "POST",
+	path: string,
+	options: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<unknown> {
+	requireRestartConnection(config);
+	return createProviderRequest(config.endpoint, {
+		...options,
+		allowedMethods: [method],
+	})(path, {
+		method,
+		headers: { Authorization: `Bearer ${config.token}` },
+	});
+}
+
+/**
+ * The endpoint must refuse both a missing key and a random wrong key before it receives the real one,
+ * for reading and for restarting. The restart asked for names a random container ID that no daemon has,
+ * so an endpoint that lets it through answers "not found" and nothing is restarted.
+ *
+ * A refusal may also come from a list of allowed containers instead of the key. So the same request with
+ * the real key must reach Docker and answer "not found": only the key then decides.
+ */
+async function requireRestartAuthentication(
+	config: RestartConfig,
+	deps?: DockerRestartDeps,
+): Promise<void> {
+	requireRestartConnection(config);
+	const nobody = randomBytes(32).toString("hex");
+	const wrong = `Bearer ${randomBytes(32).toString("base64url")}`;
+	const restart = `/containers/${nobody}/restart`;
+	for (const [method, path, authorization] of [
+		["GET", "/info", undefined],
+		["GET", "/info", wrong],
+		["POST", restart, undefined],
+		["POST", restart, wrong],
+		["POST", restart, `Bearer ${config.token}`],
+	] as const) {
+		const real = authorization === `Bearer ${config.token}`;
+		let status: number | undefined;
+		await createProviderRequest(config.endpoint, {
+			allowedMethods: [method],
+			fetchImpl: async (...args) => {
+				const response = await (deps?.restartFetch ?? fetch)(...args);
+				status = response.status;
+				return response;
+			},
+		})(path, {
+			method,
+			headers: authorization ? { Authorization: authorization } : undefined,
+		}).catch(() => undefined);
+		if (real && status !== 404)
+			throw new ActionFailure(
+				502,
+				"Docker restart endpoint must check the key first and pass any container ID on to Docker",
+			);
+		if (!real && status !== 401 && status !== 403)
+			throw new ActionFailure(
+				502,
+				"Docker restart endpoint must refuse unauthenticated requests with HTTP 401 or 403",
+			);
+	}
+}
+
+// Docker does not promise a format for the daemon's ID, only that it is unique.
+const daemonSchema = z.looseObject({
+	ID: z.string().regex(/^[\x21-\x7e]{16,256}$/),
+});
+
+async function daemonId(side: string, info: Promise<unknown>): Promise<string> {
+	const raw = await info.catch((error) => {
+		if (error instanceof ActionFailure) throw error;
+		throw new ActionFailure(
+			502,
+			`Could not read the Docker daemon's identity through the ${side}`,
+		);
+	});
+	const parsed = daemonSchema.safeParse(raw);
+	if (!parsed.success)
+		throw new ActionFailure(
+			502,
+			`The ${side} returned no valid Docker daemon identity`,
+		);
+	return parsed.data.ID;
+}
+
+/**
+ * Both connections must reach the same Docker daemon, or a restart would act on another host than
+ * the one read. The read-only side is asked first, so a refusal there contacts nothing else.
+ */
+async function proveSameDaemon(
+	{ provider, config }: Prepared,
+	deps?: DockerRestartDeps,
+): Promise<string> {
+	const readable = await daemonId(
+		"read-only connection",
+		readDocker(provider, "/info", deps),
+	);
+	await requireRestartAuthentication(config, deps);
+	const writable = await daemonId(
+		"restart endpoint",
+		callRestartEndpoint(config, "GET", "/info", {
+			fetchImpl: deps?.restartFetch,
+		}),
+	);
+	if (readable !== writable)
+		throw new ActionFailure(
+			409,
+			"The restart endpoint and the read-only connection reach different Docker daemons",
+		);
+	return digest(writable);
+}
+
 async function inspect(
 	input: Input,
 	deps?: DockerRestartDeps,
 ): Promise<Prepared> {
 	const provider = loadProvider(input.providerId);
 	try {
-		const saved = openSavedConnection(provider.id, {
-			fetchImpl: deps?.dockerFetch,
-		});
-		const read = createProviderRequest(provider.origin, {
-			fetchImpl: saved.fetchImpl,
-			allowedMethods: ["GET"],
-		});
-		const headers = saved.credentials.token
-			? { Authorization: `Bearer ${saved.credentials.token}` }
-			: undefined;
 		const state = observed(
-			await read(`/containers/${input.containerId}/json`, { headers }),
+			await readDocker(provider, `/containers/${input.containerId}/json`, deps),
 		);
 		if (!sameId(input.containerId, state.id))
 			throw new ActionFailure(409, "Docker returned a different container");
@@ -287,7 +487,7 @@ function assertAllowed(input: Input, prepared: Prepared): void {
 async function prepare(
 	input: Input,
 	deps?: DockerRestartDeps,
-): Promise<Prepared> {
+): Promise<Proven> {
 	const config = restartConfig(true);
 	requireRestartConnection(config);
 	if (
@@ -314,13 +514,13 @@ async function prepare(
 			throw error;
 		});
 	}
-	return prepared;
+	return { ...prepared, daemon: await proveSameDaemon(prepared, deps) };
 }
 
 function plan(
 	input: StoredInput,
 	actor: ActionActor,
-	prepared: Prepared,
+	prepared: Proven,
 ): WritePlan {
 	return {
 		action: DOCKER_RESTART_ACTION,
@@ -331,6 +531,7 @@ function plan(
 		current: {
 			provider: prepared.provider.fingerprint,
 			restart: prepared.config.fingerprint,
+			daemon: prepared.daemon,
 			observed: prepared.observed,
 		},
 		expiresInMs: 60_000,
@@ -349,6 +550,7 @@ export async function proposeDockerRestart(
 	let target: string | undefined;
 	try {
 		if (actor !== "ui") throw new ActionFailure(404, "Unknown action");
+		await requireAdmin();
 		const ids = parse(dockerRestartInputSchema, raw);
 		target = `docker:${ids.providerId}:${ids.containerId}`;
 		const prepared = await prepare(ids, deps);
@@ -357,6 +559,7 @@ export async function proposeDockerRestart(
 			containerId: prepared.observed.id,
 			observed: prepared.observed,
 		};
+		await requireAdmin();
 		const job = proposeAction(plan(input, actor, prepared));
 		target = job.target;
 		auditAction(actor, "docker.restart.plan", "ok", target);
@@ -365,10 +568,6 @@ export async function proposeDockerRestart(
 		auditAction(actor, "docker.restart.plan", "denied", target);
 		throw error;
 	}
-}
-
-function refuse(): never {
-	throw new ActionFailure(409, "Plan is no longer pending");
 }
 
 function busy(id: string, target: string, readAt: Date): boolean {
@@ -421,21 +620,23 @@ function restarted(before: Observed, after: Observed): boolean {
 export async function approveDockerRestart(
 	id: string,
 	planHash: string,
-	job: { inputJson: string; status: string },
 	deps?: DockerRestartDeps,
 ) {
 	let target = id;
 	let claimed = false;
 	try {
-		if (job.status !== "pending") {
-			const replay = claimAction(id, planHash, refuse);
-			if ("replay" in replay) return replay.replay;
-			refuse();
-		}
-		const input = parse(storedInputSchema, JSON.parse(job.inputJson));
+		await requireAdmin();
+		const open = checkApproval(id, planHash);
+		if ("replay" in open) return open.replay;
+		const { action, actor, inputJson } = open.pending;
+		if (action !== DOCKER_RESTART_ACTION || actor !== "ui")
+			throw new ActionFailure(409, "Approval does not match");
+		const input = parse(storedInputSchema, JSON.parse(inputJson));
 		target = `docker:${input.providerId}:${input.containerId}`;
 		const readAt = new Date();
 		const fresh = await prepare(input, deps);
+		// Nothing is awaited between this answer and the restart request.
+		await requireAdmin();
 		const claim = claimAction(id, planHash, (name, storedInput, actor) => {
 			if (
 				name !== DOCKER_RESTART_ACTION ||
@@ -452,6 +653,7 @@ export async function approveDockerRestart(
 				provider: loadProvider(input.providerId),
 				config: restartConfig(true),
 				observed: fresh.observed,
+				daemon: fresh.daemon,
 			});
 		});
 		if ("replay" in claim) return claim.replay;
@@ -469,21 +671,21 @@ export async function approveDockerRestart(
 		step("write", "sending");
 
 		let httpStatus: number | undefined;
-		const write = createProviderRequest(fresh.config.endpoint, {
-			fetchImpl: async (...args) => {
-				const response = await (deps?.restartFetch ?? fetch)(...args);
-				httpStatus = response.status;
-				return response;
-			},
-			allowedMethods: ["POST"],
-			timeoutMs: deps?.restartTimeoutMs ?? RESTART_TIMEOUT_MS,
-		});
 		let applied: "accepted" | "rejected" | "unknown";
 		try {
-			requireRestartConnection(fresh.config);
-			await write(`/containers/${fresh.observed.id}/restart`, {
-				method: "POST",
-			});
+			await callRestartEndpoint(
+				fresh.config,
+				"POST",
+				`/containers/${fresh.observed.id}/restart`,
+				{
+					fetchImpl: async (...args) => {
+						const response = await (deps?.restartFetch ?? fetch)(...args);
+						httpStatus = response.status;
+						return response;
+					},
+					timeoutMs: deps?.restartTimeoutMs ?? RESTART_TIMEOUT_MS,
+				},
+			);
 			applied =
 				httpStatus === 204 || httpStatus === 200 ? "accepted" : "unknown";
 		} catch (error) {

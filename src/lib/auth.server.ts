@@ -1,4 +1,7 @@
-import { openedOrganization } from "#/lib/audit-context.server";
+import {
+	openedOrganization,
+	openOrganization,
+} from "#/lib/audit-context.server";
 import { type AuthSession, auth, authReady } from "#/lib/better-auth.server";
 import { isServerAdmin, sessionOrganization } from "#/lib/organization.server";
 
@@ -8,7 +11,8 @@ function deny(status: 401 | 403 | 409, error: string): Response {
 	return Response.json({ ok: false, error }, { status, headers });
 }
 
-const admins = new WeakSet<object>();
+/** Every session authorize() returned for an administrator, with the request it came from. */
+const admins = new WeakMap<object, Request>();
 
 /** Whether authorize() returned this very object for an administrator's request. */
 export function isAuthorizedAdmin(session: object): boolean {
@@ -69,6 +73,25 @@ export async function authorize(
 	if (need === "admin" && !organization.canManage)
 		return deny(403, "Admin role required");
 	openedOrganization(session, organization.id);
-	if (need === "admin") admins.add(session);
+	if (need === "admin") admins.set(session, request);
 	return session;
+}
+
+/**
+ * Ask again, from the same request, whether this administrator is still signed in with this session,
+ * still manages the hub and still has the same organization open. False for any session object that
+ * authorize() did not return for an administrator.
+ */
+export async function isStillAdmin(session: object): Promise<boolean> {
+	const request = admins.get(session);
+	if (!request) return false;
+	const before = session as AuthSession;
+	const now = await authorize(request, "admin").catch(() => null);
+	return (
+		now !== null &&
+		!(now instanceof Response) &&
+		now.user.id === before.user.id &&
+		now.session.id === before.session.id &&
+		openOrganization(now) === openOrganization(session)
+	);
 }

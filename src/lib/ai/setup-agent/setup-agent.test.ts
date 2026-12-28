@@ -4776,3 +4776,41 @@ it("asks for no key when a service that needs none refuses a read", async () => 
 		h.store.listQuestions(run.id).filter((q) => q.kind === "credential"),
 	).toEqual([]);
 });
+
+it("refuses sealing ANCHARR_DOCKER_RESTART_TOKEN into a Docker setup credential slot", async () => {
+	const h = await hub();
+	const run = h.newRun();
+	const restartToken = "synthetic-setup-restart-key-".padEnd(44, "w");
+	const distinctToken = "synthetic-setup-read-key-".padEnd(44, "r");
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", restartToken);
+	const { item: work } = h.store.upsertWork(
+		run.id,
+		"docker:192.168.10.20:2377",
+		{
+			kind: "candidate",
+			driver: "docker",
+			ip: "192.168.10.20",
+			port: 2377,
+			label: "Docker Proxy",
+			confidence: 0.9,
+			detail: {},
+		},
+	);
+	const slotId = h.credentials.requestCredentialSlot({
+		runId: run.id,
+		workId: work.id,
+		questionId: null,
+		driver: "docker",
+		baseUrl: "http://192.168.10.20:2377",
+		tlsKeySha256: null,
+	});
+	expect(() =>
+		h.credentials.fillCredential(run.id, slotId, {
+			token: `Bearer ${restartToken}==`,
+		}),
+	).toThrow(/must differ/);
+	expect(h.store.readCredentialSlot(slotId)?.filled).toBe(false);
+	expect(
+		h.credentials.fillCredential(run.id, slotId, { token: distinctToken }),
+	).toEqual({ reference: slotId });
+});

@@ -882,3 +882,125 @@ it("excludes logs from AI and MCP context by default and includes them only for 
 	expect(logMessage?.role).toBe("user");
 	expect(joinedPrompts).not.toContain(logCanaryA);
 });
+
+const LOGS_RESTART_TOKEN = "synthetic-logs-restart-key-".padEnd(44, "w");
+const LOGS_READ_TOKEN = "synthetic-logs-read-key-".padEnd(44, "r");
+
+it.each([
+	["the same", LOGS_RESTART_TOKEN, LOGS_RESTART_TOKEN],
+	["padded in front", LOGS_RESTART_TOKEN, `  ${LOGS_RESTART_TOKEN}`],
+	["padded behind", LOGS_RESTART_TOKEN, `${LOGS_RESTART_TOKEN} \t`],
+	["behind a scheme", LOGS_RESTART_TOKEN, `Bearer ${LOGS_RESTART_TOKEN}`],
+	["with base64 padding", LOGS_RESTART_TOKEN, `${LOGS_RESTART_TOKEN}==`],
+	[
+		"with padding on the configured restart token",
+		`  ${LOGS_RESTART_TOKEN}==  `,
+		LOGS_RESTART_TOKEN,
+	],
+])("blocks Docker container log requests before sending Authorization on token conflict (%s)", async (_, configuredRestart, savedRead) => {
+	const { seedDockerProvider, callLogs, db, schema } = await setup();
+	const logged = (["log", "info", "warn", "error", "debug"] as const).map(
+		(level) => vi.spyOn(console, level).mockImplementation(() => undefined),
+	);
+	seedDockerProvider("dock-conflict", { token: savedRead });
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", configuredRestart);
+
+	const syntheticFetch = vi.fn<typeof fetch>(() =>
+		Promise.reject(new Error("Should never contact Docker on token conflict")),
+	);
+	const res = await callLogs(
+		dockerLogsPath("dock-conflict", CONTAINER_A, 50),
+		"admin",
+		{ deps: { fetchImpl: syntheticFetch } },
+	);
+	expect(res.status).toBe(409);
+	const body = await res.text();
+	expect(body).toContain("must differ");
+	expect(syntheticFetch).not.toHaveBeenCalled();
+
+	// Hub AI selected-container log path also refuses before any Docker request.
+	const { handleAISettings, chatConfig } = await import(
+		"#/lib/ai/settings.server"
+	);
+	const aiProvider = await import("#/lib/ai/provider.server");
+	const fake = fakeText();
+	vi.spyOn(aiProvider, "resolveByokAdapter").mockReturnValue(fake);
+	const { handleAIChat } = await import("#/lib/ai/chat.server");
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({ data: [{ id: "gpt-4o-mini" }] }),
+	);
+	fake.setResponses([{ text: "OK" }]);
+	const settingsChecked = await handleAISettings(
+		new Request(`${testOrigin}/api/ai/settings?test`, {
+			method: "POST",
+			headers: sessionHeaders("admin"),
+			body: JSON.stringify({
+				provider: "openai",
+				model: "gpt-4o-mini",
+				cloudContextAllowed: true,
+				apiKey: "synthetic-ai-key",
+			}),
+		}),
+	);
+	expect(settingsChecked.status).toBe(200);
+	expect(await settingsChecked.json()).toMatchObject({ ok: true });
+	const { provider, model, ollamaOrigin } = chatConfig();
+	const chatRes = await handleAIChat(
+		new Request(`${testOrigin}/api/ai/chat`, {
+			method: "POST",
+			headers: sessionHeaders("admin"),
+			body: JSON.stringify({
+				threadId: "t-conflict",
+				runId: "r-conflict",
+				messages: [{ id: "m-1", role: "user", content: "Check jellyfin logs" }],
+				tools: [],
+				context: [],
+				forwardedProps: {
+					provider,
+					model,
+					ollamaOrigin,
+					[CONTAINER_LOGS_FIELD]: {
+						providerId: "dock-conflict",
+						containerId: CONTAINER_A,
+					},
+				},
+			}),
+		}),
+		{ dockerLogs: { fetchImpl: syntheticFetch } },
+	);
+	expect(chatRes.status).toBe(409);
+	const chatBody = await chatRes.text();
+	expect(chatBody).toContain("must differ");
+	expect(syntheticFetch).not.toHaveBeenCalled();
+
+	const observable = JSON.stringify([
+		body,
+		chatBody,
+		db.select().from(schema.auditLog).all(),
+		logged.map(({ mock }) => mock.calls.map((c) => c.map(String))),
+	]);
+	expect(observable).not.toContain(LOGS_RESTART_TOKEN);
+	expect(observable).not.toContain(savedRead);
+});
+
+it("preserves normal Docker container log reads when read and restart tokens are distinct", async () => {
+	const { seedDockerProvider, callLogs } = await setup();
+	seedDockerProvider("dock-distinct", { token: LOGS_READ_TOKEN });
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", LOGS_RESTART_TOKEN);
+
+	const seenAuth: Array<string | null> = [];
+	const syntheticFetch = vi.fn<typeof fetch>(async (_input, init) => {
+		seenAuth.push(new Headers(init?.headers).get("authorization"));
+		return new Response("2026-12-28T00:00:00Z jellyfin ready\n");
+	});
+	const res = await callLogs(
+		dockerLogsPath("dock-distinct", CONTAINER_A, 50),
+		"admin",
+		{ deps: { fetchImpl: syntheticFetch } },
+	);
+	expect(res.status).toBe(200);
+	const body = (await res.json()) as DockerContainerLogsResponse;
+	expect(body.lines).toEqual(["2026-12-28T00:00:00Z jellyfin ready"]);
+	expect(syntheticFetch).toHaveBeenCalledTimes(1);
+	expect(seenAuth).toEqual([`Bearer ${LOGS_READ_TOKEN}`]);
+});

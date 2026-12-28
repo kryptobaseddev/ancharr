@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { macAddress } from "#/lib/discovery/identity";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { readDockerStats } from "./docker-stats.server";
+import { assertDistinctDockerReadToken } from "./docker-token.server";
 import { readOwnHost } from "./host-vitals.server";
 import { readNas } from "./nas.server";
 import {
@@ -676,6 +677,7 @@ async function docker(
 	request: ProviderRequest,
 	onVitals: Parameters<ProviderReader>[3],
 ) {
+	assertDistinctDockerReadToken(token);
 	const auth = bearer(token);
 	const [answer, own] = await Promise.all([
 		request("/containers/json?all=1", auth),

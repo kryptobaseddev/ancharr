@@ -501,6 +501,45 @@ export function readJob(id: string) {
 		.get();
 }
 
+/** The stored job this approval is for, if it can still be decided. Run it inside a transaction. */
+function openApproval(
+	id: string,
+	planHash: string,
+): ActionFailure | { replay: ReturnType<typeof jobReceipt> } | { row: Job } {
+	const row = db.select().from(jobs).where(eq(jobs.id, id)).get();
+	if (!row || planHash !== row.planHash)
+		return new ActionFailure(409, "Approval does not match");
+	if (row.status === "succeeded") return { replay: jobReceipt(row) };
+	if (row.status !== "pending")
+		return new ActionFailure(409, "Plan is no longer pending");
+	if (row.expiresAt.getTime() <= Date.now()) return closeJob(id, "expired");
+	return { row };
+}
+
+function refuseApproval(id: string, failure: ActionFailure): never {
+	auditAction(
+		"ui",
+		"actions.approve",
+		failure.status === 500 ? "error" : "denied",
+		id,
+	);
+	throw failure;
+}
+
+/**
+ * Refuse a wrong, decided or expired approval before anything is read for it. It consumes nothing:
+ * claimAction checks all of this again.
+ */
+export function checkApproval(id: string, planHash: string) {
+	const result = db.transaction(() => openApproval(id, planHash), {
+		behavior: "immediate",
+	});
+	if (result instanceof ActionFailure) return refuseApproval(id, result);
+	if ("replay" in result) return result;
+	const { action, actor, inputJson } = result.row;
+	return { pending: { action, actor, inputJson } };
+}
+
 /**
  * Consume an approval for an effect outside SQLite. Checks the same hash, expiry and revision as
  * approveAction against a plan rebuilt from freshly fetched state, then moves the job to running.
@@ -516,14 +555,10 @@ export function claimAction(
 	| { replay: ReturnType<typeof jobReceipt> } {
 	const result = db.transaction(
 		() => {
-			const row = db.select().from(jobs).where(eq(jobs.id, id)).get();
-			if (!row || planHash !== row.planHash)
-				return new ActionFailure(409, "Approval does not match");
-			if (row.status === "succeeded") return { replay: jobReceipt(row) };
-			if (row.status !== "pending")
-				return new ActionFailure(409, "Plan is no longer pending");
+			const open = openApproval(id, planHash);
+			if (open instanceof ActionFailure || "replay" in open) return open;
+			const { row } = open;
 			const { expiresAt } = row;
-			if (expiresAt.getTime() <= Date.now()) return closeJob(id, "expired");
 			try {
 				const operation = identity(
 					resolve(row.action, JSON.parse(row.inputJson), row.actor),
@@ -557,15 +592,7 @@ export function claimAction(
 		},
 		{ behavior: "immediate" },
 	);
-	if (result instanceof ActionFailure) {
-		auditAction(
-			"ui",
-			"actions.approve",
-			result.status === 500 ? "error" : "denied",
-			id,
-		);
-		throw result;
-	}
+	if (result instanceof ActionFailure) return refuseApproval(id, result);
 	return result;
 }
 

@@ -11,6 +11,7 @@ const MINUTE = 60_000;
 const SECRET = "synthetic-dns-secret-999";
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
 });
@@ -509,4 +510,80 @@ it("keeps one-click Check working and rejects invalid intervals", async () => {
 			})
 		).status,
 	).toBe(404);
+});
+
+it("blocks scheduled Docker polls before any request when saved token conflicts with ANCHARR_DOCKER_RESTART_TOKEN, while distinct tokens succeed", async () => {
+	const restartToken = "synthetic-scheduled-restart-key-".padEnd(44, "w");
+	const distinctReadToken = "synthetic-scheduled-read-key-".padEnd(44, "r");
+	const { call, save, readInfra, scheduler, config, audits } = await setup(
+		async () => [
+			{
+				id: "container:abcdef012345",
+				name: "jellyfin",
+				kind: "container",
+				status: "running",
+			},
+		],
+	);
+	const logged = (["log", "info", "warn", "error", "debug"] as const).map(
+		(level) => vi.spyOn(console, level).mockImplementation(() => undefined),
+	);
+
+	// Save conflicting Docker token before restart token is configured.
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", undefined);
+	const conflictingId = await save({
+		driver: "docker",
+		name: "Conflicting Docker",
+		baseUrl: "http://192.168.10.20:2377",
+		token: `Bearer ${restartToken}==`,
+	});
+	await call("POST", {
+		action: "schedule",
+		id: conflictingId,
+		intervalMinutes: 15,
+	});
+
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", restartToken);
+
+	// Save a distinct-token Docker connection under the same restart token.
+	const distinctId = await save({
+		driver: "docker",
+		name: "Distinct Docker",
+		baseUrl: "http://192.168.10.21:2377",
+		token: distinctReadToken,
+	});
+	await call("POST", {
+		action: "schedule",
+		id: distinctId,
+		intervalMinutes: 15,
+	});
+
+	scheduler.start();
+	await vi.advanceTimersByTimeAsync(16 * MINUTE);
+
+	// Only the distinct Docker connection invoked the reader; conflicting connection made zero requests.
+	expect(readInfra).toHaveBeenCalledTimes(1);
+	expect(readInfra.mock.calls[0]?.[0]).toMatchObject({
+		driver: "docker",
+		baseUrl: "http://192.168.10.21:2377",
+		token: distinctReadToken,
+	});
+	expect(config(conflictingId).reading).toMatchObject({
+		ok: false,
+		trigger: "scheduled",
+		detail: expect.stringContaining("must differ"),
+		items: [],
+	});
+	expect(config(conflictingId).schedule.failures).toBe(1);
+	expect(config(distinctId).reading).toMatchObject({
+		ok: true,
+		trigger: "scheduled",
+	});
+
+	const observable = JSON.stringify([
+		config(conflictingId).reading,
+		audits(),
+		logged.map(({ mock }) => mock.calls.map((c) => c.map(String))),
+	]);
+	expect(observable).not.toContain(restartToken);
 });

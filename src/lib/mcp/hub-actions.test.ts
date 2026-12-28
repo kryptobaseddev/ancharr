@@ -383,9 +383,25 @@ it("adds a connection that needs no key at once, and undo removes it", async () 
 		name: "Docker",
 		baseUrl: "http://192.168.1.8:2380",
 	};
-	expect(
-		(await t.ask("connection_save", { ...docker, enterKey: true })).status,
-	).toBe("pending");
+	const pendingDocker = await t.ask("connection_save", {
+		...docker,
+		enterKey: true,
+	});
+	expect(pendingDocker.status).toBe("pending");
+	const restartToken = "synthetic-hub-action-restart-key-".padEnd(44, "w");
+	const distinctToken = "synthetic-hub-action-read-key-".padEnd(44, "r");
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", restartToken);
+	const conflict = await t.approve(pendingDocker.id, {
+		credential: { token: `Bearer ${restartToken}==` },
+	});
+	expect(conflict.status).toBe(409);
+	expect(JSON.stringify(conflict.body)).toContain("must differ");
+	expect(JSON.stringify(conflict.body)).not.toContain(restartToken);
+	expect(t.providers()).toEqual([]);
+	const okDocker = await t.approve(pendingDocker.id, {
+		credential: { token: distinctToken },
+	});
+	expect(okDocker.body.job.status).toBe("succeeded");
 });
 
 it("records unconfirmed knowledge at once with undo, and proposes what the owner confirmed", async () => {

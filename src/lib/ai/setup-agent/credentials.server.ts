@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { dockerRestartTokenConflict } from "#/lib/adapters/docker-token.server";
 import { ProviderError } from "#/lib/adapters/provider-fetch.server";
 import type { Driver } from "#/lib/adapters/providers";
 import {
@@ -99,6 +100,10 @@ export function fillCredential(
 			);
 	} else if (!parsed.data.token) {
 		throw new CredentialFailure(400, "Enter the key or password");
+	}
+	if (slot.driver === "docker") {
+		const conflict = dockerRestartTokenConflict(parsed.data.token);
+		if (conflict) throw new CredentialFailure(409, conflict);
 	}
 	if (
 		!fillCredentialSlot(

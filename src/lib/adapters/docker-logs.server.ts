@@ -15,6 +15,7 @@ import {
 	type DockerLogTruncationReason,
 	UNTRUSTED_LOGS_NOTICE,
 } from "./docker-logs";
+import { assertDistinctDockerReadToken } from "./docker-token.server";
 import { connectionOrigin, type Reach } from "./pinned-fetch.server";
 import {
 	allowedMethodsForDriver,
@@ -542,6 +543,7 @@ export async function readDockerContainerLogs(
 		fetchImpl: deps?.fetchImpl,
 		reach: deps?.reach,
 	});
+	assertDistinctDockerReadToken(saved.credentials.token);
 	const origin = connectionOrigin("docker", row.baseUrl, stored.pin);
 	const secrets = [saved.credentials.token, saved.credentials.identity].filter(
 		(value): value is string => Boolean(value),

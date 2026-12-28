@@ -5,6 +5,10 @@ import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
 // Server-owned: set only from a Better Auth session returned by authorize(), never from input or headers.
 export interface SignedInRequest {
 	readonly userId: string;
+	/** The session object it was opened with. Only authorize() can vouch for it. */
+	readonly session: object;
+	/** The organization this request works in, whatever a step inside it opens. */
+	readonly organization: string;
 	/** The handler has answered. Work it left running no longer speaks for this person. */
 	ended: boolean;
 	/** A streamed answer goes on after the handler returned, and says itself when it is over. */
@@ -50,8 +54,11 @@ export function runAsSignedInUser<T>(
 	fn: () => T,
 	stillAdmin?: () => Promise<boolean>,
 ): T {
+	const organization = organizations.get(session) ?? currentOrganization();
 	const request: SignedInRequest = {
 		userId: session.user.id,
+		session,
+		organization,
 		ended: false,
 		stillAdmin,
 		notes: new Set(),
@@ -64,9 +71,8 @@ export function runAsSignedInUser<T>(
 	};
 	let pending = false;
 	try {
-		const result = runInOrganization(
-			organizations.get(session) ?? currentOrganization(),
-			() => context.run({ request }, fn),
+		const result = runInOrganization(organization, () =>
+			context.run({ request }, fn),
 		);
 		if (result instanceof Promise) {
 			pending = true;
