@@ -207,7 +207,11 @@ function ActivityRow({
 	const openDetails = () => inspect(entry.item.name, entryFields(entry));
 	return (
 		<div className="media-activity-line">
-			<button type="button" className="hub-row min-w-0" onClick={openDetails}>
+			<button
+				type="button"
+				className="hub-row min-w-0"
+				onClick={onAction ?? openDetails}
+			>
 				<span className={`hub-icon ${iconClass}`}>{icon}</span>
 				<span className="min-w-0">
 					<strong className="block truncate">{entry.item.name}</strong>
@@ -253,7 +257,8 @@ export function MediaView({
 	services: HubService[];
 	inspect: Inspect;
 	manage?: () => void;
-	onOpenDownloads: () => void;
+	/** With an entry id, Downloads opens with that transfer selected. */
+	onOpenDownloads: (entryId?: string) => void;
 	onOpenRequests: () => void;
 	onSelectService: (service: HubService) => void;
 	now?: number;
@@ -505,7 +510,7 @@ export function MediaView({
 						<button
 							type="button"
 							className="hub-link"
-							onClick={onOpenDownloads}
+							onClick={() => onOpenDownloads()}
 						>
 							Open queue
 						</button>
@@ -543,7 +548,7 @@ export function MediaView({
 										: entry.item.status
 								}
 								actionLabel="View queue"
-								onAction={onOpenDownloads}
+								onAction={() => onOpenDownloads(entry.id)}
 							/>
 						))}
 						{pendingRequests.slice(0, 5).map((entry) => (
@@ -735,6 +740,7 @@ export function DownloadsView({
 	inspect,
 	manage,
 	onOpenRequests,
+	initialId,
 	now = Date.now(),
 }: {
 	model: MediaConnectionsModel;
@@ -743,6 +749,8 @@ export function DownloadsView({
 	inspect: Inspect;
 	manage?: () => void;
 	onOpenRequests: () => void;
+	/** The transfer the user came from; the first one when it is gone. */
+	initialId?: string;
 	now?: number;
 }) {
 	if (model.isAdmin && onUnauthorized && !model.sample) {
@@ -754,6 +762,7 @@ export function DownloadsView({
 				inspect={inspect}
 				manage={manage}
 				onOpenRequests={onOpenRequests}
+				initialId={initialId}
 				now={now}
 			/>
 		);
@@ -764,6 +773,7 @@ export function DownloadsView({
 			inspect={inspect}
 			manage={manage}
 			onOpenRequests={onOpenRequests}
+			initialId={initialId}
 			now={now}
 		/>
 	);
@@ -776,6 +786,7 @@ function AdminDownloadsView({
 	inspect,
 	manage,
 	onOpenRequests,
+	initialId,
 	now,
 }: {
 	model: MediaConnectionsModel;
@@ -784,6 +795,7 @@ function AdminDownloadsView({
 	inspect: Inspect;
 	manage?: () => void;
 	onOpenRequests: () => void;
+	initialId?: string;
 	now: number;
 }) {
 	const queryClient = useQueryClient();
@@ -1042,6 +1054,7 @@ function AdminDownloadsView({
 			inspect={inspect}
 			manage={manage}
 			onOpenRequests={onOpenRequests}
+			initialId={initialId}
 			now={now}
 		/>
 	);
@@ -1053,6 +1066,7 @@ function DownloadsViewBody({
 	inspect,
 	manage,
 	onOpenRequests,
+	initialId,
 	now = Date.now(),
 }: {
 	model: MediaConnectionsModel;
@@ -1060,6 +1074,7 @@ function DownloadsViewBody({
 	inspect: Inspect;
 	manage?: () => void;
 	onOpenRequests: () => void;
+	initialId?: string;
 	now?: number;
 }) {
 	const { sources, transfers, queueSummaries } = collectDownloads(
@@ -1068,7 +1083,7 @@ function DownloadsViewBody({
 	);
 	const { sources: requestSources, requests: pendingRequests } =
 		collectPendingRequests(model.providers, now);
-	const [selectedId, setSelectedId] = useState<string>();
+	const [selectedId, setSelectedId] = useState(initialId);
 	const selected =
 		transfers.find((entry) => entry.id === selectedId) ?? transfers[0];
 
@@ -2150,8 +2165,8 @@ function entryCount(
 
 interface OverviewSummaryProps {
 	model: MediaConnectionsModel;
-	inspect: Inspect;
-	open: () => void;
+	/** Opens the full page; the queue also passes the entry to select there. */
+	open: (entryId?: string) => void;
 	manage?: () => void;
 	now?: number;
 }
@@ -2161,7 +2176,6 @@ const summaryRows = 3;
 /** Signed-in Overview card (offline screens 14 & 37): streams from saved readings only. */
 export function PlayingSummary({
 	model,
-	inspect,
 	open,
 	manage,
 	now,
@@ -2179,7 +2193,7 @@ export function PlayingSummary({
 					</h2>
 					<CheckedLine sources={sources} />
 				</div>
-				<button type="button" className="hub-link" onClick={open}>
+				<button type="button" className="hub-link" onClick={() => open()}>
 					{playing.length > summaryRows
 						? entryCount(playing, ["stream", "streams"])
 						: "Open media"}
@@ -2195,7 +2209,7 @@ export function PlayingSummary({
 							key={entry.id}
 							type="button"
 							className="hub-row"
-							onClick={() => inspect(name, entryFields(entry))}
+							onClick={() => open()}
 						>
 							<span className="hub-icon" style={{ color }}>
 								<Play aria-hidden />
@@ -2238,7 +2252,6 @@ export function PlayingSummary({
 /** Signed-in Overview card (offline screens 14 & 37): the queue from saved readings only. */
 export function QueueSummary({
 	model,
-	inspect,
 	open,
 	manage,
 	now,
@@ -2256,7 +2269,7 @@ export function QueueSummary({
 					</h2>
 					<CheckedLine sources={sources} />
 				</div>
-				<button type="button" className="hub-link" onClick={open}>
+				<button type="button" className="hub-link" onClick={() => open()}>
 					{transfers.length
 						? entryCount(transfers, ["in queue", "in queue"])
 						: "Open downloads"}
@@ -2279,7 +2292,7 @@ export function QueueSummary({
 							<button
 								type="button"
 								className="hub-row min-w-0"
-								onClick={() => inspect(name, entryFields(entry))}
+								onClick={() => open(entry.id)}
 							>
 								<span className="hub-icon hidden text-(--ancharr-blue) md:grid">
 									<Download aria-hidden />
@@ -2322,7 +2335,7 @@ export function QueueSummary({
 							</span>
 							<button
 								type="button"
-								onClick={open}
+								onClick={() => open(entry.id)}
 								className="hub-link max-md:justify-self-end"
 								aria-label={`View queue for ${name}`}
 							>

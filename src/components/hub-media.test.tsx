@@ -1324,6 +1324,49 @@ it("isolates sample NowPlaying, Queue, and RequestReview with explicit sample la
 	expect(sampleHtml).not.toContain("<iframe");
 });
 
+it("opens the queue at the pressed transfer, and requests, from Media rows", () => {
+	const onOpenDownloads = vi.fn();
+	const onOpenRequests = vi.fn();
+	const inspect = vi.fn();
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<MediaView
+				model={makeModel({ isAdmin: true })}
+				services={kbMediaServices}
+				inspect={inspect}
+				onOpenDownloads={onOpenDownloads}
+				onOpenRequests={onOpenRequests}
+				onSelectService={() => undefined}
+				now={NOW}
+			/>,
+		);
+	});
+	const row = (name: string) => {
+		const found = tree?.root
+			.findAllByProps({ className: "hub-row min-w-0" })
+			.find((button) =>
+				button
+					.findAllByType("strong")
+					.some((title) => title.children.join("") === name),
+			);
+		if (!found) throw new Error(`no row ${name}`);
+		return found;
+	};
+	const { transfers } = collectDownloads(makeModel().providers, NOW);
+	const concert = transfers.find(
+		({ item }) => item.name === "Concert.2026.FLAC",
+	);
+	expect(concert).toBeDefined();
+	expect(concert?.id).not.toBe(transfers[0]?.id);
+	act(() => row("Concert.2026.FLAC").props.onClick());
+	expect(onOpenDownloads.mock.calls).toEqual([[concert?.id]]);
+	act(() => row("Movie request #42").props.onClick());
+	expect(onOpenRequests).toHaveBeenCalledTimes(1);
+	expect(inspect).not.toHaveBeenCalled();
+	act(() => tree?.unmount());
+});
+
 it("gives every signed-in transfer one cell per column, also without a control", () => {
 	let tree: ReactTestRenderer | undefined;
 	act(() => {

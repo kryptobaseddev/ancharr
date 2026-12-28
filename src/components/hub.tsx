@@ -1551,6 +1551,7 @@ export function Workspace({
 		[],
 	);
 	const overlayCloseFocus = useRef<"toggle" | "main" | null>(null);
+	const [openedTransfer, setOpenedTransfer] = useState<string>();
 	const pendingPanel = useRef<
 		{ hash: Page | "welcome"; panel: Panel } | undefined
 	>(undefined);
@@ -2153,6 +2154,10 @@ export function Workspace({
 		window.scrollTo(0, 0);
 		main.current?.focus({ preventScroll: true });
 	}
+	function openDownloads(entryId?: string) {
+		setOpenedTransfer(entryId);
+		go("downloads");
+	}
 	function service(s: HubService) {
 		setPanel({
 			title: s.name,
@@ -2417,7 +2422,6 @@ export function Workspace({
 	);
 	const mediaSummary = {
 		model: connections,
-		inspect,
 		manage: manageConnections,
 	};
 	const emptyOverview =
@@ -2859,10 +2863,7 @@ export function Workspace({
 							) && (
 								<>
 									<PlayingSummary {...mediaSummary} open={() => go("media")} />
-									<QueueSummary
-										{...mediaSummary}
-										open={() => go("downloads")}
-									/>
+									<QueueSummary {...mediaSummary} open={openDownloads} />
 								</>
 							)}
 							<ProviderReadings
@@ -2920,7 +2921,7 @@ export function Workspace({
 							<Queue {...queueProps} open={() => go("downloads")} />
 						) : (
 							<>
-								<QueueSummary {...mediaSummary} open={() => go("downloads")} />
+								<QueueSummary {...mediaSummary} open={openDownloads} />
 								<section className="hub-card">
 									<h2 className="hub-heading">Operational notes</h2>
 									{!facts.length && (
@@ -3328,7 +3329,7 @@ export function Workspace({
 							services={mediaServices}
 							inspect={inspect}
 							manage={manageConnections}
-							onOpenDownloads={() => go("downloads")}
+							onOpenDownloads={openDownloads}
 							onOpenRequests={() => go("requests")}
 							onSelectService={service}
 						/>
@@ -3350,6 +3351,7 @@ export function Workspace({
 							inspect={inspect}
 							manage={manageConnections}
 							onOpenRequests={() => go("requests")}
+							initialId={openedTransfer}
 						/>
 					);
 				return (

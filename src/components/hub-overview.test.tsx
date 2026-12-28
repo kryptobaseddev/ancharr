@@ -211,7 +211,22 @@ async function overview(
 				type === "button" &&
 				String(props.className ?? "").includes("device-back"),
 		);
-	return { words, press, card, location, fetched, storageText, back };
+	const selectedTransfer = () =>
+		shown.root.findAll(
+			({ type, props }) =>
+				typeof type === "string" &&
+				String(props["aria-label"] ?? "").startsWith("Transfer details for"),
+		)[0]?.props["aria-label"];
+	return {
+		words,
+		press,
+		card,
+		location,
+		fetched,
+		storageText,
+		back,
+		selectedTransfer,
+	};
 }
 const playing = "overview-playing";
 const queue = "overview-downloads";
@@ -240,9 +255,29 @@ it("shows what plays and what downloads, for members too, and opens both pages",
 		expect(init?.method ?? "GET").toBe("GET");
 	await view.press(playing, /Open media/);
 	expect(view.location.hash).toBe("#media");
+	const row = await overview(sources);
+	await act(async () =>
+		row.card(playing).findByProps({ className: "hub-row" }).props.onClick(),
+	);
+	expect(row.location.hash).toBe("#media");
 	const again = await overview(sources);
 	await again.press(queue, /View queue for Example Show/);
 	expect(again.location.hash).toBe("#downloads");
+});
+
+it("opens Downloads with the transfer whose row was pressed", async () => {
+	const other = { ...transfer, id: "o", name: "Other Show" };
+	const view = await overview([
+		connection("sabnzbd", "Sab", { items: [transfer, other] }),
+	]);
+	await act(async () =>
+		view
+			.card(queue)
+			.findAllByProps({ className: "hub-row min-w-0" })[1]
+			.props.onClick(),
+	);
+	expect(view.location.hash).toBe("#downloads");
+	expect(view.selectedTransfer()).toBe("Transfer details for Other Show");
 });
 
 it("tells empty, disconnected, unchecked, failed and old readings apart", async () => {
