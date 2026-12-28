@@ -234,16 +234,20 @@ export function StoragePanel({
 	return (
 		<section className="hub-card storage-panel">
 			<div className="flex items-center justify-between gap-2">
-				<button
-					type="button"
-					className="min-w-0 text-left hover:text-primary"
-					onClick={() => select(host)}
-				>
-					<h2 className="hub-heading truncate">{host.name}</h2>
+				<div className="min-w-0">
+					<h2 className="hub-heading">
+						<button
+							type="button"
+							className="block min-h-11 max-w-full truncate text-left hover:text-primary md:min-h-0"
+							onClick={() => select(host)}
+						>
+							{host.name}
+						</button>
+					</h2>
 					<p className="hub-caption mt-1 hidden truncate md:block">
 						{host.os ?? host.role}　·　{host.ip}
 					</p>
-				</button>
+				</div>
 				<span className={warning ? "hub-status warn" : "hub-status"}>
 					{warning
 						? "Check storage"

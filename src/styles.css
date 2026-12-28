@@ -1311,3 +1311,21 @@
 
 @keyframes briefing-pulse { 0% { transform: scale(.92); opacity: .9; } 70%, 100% { transform: scale(1.18); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .briefing-orb::after { animation: none; } }
+
+/* Keyboard users pass the navigation; fingers get 44 px. */
+@layer components {
+  .hub-skip { position: fixed; top: 8px; left: 8px; z-index: 60; min-height: 44px; padding: 0 16px; border-radius: 10px; background: var(--ancharr-accent); color: var(--ancharr-on-accent); font-size: 14px; font-weight: 600; }
+  .hub-skip:not(:focus) { width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  @media (max-width: 767px) {
+    .hub-subnav-tab { min-height: 44px; }
+    .ask-bar { padding-block: 4px; }
+    .ask-bar button[type="submit"], .ask-bar .ask-bar-submit { width: 44px; height: 44px; }
+    .ask-bar .ask-bar-trigger { min-width: 44px; height: 44px; }
+    /* Eight bays stay on one row: the space between them belongs to the buttons. */
+    .hub-bays button { position: relative; overflow: visible; }
+    .hub-bays button::after { content: ""; position: absolute; inset: -1px -4px; }
+  }
+  @media (max-width: 400px) {
+    .hub-bays { gap: 6px; grid-template-columns: repeat(auto-fit, minmax(max(44px, 21%), 1fr)) !important; }
+  }
+}

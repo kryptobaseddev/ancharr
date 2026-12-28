@@ -139,9 +139,10 @@ export const playbooks: Record<Driver | UnsupportedService, Playbook> = {
 	"home-assistant": {
 		keyLocation:
 			"Home Assistant, the owner's Profile, Security, Long-lived access tokens.",
-		reveals: "Entities and their states.",
+		reveals:
+			"Names of devices and scenes, and which devices cannot be reached. Rooms and what devices are doing are read only if the owner turns them on in the connection.",
 		leads: "None.",
-		next: "Suggest a check for unavailable entities.",
+		next: "Suggest a check for devices that cannot be reached. If the token is an administrator's, mention the choice Group devices by room.",
 	},
 	sabnzbd: {
 		keyLocation: "SABnzbd, Config, General, Security, API Key.",

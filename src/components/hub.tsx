@@ -3544,6 +3544,15 @@ export function Workspace({
 			data-desktop-nav={desktopCollapsed ? "collapsed" : "expanded"}
 			data-tablet-nav={tabletOverlayOpen ? "expanded" : "collapsed"}
 		>
+			{/* A button, since the address after # names the screen. */}
+			<button
+				type="button"
+				className="hub-skip"
+				inert={tabletOverlayOpen}
+				onClick={() => main.current?.focus()}
+			>
+				Skip to content
+			</button>
 			{tabletOverlayOpen && (
 				<button
 					type="button"
