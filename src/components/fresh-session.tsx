@@ -7,6 +7,7 @@ import {
 	beginReauth,
 	endReauth,
 	isReauthenticating,
+	refuseReauth,
 	useWorkspaceSession,
 } from "#/lib/session-reauth";
 import { Button } from "./ui/button";
@@ -103,6 +104,7 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 		try {
 			const result = await authClient.signIn.email({ email, password });
 			if (result.error) {
+				refuseReauth();
 				setError(
 					result.error.message ||
 						"Sign in again to confirm this security change.",

@@ -100,6 +100,14 @@ const allowed: Record<string, string> = {
 	"lib/curator/runner.server.ts active": "shared through globalThis",
 	"lib/curator/runner.server.ts deps": "set by tests only",
 	"lib/curator/store.server.ts holder": "marks the running call chain only",
+	"lib/session-reauth.ts held":
+		"browser-only; the session this page keeps during a second-factor challenge, ten minutes at most",
+	"lib/session-reauth.ts ended":
+		"browser-only; whether the hub said the held session is over",
+	"lib/session-reauth.ts stopWatching":
+		"browser-only; removes the listeners of the held page",
+	"lib/session-reauth.ts listeners":
+		"browser-only store subscriptions; a server render never subscribes",
 };
 
 it("keeps no new state in a module variable without a reason", () => {

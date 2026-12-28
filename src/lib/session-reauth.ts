@@ -16,6 +16,8 @@ let held: AuthSession | null = null;
 /** The hub said nobody is signed in while the page was held. */
 let ended = false;
 let stopWatching: (() => void) | undefined;
+/** The hub forgets an unfinished challenge after this long. */
+const HOLD_MS = 10 * 60_000;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -34,9 +36,22 @@ export function beginReauth(session: AuthSession): void {
 	ended = false;
 	// A sign-out here or in another tab is meant, unlike the one the challenge causes.
 	const { signOutMarker } = beginSessionRequest();
-	stopWatching = subscribePrivateOfflineSnapshot(() => {
+	const unsubscribe = subscribePrivateOfflineSnapshot(() => {
 		if (beginSessionRequest().signOutMarker !== signOutMarker) endReauth();
 	});
+	const until = Date.now() + HOLD_MS;
+	const look = () => {
+		if (Date.now() >= until) endReauth();
+	};
+	const timer = setTimeout(endReauth, HOLD_MS);
+	window.addEventListener("focus", look);
+	document.addEventListener("visibilitychange", look);
+	stopWatching = () => {
+		unsubscribe();
+		clearTimeout(timer);
+		window.removeEventListener("focus", look);
+		document.removeEventListener("visibilitychange", look);
+	};
 	notify();
 }
 
@@ -53,10 +68,21 @@ export function endReauth(): void {
 
 export const isReauthenticating = (): boolean => held !== null;
 
-/** What the hub last said about the session: without one the pin goes, but not under a held page. */
-export function noteSession(signedIn: boolean): void {
-	if (held) ended = !signedIn;
-	else if (!signedIn) clearExpectedOrganization();
+/**
+ * Whose session the hub last told of, if any. Without one the pin goes, but not under a held page. The
+ * page is never held against another person who signed in from another tab.
+ */
+export function noteSession(userId: string | null): void {
+	if (held && userId && userId !== held.user.id) {
+		ended = true;
+		endReauth();
+	} else if (held) ended = !userId;
+	else if (!userId) clearExpectedOrganization();
+}
+
+/** The password was refused, so the old session was not replaced and the page follows it again. */
+export function refuseReauth(): void {
+	if (!ended) endReauth();
 }
 
 export function useReauthenticating(): boolean {

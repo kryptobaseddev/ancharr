@@ -59,7 +59,13 @@ const user = {
 function syntheticHub() {
 	const hub = {
 		session: { id: "s1", organization: "cabin", fresh: true } as
-			| { id: string; organization: string; fresh: boolean }
+			| {
+					id: string;
+					organization: string;
+					fresh: boolean;
+					/** Somebody else than the owner. */
+					by?: typeof user;
+			  }
 			| undefined,
 		memberOf: ["home", "cabin"],
 		offline: false,
@@ -86,11 +92,11 @@ function syntheticHub() {
 							session: {
 								id: session.id,
 								token: session.id,
-								userId: user.id,
+								userId: (session.by ?? user).id,
 								expiresAt: "2099-01-01T00:00:00.000Z",
 								activeOrganizationId: session.organization,
 							},
-							user,
+							user: session.by ?? user,
 							access: {
 								canManageUsers: false,
 								organization: {
@@ -442,4 +448,52 @@ it("the account page keeps its place through the challenge and then shows the se
 	expect(page()).not.toContain("Confirm it’s you");
 	expect(hub.session).toMatchObject({ id: "s2", organization: "cabin" });
 	expect(reload).not.toHaveBeenCalled();
+});
+
+/** The page asks the hub about the session again, as it does on focus. */
+async function readSessionAgain() {
+	const { authClient } = await import("#/lib/auth-client");
+	await act(async () => authClient.$store.atoms.session.get().refetch());
+	await settle();
+}
+
+it("a page left at the challenge closes once the hub has forgotten it", async () => {
+	await revocationAtChallenge();
+	const later = Date.now() + 10 * 60_000 + 1;
+	const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+	await act(async () => {
+		for (const listener of windowListeners.get("focus") ?? []) listener({});
+	});
+	clock.mockRestore();
+	await settle();
+	expect(page()).not.toContain(secret);
+	expect(page()).not.toContain("Issue MCP key");
+	expect(pin()).toBeNull();
+});
+
+it("a refused password does not keep the page open after the session ends", async () => {
+	const hub = await open("admin", false);
+	await shows("Issue MCP key");
+	await submit({ name: "name" }, "first");
+	await shows("Confirm it’s you");
+	await submit({ id: "fresh-password" }, "wrong");
+	await shows("Wrong password");
+	expect(page()).toContain("Issue MCP key");
+	hub.session = undefined;
+	await readSessionAgain();
+	expect(page()).not.toContain("Issue MCP key");
+});
+
+it("another person who signs in from another tab gets their own page and organization", async () => {
+	const hub = await revocationAtChallenge();
+	hub.session = {
+		id: "s3",
+		organization: "home",
+		fresh: true,
+		by: { ...user, id: "other", email: "other@example.test" },
+	};
+	await readSessionAgain();
+	expect(page()).not.toContain(secret);
+	expect(pin()).toBe("home");
+	expect(hub.writes).toEqual([]);
 });

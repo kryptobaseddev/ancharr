@@ -148,13 +148,14 @@ export const authClient = createAuthClient({
 					.json()
 					.catch(() => undefined)) as
 					| {
+							user?: { id?: string };
 							access?: {
 								organization?: { id?: unknown } | null;
 							} | null;
 					  }
 					| null
 					| undefined;
-				if (data !== undefined) noteSession(data !== null);
+				if (data !== undefined) noteSession(data?.user?.id ?? null);
 				if (data !== null)
 					initializeExpectedOrganization(data?.access?.organization?.id);
 			}
