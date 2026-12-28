@@ -118,6 +118,18 @@ describe("T007 production client-bundle boundary check", () => {
 
 	it.each([
 		[
+			"TanStack Devtools module",
+			'import { TanStackDevtools } from "@tanstack/react-devtools";',
+			"devtools",
+			"tanstack-devtools-module",
+		],
+		[
+			"minified TanStack Devtools runtime marker",
+			'document.body.dataset.devtools = "tanstack-devtools";',
+			"devtools",
+			"tanstack-devtools-runtime",
+		],
+		[
 			"server adapter module path",
 			'import "./adapters/registry.server";',
 			"adapter-module",

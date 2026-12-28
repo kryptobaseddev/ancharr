@@ -501,13 +501,14 @@ Keep the tracked `.npmrc` and `pnpm-workspace.yaml`. The `allowBuilds` list perm
 - **Input and navigation:** Form owns Add Device drafts and validation. Hotkeys owns workspace shortcuts and preserves local form keyboard behavior.
 - **AI content:** AI streams chat. Markdown renders assistant text with raw HTML and images disabled. Highlight lazy-loads code tokens after a fence completes.
 - **Visualization:** Charts renders Network service counts with an exact HTML table fallback.
-- **State and tooling:** Store provides internal state for AI, Table, and Pacer. Intent discovers package-provided skills. Oracles checks page navigation in tests. Devtools run only in development and are excluded from production.
+- **Runtime and client state:** Store owns each Workspace's desktop rail preference with deterministic SSR markup and restores local storage after hydration. It also provides internal state for AI, Table, and Pacer.
+- **Development tooling:** Devtools run only in development; `pnpm check:client-bundle` asserts their exclusion from real production browser output, including compressed assets. CLI inspects catalogs and documentation, Intent discovers package-provided skills, and Oracles checks page navigation in tests. These three are developer tools, not app runtime libraries.
 
 See the [TanStack CLI documentation](https://tanstack.com/cli/latest/docs/overview), [Intent documentation](https://tanstack.com/intent/latest/docs/overview), and [Nitro v3 documentation](https://v3.nitro.build/) for current workflows. Installed package types are the final API authority, especially for v0 libraries.
 
 ### Inspect catalogs and docs as JSON
 
-The TanStack CLI is a pinned development dependency, so `pnpm install` brings it along. The app and its image do not use it. It still pulls versions of [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) and [diff](https://github.com/advisories/GHSA-73rr-hh4g-fpgx) with known advisories. Run it only with trusted inputs, in a checkout without credentials.
+The TanStack CLI is a pinned development dependency, so `pnpm install` brings it along. The app and its image do not use it. It still pulls versions of [Zod](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) and [diff](https://github.com/advisories/GHSA-73rr-hh4g-fpgx) with known advisories. Run it only with trusted inputs, in a checkout without credentials. CLI `0.73.7`, the current upstream release, still allows the locked Zod `3.25.76` and diff `7.0.0`; compatible remediation requires upstream ranges admitting Zod `4.6.6` or later and diff `8.0.3` or later. Do not hide these findings with a package override.
 
 ```bash
 pnpm exec tanstack libraries --json
@@ -518,7 +519,7 @@ pnpm exec tanstack search-docs "server functions" --library start --framework re
 pnpm exec tanstack doc start framework/react/guide/server-functions --json
 ```
 
-CLI `0.72.16` reported a partner-schema mismatch for `ecosystem --json`. Use the verified [official partners API](https://tanstack.com/api/data/partners) when that occurs.
+CLI `0.73.6` still reports a partner-schema mismatch for `ecosystem --json`. Use the verified [official partners API](https://tanstack.com/api/data/partners) when that occurs.
 
 ```bash
 curl -fsSL https://tanstack.com/api/data/partners
@@ -530,7 +531,7 @@ The CLI installs dependencies, updates the lockfile, runs Intent setup, and can 
 
 ### Evaluate library fit before adding dependencies
 
-- **TanStack Redact:** Redact provides an alternative React runtime. Ancharr's current runtime already supports the app.
+- **TanStack Redact:** The [current Start integration](https://tanstack.com/redact/latest/docs/start) supports the app's hydration, portals, Suspense, transitions, deferred values, and external stores. Redact remains absent until its production build and responsive first-owner journey pass. Its synchronous rendering does not provide time slicing or interruptible renders; verify direct loads, navigation, and forms before adoption.
 - **TanStack Config:** It supports library publishing and maintenance. Ancharr's application tooling already covers these needs.
 
 ---

@@ -11,7 +11,8 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
  *   1. Server-only adapter modules, endpoints, and Node/DB runtime imports
  *   2. ANCHARR_MASTER_KEY env accesses and secret-sealing helpers/primitives
  *   3. Server-only provider credential storage/wire fields and decoders
- *   4. Any synthetic canary strings supplied for build verification
+ *   4. TanStack Devtools modules and runtime markers
+ *   5. Any synthetic canary strings supplied for build verification
  *
  * Also checks non-test client source entrypoints for forbidden value imports of
  * server-only modules and verifies synthetic canaries never live under `src/`.
@@ -46,6 +47,20 @@ export const DEFAULT_CANARY_ENV_KEYS = [
 ];
 
 export const BUNDLE_RULES = [
+	{
+		id: "tanstack-devtools-module",
+		category: "devtools",
+		description: "TanStack Devtools module specifier",
+		pattern:
+			/@tanstack\/(?:react-(?:devtools|query-devtools|router-devtools)|devtools(?:-event-client)?)/,
+	},
+	{
+		id: "tanstack-devtools-runtime",
+		category: "devtools",
+		description: "TanStack Devtools component or browser runtime marker",
+		pattern:
+			/\b(?:AncharrDevtools|TanStackDevtools|TanStackRouterDevtoolsPanel|ReactQueryDevtoolsPanel)\b|\bdata-tsd-source\b|\btanstack-devtools\b/,
+	},
 	{
 		id: "server-adapter-module-path",
 		category: "adapter-module",

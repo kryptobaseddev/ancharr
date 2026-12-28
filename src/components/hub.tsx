@@ -63,6 +63,7 @@ import type {
 	ContainerLogTarget,
 	ServiceSuggestion,
 } from "./container-inventory-model";
+import { useDesktopNavigation } from "./desktop-navigation-store";
 import {
 	type DeviceReceipt,
 	matchNasProviders,
@@ -217,33 +218,10 @@ const ACCOUNT_DESCRIPTIONS: Record<AccountPage, string> = {
 	admin: "Users and scoped agent keys",
 };
 
-const DESKTOP_NAV_STORAGE_KEY = "ancharr.desktopNavCollapsed";
 const TABLET_MEDIA_QUERY = "(min-width: 768px) and (max-width: 1023.98px)";
 const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
 
 type NavViewport = "mobile" | "tablet" | "desktop";
-
-function readDesktopNavCollapsed(): boolean {
-	try {
-		return (
-			typeof window !== "undefined" &&
-			window.localStorage.getItem(DESKTOP_NAV_STORAGE_KEY) === "true"
-		);
-	} catch {
-		return false;
-	}
-}
-
-function writeDesktopNavCollapsed(collapsed: boolean): void {
-	try {
-		window.localStorage.setItem(
-			DESKTOP_NAV_STORAGE_KEY,
-			collapsed ? "true" : "false",
-		);
-	} catch {
-		// Ignore unavailable or restricted storage (private browsing, quota).
-	}
-}
 
 function resolveNavViewport(): NavViewport {
 	if (typeof window === "undefined" || typeof window.matchMedia !== "function")
@@ -1546,9 +1524,8 @@ export function Workspace({
 	const handoffSeq = useRef(0);
 	const [navViewport, setNavViewport] =
 		useState<NavViewport>(resolveNavViewport);
-	const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(
-		readDesktopNavCollapsed,
-	);
+	const { collapsed: desktopCollapsed, toggle: toggleDesktopNavigation } =
+		useDesktopNavigation();
 	const [tabletExpanded, setTabletExpanded] = useState(false);
 	const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 	const main = useRef<HTMLElement>(null);
@@ -2126,11 +2103,7 @@ export function Workspace({
 			}
 			return;
 		}
-		setDesktopCollapsed((prev) => {
-			const next = !prev;
-			writeDesktopNavCollapsed(next);
-			return next;
-		});
+		toggleDesktopNavigation();
 	}
 
 	function go(
