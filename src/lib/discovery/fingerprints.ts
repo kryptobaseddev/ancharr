@@ -390,8 +390,8 @@ const caddyUpstreams: Rule = {
  *
  * technitium      /api/zones/list answers invalid-token with an errorMessage
  * pihole          /api/auth reports the session state and the time taken
- * adguard         /login.html serves AdGuard Home's public login markup (assets/safari-pinned-tab.svg
- *                 with #67B279 and assets/apple-touch-icon-180x180.png), or /control/status returns ServerStatus JSON
+ * adguard         /login.html serves AdGuard Home's public legacy or client_v2 login markup;
+ *                 /control/status returns ServerStatus JSON when authentication is off
  * npm             /api/ answers status OK with a version
  * caddy           /reverse_proxy/upstreams on the admin API (never /config/); the Server
  *                 header alone is a proxy with no driver
@@ -635,12 +635,11 @@ export const fingerprints: readonly Fingerprint[] = [
 	},
 	supported("adguard", [3000, 80], true, [
 		title("/", /AdGuard Home/i, 0.75),
-		// Real AdGuard Home client/public/login.html has <title>Login</title> and no "AdGuard Home" text,
-		// while private paths (/, /control/status, and unknown paths) share the same 302/401/403 auth gate.
-		// Its public /login.html always carries AdGuard's pinned-tab mask-icon (#67B279) and touch icon assets.
+		// Legacy client/public/login.html and client_v2/public/login.html (v0.107.79+) are public;
+		// /control/status and unknown private paths require auth when users are configured.
 		{
 			path: "/login.html",
-			rule: "/login.html serves AdGuard Home login assets (#67B279 mask-icon and touch icon)",
+			rule: "/login.html serves AdGuard Home legacy login assets (#67B279 mask-icon and touch icon)",
 			weight: 0.85,
 			specific: true,
 			test: (r) =>
@@ -650,6 +649,20 @@ export const fingerprints: readonly Fingerprint[] = [
 				) &&
 				/href=["']assets\/apple-touch-icon-180x180\.png["']/i.test(r.untitled)
 					? "safari-pinned-tab.svg#67B279"
+					: null,
+		},
+		{
+			path: "/login.html",
+			rule: "/login.html serves AdGuard Home client_v2 login assets",
+			weight: 0.85,
+			specific: true,
+			test: (r) =>
+				r.status === 200 &&
+				r.title?.trim() === "Login" &&
+				/href=["']assets\/apple-touch-icon\.png["']/i.test(r.untitled) &&
+				/href=["']assets\/favicon\.svg["']/i.test(r.untitled) &&
+				/href=["']assets\/favicon\.ico["']/i.test(r.untitled)
+					? "client_v2 apple-touch-icon.png and favicons"
 					: null,
 		},
 		json(

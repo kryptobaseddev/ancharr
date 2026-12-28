@@ -1091,10 +1091,7 @@ export async function pollProvider(
 					stored.credentialsEnc,
 					sealedFor(id, origin, stored.pin),
 				);
-		const secrets = [credentials.token].filter((value): value is string =>
-			Boolean(value),
-		);
-		const errorSecrets = [credentials.token, credentials.identity].filter(
+		const secrets = [credentials.token, credentials.identity].filter(
 			(value): value is string => Boolean(value),
 		);
 		const config: ProviderConfig = {
@@ -1149,7 +1146,7 @@ export async function pollProvider(
 		} catch (error) {
 			const detail =
 				error instanceof ProviderError
-					? redactSecrets(error.message, errorSecrets)
+					? redactSecrets(error.message, secrets)
 					: "Provider check failed";
 			noAnswer = error instanceof ProviderError && error.noAnswer;
 			reading = {

@@ -1152,11 +1152,15 @@ it("resolves known AdGuard answers and leaves unknown A answers unresolved", () 
 			rewrite("missing-target.home.lan", "CNAME nowhere.home.lan", "CNAME"),
 		]),
 	];
-	input.discovery.leads.push(lead("missing-target.home.lan", [A(7)]));
+	input.discovery.leads.push(
+		lead("missing-target.home.lan", [A(7)]),
+		lead("v6.home.lan", [A(8)]),
+	);
 	const view = buildView(input);
 	expect(view.fromRecords("alias.home.lan")?.addresses).toEqual([A(5)]);
 	expect(view.fromRecords("empty.home.lan")?.addresses).toEqual([]);
-	expect(view.fromRecords("v6.home.lan")).toBeNull();
+	expect(view.fromRecords("v6.home.lan")?.addresses).toEqual([]);
+	expect(view.resolve("v6.home.lan")?.addresses).toEqual([]);
 	expect(view.fromRecords("loop-a.home.lan")).toBeNull();
 	expect(view.fromRecords("missing-target.home.lan")).toBeNull();
 	expect(view.resolve("missing-target.home.lan")?.addresses).toEqual([A(7)]);
@@ -1186,6 +1190,25 @@ it("does not turn unknown AdGuard A answers into topology warnings", () => {
 	const found = assessTopology(input);
 	expect(byCode(found, "route-name-missing-in-dns")).toEqual([]);
 	expect(byCode(found, "dns-servers-disagree")).toEqual([]);
+});
+
+it("leaves empty DNS answers out of server address comparisons", () => {
+	const input = homelab();
+	input.connections = [
+		connection("dns-1", "technitium", `http://${A(2)}:5380`, [
+			zone(),
+			record("empty.home.lan", A(5)),
+		]),
+		connection("adguard-1", "adguard", A(2), [
+			{
+				...record("empty.home.lan", "Preserve upstream AAAA records"),
+				status: "exception",
+				labels: { type: "AAAA", exception: "true" },
+			},
+			record("other.home.lan", A(6)),
+		]),
+	];
+	expect(byCode(assessTopology(input), "dns-servers-disagree")).toEqual([]);
 });
 
 it("counts AdGuard and Traefik once per host across candidate ports", () => {

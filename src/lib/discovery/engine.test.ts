@@ -1210,9 +1210,9 @@ it("names services from their API answers when the page says little", async () =
 					: path === "/login.html"
 						? page(
 								"Login",
-								'<head><link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon-180x180.png" /><link rel="mask-icon" href="assets/safari-pinned-tab.svg" color="#67B279"></head><div id="root"></div>',
+								'<head><link rel="apple-touch-icon" href="assets/apple-touch-icon.png" /><link rel="icon" type="image/svg+xml" href="assets/favicon.svg" /><link rel="icon" type="image/x-icon" href="assets/favicon.ico" /></head><div id="root"></div>',
 							)
-						: page("Forbidden", "", 403),
+						: page("Unauthorized", "", 401),
 			3000,
 		),
 		[lan(6)]: web(
@@ -1250,7 +1250,7 @@ it("names services from their API answers when the page says little", async () =
 		"bazarr",
 	]);
 
-	// A generic /login.html page without AdGuard Home's public asset markers is never claimed.
+	// A generic login page without AdGuard Home's complete public asset markers is never claimed.
 	const genericLogin = await runDiscovery({
 		scope: lanScope("192.168.1.0/28"),
 		seeds: [],
@@ -1261,7 +1261,10 @@ it("names services from their API answers when the page says little", async () =
 					path === "/"
 						? page("", "", 302, { location: "/login.html" })
 						: path === "/login.html"
-							? page("Login", '<div id="root"></div>')
+							? page(
+									"Login",
+									'<head><link rel="apple-touch-icon" href="assets/apple-touch-icon.png" /><link rel="icon" type="image/svg+xml" href="assets/favicon.svg" /></head><div id="root"></div>',
+								)
 							: page("Forbidden", "", 403),
 				3000,
 			),

@@ -682,7 +682,9 @@ export async function connectCandidate(
 	const ref =
 		reference ??
 		unusedFilledSlotFor(ctx.run.id, work.id, { baseUrl }) ??
-		(!known ? filledSlotFor(ctx.run.id, work.id, { baseUrl }) : null) ??
+		(!known || refusedKey !== null
+			? filledSlotFor(ctx.run.id, work.id, { baseUrl })
+			: null) ??
 		undefined;
 	if (known && !refusedKey && !ref) return { providerId: known, ok: false };
 	const book = playbooks[work.driver];
@@ -803,7 +805,7 @@ export function askCredential(ctx: ToolContext, work: WorkItem): string {
 	if (awaitsLook(work, target)) throw new ToolDenied(notLooked);
 	const origin = target.baseUrl;
 	const tlsKeySha256 = target.pin?.tlsKeySha256 ?? null;
-	// One card per work item, origin and key: a changed key or origin gets a new card.
+	// Card identity stays stable per work item, origin and key; a failed attempt gets a fresh card.
 	const key = `cred:${work.id}:${createHash("sha256")
 		.update(`${origin}|${tlsKeySha256 ?? ""}`)
 		.digest("hex")
@@ -812,11 +814,14 @@ export function askCredential(ctx: ToolContext, work: WorkItem): string {
 		.filter((q) => q.kind === "credential" && q.workId === work.id)
 		.at(-1);
 	const refusedKey = (work.detail.refusedTlsKey as string | null) ?? null;
+	const failed =
+		Boolean(work.detail.providerId) && work.detail.connected === false;
 	const alsoAt = sameProductAt(ctx.run.id, work);
 	// A scan that saw another certificate key does not replace a card: it may be a renewal.
 	if (
 		earlier?.credential?.origin === origin &&
 		earlier.status !== "dismissed" &&
+		!(failed && earlier.status === "answered") &&
 		(!refusedKey || earlier.credential.tlsKeySha256 !== refusedKey)
 	) {
 		refreshCard(earlier, alsoAt);
@@ -842,28 +847,32 @@ export function askCredential(ctx: ToolContext, work: WorkItem): string {
 		previousKey && previousKey !== tlsKeySha256
 			? " The device at this address now shows a different certificate key than before. Enter the key only if you expected that change."
 			: "";
-	const { question, created } = askQuestion(ctx.run.id, key, {
-		batch: batchFor(ctx),
-		kind: "credential",
-		prompt:
-			`${cardOpening(work.driver, origin, alsoAt)} ${book.keyLocation ?? ""}${plain}${viaOverseerr}${moved}`.trim(),
-		choices: [
-			{ id: "provide", label: "Enter the key on the secure card" },
-			{ id: "skip", label: "Skip this service" },
-		],
-		allowText: false,
-		workId: work.id,
-		credential: {
-			driver: work.driver,
-			origin,
-			tlsKeySha256,
-			previousOrigin:
-				changed && changed.origin !== origin ? changed.origin : null,
-			previousTlsKeySha256:
-				previousKey && previousKey !== tlsKeySha256 ? previousKey : null,
-			sameProductAt: alsoAt,
+	const { question, created } = askQuestion(
+		ctx.run.id,
+		failed && earlier?.status === "answered" ? `${key}:${earlier.id}` : key,
+		{
+			batch: batchFor(ctx),
+			kind: "credential",
+			prompt:
+				`${cardOpening(work.driver, origin, alsoAt)} ${book.keyLocation ?? ""}${plain}${viaOverseerr}${moved}`.trim(),
+			choices: [
+				{ id: "provide", label: "Enter the key on the secure card" },
+				{ id: "skip", label: "Skip this service" },
+			],
+			allowText: false,
+			workId: work.id,
+			credential: {
+				driver: work.driver,
+				origin,
+				tlsKeySha256,
+				previousOrigin:
+					changed && changed.origin !== origin ? changed.origin : null,
+				previousTlsKeySha256:
+					previousKey && previousKey !== tlsKeySha256 ? previousKey : null,
+				sameProductAt: alsoAt,
+			},
 		},
-	});
+	);
 	if (created) {
 		requestCredentialSlot({
 			runId: ctx.run.id,

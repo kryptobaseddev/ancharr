@@ -232,6 +232,7 @@ it("counts what each network connection reported, and only that", () => {
 			item("dns", "nas.home.example", {
 				status: "local",
 				detail: "192.168.1.10",
+				labels: { type: "A" },
 			}),
 		]),
 	]);

@@ -278,16 +278,35 @@ it("checks AdGuard Home rewrites including wildcards, CNAMEs, disabled entries a
 		source: "Saved DNS reading · AdGuard Home · CNAME",
 	});
 
-	// A disabled rewrite alone leaves the name available.
+	// An enabled AAAA rewrite owns the hostname even though it has no A address.
 	expect(
 		checkWith([
 			{
-				id: "rewrite:backup.lab.example:192.0.2.99",
+				id: "rewrite:backup.lab.example:fd00::10",
+				name: "backup.lab.example",
+				kind: "dns",
+				status: "local",
+				detail: "AAAA fd00::10",
+				labels: { type: "AAAA" },
+			},
+		]),
+	).toMatchObject({
+		state: "taken",
+		owner: "AdGuard Home",
+		existing: "AAAA fd00::10",
+		source: "Saved DNS reading · AdGuard Home · AAAA",
+	});
+
+	// A disabled AAAA rewrite alone leaves the name available.
+	expect(
+		checkWith([
+			{
+				id: "rewrite:backup.lab.example:fd00::99",
 				name: "backup.lab.example",
 				kind: "dns",
 				status: "disabled",
-				detail: "192.0.2.99",
-				labels: { type: "A" },
+				detail: "AAAA fd00::99",
+				labels: { type: "AAAA" },
 			},
 		]),
 	).toEqual({ state: "available", fqdn: "backup.lab.example" });

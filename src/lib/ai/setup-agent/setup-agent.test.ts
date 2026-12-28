@@ -4471,7 +4471,7 @@ it("stops a plan halfway when whoever approved it is no longer an administrator"
 	]);
 });
 
-it("accepts blank optional Traefik credentials and updates a saved failed provider when a credential is entered later", async () => {
+it("accepts blank optional Traefik credentials and offers a fresh same-address card after failed auth", async () => {
 	const h = await hub();
 	const api = await agentApi();
 	const run = h.newRun();
@@ -4557,22 +4557,52 @@ it("accepts blank optional Traefik credentials and updates a saved failed provid
 		connected: false,
 	});
 
-	// When credentials are later entered for that saved provider, connectCandidate updates it and retries instead of returning early.
-	const retrySlot = h.credentials.requestCredentialSlot({
-		runId: run.id,
-		workId: work.id,
-		questionId: null,
-		driver: "traefik",
-		baseUrl: "http://192.168.1.44:8080",
-		tlsKeySha256: null,
+	// A failed attempt closes neither the work item nor its origin: ask for a fresh card.
+	const wrongQuestionId = h.tools.askCredential(
+		ctx,
+		savedWork as NonNullable<typeof savedWork>,
+	);
+	expect(wrongQuestionId).not.toBe(firstQuestionId);
+	expect(h.store.readQuestion(wrongQuestionId)).toMatchObject({
+		status: "open",
+		credential: { origin: "http://192.168.1.44:8080" },
 	});
-	h.credentials.fillCredential(run.id, retrySlot, {
+	const wrongRes = await api({
+		op: "credential",
+		runId: run.id,
+		questionId: wrongQuestionId,
+		identity: "ops",
+		token: "traefik-wrong-password",
+	});
+	expect(wrongRes.status).toBe(200);
+	const wrongTry = await h.tools.connectCandidate(
+		ctx,
+		savedWork as NonNullable<typeof savedWork>,
+	);
+	expect(wrongTry.ok).toBe(false);
+
+	// A wrong password gets another fresh same-address card, whose correct secret updates the saved provider.
+	const wrongWork = h.store.readWork(work.id);
+	const retryQuestionId = h.tools.askCredential(
+		ctx,
+		wrongWork as NonNullable<typeof wrongWork>,
+	);
+	expect(retryQuestionId).not.toBe(wrongQuestionId);
+	expect(h.store.readQuestion(retryQuestionId)).toMatchObject({
+		status: "open",
+		credential: { origin: "http://192.168.1.44:8080" },
+	});
+	const retryRes = await api({
+		op: "credential",
+		runId: run.id,
+		questionId: retryQuestionId,
 		identity: "ops",
 		token: "traefik-secret-999",
 	});
+	expect(retryRes.status).toBe(200);
 	const retry = await h.tools.connectCandidate(
 		ctx,
-		savedWork as NonNullable<typeof savedWork>,
+		wrongWork as NonNullable<typeof wrongWork>,
 	);
 	expect(retry).toEqual({ providerId: firstTry.providerId, ok: true });
 	expect(h.store.readWork(work.id)?.detail).toMatchObject({

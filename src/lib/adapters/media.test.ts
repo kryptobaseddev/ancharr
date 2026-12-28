@@ -1242,6 +1242,45 @@ it("reads library totals as a courtesy and names the app that plays, not the per
 	]);
 });
 
+it("shows a Tautulli file's own resolution only when the video is not converted", async () => {
+	const file = { video_width: "3840", video_height: "2160" };
+	const { items } = await read(
+		"tautulli",
+		new Map<string, unknown>([
+			[
+				"/api/v2?cmd=get_activity",
+				{
+					response: {
+						result: "success",
+						data: {
+							sessions: [
+								{ title: "Direct", transcode_decision: "direct play", ...file },
+								{
+									title: "Converted",
+									transcode_decision: "transcode",
+									...file,
+								},
+								{
+									title: "Sent",
+									transcode_decision: "transcode",
+									stream_video_full_resolution: "",
+									stream_video_resolution: "720",
+									...file,
+								},
+							],
+						},
+					},
+				},
+			],
+		]),
+	);
+	const detail = (name: string) =>
+		items.find((item) => item.name === name)?.detail;
+	expect(detail("Direct")).toBe("Direct play · 3840×2160");
+	expect(detail("Converted")).toBe("Transcode");
+	expect(detail("Sent")).toBe("Transcode · 720p");
+});
+
 it("shows the resolution that is sent: Jellyfin's output, and the version Plex marks", async () => {
 	const session = (Id: string, TranscodingInfo?: unknown) => ({
 		Id,

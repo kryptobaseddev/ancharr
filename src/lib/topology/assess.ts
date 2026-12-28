@@ -268,7 +268,9 @@ function dns(view: View): Conclusion[] {
 	const ids = [...new Set(view.records.map((r) => r.connection.id))];
 	for (const name of ids.length > 1 ? names : []) {
 		if (name.startsWith("*.")) continue;
-		const answers = ids.flatMap((id) => view.fromRecords(name, id) ?? []);
+		const answers = ids
+			.flatMap((id) => view.fromRecords(name, id) ?? [])
+			.filter((answer) => answer.addresses.length > 0);
 		const sets = new Set(answers.map((a) => [...a.addresses].sort().join()));
 		if (sets.size < 2) continue;
 		out.push(

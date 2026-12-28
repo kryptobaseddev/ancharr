@@ -1125,7 +1125,11 @@ export function buildSourceSuggestions(
 				const domains = parseRouteDomains(item.name);
 				const primaryDomain = domains[0];
 				const firstLabel = primaryDomain?.split(".")[0];
-				const upstream = parseNpmUpstream(item.labels?.upstream ?? item.detail);
+				const routeDetail =
+					provider.driver === "traefik"
+						? item.labels?.upstream
+						: (item.labels?.upstream ?? item.detail);
+				const upstream = parseNpmUpstream(routeDetail);
 				const matchedHosts = upstream.host
 					? matchHosts(inv, {
 							ip: isIpLiteral(upstream.host) ? upstream.host : undefined,
@@ -1191,7 +1195,7 @@ export function buildSourceSuggestions(
 						title: primaryDomain ?? item.name,
 						summary: [
 							`Proxy route (${item.status})`,
-							item.labels?.upstream ?? item.detail,
+							routeDetail,
 							item.labels?.tls === "on" ? "TLS on" : undefined,
 						]
 							.filter(Boolean)
@@ -1209,7 +1213,7 @@ export function buildSourceSuggestions(
 							port: upstream.port ? String(upstream.port) : undefined,
 							domain: domains.join(", ") || undefined,
 							state: item.status,
-							detail: item.labels?.upstream ?? item.detail,
+							detail: routeDetail,
 						},
 						matchedHosts,
 						matchedServices,
@@ -1232,7 +1236,7 @@ export function buildSourceSuggestions(
 										domains.length === 1
 											? zoneLabelFor(primaryDomain, inventory.domain)
 											: undefined,
-									note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): route ${item.name}${item.detail ? ` → ${item.detail}` : ""}.`,
+									note: `From saved check of ${provider.name} (${driverLabels[provider.driver]}): route ${item.name}${routeDetail ? ` → ${routeDetail}` : ""}.`,
 									caveats: uncertaintyReasons,
 								}
 							: undefined,

@@ -168,10 +168,10 @@ const cases: {
 		},
 	},
 	{
-		name: "a real AAAA row without an A row is not an A answer",
+		name: "a real AAAA row without an A row is an empty A answer",
 		query: "app.home.lan",
 		rows: [{ name: "app.home.lan", type: "AAAA", address: "fd00::1" }],
-		expected: { kind: "none", rows: [] },
+		expected: { kind: "empty", rows: ["app.home.lan"] },
 	},
 	{
 		name: "a CNAME target equal to the question asks upstream",

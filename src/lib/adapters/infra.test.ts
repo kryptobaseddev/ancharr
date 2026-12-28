@@ -909,6 +909,24 @@ it("reads the devices Pi-hole knows, last seen first, and keeps DNS records when
 	expect(refused.calls.at(-1)?.method).toBe("DELETE");
 });
 
+it("checks AdGuard Home status first and stops after one rejected credential", async () => {
+	const refused = read(
+		{ driver: "adguard", identity: "admin", token: secret },
+		{
+			"GET /control/status": new ProviderError(
+				502,
+				"Provider returned HTTP 401",
+			),
+		},
+	);
+	await expect(refused.result).rejects.toThrow(
+		/After five wrong tries it blocks sign-in/,
+	);
+	expect(refused.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+		"GET /control/status",
+	]);
+});
+
 it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET only", async () => {
 	const devices = vi.fn();
 	const { calls, result } = read(
@@ -919,6 +937,7 @@ it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET 
 				running: true,
 				protection_enabled: true,
 			},
+			"GET /control/filtering/status": { enabled: true },
 			"GET /control/rewrite/settings": { enabled: true },
 			"GET /control/rewrite/list": [
 				{ domain: "public.example", answer: "198.51.100.10", enabled: true },
@@ -1051,6 +1070,7 @@ it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET 
 	const expectedBasic = `Basic ${Buffer.from(`admin:${secret}`).toString("base64")}`;
 	expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
 		"GET /control/status",
+		"GET /control/filtering/status",
 		"GET /control/rewrite/list",
 		"GET /control/rewrite/settings",
 		"GET /control/dhcp/status",
@@ -1083,6 +1103,7 @@ it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET 
 				running: true,
 				protection_enabled: true,
 			},
+			"GET /control/filtering/status": { enabled: true },
 			"GET /control/rewrite/settings": { enabled: false },
 			"GET /control/rewrite/list": [
 				{ domain: "nas.home.example", answer: "192.168.1.10", enabled: true },
@@ -1110,6 +1131,7 @@ it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET 
 				running: true,
 				protection_enabled: true,
 			},
+			"GET /control/filtering/status": { enabled: true },
 			"GET /control/rewrite/settings": new ProviderError(
 				502,
 				"Provider returned HTTP 404",
@@ -1123,6 +1145,49 @@ it("reads AdGuard Home status, rewrites and DHCP leases with Basic Auth and GET 
 	expect(olderAgh).toMatchObject([
 		{ id: "adguard:status", detail: "v0.107.52 · 1 rewrite" },
 		{ id: "rewrite:nas.home.example:192.168.1.10", detail: "192.168.1.10" },
+	]);
+});
+
+it("exposes AdGuard rewrites while protection is paused but not while filtering is disabled", async () => {
+	const readState = (protectionEnabled: boolean, filteringEnabled: boolean) =>
+		read(
+			{ driver: "adguard", identity: "admin", token: secret },
+			{
+				"GET /control/status": {
+					version: "v1.0.3",
+					running: true,
+					protection_enabled: protectionEnabled,
+				},
+				"GET /control/filtering/status": { enabled: filteringEnabled },
+				"GET /control/rewrite/settings": { enabled: true },
+				"GET /control/rewrite/list": [
+					{
+						domain: "nas.home.example",
+						answer: "192.168.1.10",
+						enabled: true,
+					},
+				],
+				"GET /control/dhcp/status": { enabled: false },
+			},
+		).result;
+
+	expect(await readState(false, true)).toMatchObject([
+		{
+			id: "adguard:status",
+			status: "Paused",
+			detail: "v1.0.3 · 1 rewrite",
+		},
+		{ id: "rewrite:nas.home.example:192.168.1.10", detail: "192.168.1.10" },
+	]);
+	expect(await readState(true, false)).toEqual([
+		{
+			id: "adguard:status",
+			name: "DNS protection",
+			kind: "service",
+			status: "Active",
+			detail: "v1.0.3 · filtering off",
+			labels: { rewrites: "disabled" },
+		},
 	]);
 });
 
@@ -1632,11 +1697,7 @@ it("refuses auth failures, redirects, oversized answers and malformed payloads f
 	await expect(
 		read(
 			{ driver: "adguard", identity: "admin", token: secret },
-			{
-				"GET /control/status": { unexpected: true },
-				"GET /control/rewrite/list": [],
-				"GET /control/rewrite/settings": { enabled: true },
-			},
+			{ "GET /control/status": { unexpected: true } },
 		).result,
 	).rejects.toThrow("Invalid AdGuard Home response");
 	await expect(

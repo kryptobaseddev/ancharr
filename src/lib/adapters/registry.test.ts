@@ -789,7 +789,7 @@ it("enforces read-only method allowlists and credential rules for AdGuard Home, 
 	expect(listing).not.toContain("bz-secret-pass");
 });
 
-it("redacts a username only from provider errors while passwords stay redacted everywhere", async () => {
+it("redacts usernames and passwords throughout provider readings and errors", async () => {
 	const { call, ProviderError } = await setup();
 	const username = "operator";
 	const password = "ag-private-password";
@@ -804,7 +804,7 @@ it("redacts a username only from provider errors while passwords stay redacted e
 	const { provider } = (await saved.json()) as { provider: { id: string } };
 	const readInfra: ProviderReader = async () => [
 		{
-			id: "rewrite:operator.home.lan",
+			id: "rewrite:service.home.lan",
 			name: "operator.home.lan",
 			kind: "dns",
 			status: username,
@@ -823,11 +823,13 @@ it("redacts a username only from provider errors while passwords stay redacted e
 		reading: { items: Record<string, unknown>[] };
 	};
 	expect(successful.reading.items[0]).toMatchObject({
-		name: "operator.home.lan",
-		status: username,
-		detail: `${username} [redacted]`,
-		labels: { owner: username, leaked: "[redacted]" },
+		name: "[redacted].home.lan",
+		status: "[redacted]",
+		detail: "[redacted] [redacted]",
+		labels: { owner: "[redacted]", leaked: "[redacted]" },
 	});
+	expect(JSON.stringify(successful)).not.toContain(username);
+	expect(JSON.stringify(successful)).not.toContain(password);
 
 	const failure = await call(
 		"POST",

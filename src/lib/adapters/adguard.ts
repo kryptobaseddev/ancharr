@@ -32,7 +32,6 @@ export function matchAdGuardA<T extends AdGuardRewrite>(
 		if (
 			row.disabled ||
 			!["A", "AAAA", "CNAME"].includes(type) ||
-			(type === "AAAA" && !row.exception) ||
 			!covers(pattern, current)
 		)
 			return [];
@@ -46,9 +45,16 @@ export function matchAdGuardA<T extends AdGuardRewrite>(
 			.slice(0, 1);
 	};
 	const aliases = select(candidates.filter(({ type }) => type === "CNAME"));
+	const answers = candidates.filter(
+		({ row, type }) => type !== "CNAME" && (type !== "AAAA" || row.exception),
+	);
 	const selected = aliases.length
 		? aliases
-		: select(candidates.filter(({ type }) => type !== "CNAME"));
+		: select(
+				answers.length
+					? answers
+					: candidates.filter(({ type }) => type === "AAAA"),
+			);
 	const rows = selected.map(({ row }) => row);
 	if (!selected.length) return { kind: "none", rows };
 

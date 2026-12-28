@@ -225,9 +225,12 @@ it("claims nothing the saved readings do not support", () => {
 			},
 		],
 	});
-	expect(rows([npmTv, exactRecords])[0].dns).toBe(
-		"tv.home.example points to 192.168.1.10",
+	// v1.0.3 gives CNAME rewrites priority, so this exact A is saved but is not the active answer.
+	const precedence = rows([npmTv, exactRecords])[0];
+	expect(precedence.dns).toBe(
+		"tv.home.example is saved in AdGuard as 192.168.1.10",
 	);
+	expect(precedence.dnsLine).toBeUndefined();
 	const npmV6 = at("v6.home.example", "http://192.168.1.42:8989");
 	expect(rows([npmV6, exactRecords])[0].dns).toBe(
 		"v6.home.example is saved in AdGuard as AAAA fd00::1",
@@ -236,6 +239,23 @@ it("claims nothing the saved readings do not support", () => {
 	expect(rows([npmAlias, exactRecords])[0].dns).toBe(
 		"alias.home.example is saved in AdGuard as CNAME nowhere.home.example",
 	);
+	const emptyRecords = connection("adguard", "AdGuard", "192.168.1.2", {
+		items: [
+			{
+				...record("empty.home.example", "Preserve upstream AAAA records"),
+				status: "exception",
+				labels: { type: "AAAA", exception: "true" },
+			},
+		],
+	});
+	const emptyAnswer = rows([
+		at("empty.home.example", "http://192.168.1.42:8989"),
+		emptyRecords,
+	])[0];
+	expect(emptyAnswer.dns).toBe(
+		"empty.home.example has an empty A answer in AdGuard",
+	);
+	expect(emptyAnswer.dnsLine).toBeUndefined();
 
 	// Caddy on another port may well serve HTTPS.
 	const edge = (listen: string) =>
@@ -443,7 +463,9 @@ it("shows Traefik routes with AdGuard Home DNS resolution and Beszel in Connecte
 		],
 	});
 	const adguard = connection("adguard", "AdGuard", "192.168.1.2", {
-		items: [record("tv.home.example", "192.168.1.10")],
+		items: [
+			{ ...record("tv.home.example", "192.168.1.10"), labels: { type: "A" } },
+		],
 	});
 	const beszel = connection("beszel", "Beszel", "192.168.1.42", {
 		items: [

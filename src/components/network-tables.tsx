@@ -100,7 +100,7 @@ function dnsAnswers(
 	const answers = servers.flatMap((server): DnsAnswer[] => {
 		const at = server.reading?.checkedAt;
 		const found = view.fromRecords(name, server.id);
-		if (found) {
+		if (found?.addresses.length) {
 			const to = found.addresses.join(", ");
 			const elsewhere =
 				proxyIps.length > 0 &&
@@ -132,7 +132,14 @@ function dnsAnswers(
 						text: `${name} is saved in ${server.name} as ${other.detail ?? "another record"}`,
 					},
 				]
-			: [];
+			: found
+				? [
+						{
+							at,
+							text: `${name} has an empty A answer in ${server.name}`,
+						},
+					]
+				: [];
 	});
 	return answers.length || !servers.length
 		? answers

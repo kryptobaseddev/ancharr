@@ -1464,11 +1464,12 @@ export function qbittorrent(base: Base & { key: string }): SimService {
 	};
 }
 
-/** AdGuard Home OpenAPI (/control): Basic Auth on status, rewrite settings/list and DHCP status. */
+/** AdGuard Home OpenAPI (/control): Basic Auth on status, filtering, rewrite settings/list and DHCP status. */
 export function adguard(
 	base: Base & {
 		username: string;
 		password: string;
+		filteringEnabled?: boolean;
 		rewritesEnabled?: boolean;
 		rewrites?: { domain: string; answer: string; enabled?: boolean }[];
 	},
@@ -1502,6 +1503,10 @@ export function adguard(
 								dns_addresses: ["0.0.0.0"],
 								dns_port: 53,
 							})
+						: text("Forbidden", 403),
+				"/control/filtering/status": (request) =>
+					allowed(request)
+						? json({ enabled: base.filteringEnabled ?? true })
 						: text("Forbidden", 403),
 				"/control/rewrite/settings": (request) =>
 					allowed(request)

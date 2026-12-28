@@ -742,8 +742,9 @@ async function docker(
 
 /**
  * AdGuard Home OpenAPI (/control): HTTP Basic Auth on GET /control/status,
- * GET /control/rewrite/settings (v0.107.68+, 404 on older releases),
+ * GET /control/filtering/status, GET /control/rewrite/settings (v0.107.68+, 404 on older releases),
  * GET /control/rewrite/list and, when DHCP is on, GET /control/dhcp/status.
+ * Calls stay serial after status so rejected Basic Auth cannot multiply rate-limited failures.
  */
 async function adguard(
 	identity: string | undefined,
@@ -753,23 +754,14 @@ async function adguard(
 ) {
 	const auth = basic(need(identity, "Username"), need(token, "Password"));
 	const adguardAuth =
-		"AdGuard Home refused the username or password. Check the web console credentials and save them here.";
+		"AdGuard Home refused the username or password. Correct them here. After five wrong tries it blocks sign-in for 15 minutes by default.";
 	const explain = explained({
 		"HTTP 401": adguardAuth,
 		"HTTP 403": adguardAuth,
 		"HTTP 404":
 			"This address does not answer like AdGuard Home. Save the address and port of its web console, without a path.",
 	});
-	const [rawStatus, rawRewrites, rawRewriteSettings] = await Promise.all([
-		request("/control/status", auth).catch(explain),
-		request("/control/rewrite/list", auth).catch(explain),
-		request("/control/rewrite/settings", auth).catch((error: unknown) => {
-			// Older AdGuard Home releases (before /control/rewrite/settings existed) return 404.
-			if (error instanceof ProviderError && error.message.includes("HTTP 404"))
-				return null;
-			return explain(error);
-		}),
-	]);
+	const rawStatus = await request("/control/status", auth).catch(explain);
 	const status = record(rawStatus);
 	if (
 		typeof status.running !== "boolean" &&
@@ -778,14 +770,33 @@ async function adguard(
 	) {
 		throw new Error("Invalid AdGuard Home response");
 	}
+	const filtering = record(
+		await request("/control/filtering/status", auth).catch(explain),
+	);
+	if (typeof filtering.enabled !== "boolean")
+		throw new Error("Invalid AdGuard Home response");
+	const rawRewrites = await request("/control/rewrite/list", auth).catch(
+		explain,
+	);
+	const rawRewriteSettings = await request(
+		"/control/rewrite/settings",
+		auth,
+	).catch((error: unknown) => {
+		// Older AdGuard Home releases (before /control/rewrite/settings existed) return 404.
+		if (error instanceof ProviderError && error.message.includes("HTTP 404"))
+			return null;
+		return explain(error);
+	});
 	if (!Array.isArray(rawRewrites)) {
 		throw new Error("Invalid AdGuard Home response");
 	}
-	const rewritesGloballyEnabled =
+	const filteringEnabled = filtering.enabled;
+	const rewritesEnabled =
 		rawRewriteSettings === null
 			? true
 			: record(rawRewriteSettings).enabled !== false;
-	const rewrites = rewritesGloballyEnabled
+	const rewritesApplicable = filteringEnabled && rewritesEnabled;
+	const rewrites = rewritesApplicable
 		? rawRewrites.map(record).flatMap((entry): ReadingItem[] => {
 				if (entry.enabled === false) return [];
 				const domain = text(entry.domain).trim();
@@ -856,13 +867,15 @@ async function adguard(
 					: "Active",
 		detail: [
 			version ? (version.startsWith("v") ? version : `v${version}`) : "",
-			rewritesGloballyEnabled
+			rewritesApplicable
 				? `${activeRewriteCount} ${activeRewriteCount === 1 ? "rewrite" : "rewrites"}`
-				: "rewrites off",
+				: filteringEnabled
+					? "rewrites off"
+					: "filtering off",
 		]
 			.filter(Boolean)
 			.join(" · "),
-		...(!rewritesGloballyEnabled && { labels: { rewrites: "disabled" } }),
+		...(!rewritesApplicable && { labels: { rewrites: "disabled" } }),
 	};
 	const lan = (item: ReadingItem) => isPrivateIpv4(item.detail ?? "");
 	const exceptions = rewrites.filter(

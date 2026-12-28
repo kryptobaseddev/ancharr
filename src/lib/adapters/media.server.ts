@@ -620,7 +620,7 @@ const plexSchema = z.object({
 					Media: z
 						.array(
 							z.object({
-								selected: z.unknown(),
+								selected: z.unknown().optional(),
 								videoResolution: resolutionText,
 								width: dimension,
 								height: dimension,
@@ -953,13 +953,16 @@ async function readTautulli(
 					reportedResolution(
 						item.stream_video_width,
 						item.stream_video_height,
-						item.stream_video_full_resolution ?? item.stream_video_resolution,
+						item.stream_video_full_resolution || item.stream_video_resolution,
 					) ??
-					reportedResolution(
-						item.video_width,
-						item.video_height,
-						item.video_full_resolution ?? item.video_resolution,
-					),
+					// The file's own size, unless the video is converted on the way.
+					(item.transcode_decision === "transcode"
+						? undefined
+						: reportedResolution(
+								item.video_width,
+								item.video_height,
+								item.video_full_resolution || item.video_resolution,
+							)),
 			},
 			item.view_offset,
 			item.duration,

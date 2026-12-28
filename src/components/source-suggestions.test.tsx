@@ -552,6 +552,67 @@ describe("source-suggestions-model", () => {
 		expect(nasExport?.deviceDraft?.ip).toBeUndefined();
 	});
 
+	it("uses only explicit Traefik upstream evidence instead of router entry points", () => {
+		const provider: Provider = {
+			id: "traefik-edge",
+			driver: "traefik",
+			name: "Traefik",
+			baseUrl: "http://192.0.2.10:8080",
+			updatedAt: FRESH,
+			reading: {
+				ok: true,
+				checkedAt: FRESH,
+				detail: "",
+				items: [
+					{
+						id: "route:unknown",
+						name: "unknown.lab.example",
+						kind: "route",
+						status: "enabled",
+						detail: "web, websecure",
+						labels: { tls: "on" },
+					},
+					{
+						id: "route:known",
+						name: "known.lab.example",
+						kind: "route",
+						status: "enabled",
+						detail: "web",
+						labels: {
+							tls: "on",
+							upstream: "http://192.0.2.42:8096",
+						},
+					},
+				],
+			},
+		};
+		const { suggestions } = buildSourceSuggestions(
+			[provider],
+			syntheticInventory,
+			NOW,
+		);
+		const unknown = suggestions.find((item) =>
+			item.id.endsWith("route:unknown"),
+		);
+		expect(unknown).toMatchObject({
+			summary: "Proxy route (enabled) · TLS on",
+			observed: { detail: undefined },
+			serviceDraft: {
+				note: "From saved check of Traefik (Traefik): route unknown.lab.example.",
+			},
+		});
+		expect(JSON.stringify(unknown)).not.toContain("websecure");
+		expect(
+			suggestions.find((item) => item.id.endsWith("route:known")),
+		).toMatchObject({
+			summary: "Proxy route (enabled) · http://192.0.2.42:8096 · TLS on",
+			observed: { detail: "http://192.0.2.42:8096" },
+			serviceDraft: {
+				note: "From saved check of Traefik (Traefik): route known.lab.example → http://192.0.2.42:8096.",
+			},
+		});
+	});
+
 	it("respects 2x schedule freshness, 24h fallback, and +/-5m clock skew (matching b102a33)", () => {
 		const scheduled15: Pick<Provider, "schedule"> = {
 			schedule: { intervalMinutes: 15, nextAt: FRESH, failures: 0 },
