@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import { swapAddress } from "./change.server";
-import { compare, isWatched } from "./drift";
+import { compare, isWatched, movedTo } from "./drift";
 import { nightSlot, quietSlot } from "./schedule";
 import {
 	foldLook,
@@ -185,6 +185,71 @@ it("counts silence while cut off from its true start", () => {
 	expect(rows.get(ip)).toMatchObject({ misses: 0, streak: 0 });
 	const [row] = foldLook(rows, look(75, {}, [ip]));
 	expect(row).toMatchObject({ misses: 4, missedSince: at(60).toISOString() });
+});
+
+describe("a certificate key at several addresses", () => {
+	const [first, second, third] = [ip, "192.168.1.21", "192.168.1.22"];
+	const here = { 443: web };
+	const gone = (minutes: number, ...ips: string[]) =>
+		[0, 6, 12].map((more) => look(minutes + more, {}, ips));
+	const moved = (rows: Map<string, Sighting>, from: string, to: string) => {
+		const [before, now] = [rows.get(from), rows.get(to)];
+		if (!before || !now) throw new Error("not seen");
+		return movedTo(before, [now], rows);
+	};
+
+	it("follows a device to a new address and back", () => {
+		const there = [
+			look(0, { [first]: here }),
+			...gone(60, first),
+			look(80, { [second]: here }, [first]),
+		];
+		expect(moved(after(...there), first, second)).toMatchObject({ sure: true });
+		const back = after(
+			...there,
+			...gone(200, second),
+			look(220, { [first]: here }, [second]),
+		);
+		expect(moved(back, second, first)).toMatchObject({ sure: true });
+	});
+
+	it("remembers that two devices had it, also after one was forgotten", () => {
+		const rows = after(
+			look(0, { [first]: here, [second]: here }),
+			...gone(60, first, second),
+		);
+		rows.delete(second);
+		for (const row of foldLook(rows, look(80, { [third]: here }, [first])))
+			rows.set(row.ip, row);
+		expect(moved(rows, first, third)).toBeNull();
+	});
+
+	it("counts it as held where it still waits to be believed", () => {
+		const own = { 443: { ...web, tlsKey: "b".repeat(64) } };
+		const rows = after(
+			look(0, { [first]: here, [second]: own }),
+			...gone(60, first).map((one) => ({
+				...one,
+				answered: new Set([second]),
+			})),
+			look(80, { [second]: here }, [first]),
+			look(90, { [third]: here }, [first]),
+		);
+		expect(rows.get(second)?.ports[443].nextKey?.value).toBe(web.tlsKey);
+		expect(moved(rows, first, third)).toBeNull();
+	});
+
+	it("marks both addresses, and never one that only comes back", () => {
+		const both = { [first]: here, [second]: here };
+		const rows = after(look(0, both));
+		expect(rows.get(first)?.ports[443].copied).toBe(true);
+		const alone = after(
+			look(0, { [first]: here }),
+			...gone(60, first),
+			look(80, { [first]: here }),
+		);
+		expect(alone.get(first)?.ports[443].copied).toBeUndefined();
+	});
 });
 
 it("does not trust times from the future", () => {

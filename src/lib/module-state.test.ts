@@ -162,7 +162,6 @@ it("shows a setting changed in one loaded copy to the other", async () => {
 		baseUrl: "http://192.168.1.3:2019",
 	});
 	const due = () => plugins.registry.claimDueProviders(later, 5);
-	expect(due()).toEqual([]);
 	const { handleProvidersRequest } = routes.registry;
 	const { sessionHeaders, testOrigin } = await import("#/lib/test-auth");
 	const schedule = (intervalMinutes: number | null) =>
@@ -177,6 +176,8 @@ it("shows a setting changed in one loaded copy to the other", async () => {
 				}),
 			}),
 		);
+	expect((await schedule(null)).status).toBe(200);
+	expect(due()).toEqual([]);
 	expect((await schedule(60)).status).toBe(200);
 	expect(due()).toEqual([provider.id]);
 	expect((await schedule(null)).status).toBe(200);

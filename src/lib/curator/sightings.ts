@@ -58,6 +58,10 @@ export interface PortSighting extends SeenPort {
 	missedSince: string | null;
 	/** When the certificate key was last seen here. */
 	keySeen?: string;
+	/** Since when it is seen here without a gap. Missing on rows from before this was kept. */
+	keySince?: string;
+	/** Another address showed the key at the same time, so it never identifies this device. */
+	copied?: true;
 	nextService?: Pending<Omit<SeenPort, "tlsKey">>;
 	nextKey?: Pending<string>;
 }
@@ -78,6 +82,8 @@ export interface Sighting {
 	/** Answers in a row, and since when. */
 	streak: number;
 	upSince: string;
+	/** When it last answered again after it had been silent. */
+	back?: string;
 	/** Names from reverse DNS: network text. */
 	names: string[];
 	ports: Record<string, PortSighting>;
@@ -208,6 +214,8 @@ function foldPort(
 	seen: SeenPort,
 	at: string,
 	baseline: boolean,
+	/** The address did not answer the look before. */
+	away: boolean,
 ): PortSighting {
 	if (!before)
 		return {
@@ -218,7 +226,7 @@ function foldPort(
 			opens: 1,
 			misses: 0,
 			missedSince: null,
-			...(seen.tlsKey && { keySeen: at }),
+			...(seen.tlsKey && { keySeen: at, keySince: at }),
 		};
 	const { nextService, nextKey, ...rest } = before;
 	const next: PortSighting = {
@@ -256,9 +264,72 @@ function foldPort(
 			tlsKey: seen.tlsKey,
 			shared: seen.shared,
 			keySeen: at,
+			...((away || before.misses > 0 || nextKey || !before.tlsKey) && {
+				keySince: at,
+			}),
 		});
 	else if (nextKey) next.nextKey = nextKey;
 	return next;
+}
+
+/** Since when an address shows a key, on any port and also while it waits to be believed. */
+export function shownSince(row: Sighting, key: string): string | null {
+	const times = Object.values(row.ports).flatMap((port) => [
+		...(port.tlsKey === key ? [port.keySince ?? row.firstSeen] : []),
+		...(port.nextKey?.value === key ? [port.nextKey.since] : []),
+	]);
+	return times.sort()[0] ?? null;
+}
+
+/**
+ * Mark keys that two addresses showed at the same time. The mark stays when one of them is forgotten
+ * or comes back later, so it is made at every look.
+ */
+function markCopies(
+	known: ReadonlyMap<string, Sighting>,
+	changed: readonly Sighting[],
+): Sighting[] {
+	const rows = new Map([
+		...known,
+		...changed.map((row) => [row.ip, row] as const),
+	]);
+	const shown = new Map<string, { ip: string; from: string; to: string }[]>();
+	for (const row of rows.values()) {
+		const last = new Map<string, string>();
+		const note = (key: string, at: string) =>
+			last.set(key, [last.get(key) ?? "", at].sort()[1]);
+		for (const port of Object.values(row.ports)) {
+			if (port.tlsKey) note(port.tlsKey, port.keySeen ?? port.firstSeen);
+			if (port.nextKey) note(port.nextKey.value, port.lastSeen);
+		}
+		for (const [key, to] of last)
+			shown.set(key, [
+				...(shown.get(key) ?? []),
+				{ ip: row.ip, from: shownSince(row, key) ?? to, to },
+			]);
+	}
+	const out = new Map(changed.map((row) => [row.ip, row]));
+	for (const [key, spans] of shown)
+		for (const a of spans) {
+			if (!spans.some((b) => b.ip !== a.ip && a.from <= b.to && b.from <= a.to))
+				continue;
+			const row = out.get(a.ip) ?? rows.get(a.ip);
+			if (
+				!row ||
+				!Object.values(row.ports).some((p) => p.tlsKey === key && !p.copied)
+			)
+				continue;
+			out.set(a.ip, {
+				...row,
+				ports: Object.fromEntries(
+					Object.entries(row.ports).map(([number, port]) => [
+						number,
+						port.tlsKey === key ? { ...port, copied: true as const } : port,
+					]),
+				),
+			});
+		}
+	return [...out.values()];
 }
 
 /** The rows a look changes. With `blind`, answers count and silence does not. */
@@ -289,7 +360,13 @@ export function foldLook(
 				: held;
 		}
 		for (const [port, value] of seen?.ports ?? [])
-			ports[port] = foldPort(before?.ports[port], value, at, !settled(ip));
+			ports[port] = foldPort(
+				before?.ports[port],
+				value,
+				at,
+				!settled(ip),
+				!before?.streak,
+			);
 		out.push({
 			ip,
 			firstSeen: before?.firstSeen ?? at,
@@ -302,6 +379,9 @@ export function foldLook(
 			...(before?.streak
 				? { streak: before.streak + 1, upSince: before.upSince }
 				: { streak: 1, upSince: at }),
+			...(before && isSilent(before, look.at)
+				? { back: at }
+				: before?.back && { back: before.back }),
 			names: seen?.names.length ? seen.names : (before?.names ?? []),
 			ports,
 		});
@@ -329,14 +409,16 @@ export function foldLook(
 			missedSince: before.missedSince ?? held?.since ?? at,
 		});
 	}
-	return out;
+	return markCopies(known, out);
 }
 
 /** A clock that was wrong once leaves times in the future. They would break every comparison. */
 export function withoutFuture(row: Sighting, now: Date): Sighting {
 	const limit = now.toISOString();
 	return JSON.parse(JSON.stringify(row), (key, value) =>
-		/^(?:firstSeen|lastSeen|missedSince|upSince|keySeen|since)$/.test(key) &&
+		/^(?:firstSeen|lastSeen|missedSince|upSince|back|keySeen|keySince|since)$/.test(
+			key,
+		) &&
 		typeof value === "string" &&
 		value > limit
 			? limit

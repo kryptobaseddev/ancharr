@@ -513,9 +513,9 @@ export function Connections({ model }: { model: Model }) {
 			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
-					Read-only checks · New connections are checked every hour where that
-					seldom notifies you; the others say why not and offer it in one press
-					· Credentials stay encrypted on your server
+					Read-only checks · New connections are checked by themselves where
+					that seldom notifies you; the others say why not and offer it in one
+					press · Credentials stay encrypted on your server
 				</p>
 				<Button
 					type="button"

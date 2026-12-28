@@ -159,8 +159,8 @@ export const nameDrivers: ReadonlySet<Driver> = new Set([
 ]);
 
 /**
- * How often a new connection is checked: the types where it helps and seldom notifies. Each check is
- * a few read-only requests, and adds one line to the audit log, which is kept for good: hence hourly.
+ * How often a new connection is checked: the types where it helps and seldom notifies. Each check only
+ * reads, in one to some 60 requests, and adds a line to the audit log, which is kept for good: hence hourly.
  * Beszel's chart covers only the last hour. The README lists what each type is asked and signals.
  */
 const quietIntervals = {
@@ -192,7 +192,7 @@ export const offByDefault: Partial<Record<Driver, string>> = {
 	lidarr: downloads,
 	sabnzbd: downloads,
 	nzbget: downloads,
-	qbittorrent: downloads,
+	qbittorrent: `${downloads}, and qBittorrent may block Ancharr's address after many tries with a wrong key`,
 	plex: playback,
 	tautulli: playback,
 	jellyfin: playback,

@@ -661,7 +661,12 @@ function accept(ip: string, port: number, what: "nextKey" | "nextService") {
 								...rest,
 								...(nextService && { nextService }),
 								// The next look tells whether this one identifies the device.
-								...(nextKey && { tlsKey: nextKey.value, shared: true }),
+								...(nextKey && {
+									tlsKey: nextKey.value,
+									shared: true,
+									keySince: nextKey.since,
+									copied: undefined,
+								}),
 							}
 						: {
 								...rest,

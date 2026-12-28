@@ -595,6 +595,21 @@ it("follows a device that moves again", async () => {
 	);
 });
 
+it("follows a device back to an address it had before", async () => {
+	const t = await home();
+	await t.recordMedia();
+	await moveMedia(t);
+	expect(t.host("media")?.ip).toBe("192.168.1.21");
+	for (let i = 0; i < 6; i++) await t.run("device-check", 300);
+	t.hosts[media] = t.hosts["192.168.1.21"];
+	t.keys[media] = t.keys["192.168.1.21"];
+	delete t.hosts["192.168.1.21"];
+	await t.silence();
+	await t.settle();
+	expect(t.summary().needsYou).toEqual([]);
+	expect(t.host("media")?.ip).toBe(media);
+});
+
 /** Whether Ancharr may move this record without a question. */
 const follows = (t: Awaited<ReturnType<typeof home>>, ref: string) =>
 	t.lane.mayFollow([entryKey("host", [ref.slice("host:".length)])]);
@@ -713,7 +728,12 @@ it("takes no key that two devices once showed at the same time", async () => {
 			ports: Object.fromEntries(
 				Object.entries(seen.ports).map(([port, value]) => [
 					port,
-					{ ...value, firstSeen: hour(from), keySeen: hour(to) },
+					{
+						...value,
+						firstSeen: hour(from),
+						keySince: hour(from),
+						keySeen: hour(to),
+					},
 				]),
 			),
 		};
@@ -2010,6 +2030,15 @@ it("asks before it follows a copied name, and never moves a connection", async (
 	await t.run("device-check", 60);
 	expect(t.open()).toContain(
 		"grafana still connects to an address nothing uses",
+	);
+	// Back at its first address, it is asked about again.
+	for (let i = 0; i < 6; i++) await t.run("device-check", 300);
+	t.hosts[media] = t.hosts["192.168.1.21"];
+	delete t.hosts["192.168.1.21"];
+	await t.silence();
+	await t.settle();
+	expect(t.summary().needsYou[0]?.title).toMatch(
+		/^Did .* move to 192\.168\.1\.20\?$/,
 	);
 });
 

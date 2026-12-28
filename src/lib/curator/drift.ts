@@ -8,6 +8,7 @@ import {
 	isUsuallyOn,
 	type PortSighting,
 	type Sighting,
+	shownSince,
 } from "./sightings";
 import { type RemovedDevice, thresholds, type WatchMode } from "./types";
 
@@ -228,9 +229,14 @@ export function isRemoved(row: Sighting, gone: RemovedDevice, now: Date) {
 function lastShown(row: Sighting, key: string): string | null {
 	let last = "";
 	for (const port of Object.values(row.ports)) {
-		if (port.tlsKey !== key) continue;
-		if (row.misses === 0 && port.misses === 0 && !port.nextKey) return null;
-		last = [last, port.keySeen ?? port.firstSeen].sort()[1];
+		const waits = port.nextKey?.value === key;
+		if (port.tlsKey !== key && !waits) continue;
+		if (row.misses === 0 && port.misses === 0 && (waits || !port.nextKey))
+			return null;
+		last = [
+			last,
+			waits ? port.lastSeen : (port.keySeen ?? port.firstSeen),
+		].sort()[1];
 	}
 	return last;
 }
@@ -275,15 +281,23 @@ function isHandedOn(
 	after: Sighting,
 	all: ReadonlyMap<string, Sighting>,
 ): boolean {
+	// An address where the key still waits to be believed has it as well.
 	const holders = [...all.values()]
-		.filter((row) => keysOf(row).includes(key))
-		.sort((a, b) => (a.firstSeen < b.firstSeen ? -1 : 1));
+		.flatMap((row) => {
+			const from = shownSince(row, key);
+			return from ? [{ row, from }] : [];
+		})
+		.sort((a, b) => (a.from < b.from ? -1 : 1));
 	return (
-		holders.at(-1) === after &&
-		holders.at(-2) === before &&
-		holders.slice(0, -1).every((row, i) => {
+		holders.at(-1)?.row === after &&
+		holders.at(-2)?.row === before &&
+		keysOf(after).includes(key) &&
+		!holders.some(({ row }) =>
+			Object.values(row.ports).some((p) => p.tlsKey === key && p.copied),
+		) &&
+		holders.slice(0, -1).every(({ row }, i) => {
 			const left = lastShown(row, key);
-			return left !== null && left < holders[i + 1].firstSeen;
+			return left !== null && left < holders[i + 1].from;
 		})
 	);
 }
@@ -332,13 +346,15 @@ function identityOf(
 		return null;
 	// Without a key, it must have appeared after the device, or all it ran, left the old address.
 	const ran = Object.values(before.ports).filter(({ service }) => service);
+	// A device can return to an address it had before.
+	const came = after.back ?? after.firstSeen;
 	const appeared = before.misses
-		? after.firstSeen > before.lastSeen
+		? came > before.lastSeen
 		: ran.length > 0 &&
 			ran.every((port) =>
 				port.nextService
-					? after.firstSeen >= port.nextService.since
-					: port.misses > 0 && after.firstSeen > port.lastSeen,
+					? came >= port.nextService.since
+					: port.misses > 0 && came > port.lastSeen,
 			);
 	if (!appeared) return null;
 	const name = ownNames(before).find((n) => ownNames(after).includes(n));
