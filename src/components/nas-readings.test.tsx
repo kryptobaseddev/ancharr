@@ -351,6 +351,50 @@ it("shows a truncated Beszel inventory in the devices view", () => {
 	expect(html).toContain("list is incomplete");
 });
 
+it("lists Beszel computers on Devices, not among DNS and mesh names", () => {
+	const checkedAt = at(1);
+	const model: Model = {
+		sample: false,
+		failed: false,
+		busy: false,
+		isAdmin: false,
+		notice: "",
+		canSave: false,
+		signInOrigin: undefined,
+		userId: undefined,
+		load: async () => undefined,
+		change: async () => false,
+		providers: [
+			{
+				id: "beszel",
+				name: "Beszel",
+				driver: "beszel",
+				baseUrl: "http://192.0.2.10:8090",
+				updatedAt: checkedAt,
+				reading: {
+					ok: true,
+					checkedAt,
+					detail: "1 item reported.",
+					items: [
+						{
+							id: "system:s1",
+							name: "Backup box",
+							kind: "device",
+							status: "online",
+						},
+					],
+				},
+			},
+		],
+	};
+	const show = (view: "devices" | "network") =>
+		renderToStaticMarkup(
+			<ProviderReadings view={view} model={model} inspect={inspect} />,
+		);
+	expect(show("devices")).toContain("Backup box");
+	expect(show("network")).not.toContain("Backup box");
+});
+
 describe("storage capacity and drive-bay temperature helpers and StoragePanel", () => {
 	it("formats byte counts and rejects incomplete or inconsistent capacity labels", () => {
 		expect(formatStorageBytes(0)).toBe("0 B");

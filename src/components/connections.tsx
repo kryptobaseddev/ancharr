@@ -448,7 +448,9 @@ export function ProviderReadings({
 		: model.providers.filter(
 				(item) =>
 					eligible.includes(item.driver) ||
-					item.reading?.items.some((entry) => kinds.includes(entry.kind)),
+					// Its computers are listed on Devices, not among DNS and mesh names.
+					(!(view === "network" && item.driver === "beszel") &&
+						item.reading?.items.some((entry) => kinds.includes(entry.kind))),
 			);
 	// Devices shows NAS exports in their own storage detail, so their items skip the generic rows.
 	const nas =

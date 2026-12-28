@@ -7,13 +7,13 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 - **Living Homelab Knowledge Base (KB):** Stores your network topology, static IPs, NAS RAID pools, physical drive bays, Docker containers, `*arr` stack, safety caveats, and runbooks in one versioned knowledge base with history, sources and undo. An AI agent you connect can read the setup recorded there, so you do not have to explain it again.
 - **Authenticated MCP Server (`POST /mcp`):** Exposes `ancharr://kb/*` resources and typed homelab tools to Claude, Antigravity, Cursor, Codex, or custom agents over JSON-RPC, authenticated with revocable per-agent keys.
 - **Hub AI** uses TanStack AI to stream replies from local Ollama or an explicitly authorized remote provider. Hub AI applies small changes to Ancharr itself at once, each with an undo, and asks before anything else. Outside agents can read the inventory and propose changes for owner review.
-- **Inventory and provider checks** record approved devices and existing services as unverified KB entries. Admins can run read-only provider checks on demand or at an interval they pick; new Pi-hole and Technitium connections are checked every hour from the start. Admins can also create a private DNS and proxy route after reviewing an exact plan. Health-check plans remain previews, and Ancharr does not control transfers.
+- **Inventory and provider checks** record approved devices and existing services as unverified KB entries. Admins can run read-only provider checks on demand or at an interval they pick; new AdGuard Home, Pi-hole and Technitium connections are checked every hour from the start. Admins can also create a private DNS and proxy route after reviewing an exact plan. Health-check plans remain previews, and Ancharr does not control transfers.
 
 ---
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.17.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.18.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -79,17 +79,18 @@ Ancharr organizes the workspace into a compact shell so every view stays reachab
 
 ### Supported systems, agent tools and boundaries
 
-Read-only connections cover eight hub areas (every driver maps to one area in `hub_domain_status`):
+Read-only connections cover nine hub areas (every driver maps to one area in `hub_domain_status`):
 
 | Area | Supported systems |
 |---|---|
-| **Network** | Technitium DNS, Pi-hole, NGINX Proxy Manager, Caddy, Tailscale |
+| **Network** | Technitium DNS, Pi-hole, AdGuard Home, NGINX Proxy Manager, Caddy, Traefik, Tailscale |
 | **Containers** | Docker Engine |
 | **Media** | Plex, Jellyfin, Tautulli |
 | **Media automation** | Radarr, Sonarr, Lidarr, Bazarr, Prowlarr |
 | **Requests** | Overseerr |
 | **Downloads** | SABnzbd, NZBGet, qBittorrent (5.2 or newer) |
 | **Storage** | Synology NAS, UGREEN NAS (local export reader) |
+| **Monitoring** | Beszel |
 | **Smart home** | Home Assistant |
 
 Three of them can also change something, each off until an administrator allows it for that connection and confirmed one at a time: approve or decline an Overseerr request, pause or resume a SABnzbd or NZBGet download, and turn on a Home Assistant scene.
@@ -372,7 +373,7 @@ Export the destination first. Select **Import**, choose the source JSON file and
 
 ### Read provider connections
 
-Admins add local provider connections under **Connections**. Members can read the saved readings. Selecting **Check** runs an explicit, read-only poll of that provider's documented status or activity endpoints. A new Pi-hole or Technitium connection is checked every hour, because Ancharr knows the names of your devices from it and forgets them a day after the last check. Connections saved before this version keep their setting, and **Check every hour** turns it on. For every other connection, automatic checks are off until an admin picks an interval (15 minutes, hourly, every 6 hours or daily) under **Automatic check**. Selecting **Off** stops them. The production server runs at most two due checks per minute, never overlaps them, backs off after failures (up to 4 hours for Pi-hole and Technitium, up to one day for others) and discards a reading if the saved address or credentials changed during the check. Scheduled checks use the same read-only poll, are audited as `provider-schedule` (a server that keeps failing once, until it answers again), and their latest status appears under **Knowledge base → Live provider readings** without changing inventory or facts. Saving a connection stores its Ancharr configuration, and credentials are encrypted when `ANCHARR_MASTER_KEY` is configured. Polling does not create DNS records, proxy routes, containers, transfers or provider configuration changes. Opt-in per-server Overseerr request accept/decline is included only behind explicit admin review and a fresh matching request (verified with synthetic test cases only, and real providers are unverified).
+Admins add local provider connections under **Connections**. Members can read the saved readings. Selecting **Check** runs an explicit, read-only poll of that provider's documented status or activity endpoints. A new AdGuard Home, Pi-hole or Technitium connection is checked every hour, because Ancharr knows the names of your devices from it and forgets them a day after the last check. Connections saved before this version keep their setting, and **Check every hour** turns it on. For every other connection, automatic checks are off until an admin picks an interval (15 minutes, hourly, every 6 hours or daily) under **Automatic check**. Selecting **Off** stops them. The production server runs at most two due checks per minute, never overlaps them, backs off after failures (up to 4 hours for Pi-hole and Technitium, up to one day for others) and discards a reading if the saved address or credentials changed during the check. Scheduled checks use the same read-only poll, are audited as `provider-schedule` (a server that keeps failing once, until it answers again), and their latest status appears under **Knowledge base → Live provider readings** without changing inventory or facts. Saving a connection stores its Ancharr configuration, and credentials are encrypted when `ANCHARR_MASTER_KEY` is configured. Polling does not create DNS records, proxy routes, containers, transfers or provider configuration changes. Opt-in per-server Overseerr request accept/decline is included only behind explicit admin review and a fresh matching request (verified with synthetic test cases only, and real providers are unverified).
 
 A connection that setup saves by name, or over HTTPS at a private address, always goes to the address a scan found, and only while that address is in a range you approved. Before Ancharr sends a credential over HTTPS, it checks the server's certificate on that same connection. A valid certificate is accepted, including a renewed one with a new key. Any other certificate, such as a self-signed one, must have the key Ancharr recorded, or nothing is sent and you are asked to confirm the connection again.
 
