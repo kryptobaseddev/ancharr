@@ -1,3 +1,4 @@
+import { matchNasProviders } from "#/lib/adapters/match";
 import {
 	type Driver,
 	driverLabels,
@@ -839,7 +840,7 @@ export function sortFindings<T extends Pick<Finding, "severity" | "title">>(
 	);
 }
 
-/** One pool or volume that a saved NAS reading or the inventory calls unhealthy. */
+/** One pool, volume or drive that a saved NAS reading or the inventory calls unhealthy. */
 export interface StorageProblem {
 	text: string;
 	/** Its redundancy is reduced, not merely something to look at. */
@@ -852,11 +853,31 @@ export interface StorageProblem {
 
 const lessRedundant = /degraded|\b(?:repairing|rebuilding|recovering)\b/i;
 const brokenStorage =
-	/degraded|\b(?:repairing|rebuilding|recovering)\b|removed|missing|failed|\bfailing\b|predictive failure|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
+	/degraded|\b(?:repairing|rebuilding|recovering)\b|removed|missing|failed|\bfailing\b|predictive failure|offline|\bfault|critical|unhealthy|crash|unavail|suspended|disconnect|\bhealth warning\b|^\s*(?:warning|error)\s*$/i;
 /** "no failed disks" and "not degraded" are good news. */
 const negated = /\b(?:no|not|without|never)\s+[\w-]+/gi;
-/** Inventory roles that denote a storage host even before pools or bays are recorded. */
-const storageRole = /\b(?:nas|storage)\b/i;
+/** Whether words about a drive, a volume or a device say that something is wrong with it. */
+export const saysTrouble = (state = ""): boolean =>
+	brokenStorage.test(state.replace(negated, ""));
+
+/**
+ * Roles that denote a storage device even before pools or bays are recorded. People type a role in
+ * their own words, so this is the whole list: NAS, storage, the usual NAS systems, file server and
+ * backup server or target. A switch for storage traffic holds none.
+ */
+const storageRole =
+	/\b(?:nas|storage(?! (?:switch|router|network))|(?:true|free)nas|unraid|synology|qnap|openmediavault|omv|file[ -]?server|backup[ -](?:server|target))\b/i;
+
+type Host = NonNullable<KnowledgeArchive["inventory"]["hosts"]>[number];
+
+/** A device that holds storage: recorded drives or volumes, a role that says so, or a NAS connection. */
+export const isStorageHost = (
+	host: Host,
+	providers: readonly Provider[] = [],
+): boolean =>
+	Boolean(host.drives?.length || host.volumes?.length) ||
+	storageRole.test(host.role.replace(negated, "")) ||
+	matchNasProviders(host, providers).length > 0;
 
 /** Storage that is not whole, from saved state alone, whatever ran or was turned off. */
 export function storageProblems(
@@ -867,15 +888,10 @@ export function storageProblems(
 		...providers.flatMap((provider) => {
 			const { reading } = provider;
 			return (reading?.ok ? reading.items : [])
-				.filter(
-					({ kind, status, labels }) =>
-						kind === "drive" &&
-						labels?.type !== "drive" &&
-						brokenStorage.test(status),
-				)
+				.filter(({ kind, status }) => kind === "drive" && saysTrouble(status))
 				.map(({ id, name, status }) => ({
 					text: `${name}: ${status.toLowerCase()} · ${connectionAt(provider)}, check at ${reading?.checkedAt}`,
-					degraded: lessRedundant.test(status),
+					degraded: lessRedundant.test(status.replace(negated, "")),
 					recorded: false,
 					toldBy: ({ fingerprint, source }: Finding) =>
 						fingerprint === `connection-health:item:${id}:item-status` &&
@@ -883,17 +899,14 @@ export function storageProblems(
 				}));
 		}),
 		...(inventory.hosts ?? []).flatMap((host) => {
-			const hasStorage =
-				Boolean(host.volumes?.length || host.drives?.length) ||
-				storageRole.test(host.role);
 			const states = [
 				...(host.volumes ?? []).map(({ state }) => state),
 				...(host.drives ?? []).map(({ status }) => status),
-				...(hasStorage ? [host.status] : []),
+				...(isStorageHost(host, providers) ? [host.status] : []),
 			].flatMap((state) => {
 				const trimmed = state?.trim();
 				const said = trimmed?.replace(negated, "") ?? "";
-				return trimmed && brokenStorage.test(said)
+				return trimmed && saysTrouble(trimmed)
 					? [{ state: trimmed, said }]
 					: [];
 			});

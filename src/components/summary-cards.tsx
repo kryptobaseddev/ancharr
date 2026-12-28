@@ -1,3 +1,4 @@
+import { matchDeviceProviders, matchNasProviders } from "#/lib/adapters/match";
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
@@ -8,7 +9,7 @@ import {
 	type ServiceSuggestion,
 } from "./container-inventory-model";
 import { deriveDeviceDetailModel } from "./device-detail";
-import { matchDeviceProviders, matchNasProviders } from "./device-receipt";
+
 import type { HubHost, HubService } from "./hub-data";
 import {
 	CheckedLine,

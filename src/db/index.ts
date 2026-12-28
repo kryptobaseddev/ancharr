@@ -254,6 +254,7 @@ function createTables(sqlite: Database.Database): void {
     run_id TEXT NOT NULL REFERENCES discovery_runs(id) ON DELETE CASCADE,
     ip TEXT NOT NULL,
     state TEXT NOT NULL,
+    mac TEXT,
     PRIMARY KEY (run_id, ip)
   );
 
@@ -500,6 +501,7 @@ function upgradeTables(sqlite: Database.Database): void {
 				["discovery_candidates", "changed", "INTEGER NOT NULL DEFAULT 0"],
 				["discovery_candidates", "previous_tls_key", "TEXT"],
 				["discovery_candidates", "not_seen_at", "TEXT"],
+				["discovery_hosts", "mac", "TEXT"],
 			];
 			for (const [table, column, type] of added)
 				if (

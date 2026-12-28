@@ -1075,3 +1075,148 @@ it("stops a question that comes after the owner said never", async () => {
 	expect(lab.asked).toEqual(["192.168.1.20:5353"]);
 	expect(refused).toHaveLength(2);
 });
+
+/** As the host shows it: LAN neighbors, a stale one, an unanswered one, a repeater, Docker's own. */
+const deviceTable = [
+	"IP address       HW type     Flags       HW address            Mask     Device",
+	"192.168.1.20     0x1         0x2         02:42:c0:a8:01:14     *        eth0",
+	"192.168.1.21     0x1         0x0         00:00:00:00:00:00     *        eth0",
+	"192.168.1.22     0x1         0x2         00:11:32:AA:BB:CC     *        br0",
+	"192.168.1.23     0x1         0x2         b8:27:eb:01:02:03     *        eth0",
+	"192.168.1.24     0x1         0x2         60:22:32:0a:0b:0c     *        eth0",
+	"192.168.1.25     0x1         0x2         60:22:32:0a:0b:0c     *        eth0",
+	"192.168.1.26     0x1         0x2         02:42:c0:a8:01:1a     *        br-0123456789ab",
+	"172.17.0.2       0x1         0x2         02:42:ac:11:00:02     *        docker0",
+	"",
+].join("\n");
+
+it("reads one hardware address from the host's table, and none that does not tell one device", async () => {
+	const { hardwareReader } = await import("./host.server");
+	const at = (ip: string, table: string | null = deviceTable) =>
+		hardwareReader(() => table)(ip).mac;
+	expect(at("192.168.1.20")).toBe("02:42:c0:a8:01:14");
+	expect(at("192.168.1.22")).toBe("00:11:32:aa:bb:cc");
+	for (const last of [21, 24, 25, 26, 99])
+		expect(at(`192.168.1.${last}`)).toBeNull();
+	expect(at("172.17.0.2")).toBeNull();
+	expect(at("192.168.1.20", "not a table")).toBeNull();
+	expect(at("192.168.1.20", null)).toBeNull();
+});
+
+it("takes a hardware address back when the table later shows it at a second device", async () => {
+	const { startDiscovery, askedHosts, sqlite } = await store();
+	const repeater = "60:22:32:0a:0b:0c";
+	const row = (last: number, mac = repeater) =>
+		`192.168.1.${last} 0x1 0x2 ${mac} * eth0`;
+	// Each finished device reads the table again. The first shows .24 alone, the last .26 alone.
+	const tables = [
+		row(24),
+		[row(24), row(25)].join("\n"),
+		[row(26), row(27, "00:11:32:aa:bb:cc")].join("\n"),
+	];
+	let reads = 0;
+	await startDiscovery(
+		{
+			runId: "grows",
+			scope: {
+				ranges: [
+					{
+						cidr: "192.168.1.16/28",
+						kind: "lan",
+						confirmedAt: "2026-12-24T08:00:00.000Z",
+					},
+				],
+				excluded: [],
+			},
+			seeds: [],
+			ports: [],
+			signal: new AbortController().signal,
+			transport: simulatedLab(
+				Object.fromEntries(
+					[24, 25, 26, 27].map((last) => [`192.168.1.${last}`, { ports: {} }]),
+				),
+			),
+			budget: { perHostDelayMs: 0, timeoutMs: 20 },
+		},
+		{
+			interfaces: {},
+			inContainer: true,
+			deviceTable: () => tables[Math.min(reads++, 2)],
+		},
+	);
+	expect(reads).toBe(4);
+	expect(
+		askedHosts(["grows"])
+			.map(({ ip, mac }) => [ip, mac])
+			.sort(),
+	).toEqual([
+		["192.168.1.24", undefined],
+		["192.168.1.25", undefined],
+		["192.168.1.26", undefined],
+		["192.168.1.27", "00:11:32:aa:bb:cc"],
+	]);
+	// As a scan leaves it that was stopped and resumed, with a new reader each time.
+	sqlite.exec(
+		"UPDATE discovery_hosts SET mac = '00:11:32:aa:bb:cc' WHERE ip = '192.168.1.24'",
+	);
+	expect(askedHosts(["grows"]).flatMap(({ mac }) => mac ?? [])).toEqual([]);
+});
+
+it("keeps the hardware address of a device that answered, only when the host's table is shared", async () => {
+	const { startDiscovery, askedHosts, getDiscoveryRun } = await store();
+	const { withAsked } = await import("./identity");
+	const scan = async (runId: string, table?: string | null) =>
+		startDiscovery(
+			{
+				runId,
+				scope: {
+					ranges: [
+						{
+							cidr: "192.168.1.16/28",
+							kind: "lan",
+							confirmedAt: "2026-12-24T08:00:00.000Z",
+						},
+					],
+					excluded: [],
+				},
+				seeds: [],
+				ports: [],
+				signal: new AbortController().signal,
+				transport: simulatedLab({
+					"192.168.1.22": { ports: {} },
+					"192.168.1.24": { ports: {} },
+				}),
+				budget: { perHostDelayMs: 0, timeoutMs: 20 },
+			},
+			{
+				interfaces: {},
+				inContainer: true,
+				...(table !== undefined && { deviceTable: () => table }),
+			},
+		);
+	for (const [runId, table] of [
+		["not-shared", undefined],
+		["unreadable", null],
+	] as const) {
+		expect((await scan(runId, table)).run).toMatchObject({
+			status: "completed",
+		});
+		expect(askedHosts([runId]).map(({ mac }) => mac)).toEqual([
+			undefined,
+			undefined,
+		]);
+	}
+	await scan("shared", deviceTable);
+	// 192.168.1.23 is in the table and did not answer: an old entry is not a sighting.
+	expect(askedHosts(["shared"]).map(({ ip, mac }) => [ip, mac])).toEqual([
+		["192.168.1.22", "00:11:32:aa:bb:cc"],
+		["192.168.1.24", undefined],
+	]);
+	expect(withAsked([], askedHosts(["shared"]))[0]).toMatchObject({
+		mac: "00:11:32:aa:bb:cc",
+		addresses: ["192.168.1.22"],
+		observations: [{ source: "This server’s device table" }],
+	});
+	// What a run hands on to assistants never holds a hardware address.
+	expect(JSON.stringify(getDiscoveryRun("shared"))).not.toMatch(/00:11:32/);
+});

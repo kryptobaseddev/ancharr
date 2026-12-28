@@ -90,11 +90,14 @@ async function start(dir?: string) {
 	};
 	const call = (path: string, cookie = "", body?: unknown) =>
 		mod.auth.handler(request(`/api/auth${path}`, cookie, body));
-	const signIn = async (name: string) => {
-		const response = await call("/sign-in/email", "", {
+	/** With `shown` as a page that has this organization on screen. */
+	const signIn = async (name: string, shown?: string) => {
+		const sent = request("/api/auth/sign-in/email", "", {
 			email: `${name}@example.test`,
 			password,
 		});
+		if (shown) sent.headers.set("X-Ancharr-Expected-Organization", shown);
+		const response = await mod.auth.handler(sent);
 		expect(response.status).toBe(200);
 		return cookieOf(response);
 	};
@@ -235,6 +238,130 @@ it("rejects a stale tab write before it changes the current organization", async
 	matching.headers.set("X-Ancharr-Expected-Organization", "home");
 	await ok(await handleAgentKeysRequest(matching));
 	expect(count()).toBe(before + 1);
+});
+
+it("requires fresh non-impersonated sessions to issue and revoke agent keys in each organization", async () => {
+	const { hub, ada, cam, cabin } = await twoOrganizations();
+	const { handleAgentKeysRequest } = await import("./agent-keys.server");
+	const { currentSessionPolicy } = await import("./better-auth.server");
+	const { adapter } = await hub.mod.auth.$context;
+	const ownerId = (email: string) =>
+		(
+			hub.controlSqlite
+				.prepare('SELECT id FROM "user" WHERE email = ?')
+				.get(email) as { id: string }
+		).id;
+	const preparedSession = async (
+		cookie: string,
+		organizationId: string,
+		condition: "fresh" | "stale" | "impersonated",
+	) => {
+		await ok(
+			await hub.call("/organization/set-active", cookie, { organizationId }),
+		);
+		const session = await hub.mod.auth.api.getSession({
+			headers: new Headers({ Cookie: cookie }),
+		});
+		if (!session) throw new Error("Missing organization admin session");
+		if (condition === "stale")
+			await adapter.update({
+				model: "session",
+				where: [{ field: "id", value: session.session.id }],
+				update: {
+					createdAt: new Date(
+						Date.now() - (currentSessionPolicy().freshAge + 60) * 1000,
+					),
+				},
+			});
+		if (condition === "impersonated")
+			await adapter.update({
+				model: "session",
+				where: [{ field: "id", value: session.session.id }],
+				update: { impersonatedBy: ownerId("ada@example.test") },
+			});
+		return cookie;
+	};
+	const organizations = [
+		{
+			id: "home",
+			cookie: ada,
+			email: "ada@example.test",
+		},
+		{ id: cabin, cookie: cam, email: "cam@example.test" },
+	];
+	const keyCount = () =>
+		hub.controlSqlite
+			.prepare("SELECT COUNT(*) FROM apikey")
+			.pluck()
+			.get() as number;
+
+	for (const organization of organizations) {
+		const stale = await preparedSession(
+			await hub.signIn(organization.email.split("@")[0]),
+			organization.id,
+			"stale",
+		);
+		const impersonated = await preparedSession(
+			await hub.signIn(organization.email.split("@")[0]),
+			organization.id,
+			"impersonated",
+		);
+		const fresh = await preparedSession(
+			await hub.signIn(organization.email.split("@")[0]),
+			organization.id,
+			"fresh",
+		);
+		const write = (cookie: string, method: "POST" | "DELETE", body: unknown) =>
+			handleAgentKeysRequest(
+				hub.request("/api/agent-keys", cookie, body, method),
+			);
+
+		const beforeRefusedCreates = keyCount();
+		for (const [cookie, reason] of [
+			[stale, "stale"],
+			[impersonated, "impersonated"],
+		] as const) {
+			const refused = await write(cookie, "POST", {
+				name: "Refused key",
+				scope: "read",
+			});
+			expect(refused.status).toBe(403);
+			const text = await refused.text();
+			expect(text).not.toContain("ak_");
+			if (reason === "stale")
+				expect(JSON.parse(text)).toMatchObject({ code: "SESSION_NOT_FRESH" });
+			else expect(JSON.parse(text).error).toMatch(/impersonated/i);
+		}
+		expect(keyCount()).toBe(beforeRefusedCreates);
+
+		const issued = await ok<{ key: { id: string } }>(
+			await write(fresh, "POST", {
+				name: "Fresh key",
+				scope: "read",
+			}),
+		);
+		for (const [cookie, reason] of [
+			[stale, "stale"],
+			[impersonated, "impersonated"],
+		] as const) {
+			const refused = await write(cookie, "DELETE", { id: issued.key.id });
+			expect(refused.status).toBe(403);
+			const text = await refused.text();
+			expect(text).not.toContain("ak_");
+			if (reason === "stale")
+				expect(JSON.parse(text)).toMatchObject({ code: "SESSION_NOT_FRESH" });
+			else expect(JSON.parse(text).error).toMatch(/impersonated/i);
+		}
+		const stillListed = await handleAgentKeysRequest(
+			hub.request("/api/agent-keys", fresh),
+		);
+		expect((await stillListed.json()).keys).toContainEqual(
+			expect.objectContaining({ id: issued.key.id }),
+		);
+		expect(await write(fresh, "DELETE", { id: issued.key.id })).toMatchObject({
+			status: 200,
+		});
+	}
 });
 
 it("refuses stale or missing browser pins without creating members, while API keys still work", async () => {
@@ -1566,4 +1693,58 @@ it("removes a person's notifications from every organization with their account"
 	expect(left()).toBe(1);
 	await ok(await hub.call("/admin/remove-user", ada, { userId: miaId }));
 	expect(left()).toBe(0);
+});
+
+it("keeps the organization a page shows when somebody signs in again there, and only their own", async () => {
+	const { hub, cabin } = await twoOrganizations();
+	const opened = async (name: string, shown?: string) => {
+		const cookie = await hub.signIn(name, shown);
+		return (await snapshot(hub, cookie)).active?.id;
+	};
+	expect(await opened("ada")).toBe("home");
+	expect(await opened("ada", cabin)).toBe(cabin);
+	expect(await opened("ada", "gone")).toBe("home");
+	// Neither Mia at the Cabin nor Cam at home is a member.
+	expect(await opened("mia", cabin)).toBe("home");
+	expect(await opened("cam", "home")).toBe(cabin);
+});
+
+it("opens the organization a page shows after a second-factor challenge, only while it is theirs", async () => {
+	const { hub, ada, cabin } = await twoOrganizations();
+	const { backupCodes } = await ok<{ backupCodes: string[] }>(
+		await hub.call("/two-factor/enable", ada, { password, method: "totp" }),
+	);
+	hub.controlSqlite.exec(`
+		UPDATE "user" SET twoFactorEnabled = 1 WHERE email = 'ada@example.test';
+		UPDATE twoFactor SET verified = 1;
+	`);
+	const opened = async (code: string, shown: string) => {
+		const step = async (path: string, cookie: string, body: unknown) => {
+			const sent = hub.request(`/api/auth${path}`, cookie, body);
+			sent.headers.set("X-Ancharr-Expected-Organization", shown);
+			const response = await hub.mod.auth.handler(sent);
+			expect(response.status).toBe(200);
+			return response;
+		};
+		const challenge = await step("/sign-in/email", "", {
+			email: "ada@example.test",
+			password,
+		});
+		expect(await challenge.clone().json()).toMatchObject({
+			twoFactorRedirect: true,
+		});
+		const verified = await step(
+			"/two-factor/verify-backup-code",
+			cookieOf(challenge),
+			{ code },
+		);
+		return (await snapshot(hub, cookieOf(verified))).active?.id;
+	};
+	expect(await opened(backupCodes[0], cabin)).toBe(cabin);
+	hub.controlSqlite
+		.prepare(
+			"DELETE FROM member WHERE organizationId = ? AND userId = (SELECT id FROM \"user\" WHERE email = 'ada@example.test')",
+		)
+		.run(cabin);
+	expect(await opened(backupCodes[1], cabin)).toBe("home");
 });

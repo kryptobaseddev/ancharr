@@ -5,7 +5,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import type { ReactElement } from "react";
+import {
+	act,
+	create,
+	type ReactTestInstance,
+	type ReactTestRenderer,
+} from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider, Reading } from "#/lib/adapters/providers";
 import { Workspace } from "./hub";
@@ -92,6 +98,8 @@ async function overview(
 		at = "#overview",
 		archive = sampleArchive as Props["privateArchive"],
 		organization = undefined as { id: string; name: string } | undefined,
+		answers = {} as Record<string, unknown>,
+		createNodeMock = (() => null) as (element: ReactElement) => unknown,
 	} = {},
 ) {
 	let hash = at;
@@ -129,6 +137,8 @@ async function overview(
 	vi.stubGlobal("scrollTo", vi.fn());
 	const fetched = vi.fn(
 		async (input: RequestInfo | URL, _init?: RequestInit) => {
+			const path = String(input).split("?")[0];
+			if (path in answers) return Response.json(answers[path]);
 			const known = String(input).includes("/api/providers");
 			if (!known || providers === "error")
 				return Response.json({ error: "Not here" }, { status: 500 });
@@ -177,7 +187,7 @@ async function overview(
 	await router.load();
 	let tree: ReactTestRenderer | undefined;
 	await act(async () => {
-		tree = create(<RouterProvider router={router} />);
+		tree = create(<RouterProvider router={router} />, { createNodeMock });
 	});
 	if (!tree) throw new Error("not mounted");
 	const shown = tree;
@@ -259,6 +269,7 @@ async function overview(
 	const pageText = () => textOf(shown.root);
 	return {
 		root: shown.root,
+		history: router.history,
 		pageText,
 		words,
 		press,
@@ -737,4 +748,296 @@ it("names the open organization at the top of every page unless it is the home",
 	expect(await top({ id: "org-1", name: "Cabin" })).not.toContain("Home lab");
 	expect(await top({ id: "home", name: "Home" })).toContain("Home lab");
 	expect(await top()).toContain("Home lab");
+});
+
+it("shows the whole briefing without ever asking for an AI key, in the hub and in the sample", async () => {
+	const { sampleRoutines } = await import("./routines");
+	const answer = {
+		...sampleRoutines({ version: 1, inventory: {}, facts: [] }),
+		canManage: true,
+	};
+	const finding = answer.briefing.findings[0];
+	const home = async (options: Parameters<typeof overview>[1]) => {
+		const { root, words, fetched } = await overview([], options);
+		// So a saved key cannot change it, nor a missing one. "?agent" is how far setup got.
+		expect(
+			fetched.mock.calls.filter(([url]) =>
+				/\/api\/ai(?!\/settings\?agent$)/.test(String(url)),
+			),
+		).toEqual([]);
+		const inbox = root.findByProps({ className: "briefing-inbox" });
+		return {
+			text: words("briefing-title"),
+			ask: root.findAllByProps({ "aria-label": `Ask about ${finding.title}` })
+				.length,
+			inbox: inbox.type,
+		};
+	};
+	const hub = await home({ answers: { "/api/routines": answer } });
+	const sample = await home({ sample: true });
+	for (const { text, ask } of [hub, sample]) {
+		expect(text).toContain("1 proposed change waits for your approval");
+		expect(text).toContain("last run 3 min ago");
+		expect(ask).toBeGreaterThan(0);
+	}
+	expect(hub.text).toContain(answer.briefing.headline);
+	// The example has nothing to open, so it is not a button.
+	expect([hub.inbox, sample.inbox]).toEqual(["button", "div"]);
+	expect(sample.text).toContain("Example records only");
+});
+
+it("shows the storage device the briefing means, never another device with a problem", async () => {
+	type Hosts = NonNullable<
+		NonNullable<Props["privateArchive"]>["inventory"]["hosts"]
+	>;
+	const laptop = {
+		id: "laptop",
+		name: "Old laptop",
+		role: "Laptop",
+		ip: "192.0.2.20",
+		status: "offline",
+	};
+	const attic = {
+		id: "attic",
+		name: "Attic box",
+		role: "NAS",
+		ip: "192.0.2.10",
+		status: "online",
+	};
+	const cellar = {
+		id: "cellar",
+		name: "Cellar box",
+		role: "File server",
+		ip: "192.0.2.11",
+		status: "online",
+	};
+	const { composeBriefing, storageProblems } = await import(
+		"#/lib/routines/catalog"
+	);
+	const shown = async (hosts: Hosts, providers: Provider[] = []) => {
+		const archive = { version: 1 as const, inventory: { hosts }, facts: [] };
+		const view = await overview(providers, { archive });
+		return {
+			card: view.storageText(),
+			told:
+				composeBriefing([], storageProblems(providers, archive)).storage ?? [],
+		};
+	};
+	// Nothing wrong with storage, whatever order the devices have and with nothing recorded about drives.
+	for (const hosts of [
+		[laptop, attic],
+		[attic, laptop],
+	]) {
+		const { card, told } = await shown(hosts);
+		expect(card).toContain("Attic box");
+		expect(card).not.toContain("Check storage");
+		expect(told).toEqual([]);
+	}
+	for (const status of ["degraded", "offline"])
+		for (const hosts of [
+			[laptop, attic, { ...cellar, status }],
+			[{ ...cellar, status }, attic, laptop],
+		]) {
+			const { card, told } = await shown(hosts);
+			expect(card).toContain("Cellar box");
+			expect(card).toContain("Check storage");
+			expect(told).toEqual([expect.stringContaining("Cellar box")]);
+		}
+	// Solved again: the one with drives has the most to show.
+	const solved = await shown([
+		cellar,
+		{ ...attic, drives: [{ bay: "01", status: "healthy" }] },
+	]);
+	expect(solved.card).toContain("Attic box");
+	expect(solved.card).not.toContain("Check storage");
+	expect(solved.told).toEqual([]);
+	// A live reading of the NAS at 192.0.2.10 counts like a record, for the card as for the briefing.
+	const pool = (status: string) => [
+		connection("synology", "Attic", {
+			items: [
+				{
+					id: "p",
+					name: "Pool 1",
+					kind: "drive",
+					status,
+					labels: { type: "pool" },
+				},
+			],
+		}),
+	];
+	const full = { ...cellar, drives: [{ bay: "01", status: "healthy" }] };
+	for (const status of ["Repairing", "Faulted", "Removed", "Degraded"]) {
+		const { card, told } = await shown([full, attic], pool(status));
+		expect(card, status).toContain("Attic box");
+		expect(card, status).toContain("Check storage");
+		expect(told, status).toEqual([expect.stringContaining("Pool 1")]);
+	}
+	const well = await shown([full, attic], pool("Normal"));
+	expect(well.card).toContain("Cellar box");
+	expect(well.card).not.toContain("Check storage");
+	expect(well.told).toEqual([]);
+	// A device is a storage device to both when a NAS connection is at its address.
+	const mini = { ...attic, role: "Mini PC", status: "offline" };
+	const down = await shown([mini], pool("Normal"));
+	expect(down.card).toContain("Check storage");
+	expect(down.told).toEqual([expect.stringContaining("Attic box")]);
+	// Without a storage device there is no storage card at all.
+	expect((await shown([laptop])).card).toBe("");
+});
+/** Long enough for a lazy screen to load and for history to match what is on screen. */
+const settled = async () => {
+	for (let i = 0; i < 5; i++)
+		await act(async () => {
+			await new Promise((done) => setTimeout(done, 10));
+		});
+};
+type View = Awaited<ReturnType<typeof overview>>;
+const surfaceDepth = ({ history }: View) =>
+	history.location.state.hubSurface?.depth ?? 0;
+/** The workspace dialog, told from the other dialogs by the line under its title. */
+const dialogRoot = ({ root }: View) =>
+	root.find(
+		({ props }) =>
+			"open" in props &&
+			typeof props.onOpenChange === "function" &&
+			/stay in this tab|Signed-in workspace|in-app activity/.test(
+				elementText(props.children),
+			),
+	);
+const travel = async ({ history }: View, by: "back" | "forward") => {
+	await act(async () => history[by]());
+	await settled();
+};
+const named = (root: ReactTestInstance, name: string) => {
+	const button = root
+		.findAllByType("button")
+		.find(
+			({ props }) =>
+				props["aria-label"] === name ||
+				elementText(props.children).trim() === name,
+		);
+	if (!button) throw new Error(`no button ${name}`);
+	return button;
+};
+
+it("closes only the open dialog on browser Back, and opens it again on Forward", async () => {
+	for (const [sample, at, opener, title] of [
+		[true, "#devices", "Add device", "Add device"],
+		[true, "#devices", "Search dashboard", "Search dashboard"],
+		[true, "#devices", "Notifications", "Notifications"],
+		[false, "#devices", "Add service", "Add service"],
+		[false, "#network", "Set up private route", "Private route setup"],
+	] as const) {
+		const view = await overview([], { sample, at });
+		const { href } = view.history.location;
+		await act(async () => named(view.root, opener).props.onClick());
+		await settled();
+		expect(dialogRoot(view).props.open, opener).toBe(true);
+		expect(surfaceDepth(view), opener).toBe(1);
+
+		await travel(view, "back");
+		expect(dialogRoot(view).props.open, opener).toBe(false);
+		expect(surfaceDepth(view), opener).toBe(0);
+
+		await travel(view, "forward");
+		expect(dialogRoot(view).props.open, opener).toBe(true);
+		expect(elementText(dialogRoot(view).props.children)).toContain(title);
+
+		// Closing it in the hub steps back over its entry, so none is left to press through.
+		await act(async () => dialogRoot(view).props.onOpenChange(false));
+		await settled();
+		expect(dialogRoot(view).props.open, opener).toBe(false);
+		expect(surfaceDepth(view), opener).toBe(0);
+		expect(view.history.location.href, opener).toBe(href);
+	}
+});
+
+it("takes one wizard step back per browser Back, keeps what was typed, and never submits on Forward", async () => {
+	const focus = vi.fn();
+	let stepChanged = () => {};
+	vi.stubGlobal(
+		"MutationObserver",
+		class {
+			constructor(changed: () => void) {
+				stepChanged = changed;
+			}
+			observe() {}
+			disconnect() {}
+		},
+	);
+	let root: ReactTestInstance | undefined;
+	// The hub reads the step bar and presses the wizard's own Back, as a browser shows them.
+	const wizard = {
+		querySelectorAll: (selector: string) =>
+			(root as ReactTestInstance)
+				.findAll(({ type, props }) =>
+					selector.includes("li")
+						? type === "li" && "aria-current" in props
+						: type === "button" && props.type === "button",
+				)
+				.map(({ props }) => ({
+					textContent: elementText(props.children),
+					getAttribute: (name: string) => props[name] ?? null,
+					click: () => props.onClick(),
+				})),
+	};
+	const view = await overview([], {
+		sample: true,
+		at: "#welcome",
+		createNodeMock: ({ type, props }) => {
+			const { children, "aria-label": label } = props as Record<string, never>;
+			if (type === "section" && label === "Add device demo") return wizard;
+			if (type === "button" && elementText(children).trim() === "Add device")
+				return { focus };
+			return null;
+		},
+	});
+	root = view.root;
+	const shows = (text: string) => view.pageText().includes(text);
+	const nameField = () =>
+		view.root.find(
+			({ type, props }) => type === "input" && props.name === "name",
+		);
+	const next = async () => {
+		await act(async () =>
+			view.root
+				.findByType("form")
+				.props.onSubmit({ preventDefault() {}, stopPropagation() {} }),
+		);
+		await settled();
+		stepChanged();
+		await settled();
+	};
+
+	await act(async () => named(view.root, "Add device").props.onClick());
+	await settled();
+	expect(shows("Device details")).toBe(true);
+	await act(async () =>
+		nameField().props.onChange({ target: { value: "Proof NAS" } }),
+	);
+	await next();
+	expect(shows("Choose a hostname")).toBe(true);
+	expect(surfaceDepth(view)).toBe(2);
+	await next();
+	expect(shows("Review setup")).toBe(true);
+	expect(surfaceDepth(view)).toBe(3);
+
+	await travel(view, "back");
+	expect(shows("Choose a hostname")).toBe(true);
+	await travel(view, "forward");
+	expect(shows("Choose a hostname")).toBe(true);
+	expect(surfaceDepth(view)).toBe(2);
+	await travel(view, "back");
+	expect(shows("Device details")).toBe(true);
+	expect(nameField().props.value).toBe("Proof NAS");
+
+	await travel(view, "back");
+	expect(shows("Device details")).toBe(false);
+	expect(surfaceDepth(view)).toBe(0);
+	expect(focus).toHaveBeenCalledTimes(1);
+
+	// Dismissed for good: the wizard starts over without the earlier input.
+	await travel(view, "forward");
+	expect(nameField().props.value).not.toBe("Proof NAS");
+	expect(view.fetched).not.toHaveBeenCalled();
 });

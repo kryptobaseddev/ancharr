@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
+import { macAddress } from "./identity";
 import { intToIp, ipToInt, parseCidr } from "./scope";
 import type { Cidr, DiscoveryScope } from "./types";
 
@@ -8,6 +9,62 @@ type Interfaces = ReturnType<typeof networkInterfaces>;
 export interface HostNetwork {
 	interfaces: Interfaces;
 	inContainer: boolean;
+	/** The table of devices the host itself keeps, as text, when the owner shared it. */
+	deviceTable?: () => string | null;
+}
+
+/** Where compose.yaml offers to mount the host's /proc/1/net/arp. */
+const deviceTablePath = "/run/ancharr/host-arp";
+
+function readDeviceTable(): string | null {
+	try {
+		return readFileSync(deviceTablePath, "utf8");
+	} catch {
+		// Not shared, which is the default, or not readable: scans work without it.
+		return null;
+	}
+}
+
+/** Bridges of Docker, Podman and libvirt, and the container ends on them. A NAS may name its LAN bridge br0. */
+const containerDevice = /^(?:docker|veth|podman|virbr|cni|br-[0-9a-f]{12}$)/;
+
+export interface HardwareAt {
+	mac: string | null;
+	/** Hardware addresses this scan has seen at several addresses, so they tell no device. */
+	shared: string[];
+}
+
+/**
+ * Which hardware address is at an IPv4 address, from the text of the host's /proc/net/arp. One
+ * reader per scan: a repeater or router answers for several devices, and the table may show that
+ * only later, so it remembers every address it saw.
+ */
+export function hardwareReader(
+	read: () => string | null,
+): (ip: string) => HardwareAt {
+	const seenAt = new Map<string, Set<string>>();
+	return (ip) => {
+		const here = new Set<string>();
+		for (const line of (read() ?? "").split("\n")) {
+			const [address, , flags, hardware, , device = ""] = line
+				.trim()
+				.split(/\s+/);
+			const mac = macAddress(hardware);
+			// 0x2: the device answered. Without it the entry is only a question.
+			if (!mac || !(Number(flags) & 2) || containerDevice.test(device))
+				continue;
+			seenAt.set(mac, (seenAt.get(mac) ?? new Set()).add(address));
+			if (address === ip) here.add(mac);
+		}
+		const [mac] = here;
+		const shared = [...seenAt].flatMap(([one, at]) =>
+			at.size > 1 ? [one] : [],
+		);
+		return {
+			mac: here.size === 1 && !shared.includes(mac) ? mac : null,
+			shared,
+		};
+	};
 }
 
 /** The hub's own interfaces, read when a scan starts. */
@@ -15,6 +72,7 @@ export function hostNetwork(): HostNetwork {
 	return {
 		interfaces: networkInterfaces(),
 		inContainer: existsSync("/.dockerenv") || existsSync("/run/.containerenv"),
+		deviceTable: readDeviceTable,
 	};
 }
 

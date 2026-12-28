@@ -15,7 +15,12 @@ import {
 	requireApproved,
 } from "./approved-scope.server";
 import { runDiscovery, runFollowUp } from "./engine";
-import { type HostNetwork, hostNetwork, planExclusions } from "./host.server";
+import {
+	type HostNetwork,
+	hardwareReader,
+	hostNetwork,
+	planExclusions,
+} from "./host.server";
 import { inScope, NotApproved, rangeHosts, validateScope } from "./scope";
 import { type AskedHost, homeKinds } from "./self-description";
 import { untrusted } from "./text";
@@ -104,6 +109,7 @@ function persistEvent(
 	event: DiscoveryEvent,
 	lookedFor?: string,
 	claim?: string,
+	hardwareAt?: ReturnType<typeof hardwareReader>,
 ): void {
 	// Candidates and the run row are what a stale driver could spoil, so only they check the
 	// claim. A late observation, host or lead from a driver that lost its claim can still land
@@ -143,12 +149,31 @@ function persistEvent(
 		case "lead":
 			saveLead(runId, event.lead);
 			return;
-		case "host":
+		case "host": {
+			// Read at once: the host forgets a device soon after nothing talks to it.
+			const { mac, shared } = (event.state === "answered" &&
+				hardwareAt?.(event.ip)) || { mac: null, shared: [] };
+			if (shared.length)
+				db.update(discoveryHosts)
+					.set({ mac: null })
+					.where(
+						and(
+							eq(discoveryHosts.runId, runId),
+							inArray(discoveryHosts.mac, shared),
+						),
+					)
+					.run();
 			db.insert(discoveryHosts)
-				.values({ runId, ip: event.ip, state: event.state })
+				.values({
+					runId,
+					ip: event.ip,
+					state: event.state,
+					mac,
+				})
 				.onConflictDoNothing()
 				.run();
 			return;
+		}
 		case "progress":
 		case "ips-suspected":
 		case "gateway-ips":
@@ -397,6 +422,7 @@ async function drive(
 ): Promise<DiscoveryResult> {
 	const runId = options.runId ?? crypto.randomUUID();
 	const plan = planExclusions(options.scope, network);
+	const hardwareAt = network.deviceTable && hardwareReader(network.deviceTable);
 	const scope = {
 		...options.scope,
 		excluded: [
@@ -486,9 +512,10 @@ async function drive(
 				if (writeError) return;
 				try {
 					// The claim check and the write commit together: a takeover lands before or after.
-					db.transaction(() => persistEvent(runId, event, undefined, claim), {
-						behavior: "immediate",
-					});
+					db.transaction(
+						() => persistEvent(runId, event, undefined, claim, hardwareAt),
+						{ behavior: "immediate" },
+					);
 				} catch (error) {
 					writeError = error;
 					writeFailed.abort();
@@ -683,12 +710,19 @@ export function askedHosts(runs?: readonly string[]): AskedHost[] {
 	if (runs?.length === 0) return [];
 	const last = new Map<
 		string,
-		{ runId: string; state: string; at: string | null; options: string }
+		{
+			runId: string;
+			state: string;
+			mac: string | null;
+			at: string | null;
+			options: string;
+		}
 	>();
 	for (const { ip, ...row } of db
 		.select({
 			ip: discoveryHosts.ip,
 			state: discoveryHosts.state,
+			mac: discoveryHosts.mac,
 			runId: discoveryRuns.id,
 			at: discoveryRuns.startedAt,
 			options: discoveryRuns.optionsJson,
@@ -712,28 +746,31 @@ export function askedHosts(runs?: readonly string[]): AskedHost[] {
 		)
 		.orderBy(desc(discoveryObservations.at))
 		.all();
-	return [...last]
-		.filter(([, { state }]) => state === "answered")
-		.map(([ip, { runId, at, options }]) => {
-			const said = claims.filter((o) => o.ip === ip && o.runId === runId);
-			const by = (kind: ObservationKind) =>
-				said.find((o) => o.kind === kind)?.value ?? null;
-			const own = said.find(({ kind }) => kind !== "reverse-dns");
-			return {
-				ip,
-				at: said[0]?.at ?? at ?? "",
-				asked: (JSON.parse(options) as StoredOptions).asked === true,
-				says: own
-					? {
-							kind: homeKinds.find((kind) => kind === by("self-kind")) ?? null,
-							product: by("self-product"),
-							name: by("self-name"),
-							source: own.source === "upnp" ? "upnp" : "mdns",
-						}
-					: null,
-				dnsName: by("reverse-dns"),
-			};
-		});
+	const answered = [...last].filter(([, { state }]) => state === "answered");
+	// Also across a scan that was stopped and resumed: at two addresses it tells no device.
+	const isShared = (mac: string) =>
+		answered.filter(([, one]) => one.mac === mac).length > 1;
+	return answered.map(([ip, { runId, mac, at, options }]) => {
+		const said = claims.filter((o) => o.ip === ip && o.runId === runId);
+		const by = (kind: ObservationKind) =>
+			said.find((o) => o.kind === kind)?.value ?? null;
+		const own = said.find(({ kind }) => kind !== "reverse-dns");
+		return {
+			ip,
+			at: said[0]?.at ?? at ?? "",
+			asked: (JSON.parse(options) as StoredOptions).asked === true,
+			says: own
+				? {
+						kind: homeKinds.find((kind) => kind === by("self-kind")) ?? null,
+						product: by("self-product"),
+						name: by("self-name"),
+						source: own.source === "upnp" ? "upnp" : "mdns",
+					}
+				: null,
+			dnsName: by("reverse-dns"),
+			...(mac && !isShared(mac) && { mac }),
+		};
+	});
 }
 
 /** At boot: mark abandoned runs, then look again a minute later while live ones remain. */

@@ -1,4 +1,5 @@
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { saysTrouble } from "#/lib/routines/catalog";
 
 export type HubHost = NonNullable<
 	KnowledgeArchive["inventory"]["hosts"]
@@ -127,14 +128,11 @@ export const sampleArchive: KnowledgeArchive = {
 
 /** Preserve explicit storage warnings even when the host is reachable. */
 export function needsAttention(host: HubHost): boolean {
-	// A bare "warning" status counts; free text such as "no warnings" does not.
-	const warning =
-		/degraded|removed|missing|failed|\bfailing\b|predictive failure|offline|fault|critical|unhealthy|crash|^\s*warning\s*$/i;
-	return (
-		warning.test(host.status ?? "") ||
-		!!host.volumes?.some((v) => warning.test(v.state ?? "")) ||
-		!!host.drives?.some((d) => warning.test(d.status ?? ""))
-	);
+	return [
+		host.status,
+		...(host.volumes ?? []).map(({ state }) => state),
+		...(host.drives ?? []).map(({ status }) => status),
+	].some((state) => saysTrouble(state));
 }
 
 // Traffic curves from offline screen 37, in a 528 × 98 viewBox.

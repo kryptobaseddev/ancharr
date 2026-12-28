@@ -1,12 +1,9 @@
-import type { Driver, Provider } from "#/lib/adapters/providers";
+import { matchNasProviders } from "#/lib/adapters/match";
+import type { Provider } from "#/lib/adapters/providers";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { saysTrouble } from "#/lib/routines/catalog";
 import type { HubHost, HubService } from "./hub-data";
-import {
-	freshnessText,
-	groupNasItems,
-	nasFreshness,
-	needsAttention,
-} from "./nas-readings";
+import { freshnessText, groupNasItems, nasFreshness } from "./nas-readings";
 import {
 	type RouteJob,
 	type RoutePreview,
@@ -180,34 +177,6 @@ export function recordTag(
 	return { ...receipt, tag: settle(receipt.tag, now) };
 }
 
-/**
- * Saved NAS connections at exactly this device's address or an alias; never a network call. One
- * saved by name matches nothing: the address it is pinned to may be the proxy in front of the NAS.
- */
-export const matchNasProviders = (host: HubHost, providers: Provider[]) =>
-	matchDeviceProviders(host, providers, ["synology", "ugreen"]);
-
-/** Saved connections of these kinds at exactly this device's address or an alias. */
-export function matchDeviceProviders(
-	host: HubHost,
-	providers: Provider[],
-	drivers: readonly Driver[],
-): Provider[] {
-	const ips = new Set(
-		[host.ip, ...(host.aliasIps ?? [])]
-			.map((ip) => ip.trim().toLowerCase())
-			.filter(Boolean),
-	);
-	return providers.filter(({ driver, baseUrl }) => {
-		if (!drivers.includes(driver)) return false;
-		try {
-			return ips.has(new URL(baseUrl).hostname.toLowerCase());
-		} catch {
-			return false;
-		}
-	});
-}
-
 export type Part = Omit<ReceiptLine, "id" | "title">;
 /** Older than the longest automatic interval, a day, with time for that check to finish. */
 export const OLD = 26 * 3_600_000;
@@ -239,7 +208,7 @@ function reported({ name, reading, schedule }: Provider, now: number): Part {
 	const { disks, storage, collectors } = groupNasItems(items);
 	const trouble = [
 		...[...disks, ...storage].filter(
-			({ status }) => needsAttention(status) || unsure.test(status),
+			({ status }) => saysTrouble(status) || unsure.test(status),
 		),
 		...collectors,
 	];

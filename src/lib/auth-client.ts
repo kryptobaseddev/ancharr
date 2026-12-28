@@ -36,6 +36,7 @@ import {
 	setExpectedOrganization,
 	setExpectedOrganizationHeader,
 } from "#/lib/owner-request";
+import { endReauth, noteSession } from "#/lib/session-reauth";
 
 const ACCOUNT_CHANGING_AUTH_PATHS = [
 	"/sign-out",
@@ -111,8 +112,10 @@ export const authClient = createAuthClient({
 		onResponse: async (context) => {
 			const session = sentFor.get(context.request);
 			const url = context.request.url.toString();
-			if (context.response.ok && isAccountChangingAuthUrl(url))
+			if (context.response.ok && isAccountChangingAuthUrl(url)) {
+				endReauth();
 				clearExpectedOrganization();
+			}
 			const opening = [
 				"/organization/set-active",
 				"/organization/create",
@@ -151,8 +154,9 @@ export const authClient = createAuthClient({
 					  }
 					| null
 					| undefined;
-				if (data === null) clearExpectedOrganization();
-				else initializeExpectedOrganization(data?.access?.organization?.id);
+				if (data !== undefined) noteSession(data !== null);
+				if (data !== null)
+					initializeExpectedOrganization(data?.access?.organization?.id);
 			}
 			// Again once it is done: another tab may have read while the hub still said yes.
 			if (isSnapshotClearingAuthUrl(context.request.url))

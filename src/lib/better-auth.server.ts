@@ -470,7 +470,7 @@ const baseOptions = {
 		},
 		session: {
 			create: {
-				before: async (session) => {
+				before: async (session, ctx) => {
 					const row = sqlite
 						.prepare('SELECT banned FROM "user" WHERE id = ?')
 						.get(session.userId) as { banned: number | null } | undefined;
@@ -478,7 +478,10 @@ const baseOptions = {
 					return {
 						data: {
 							...session,
-							activeOrganizationId: defaultOrganization(session.userId),
+							activeOrganizationId: defaultOrganization(
+								session.userId,
+								ctx?.request?.headers.get("X-Ancharr-Expected-Organization"),
+							),
 						},
 					};
 				},

@@ -1070,7 +1070,6 @@ export function AccountSettings({
 					onCancel={() => setFreshRetry(null)}
 					onVerified={async () => {
 						const retry = freshRetry;
-						await refetch();
 						setFreshRetry(null);
 						await retry();
 					}}

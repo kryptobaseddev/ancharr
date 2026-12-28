@@ -3,7 +3,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	ArrowLeft,
 	Bell,
@@ -45,6 +45,8 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
+import { matchNasProviders } from "#/lib/adapters/match";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
@@ -61,6 +63,12 @@ import {
 } from "#/lib/offline-snapshot";
 import { managesHub, runsServer } from "#/lib/organization-access";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
+import { isStorageHost } from "#/lib/routines/catalog";
+import {
+	isReauthenticating,
+	useReauthenticating,
+	useWorkspaceSession,
+} from "#/lib/session-reauth";
 import type { DeviceFormState } from "./add-device";
 import { AuthScreen } from "./auth-screen";
 import { Briefing } from "./briefing";
@@ -72,7 +80,6 @@ import type {
 import { useDesktopNavigation } from "./desktop-navigation-store";
 import {
 	type DeviceReceipt,
-	matchNasProviders,
 	receiptLines,
 	receiptSettled,
 	recordRoute,
@@ -156,6 +163,7 @@ import {
 	SampleTraffic,
 	ServiceTile,
 	StoragePanel,
+	storageTrouble,
 	Traffic,
 } from "./hub-panels";
 import { KnowledgeProblem } from "./knowledge-problem";
@@ -1079,13 +1087,16 @@ export async function removeWorkspaceQueries(
 /** Private records and sample interactions are discarded when switching workspaces. */
 export function Hub() {
 	const sessionState = authClient.useSession();
-	const { data: knownSession, isPending, refetch } = sessionState;
+	const { data: liveSession, isPending, refetch } = sessionState;
+	const reauthenticating = useReauthenticating();
+	const knownSession = useWorkspaceSession(liveSession);
 	// Every sign-in step refetches the session, which reports pending again while signed out.
 	const [sessionLoaded, setSessionLoaded] = useState(false);
 	if (!isPending && !sessionLoaded) setSessionLoaded(true);
 	const expired = useSessionExpired(knownSession?.session?.expiresAt);
 	const session = expired ? null : knownSession;
-	const signedOutConfirmed = sessionConfirmedSignedOut(sessionState);
+	const signedOutConfirmed =
+		!reauthenticating && sessionConfirmedSignedOut(sessionState);
 	const queryClient = useQueryClient();
 	const [needsSetup, setNeedsSetup] = useState<boolean>();
 	const [localSetup, setLocalSetup] = useState(false);
@@ -1113,6 +1124,13 @@ export function Hub() {
 		clearPrivateOfflineSnapshot({ keepOwner: true });
 		window.location.reload();
 	}, [userId, organizationId]);
+	// What was read between the two sessions was refused, so ask again with the new one.
+	const wasReauthenticating = useRef(false);
+	useEffect(() => {
+		if (wasReauthenticating.current && !reauthenticating && userId)
+			void queryClient.invalidateQueries();
+		wasReauthenticating.current = reauthenticating;
+	}, [reauthenticating, userId, queryClient]);
 	const archiveQuery = useQuery({
 		...workspaceSnapshotQuery(userId ?? "signed-out"),
 		enabled: !!userId && !showSample && organization !== null,
@@ -1194,6 +1212,8 @@ export function Hub() {
 	}, [userId]);
 
 	const expireSession = useCallback(() => {
+		// Refused between the two sessions of an identity check: the person is still here.
+		if (isReauthenticating()) return;
 		const expiredUserId = userId;
 		if (activeUserId.current !== expiredUserId) return;
 		setShowSample(false);
@@ -1453,21 +1473,187 @@ export function HubAIView({
 	);
 }
 
+declare module "@tanstack/react-router" {
+	interface HistoryState {
+		/** An entry the hub added for an open dialog or wizard step. Holds no form content. */
+		hubSurface?: { id: string; depth: number };
+	}
+}
+
+/** The setup steps before the one on screen; 0 without a wizard, and on its receipt. */
+function stepsBehind(root: HTMLElement | null) {
+	const steps = root?.querySelectorAll('[aria-label="Setup steps"] > li') ?? [];
+	return Math.max(
+		0,
+		Array.from(steps).findIndex(
+			(step) => step.getAttribute("aria-current") === "step",
+		),
+	);
+}
+
+/** The wizard's own way to an earlier step, so browser Back does exactly what it does. */
+function stepBackButton(root: HTMLElement | null) {
+	if (!root || !stepsBehind(root)) return;
+	return Array.from(
+		root.querySelectorAll<HTMLButtonElement>('button[type="button"]'),
+	).find((button) =>
+		/^(Back|Back without approval|Edit route setup|Edit node selection)$/.test(
+			button.textContent?.trim() ?? "",
+		),
+	);
+}
+
+type SurfaceHistory<S> = {
+	/** What is open on top, if anything. */
+	surface: S | undefined;
+	/** How many entries belong to open surfaces, before the top one's own later steps. */
+	levels: () => number;
+	/** The element that holds the top surface's wizard. */
+	root: () => HTMLElement | null;
+	/** Close the top surface, or return to the one it was started from. */
+	onBack: () => void;
+	/** Forward to a surface that Back closed. */
+	onReopen: (surface: S) => void;
+	/** Browser history moved to another page. */
+	onLeave: () => void;
+};
+
+/**
+ * One browser history entry for each open surface and each wizard step taken in it. What is on
+ * screen leads: after every change the entries are added or stepped over until they match it.
+ */
+function useSurfaceHistory<S>(current: SurfaceHistory<S>) {
+	const router = useRouter();
+	const now = useRef(current);
+	now.current = current;
+	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+	/** Surfaces by history entry; memory only, so a reload never brings one back. */
+	const surfaces = useRef(new Map<string, S>());
+	/** The browser was asked to step over entries and answers a moment later. */
+	const stepping = useRef(false);
+
+	const settle = useCallback(() => {
+		clearTimeout(timer.current);
+		// Waits for a navigation or render that the same event started.
+		timer.current = setTimeout(() => {
+			// Its answer settles again; a second step now would go too far.
+			if (stepping.current) return;
+			const { surface, levels, root } = now.current;
+			const own = surface === undefined ? 0 : levels();
+			const depth = own && own + stepsBehind(root());
+			const entry = router.history.location.state.hubSurface;
+			const at = entry?.depth ?? 0;
+			if (at > depth) {
+				stepping.current = true;
+				router.history.go(depth - at);
+				return;
+			}
+			if (surface === undefined) return;
+			if (entry && at === own) surfaces.current.set(entry.id, surface);
+			for (let next = at + 1; next <= depth; next++) {
+				const id = Math.random().toString(36).slice(2);
+				if (next === own) surfaces.current.set(id, surface);
+				void router.navigate({
+					to: ".",
+					search: true,
+					hash: true,
+					state: { hubSurface: { id, depth: next } },
+					resetScroll: false,
+					hashScrollIntoView: false,
+				});
+				// Two entries added in one go would otherwise become one.
+				router.history.flush();
+			}
+		}, 0);
+	}, [router]);
+
+	useEffect(() => {
+		let page = resolveHubLocation(router.history.location);
+		const unsubscribe = router.history.subscribe(({ location, action }) => {
+			const samePage = page === resolveHubLocation(location);
+			page = resolveHubLocation(location);
+			if (action.type === "PUSH" || action.type === "REPLACE") return;
+			const own = stepping.current;
+			stepping.current = false;
+			const shown = () => {
+				const { surface, levels, root } = now.current;
+				return surface === undefined ? 0 : levels() + stepsBehind(root());
+			};
+			const entry = location.state.hubSurface;
+			const at = entry?.depth ?? 0;
+			// Each change is rendered at once, so that the next one and settling see the result.
+			if (!samePage) flushSync(() => now.current.onLeave());
+			// The hub's own step follows the screen, on which something new may be open by now.
+			else if (own) return settle();
+			else if (entry && at === shown() + 1) {
+				const reopened = surfaces.current.get(entry.id);
+				if (reopened !== undefined)
+					flushSync(() => now.current.onReopen(reopened));
+			}
+			// Several entries at once take as many steps back.
+			for (
+				let depth = shown(), last = depth + 1;
+				at < depth && depth < last;
+			) {
+				flushSync(() => {
+					const back = stepBackButton(now.current.root());
+					// Disabled while a change is being sent: the step stays, as it does for the button.
+					if (back) back.click();
+					else now.current.onBack();
+				});
+				last = depth;
+				depth = shown();
+			}
+			settle();
+		});
+		return () => {
+			unsubscribe();
+			clearTimeout(timer.current);
+		};
+	}, [router, settle]);
+
+	const { surface } = current;
+	useEffect(() => {
+		settle();
+		if (surface === undefined || typeof MutationObserver === "undefined")
+			return;
+		// The wizards keep their step to themselves; their step bar shows it.
+		const observer = new MutationObserver(settle);
+		observer.observe(document.body, {
+			subtree: true,
+			childList: true,
+			attributeFilter: ["aria-current"],
+		});
+		return () => observer.disconnect();
+	}, [surface, settle]);
+}
+
 function SampleSetupHome({
+	adding,
+	onAdding,
+	wizard,
 	inventory,
 	onSaved,
 	onView,
 	onUnauthorized,
 }: {
+	adding: boolean;
+	onAdding: () => void;
+	wizard: RefObject<HTMLElement | null>;
 	inventory: KnowledgeArchive["inventory"];
 	onSaved: (host: HubHost) => Promise<void>;
 	onView: (host?: HubHost) => void;
 	onUnauthorized: () => void;
 }) {
-	const [adding, setAdding] = useState(false);
+	const opener = useRef<HTMLButtonElement>(null);
+	const wasAdding = useRef(adding);
+	useEffect(() => {
+		if (wasAdding.current && !adding) opener.current?.focus();
+		wasAdding.current = adding;
+	}, [adding]);
 	if (adding)
 		return (
-			<section className="hub-card" aria-label="Add device demo">
+			<section ref={wizard} className="hub-card" aria-label="Add device demo">
 				<SuspenseBoundary
 					fallback={<p className="hub-caption">Loading device setup…</p>}
 				>
@@ -1495,7 +1681,7 @@ function SampleSetupHome({
 					<h2 className="hub-heading">Example NAS</h2>
 					<p className="hub-caption">192.0.2.42　·　8 bays</p>
 				</div>
-				<Button className="h-12 w-full" onClick={() => setAdding(true)}>
+				<Button ref={opener} className="h-12 w-full" onClick={onAdding}>
 					<Plus aria-hidden />
 					{"Add device"}
 				</Button>
@@ -1587,6 +1773,9 @@ export function Workspace({
 	const [sampleData, setSampleData] = useState(sampleArchive);
 	const [requestedPanel, setPanel] = useState<Panel>();
 	const deferredPanel = useDeferredValue(requestedPanel);
+	/** The device wizard inside the sample's setup page, which is not a dialog. */
+	const [sampleAdding, setSampleAdding] = useState(false);
+	const sampleWizard = useRef<HTMLElement>(null);
 	/** What was really set up for the device added last; gone with the account or a reload. */
 	const [deviceReceipt, setDeviceReceipt] = useState<DeviceReceipt>();
 	/** The same for the service added last. */
@@ -1625,6 +1814,8 @@ export function Workspace({
 	const dialogClose = useRef<HTMLButtonElement>(null);
 	const dialogInteracted = useRef(false);
 	const dialogOpener = useRef<HTMLElement | null>(null);
+	/** Safari does not focus a button when it is pressed, so the opener is remembered here. */
+	const lastPressed = useRef<HTMLElement | null>(null);
 	const focusLoadedDialogControl = useCallback(
 		(marker: HTMLSpanElement | null) => {
 			if (!marker || dialogInteracted.current) return;
@@ -1658,14 +1849,14 @@ export function Workspace({
 		isAdmin,
 		onUnauthorized,
 	});
+	const nasOf = (host: HubHost) =>
+		sample ? [] : matchNasProviders(host, connections.providers);
+	const storageHosts = hosts.filter((host) => isStorageHost(host, nasOf(host)));
+	// The one with trouble, as in the briefing, else the one with most to show.
 	const primary =
-		warnings[0] ??
-		hosts.find((host) => host.drives?.length || host.volumes?.length) ??
-		hosts.find(
-			(host) =>
-				!sample && matchNasProviders(host, connections.providers).length > 0,
-		) ??
-		hosts[0];
+		storageHosts.find((host) => storageTrouble(host, nasOf(host))) ??
+		storageHosts.find((host) => host.drives?.length || host.volumes?.length) ??
+		storageHosts[0];
 	const queryClient = useQueryClient();
 	const setup = useQuery({
 		...setupQuery(session?.user.id ?? "signed-out", () =>
@@ -1979,6 +2170,7 @@ export function Workspace({
 			selectRoute(next);
 			if (!askOpen.current) setAssistantHandoff(nextHandoff);
 			setPanel(nextPanel);
+			setSampleAdding(false);
 			window.scrollTo(0, 0);
 		}
 		syncRoute(routerRoute);
@@ -2510,9 +2702,7 @@ export function Workspace({
 		<StoragePanel
 			host={primary}
 			sample={sample}
-			providers={
-				sample ? [] : matchNasProviders(primary, connections.providers)
-			}
+			providers={nasOf(primary)}
 			inspect={inspect}
 			select={device}
 		/>
@@ -2766,6 +2956,9 @@ export function Workspace({
 				if (sampleSetup)
 					return (
 						<SampleSetupHome
+							adding={sampleAdding}
+							onAdding={() => setSampleAdding(true)}
+							wizard={sampleWizard}
 							inventory={inventory}
 							onSaved={saveDevice}
 							onView={viewSavedDevice}
@@ -3645,6 +3838,34 @@ export function Workspace({
 		)
 			setDeviceReceipt(undefined);
 	}
+	const startedFrom =
+		typeof requestedPanel === "object" && "receipt" in requestedPanel
+			? requestedPanel.receipt
+			: undefined;
+	const inSampleWizard = sampleSetup && sampleAdding;
+	useSurfaceHistory<Panel | "sample-setup">({
+		surface: requestedPanel ?? (inSampleWizard ? "sample-setup" : undefined),
+		levels: () =>
+			requestedPanel
+				? (inSampleWizard ? 1 + stepsBehind(sampleWizard.current) : 0) +
+					(startedFrom ? 2 : 1)
+				: 1,
+		root: () => (requestedPanel ? dialogContent.current : sampleWizard.current),
+		onBack: () => {
+			if (startedFrom) setPanel(startedFrom);
+			else if (requestedPanel) closePanel();
+			else setSampleAdding(false);
+		},
+		onReopen: (surface) => {
+			if (surface === "sample-setup") setSampleAdding(true);
+			else setPanel(surface);
+		},
+		onLeave: () => {
+			// A page that opens with its own dialog keeps it.
+			if (!pendingPanel.current) setPanel(undefined);
+			setSampleAdding(false);
+		},
+	});
 	const linkDraft =
 		panel && typeof panel === "object" && "addService" in panel
 			? panel.addService
@@ -3680,6 +3901,10 @@ export function Workspace({
 			className="anchor-hub"
 			data-desktop-nav={desktopCollapsed ? "collapsed" : "expanded"}
 			data-tablet-nav={tabletOverlayOpen ? "expanded" : "collapsed"}
+			onClickCapture={({ target }) => {
+				lastPressed.current =
+					target instanceof Element ? target.closest("button") : null;
+			}}
 		>
 			{/* A button, since the address after # names the screen. */}
 			<button
@@ -4120,9 +4345,10 @@ export function Workspace({
 							const { activeElement } = document;
 							dialogOpener.current =
 								activeElement instanceof HTMLElement &&
-								activeElement !== document.body
+								activeElement !== document.body &&
+								activeElement !== main.current
 									? activeElement
-									: null;
+									: lastPressed.current;
 						}}
 						onCloseAutoFocus={(event) => {
 							event.preventDefault();

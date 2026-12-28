@@ -270,6 +270,19 @@ it("puts what the device itself says last, and forgets it when the address went 
 	expect(name([])).toBe("office.home.lan");
 	expect(name([], { dnsName: null })).toBe("brother");
 	expect(name([], { dnsName: "dhcp-10-0-0-5.isp.example" })).toBe("brother");
+	// A repeater answers for the device behind it: the server that knows the device wins.
+	const behind = withAsked(joinObservations([server]), [{ ...asked, mac: tv }]);
+	expect(deviceAt(behind, ip)).toMatchObject({
+		mac: nas,
+		name: "desk-printer",
+	});
+	expect(behind).toHaveLength(1);
+	const table = withAsked([], [{ ...asked, mac: nas }]);
+	expect(table).toHaveLength(1);
+	expect(deviceAt(table, ip)).toMatchObject({
+		mac: nas,
+		name: "office.home.lan",
+	});
 	const devices = withAsked(joinObservations([server]), [asked]);
 	expect(devices).toHaveLength(1);
 	// The MAC address and its times stay those of the server.

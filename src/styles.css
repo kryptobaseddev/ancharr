@@ -1247,7 +1247,7 @@
   .briefing-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .briefing-inbox { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 14px; text-align: left; border-radius: 14px; border: 1px dashed color-mix(in srgb, var(--ancharr-purple) 55%, var(--border)); background: color-mix(in srgb, var(--ancharr-purple) 8%, transparent); }
   .briefing-inbox svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--ancharr-purple); }
-  .briefing-inbox:hover { border-style: solid; }
+  button.briefing-inbox:hover { border-style: solid; }
   .briefing-findings { display: grid; gap: 8px; }
   .finding { --dot: var(--ancharr-blue); display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; padding: 12px; border-radius: 14px; background: color-mix(in srgb, var(--ancharr-raised) 70%, transparent); border: 1px solid var(--border); }
   .finding-critical { --dot: var(--destructive); }

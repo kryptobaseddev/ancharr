@@ -129,9 +129,18 @@ function memberships(userId: string) {
 		.all(userId, HOME_ORGANIZATION);
 }
 
-/** The organization a new session opens: the home one, or else the first this person joined. */
-export function defaultOrganization(userId: string): string | null {
-	return hasTable("member") ? (memberships(userId)[0]?.id ?? null) : null;
+/**
+ * The organization a new session opens: the one the page already shows, when somebody signs in again
+ * there and may still see it, else the home one, or else the first this person joined.
+ */
+export function defaultOrganization(
+	userId: string,
+	shown?: string | null,
+): string | null {
+	if (!hasTable("member")) return null;
+	const all = memberships(userId);
+	const kept = all.find(({ id }) => id === shown && accountAccess(userId, id));
+	return (kept ?? all[0])?.id ?? null;
 }
 
 /**

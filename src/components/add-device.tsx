@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { matchNasProviders } from "#/lib/adapters/match";
 import type { Provider } from "#/lib/adapters/providers";
 import { type Infer, ipv4Pattern, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
@@ -30,7 +31,6 @@ import {
 } from "./add-device-plan";
 import {
 	type DeviceReceipt,
-	matchNasProviders,
 	type ReceiptLine,
 	receiptLines,
 	receiptSettled,

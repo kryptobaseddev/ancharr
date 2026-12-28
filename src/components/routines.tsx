@@ -82,7 +82,14 @@ export function sampleRoutines(
 		now,
 		archive,
 		providers: sampleProviders(now),
-		approvals: [],
+		approvals: [
+			{
+				id: "sample-approval",
+				action: "restart_container",
+				target: "Example media server",
+				expiresAt: new Date(now.getTime() + 12 * 60_000).toISOString(),
+			},
+		],
 	};
 	const results = evaluateAll(state);
 	const findings = results.flatMap((result) => result.findings);
@@ -91,7 +98,7 @@ export function sampleRoutines(
 		briefing: {
 			...composeBriefing(findings, storageProblems(state.providers, archive)),
 			lastRunAt: at,
-			approvals: 0,
+			approvals: state.approvals.length,
 			routines: {
 				enabled: builtinRoutines.length,
 				total: builtinRoutines.length,

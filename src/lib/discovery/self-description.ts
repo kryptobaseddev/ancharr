@@ -44,6 +44,8 @@ export interface AskedHost {
 	says: SelfDescription | null;
 	/** Its name at the home's name server. */
 	dnsName: string | null;
+	/** Its hardware address in the host's own device table right after it answered. */
+	mac?: string;
 }
 
 /** The same in a sentence, or null when it said neither. The product is text from the device. */

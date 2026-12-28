@@ -287,6 +287,23 @@ export function AssistantLines({ report }: { report?: AssistantReport }) {
 	);
 }
 
+function ApprovalsText({ count }: { count: number }) {
+	return (
+		<>
+			<Inbox aria-hidden />
+			<span>
+				<strong>
+					{count} proposed {count === 1 ? "change waits" : "changes wait"} for
+					your approval
+				</strong>
+				<span className="hub-caption block">
+					Review the exact plan before anything runs
+				</span>
+			</span>
+		</>
+	);
+}
+
 /**
  * The briefing home: what Ancharr's routines found, where it came from, and
  * what is waiting for the owner. It works the same with or without an AI key.
@@ -373,18 +390,13 @@ export function Briefing({
 			)}
 			{briefing.approvals > 0 && onApprovals && (
 				<button type="button" className="briefing-inbox" onClick={onApprovals}>
-					<Inbox aria-hidden />
-					<span>
-						<strong>
-							{briefing.approvals} proposed{" "}
-							{briefing.approvals === 1 ? "change waits" : "changes wait"} for
-							your approval
-						</strong>
-						<span className="hub-caption block">
-							Review the exact plan before anything runs
-						</span>
-					</span>
+					<ApprovalsText count={briefing.approvals} />
 				</button>
+			)}
+			{briefing.approvals > 0 && sample && (
+				<div className="briefing-inbox">
+					<ApprovalsText count={briefing.approvals} />
+				</div>
 			)}
 			{canManage && <ProxyQuestion />}
 			{canManage && <KnowledgeNoticeLine />}

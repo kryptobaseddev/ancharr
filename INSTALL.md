@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.23.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.24.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.23.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.24.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.23.0' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.24.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -111,6 +111,19 @@ On a headless NAS you can use your permanent HTTPS address from the first visit.
 
    For experts, or a proxy that does not run in Docker on the same machine: set `ANCHARR_TRUSTED_PROXIES` in `.env` to the one address the proxy's requests arrive from, not a whole network range, and restart. While it is set, it alone decides and Ancharr asks nothing. Through the loopback port that address is the gateway of Ancharr's Compose network, often `172.18.0.1` rather than `172.17.0.1`: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}' "$(docker compose ps -q ancharr)"`. Over a shared Docker network it is the proxy container's own address: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <proxy container>`. Trust a gateway only when nothing but your proxy can reach the published port: anyone else there could pretend to be any address.
 5. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
+
+## Recognize devices by hardware address
+
+Optional, on a Linux host or NAS. A container cannot see which hardware (MAC) address a device has. The host keeps a small table of the devices it talked to in the last minutes. To let Ancharr read it, remove the `#` in front of this line under `volumes` in `compose.yaml`, then run `docker compose up -d`. A plain restart does not add it.
+
+```yaml
+- /proc/1/net/arp:/run/ancharr/host-arp:ro
+```
+
+- It is one file, read-only, and needs no extra rights or network access. It shows the IP and hardware addresses of devices near the host, also those outside the ranges you approved. Ancharr keeps only those of devices that answered its own scan, and leaves out an address that several devices share, as behind a repeater.
+- Hardware addresses from this table are shown to signed-in people and never go to an AI model.
+- Without the line everything else works the same. If you replace `compose.yaml` in an upgrade, remove the `#` again.
+- It does not help on Docker Desktop, where the table is that of a virtual machine, or if Ancharr has its own address on your network (macvlan), because its scan then does not pass through the host.
 
 ## Connect other services
 

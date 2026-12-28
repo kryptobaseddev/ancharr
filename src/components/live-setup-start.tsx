@@ -602,8 +602,10 @@ export function StartForm({
 								Because Ancharr runs in a container, it cannot see MAC
 								addresses, ARP, DHCP leases, mDNS or IPv6 itself. Once Pi-hole
 								or Technitium is connected, it uses the device names and MAC
-								addresses they know. Names may resolve differently here than on
-								your devices.
+								addresses they know. It also reads MAC addresses from this
+								server's device table if you share that, as the installation
+								guide shows. Names may resolve differently here than on your
+								devices.
 							</li>
 							<li>
 								If Ancharr has its own address on your network (macvlan, common

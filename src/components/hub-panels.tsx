@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import { saysTrouble } from "#/lib/routines/catalog";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import {
@@ -22,7 +23,6 @@ import {
 } from "./hub-data";
 
 const STORAGE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
-const NAS_ATTENTION = /degraded|warning|critical|fail|crash|disconnect/i;
 
 /** Formats a reported byte count into compact SI units (e.g. "18.4 TB", "32 TB"). */
 export function formatStorageBytes(bytes: number): string {
@@ -157,6 +157,15 @@ export function collectNasDriveItems(providers: Provider[] = []) {
 	return { disks, storage };
 }
 
+/** Whether the record of a device or a live reading of its storage says that something is wrong. */
+export function storageTrouble(host: HubHost, nas: Provider[]): boolean {
+	const { disks, storage } = collectNasDriveItems(nas);
+	return (
+		needsAttention(host) ||
+		[...disks, ...storage].some(({ status }) => saysTrouble(status))
+	);
+}
+
 export type Fields = [string, string | undefined][];
 export type Inspect = (name: string, fields: Fields) => void;
 
@@ -225,10 +234,7 @@ export function StoragePanel({
 				)
 				.sort()[0]
 		: undefined;
-	const nasWarning = [...nasDisks, ...nasStorage].some((item) =>
-		NAS_ATTENTION.test(item.status),
-	);
-	const warning = needsAttention(host) || nasWarning;
+	const warning = storageTrouble(host, sample ? [] : providers);
 	const drives = host.drives ?? [];
 	const volume = host.volumes?.[0];
 	const bayCount = drives.length || nasDisks.length;
@@ -274,9 +280,7 @@ export function StoragePanel({
 							: matched
 								? diskTemperatureC(matched)
 								: undefined;
-						const reportedWarn = matched
-							? NAS_ATTENTION.test(matched.status)
-							: false;
+						const reportedWarn = matched ? saysTrouble(matched.status) : false;
 						const bayWarn = d.status !== "healthy" || reportedWarn;
 						const status = reportedWarn
 							? matched?.status
@@ -325,7 +329,7 @@ export function StoragePanel({
 				>
 					{nasDisks.map((disk) => {
 						const temp = diskTemperatureC(disk);
-						const diskWarn = NAS_ATTENTION.test(disk.status);
+						const diskWarn = saysTrouble(disk.status);
 						return (
 							<button
 								type="button"
@@ -374,7 +378,7 @@ export function StoragePanel({
 					{reportedStorage.map((item) => {
 						const cap = readingCapacity(item);
 						const pct = item.progress ?? cap?.percent;
-						const itemWarn = NAS_ATTENTION.test(item.status);
+						const itemWarn = saysTrouble(item.status);
 						return (
 							<div
 								key={item.id}

@@ -11,6 +11,7 @@ import {
 	X,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { matchDeviceProviders, matchNasProviders } from "#/lib/adapters/match";
 import type { Driver, Provider, Vitals } from "#/lib/adapters/providers";
 import {
 	type DeviceAt,
@@ -22,8 +23,9 @@ import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { useOnlineStatus } from "#/lib/offline-status";
+import { saysTrouble } from "#/lib/routines/catalog";
 import { connectionHealth } from "./connection-health";
-import { matchDeviceProviders, matchNasProviders } from "./device-receipt";
+
 import { type HubHost, type HubService, needsAttention } from "./hub-data";
 import type { DeviceDetailSource } from "./hub-navigation";
 import {
@@ -40,7 +42,6 @@ import {
 	groupNasItems,
 	NasReadings,
 	nasFreshness,
-	needsAttention as nasItemNeedsAttention,
 } from "./nas-readings";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
@@ -48,9 +49,6 @@ import { Button } from "./ui/button";
 
 type Inventory = KnowledgeArchive["inventory"];
 type Fact = KnowledgeArchive["facts"][number];
-
-const WARNING_TEXT =
-	/degraded|removed|missing|failed|\bfailing\b|predictive failure|offline|fault|critical|unhealthy|^\s*warning\s*$/i;
 
 export {
 	type DeviceDetailSource,
@@ -390,7 +388,7 @@ export function deriveDeviceDetailModel({
 		}
 		const { disks, storage, collectors } = groupNasItems(items);
 		for (const item of [...disks, ...storage]) {
-			if (nasItemNeedsAttention(item.status)) {
+			if (saysTrouble(item.status)) {
 				collectorWarnings.push(`${provider.name}: ${item.name} ${item.status}`);
 			}
 		}
@@ -888,10 +886,9 @@ export function DeviceDetail({
 											? diskTemperatureC(matched)
 											: undefined;
 										const reportedWarn = matched
-											? nasItemNeedsAttention(matched.status)
+											? saysTrouble(matched.status)
 											: false;
-										const warn =
-											WARNING_TEXT.test(drive.status ?? "") || reportedWarn;
+										const warn = saysTrouble(drive.status) || reportedWarn;
 										const status = reportedWarn
 											? matched?.status
 											: (drive.status ?? matched?.status);
@@ -935,7 +932,7 @@ export function DeviceDetail({
 									aria-label={`${host.name} storage volumes`}
 								>
 									{volumes.map((volume) => {
-										const warn = WARNING_TEXT.test(volume.state ?? "");
+										const warn = saysTrouble(volume.state);
 										return (
 											<li
 												key={volume.name}

@@ -223,14 +223,17 @@ export function withAsked(
 	const holders = holdersOf(devices);
 	return joinObservations([
 		...devices.flatMap(({ observations }) => observations),
-		...asked.flatMap(({ ip, at, says, dnsName }): DeviceObservation[] => {
+		...asked.flatMap(({ ip, at, says, dnsName, mac }): DeviceObservation[] => {
+			const holder = holders.get(ip);
 			// Another device got the address since, so this was not about it.
-			const lease = holders
-				.get(ip)
-				?.observations.find((o) => o.leased && o.ip === ip);
+			const lease = holder?.observations.find((o) => o.leased && o.ip === ip);
 			if (lease?.at && lease.at > at) return [];
 			const name = says?.name;
 			return [
+				// A repeater shows its own hardware address here, so a server that knows better wins.
+				...(mac && holder !== null && (holder?.mac ?? mac) === mac
+					? [{ ip, at, mac, source: "This server’s device table" }]
+					: []),
 				...(dnsName && !ofAddress.test(dnsName)
 					? [
 							{

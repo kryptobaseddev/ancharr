@@ -568,6 +568,8 @@ describe("briefing", () => {
 			"Missing",
 			"SMART: failing",
 			"Predictive failure",
+			"Disconnected",
+			"Not usable · health Warning",
 		]) {
 			expect(storageProblems(pool(state, "volume"), emptyArchive)).toHaveLength(
 				1,
@@ -585,12 +587,25 @@ describe("briefing", () => {
 			"Repaired",
 			"Rebuild complete",
 		])
-			expect(storageProblems([], recorded(good))).toEqual([]);
+			for (const problems of [
+				storageProblems([], recorded(good)),
+				storageProblems(pool(good), emptyArchive),
+			])
+				expect(problems).toEqual([]);
 		for (const bad of ["degraded, not rebuilt yet", "RAID 0 degraded"])
 			expect(storageProblems([], recorded(bad))).toHaveLength(1);
-		expect(storageProblems(pool("Degraded", "drive"), emptyArchive)).toEqual(
-			[],
-		);
+		// A single disk counts too, as on the storage card, and a finding about it says it once.
+		for (const status of ["Disconnected", "Crashed", "Failed"])
+			expect(storageProblems(pool(status, "drive"), emptyArchive)).toEqual([
+				expect.objectContaining({ recorded: false, degraded: false }),
+			]);
+		const crashed = pool("Crashed", "drive");
+		expect(
+			composeBriefing(
+				run("connection-health", state({ providers: crashed })),
+				storageProblems(crashed, emptyArchive),
+			).storage,
+		).toEqual([]);
 		// Recorded drive and host health match StoragePanel attention even when volumes are healthy or absent.
 		const recordedHost = (
 			host: Partial<
@@ -664,6 +679,55 @@ describe("briefing", () => {
 			headline: "Storage needs attention",
 			storage: [expect.stringContaining("Attic box is recorded as “offline”")],
 		});
+		// People type a role in their own words. Each of these is a storage device, nothing else is.
+		for (const role of [
+			"NAS",
+			"Storage",
+			"TrueNAS",
+			"FreeNAS box",
+			"Unraid server",
+			"Synology",
+			"QNAP",
+			"OpenMediaVault",
+			"File server",
+			"fileserver",
+			"Backup server",
+			"Offsite backup target",
+			"File-server",
+			"backup-target",
+			"OMV",
+		]) {
+			expect(
+				storageProblems([], recordedHost({ role, status: "degraded" })),
+			).toHaveLength(1);
+			expect(
+				storageProblems([], recordedHost({ role, status: "online" })),
+			).toEqual([]);
+		}
+		for (const role of [
+			"Mini PC",
+			"Compute",
+			"Laptop",
+			"Router",
+			"Network switch",
+			"Storage switch",
+			"Docker host",
+			"Backup internet line",
+			"No storage",
+		])
+			expect(
+				storageProblems([], recordedHost({ role, status: "degraded" })),
+			).toEqual([]);
+		// A NAS connection at its address makes it one too, whatever its role says.
+		const mini = recordedHost({ role: "Mini PC", status: "offline" });
+		const itsOwn = pool("Normal").map((nas) => ({
+			...nas,
+			baseUrl: "https://192.0.2.10:5001",
+		}));
+		expect(storageProblems(pool("Normal"), mini)).toEqual([]);
+		expect(storageProblems(itsOwn, mini)).toEqual([
+			expect.objectContaining({ recorded: true }),
+		]);
 		// Non-storage hosts without recorded volumes or drives never raise storage notices.
 		for (const nonStorage of [
 			recordedHost({

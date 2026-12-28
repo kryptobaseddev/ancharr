@@ -30,6 +30,13 @@ it("flags an exact warning status on the host, a volume or a drive, in any case"
 	).toBe(true);
 });
 
+it("reads good news as good news, as the briefing does", () => {
+	for (const status of ["no failed disks", "not degraded", "Repaired"])
+		expect(needsAttention(host({ status }))).toBe(false);
+	for (const status of ["Rebuilding", "UNAVAIL", "error"])
+		expect(needsAttention(host({ status }))).toBe(true);
+});
+
 it("keeps existing matches and does not flag warning-like free text", () => {
 	expect(needsAttention(host({ status: "degraded" }))).toBe(true);
 	expect(needsAttention(host())).toBe(false);

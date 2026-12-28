@@ -1,7 +1,14 @@
 import { ShieldCheck } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useState } from "react";
-import { authClient } from "#/lib/auth-client";
+import { useEffect, useState } from "react";
+import { type AuthSession, authClient } from "#/lib/auth-client";
+import { clearExpectedOrganization } from "#/lib/owner-request";
+import {
+	beginReauth,
+	endReauth,
+	isReauthenticating,
+	useWorkspaceSession,
+} from "#/lib/session-reauth";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -15,9 +22,27 @@ export function isFreshSessionError(error: unknown): boolean {
 	);
 }
 
+/** Wait until this page has the new session, and say whether it is the same person's, in the same organization. */
+async function sameWorkspaceOpened(before: AuthSession): Promise<boolean> {
+	const session = authClient.$store.atoms.session;
+	// Better Auth also refreshes shortly after each step, which can cancel a refresh started here.
+	for (let attempt = 0; attempt < 3; attempt++) {
+		await session.get().refetch();
+		const { data, error }: { data: AuthSession | null; error: unknown } =
+			session.get();
+		if (data && !error && data.session.id !== before.session.id)
+			return (
+				data.user.id === before.user.id &&
+				data.access?.organization?.id === before.access?.organization?.id
+			);
+	}
+	throw new Error("The new session could not be read");
+}
+
 type Props = {
 	email: string;
 	onCancel: () => void;
+	/** Runs once the new session is open in the organization the page shows; never after a refusal. */
 	onVerified: () => Promise<void>;
 };
 
@@ -29,12 +54,52 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 	const [trustDevice, setTrustDevice] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	const { data: live, refetch } = authClient.useSession();
+	const session = useWorkspaceSession(live);
+	useEffect(() => endReauth, []);
+
+	function cancel() {
+		const held = isReauthenticating();
+		endReauth();
+		onCancel();
+		// The challenge may have ended the session: the page has to find out.
+		if (held) void refetch();
+	}
+
+	async function finish() {
+		if (!session) return;
+		let same: boolean;
+		try {
+			same = await sameWorkspaceOpened(session);
+		} catch {
+			// The code is used up, so only a new sign-in can go on from here.
+			setChallenge(false);
+			setCode("");
+			setPassword("");
+			setError(
+				"You are verified, but the hub did not answer. Sign in once more to finish.",
+			);
+			return;
+		}
+		// Somebody signed out meanwhile, here or in another tab.
+		if (!isReauthenticating()) return;
+		if (!same) {
+			// No longer a member there: the page moves to what the hub opened, and nothing is retried.
+			clearExpectedOrganization();
+			endReauth();
+			onCancel();
+			return;
+		}
+		endReauth();
+		await onVerified();
+	}
 
 	async function verifyPassword(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (busy) return;
 		setBusy(true);
 		setError("");
+		if (session) beginReauth(session);
 		try {
 			const result = await authClient.signIn.email({ email, password });
 			if (result.error) {
@@ -53,7 +118,7 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 				setChallenge(true);
 				return;
 			}
-			await onVerified();
+			await finish();
 		} catch {
 			setError(
 				"Could not verify your identity. Check the connection and retry.",
@@ -88,7 +153,7 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 				);
 				return;
 			}
-			await onVerified();
+			await finish();
 		} catch {
 			setError(
 				"Could not verify your identity. Check the connection and retry.",
@@ -102,7 +167,7 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 		<Dialog.Root
 			open
 			onOpenChange={(open) => {
-				if (!open && !busy) onCancel();
+				if (!open && !busy) cancel();
 			}}
 		>
 			<Dialog.Portal>
@@ -115,8 +180,9 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 						Confirm it’s you
 					</Dialog.Title>
 					<Dialog.Description className="hub-caption mt-1">
-						This security action needs a recent sign-in. Your current workspace
-						stays open while you verify.
+						{challenge
+							? "Your workspace stays open while you verify. If you cancel now, you are signed out of this browser."
+							: "This security action needs a recent sign-in. Your current workspace stays open while you verify."}
 					</Dialog.Description>
 					{challenge ? (
 						<form className="auth-form mt-5" onSubmit={verifySecondFactor}>
@@ -224,7 +290,7 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 						variant="ghost"
 						className="mt-2 h-11 w-full"
 						disabled={busy}
-						onClick={onCancel}
+						onClick={cancel}
 					>
 						Cancel
 					</Button>

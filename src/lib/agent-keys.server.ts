@@ -5,7 +5,13 @@ import { currentOrganization, HOME_ORGANIZATION } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
-import { type AuthSession, auth, authReady } from "#/lib/better-auth.server";
+import { isSessionFresh } from "#/lib/auth-lifecycle.server";
+import {
+	type AuthSession,
+	auth,
+	authReady,
+	currentSessionPolicy,
+} from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
 import { accountAccess } from "#/lib/organization.server";
 
@@ -289,6 +295,28 @@ export async function handleAgentKeysRequest(
 	}
 	const session = await authorize(request, "admin");
 	if (session instanceof Response) return session;
+	if (method === "POST" || method === "DELETE") {
+		if (session.session.impersonatedBy) {
+			return json(
+				{ error: "Impersonated sessions cannot manage agent keys" },
+				403,
+			);
+		}
+		if (
+			!isSessionFresh(
+				session.session.createdAt,
+				currentSessionPolicy().freshAge,
+			)
+		) {
+			return json(
+				{
+					code: "SESSION_NOT_FRESH",
+					error: "Sign in again to manage agent keys.",
+				},
+				403,
+			);
+		}
+	}
 	return runAsSignedInUser(session, () => respond(request, method, session));
 }
 

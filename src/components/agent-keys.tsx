@@ -8,7 +8,14 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
+import {
+	type FormEvent,
+	useCallback,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
@@ -19,8 +26,11 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "#/components/ui/select";
+import { authClient } from "#/lib/auth-client";
 import { assertOnlineForWrite, useOnlineStatus } from "#/lib/offline-status";
 import { sessionFetch } from "#/lib/owner-request";
+import { useWorkspaceSession } from "#/lib/session-reauth";
+import { FreshSessionDialog, isFreshSessionError } from "./fresh-session";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 
 export type AgentKeyScope = "read" | "propose";
@@ -120,6 +130,17 @@ export function AgentKeys() {
 
 	const [issued, setIssued] = useState<IssuedKey | null>(null);
 	const [copied, setCopied] = useState<"secret" | "header" | null>(null);
+	const session = useWorkspaceSession(authClient.useSession().data);
+	/** What was refused because the sign-in is too old; it goes on once the person signed in again. */
+	const [freshRetry, setFreshRetry] = useState<() => Promise<void>>();
+	/** A new key shows its secret here once, so nothing is created after the person left. */
+	const here = useRef(true);
+	useEffect(() => {
+		here.current = true;
+		return () => {
+			here.current = false;
+		};
+	}, []);
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -159,10 +180,30 @@ export function AgentKeys() {
 		}
 	}
 
-	async function handleCreate(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
-		const trimmed = name.trim();
-		if (!trimmed || busy) return;
+	/** Say why the hub refused a change; after a too old sign-in it can still go on. */
+	async function refused(
+		error: unknown,
+		retry: () => Promise<void>,
+		signInAgain: string,
+		otherwise: string,
+	) {
+		const status = error instanceof Response ? error.status : undefined;
+		if (!(error instanceof Response) || (status !== 401 && status !== 403)) {
+			setNotice(otherwise);
+			return;
+		}
+		const body = (await error.json().catch(() => null)) as {
+			error?: unknown;
+		} | null;
+		if (isFreshSessionError(body)) {
+			setNotice(signInAgain);
+			setFreshRetry(() => retry);
+		} else if (/impersonated/i.test(String(body?.error))) {
+			setNotice("Stop impersonating to create or revoke keys.");
+		} else setUnauthorized(true);
+	}
+
+	async function createKey(trimmed: string) {
 		setBusy(true);
 		setNotice("");
 		try {
@@ -188,18 +229,21 @@ export function AgentKeys() {
 			setCopied(null);
 			setNotice("MCP key created. Copy it now before dismissing.");
 		} catch (error) {
-			if (
-				error instanceof Response &&
-				(error.status === 401 || error.status === 403)
-			) {
-				setUnauthorized(true);
-				setNotice("Sign in as the hub owner to create MCP keys.");
-			} else {
-				setNotice("Could not create MCP key. Check the name and expiry.");
-			}
+			await refused(
+				error,
+				() => createKey(trimmed),
+				"Sign in again to create this key.",
+				"Could not create MCP key. Check the name and expiry.",
+			);
 		} finally {
 			setBusy(false);
 		}
+	}
+
+	async function handleCreate(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		const trimmed = name.trim();
+		if (trimmed && !busy) await createKey(trimmed);
 	}
 
 	async function handleRevoke(item: AgentKeySummary) {
@@ -211,6 +255,10 @@ export function AgentKeys() {
 		) {
 			return;
 		}
+		await revokeKey(item);
+	}
+
+	async function revokeKey(item: AgentKeySummary) {
 		setBusy(true);
 		setNotice("");
 		try {
@@ -221,15 +269,12 @@ export function AgentKeys() {
 			setIssued((current) => (current?.id === item.id ? null : current));
 			setNotice(`Revoked "${item.name}".`);
 		} catch (error) {
-			if (
-				error instanceof Response &&
-				(error.status === 401 || error.status === 403)
-			) {
-				setUnauthorized(true);
-				setNotice("Owner session expired. Sign in again to revoke keys.");
-			} else {
-				setNotice("Could not revoke key. Reload the list and try again.");
-			}
+			await refused(
+				error,
+				() => revokeKey(item),
+				`Sign in again to revoke "${item.name}". It still works until then.`,
+				"Could not revoke key. Reload the list and try again.",
+			);
 		} finally {
 			setBusy(false);
 		}
@@ -256,6 +301,17 @@ export function AgentKeys() {
 
 	return (
 		<div className="space-y-5">
+			{freshRetry && session && (
+				<FreshSessionDialog
+					email={session.user.email}
+					onCancel={() => setFreshRetry(undefined)}
+					onVerified={async () => {
+						if (!here.current) return;
+						setFreshRetry(undefined);
+						await freshRetry();
+					}}
+				/>
+			)}
 			<section className="hub-card space-y-4">
 				<header className="flex flex-wrap items-start justify-between gap-3">
 					<div className="hub-row">

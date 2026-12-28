@@ -5,6 +5,7 @@ import {
 	type Provider,
 	type ReadingItem,
 } from "#/lib/adapters/providers";
+import { saysTrouble } from "#/lib/routines/catalog";
 import { cn } from "#/lib/utils";
 import {
 	diskTemperatureC,
@@ -58,11 +59,6 @@ export function freshnessText(freshness: NasFreshness): string {
 			return `Exported ${span(freshness.ageMs)} ago`;
 	}
 }
-
-/** Exported states that need attention; anything else is shown without a warning. */
-const ATTENTION = /degraded|warning|critical|fail|crash|disconnect/i;
-export const needsAttention = (status: string): boolean =>
-	ATTENTION.test(status);
 
 /** Splits one export into disks, pools/volumes and failed collectors, as exported. */
 export function groupNasItems(items: ReadingItem[]) {
@@ -201,7 +197,7 @@ export function NasReadings({
 								aria-label={`${provider.name} disks`}
 							>
 								{disks.map((item) => {
-									const warn = needsAttention(item.status);
+									const warn = saysTrouble(item.status);
 									const temp = diskTemperatureC(item);
 									return (
 										<li key={item.id}>
@@ -245,7 +241,7 @@ export function NasReadings({
 						{storage.length > 0 && (
 							<div className="divide-y">
 								{storage.map((item) => {
-									const warn = needsAttention(item.status);
+									const warn = saysTrouble(item.status);
 									const cap = readingCapacity(item);
 									const pct = item.progress ?? cap?.percent;
 									return (

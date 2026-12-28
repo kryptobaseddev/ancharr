@@ -40,7 +40,7 @@ function cookieOf(response: Response): string {
 		.join("; ");
 }
 
-async function setup() {
+async function setup(options: { freshAge?: number } = {}) {
 	vi.resetModules();
 	const dir = mkdtempSync(join(tmpdir(), "ancharr-agent-keys-"));
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
@@ -48,6 +48,9 @@ async function setup() {
 	vi.stubEnv("BETTER_AUTH_URL", "http://127.0.0.1:3077");
 	vi.stubEnv("BETTER_AUTH_SECRET", "");
 	vi.stubEnv("ANCHARR_BEARER_AUTH", "true");
+	if (options.freshAge !== undefined) {
+		vi.stubEnv("ANCHARR_SESSION_FRESH_AGE", String(options.freshAge));
+	}
 	// Former shared-token settings stay set so every case proves they grant nothing.
 	vi.stubEnv("ANCHARR_MCP_TOKEN", "legacy-mcp-token-synthetic");
 	vi.stubEnv("ANCHARR_MCP_LEGACY_SCOPE", "propose");
@@ -184,6 +187,7 @@ async function setup() {
 	return {
 		sqlite,
 		auth: betterAuthMod.auth,
+		currentSessionPolicy: betterAuthMod.currentSessionPolicy,
 		ownerCookie,
 		memberCookie,
 		signIn,
@@ -732,4 +736,197 @@ it("lets any admin list and revoke another admin's MCP key while other API keys 
 			userId: ownerId,
 		}),
 	]);
+});
+
+it("requires fresh non-impersonated admin sessions for POST and DELETE while keeping GET admin-only and leak-free", async () => {
+	const freshAge = 120;
+	const {
+		sqlite,
+		auth,
+		currentSessionPolicy,
+		ownerCookie,
+		memberCookie,
+		signIn,
+		apiKeys,
+		mcp,
+		audit,
+	} = await setup({ freshAge });
+
+	expect(currentSessionPolicy().freshAge).toBe(freshAge);
+
+	const secondAdminAccount = {
+		name: "Secondary Admin",
+		email: "freshness-admin@example.test",
+		password: "synthetic-freshness-admin-42",
+	};
+	const { user: secondAdmin } = await auth.api.createUser({
+		body: { ...secondAdminAccount, role: "admin" },
+	});
+	const staleAdminCookie = await signIn(secondAdminAccount);
+	const impersonatedAdminCookie = await signIn(secondAdminAccount);
+
+	const { adapter } = await auth.$context;
+	const staleSession = await auth.api.getSession({
+		headers: new Headers({ Cookie: staleAdminCookie }),
+	});
+	const impersonatedSession = await auth.api.getSession({
+		headers: new Headers({ Cookie: impersonatedAdminCookie }),
+	});
+	if (!staleSession || !impersonatedSession) {
+		throw new Error("Missing synthetic admin session");
+	}
+
+	// Age one admin session past currentSessionPolicy().freshAge (well within the 24h default).
+	await adapter.update({
+		model: "session",
+		where: [{ field: "id", value: staleSession.session.id }],
+		update: {
+			createdAt: new Date(
+				Date.now() - (currentSessionPolicy().freshAge + 60) * 1000,
+			),
+		},
+	});
+	// Mark another fresh admin session as actively impersonated.
+	const ownerRow = sqlite
+		.prepare('SELECT id FROM "user" WHERE email = ?')
+		.get(ownerAccount.email) as { id: string };
+	expect(ownerRow.id).not.toBe(secondAdmin.id);
+	await adapter.update({
+		model: "session",
+		where: [{ field: "id", value: impersonatedSession.session.id }],
+		update: { impersonatedBy: ownerRow.id },
+	});
+
+	// Fresh non-impersonated admin succeeds on POST.
+	const createdRes = await apiKeys("POST", {
+		cookie: ownerCookie,
+		body: { name: "Fresh Admin Key", scope: "read", expiresInDays: 7 },
+	});
+	expect(createdRes.status).toBe(201);
+	expect(createdRes.headers.get("Cache-Control")).toBe("no-store");
+	const issued = (await createdRes.json()) as {
+		key: { id: string; maskedKey: string };
+		secret: string;
+	};
+	const storedRows = () =>
+		sqlite.prepare("SELECT id, key FROM apikey").all() as {
+			id: string;
+			key: string;
+		}[];
+	expect(storedRows()).toHaveLength(1);
+	const storedHash = storedRows()[0].key;
+	expect(storedHash).toBeTruthy();
+	expect(storedHash).not.toBe(issued.secret);
+
+	const auditCountBeforeFailures = audit().length;
+	const assertNoKeyLeak = (text: string) => {
+		expect(text).not.toContain(issued.secret);
+		expect(text).not.toContain(storedHash);
+		expect(text).not.toContain("ak_");
+	};
+
+	// Stale admin: GET still works (admin-only unchanged), POST and DELETE fail with SESSION_NOT_FRESH before mutation.
+	const staleGet = await apiKeys("GET", { cookie: staleAdminCookie });
+	expect(staleGet.status).toBe(200);
+	expect(staleGet.headers.get("Cache-Control")).toBe("no-store");
+	const staleGetText = await staleGet.text();
+	expect(staleGetText).not.toContain(issued.secret);
+	expect(staleGetText).not.toContain(storedHash);
+	expect(JSON.parse(staleGetText).keys).toEqual([
+		expect.objectContaining({ id: issued.key.id }),
+	]);
+
+	for (const res of [
+		await apiKeys("POST", {
+			cookie: staleAdminCookie,
+			body: { name: "Stale Create", scope: "read" },
+		}),
+		await apiKeys("DELETE", {
+			cookie: staleAdminCookie,
+			body: { id: issued.key.id },
+		}),
+	]) {
+		expect(res.status).toBe(403);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		const text = await res.text();
+		assertNoKeyLeak(text);
+		expect(JSON.parse(text)).toMatchObject({ code: "SESSION_NOT_FRESH" });
+	}
+
+	// Impersonated fresh admin: GET still works, POST and DELETE fail before mutation.
+	const impGet = await apiKeys("GET", { cookie: impersonatedAdminCookie });
+	expect(impGet.status).toBe(200);
+	expect(impGet.headers.get("Cache-Control")).toBe("no-store");
+	const impGetText = await impGet.text();
+	expect(impGetText).not.toContain(issued.secret);
+	expect(impGetText).not.toContain(storedHash);
+	expect(JSON.parse(impGetText).keys).toEqual([
+		expect.objectContaining({ id: issued.key.id }),
+	]);
+
+	for (const res of [
+		await apiKeys("POST", {
+			cookie: impersonatedAdminCookie,
+			body: { name: "Impersonated Create", scope: "read" },
+		}),
+		await apiKeys("DELETE", {
+			cookie: impersonatedAdminCookie,
+			body: { id: issued.key.id },
+		}),
+	]) {
+		expect(res.status).toBe(403);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		const text = await res.text();
+		assertNoKeyLeak(text);
+		expect(JSON.parse(text)).toMatchObject({
+			error: expect.stringMatching(/impersonated/i),
+		});
+	}
+
+	// Non-admin member: GET, POST, and DELETE all fail with 403 and no-store, leaking no key material.
+	for (const res of [
+		await apiKeys("GET", { cookie: memberCookie }),
+		await apiKeys("POST", {
+			cookie: memberCookie,
+			body: { name: "Member Create", scope: "read" },
+		}),
+		await apiKeys("DELETE", {
+			cookie: memberCookie,
+			body: { id: issued.key.id },
+		}),
+	]) {
+		expect(res.status).toBe(403);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		assertNoKeyLeak(await res.text());
+	}
+
+	// Missing session: GET, POST, and DELETE all fail with 401 and no-store, leaking no key material.
+	for (const res of [
+		await apiKeys("GET"),
+		await apiKeys("POST", {
+			body: { name: "Missing Session Create", scope: "read" },
+		}),
+		await apiKeys("DELETE", { body: { id: issued.key.id } }),
+	]) {
+		expect(res.status).toBe(401);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		assertNoKeyLeak(await res.text());
+	}
+
+	// None of the rejected attempts created, revoked, or audited any key mutation.
+	expect(storedRows().map((row) => row.id)).toEqual([issued.key.id]);
+	expect(audit()).toHaveLength(auditCountBeforeFailures);
+	expect((await mcp("tools/list", {}, { bearer: issued.secret })).status).toBe(
+		200,
+	);
+
+	// Fresh non-impersonated admin succeeds on DELETE.
+	const revokedRes = await apiKeys("DELETE", {
+		cookie: ownerCookie,
+		body: { id: issued.key.id },
+	});
+	expect(revokedRes.status).toBe(200);
+	expect(revokedRes.headers.get("Cache-Control")).toBe("no-store");
+	expect(await revokedRes.json()).toEqual({ ok: true, id: issued.key.id });
+	expect(storedRows()).toEqual([]);
 });

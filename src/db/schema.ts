@@ -353,6 +353,8 @@ export const discoveryHosts = sqliteTable(
 		ip: text("ip").notNull(),
 		/** answered | unanswered; unanswered hosts may be alive behind a firewall. */
 		state: text("state").notNull(),
+		/** From the host's own device table, when the owner shared it. Never goes into a prompt. */
+		mac: text("mac"),
 	},
 	(t) => [primaryKey({ columns: [t.runId, t.ip] })],
 );

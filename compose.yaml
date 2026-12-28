@@ -94,6 +94,8 @@ services:
     volumes:
       - ancharr_data:/data
       - ancharr_kb:/kb
+      # Optional, Linux hosts: lets Ancharr read which hardware (MAC) address is at which address here.
+      # - /proc/1/net/arp:/run/ancharr/host-arp:ro
     healthcheck:
       test:
         - CMD
