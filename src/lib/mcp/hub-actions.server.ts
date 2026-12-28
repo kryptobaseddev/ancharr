@@ -944,7 +944,7 @@ const actions: Action[] = [
 	{
 		...writeAction(
 			SAVE_CONNECTION_ACTION,
-			"Add a connection, or rename one by its ID. Ancharr checks a new Pi-hole or Technitium every hour by itself, others only once connection_schedule sets it. It is saved at once unless it needs a key, which the owner types on the approval card. Moving a connection to another address, or giving it a name that belongs to another service, always waits for the owner. Never include a key.",
+			"Add a connection, or rename one by its ID. Ancharr checks a new AdGuard Home, Pi-hole or Technitium every hour by itself, others only once connection_schedule sets it. It is saved at once unless it needs a key, which the owner types on the approval card. Moving a connection to another address, or giving it a name that belongs to another service, always waits for the owner. Never include a key.",
 			saveInput,
 			(input, actor) => planSave(input, actor),
 		),
