@@ -498,7 +498,7 @@ it("binds a key to the certificate its card showed, and asks again only after a 
 				)
 				.run(
 					JSON.stringify({
-						intervalMinutes: 60,
+						intervalMinutes: 360,
 						nextAt: "2027-01-01T00:00:00.000Z",
 						failures: 0,
 					}),

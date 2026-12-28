@@ -63,11 +63,11 @@ import {
 import {
 	certificateProblems,
 	type Driver,
+	defaultBackoffMinutes,
 	defaultIntervals,
 	drivers,
 	folderLabel,
 	maxSeenDevices,
-	namesBackoffMinutes,
 	type Provider,
 	type ProviderSchedule,
 	type Reading,
@@ -186,7 +186,7 @@ function longestWait(driver: string, intervalMinutes: number): number {
 	return Math.max(
 		intervalMinutes,
 		known && defaultIntervals[known]
-			? namesBackoffMinutes
+			? defaultBackoffMinutes
 			: MAX_BACKOFF_MINUTES,
 	);
 }

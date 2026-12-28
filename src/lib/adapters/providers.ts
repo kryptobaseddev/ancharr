@@ -151,18 +151,57 @@ export const scheduleLabels: Record<ScheduleInterval, string> = {
 	1440: "Every day",
 };
 
+/** Servers that know device names, which count for a day after a reading (deviceHeardMs). */
+export const nameDrivers: ReadonlySet<Driver> = new Set([
+	"technitium",
+	"pihole",
+	"adguard",
+]);
+
 /**
- * What a new connection starts with; the others are off until an admin picks an interval. Device
- * names count for a day after a reading (deviceHeardMs), so a few checks may fail before they go.
+ * How often a new connection is checked: the types where it helps and seldom notifies. Each check is
+ * a few read-only requests, and adds one line to the audit log, which is kept for good: hence hourly.
+ * Beszel's chart covers only the last hour. The README lists what each type is asked and signals.
  */
-export const defaultIntervals: Partial<Record<Driver, ScheduleInterval>> = {
+const quietIntervals = {
 	technitium: 60,
 	pihole: 60,
 	adguard: 60,
-};
+	npm: 60,
+	caddy: 60,
+	traefik: 60,
+	docker: 60,
+	bazarr: 60,
+	prowlarr: 60,
+	overseerr: 60,
+	synology: 60,
+	ugreen: 60,
+	beszel: 15,
+} as const satisfies Partial<Record<Driver, ScheduleInterval>>;
+export const defaultIntervals: Partial<Record<Driver, ScheduleInterval>> =
+	quietIntervals;
 
-/** The longest wait after failed checks where names depend on it, so they are back soon and seldom go. */
-export const namesBackoffMinutes = 240;
+const downloads = "each change in the downloads can send a notification";
+const playback = "each start, pause or end of playback can send a notification";
+/** Why every other type waits for an admin. */
+export const offByDefault: Partial<Record<Driver, string>> = {
+	tailscale:
+		"each phone or laptop that goes offline or comes back can send a notification",
+	radarr: downloads,
+	sonarr: downloads,
+	lidarr: downloads,
+	sabnzbd: downloads,
+	nzbget: downloads,
+	qbittorrent: downloads,
+	plex: playback,
+	tautulli: playback,
+	jellyfin: playback,
+	"home-assistant":
+		"Home Assistant counts a check with an expired token as a failed sign-in and may block Ancharr's address",
+} satisfies Record<Exclude<Driver, keyof typeof quietIntervals>, string>;
+
+/** The longest wait after failed checks that run by default, so a device that was off is back soon. */
+export const defaultBackoffMinutes = 240;
 
 export interface ProviderSchedule {
 	intervalMinutes: ScheduleInterval;

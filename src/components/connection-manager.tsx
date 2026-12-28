@@ -5,6 +5,8 @@ import {
 	defaultIntervals,
 	driverLabels,
 	drivers,
+	nameDrivers,
+	offByDefault,
 	type Provider,
 	type ScheduleInterval,
 	scheduleIntervals,
@@ -364,7 +366,7 @@ export function ScheduleControl({
 	);
 }
 
-/** One press to the usual interval, where Ancharr would forget the device names. */
+/** One press to the usual interval, for a connection that is checked too seldom or not at all. */
 export function ScheduleOffer({
 	provider,
 	model,
@@ -374,14 +376,20 @@ export function ScheduleOffer({
 	model: Model;
 	done: () => void;
 }) {
-	const suggested = defaultIntervals[provider.driver];
-	// Once a day is too rare as well: one late or failed check and the names are gone.
-	if (!suggested || (provider.schedule?.intervalMinutes ?? 1440) < 1440)
-		return null;
+	const suggested = defaultIntervals[provider.driver] ?? 60;
+	const names = nameDrivers.has(provider.driver);
+	const why = offByDefault[provider.driver];
+	const every = provider.schedule?.intervalMinutes;
+	// For names once a day is too rare as well: one late or failed check and they are gone.
+	if (every && (!names || every < 1440)) return null;
 	return (
 		<div className="w-full space-y-2">
 			<p className="hub-caption">
-				Ancharr forgets device names a day after the last check.
+				{names
+					? "Ancharr forgets device names a day after the last check."
+					: why
+						? `Automatic checks are off, because ${why}.`
+						: "Automatic checks are off, so these readings grow old."}
 			</p>
 			<Button
 				type="button"
@@ -505,9 +513,9 @@ export function Connections({ model }: { model: Model }) {
 			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
-					Read-only checks · New Technitium, Pi-hole and AdGuard Home
-					connections are checked every hour, others only if you pick an
-					interval · Credentials stay encrypted on your server
+					Read-only checks · New connections are checked every hour where that
+					seldom notifies you; the others say why not and offer it in one press
+					· Credentials stay encrypted on your server
 				</p>
 				<Button
 					type="button"

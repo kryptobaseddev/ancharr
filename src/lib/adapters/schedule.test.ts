@@ -33,7 +33,7 @@ async function setup(reader?: ProviderReader) {
 		reader ??
 			(async () => [{ id: "z1", name: "lan", kind: "dns", status: "ok" }]),
 	);
-	const deps = { readInfra };
+	const deps = { readInfra, readMedia: readInfra };
 	const scheduler = createProviderScheduler({ deps });
 	onTestFinished(async () => {
 		await scheduler.stop();
@@ -98,6 +98,8 @@ async function setup(reader?: ProviderReader) {
 it.each([
 	"pihole",
 	"technitium",
+	"docker",
+	"synology",
 ] as const)("checks a new %s connection every hour from the start", async (driver) => {
 	const { save, readInfra, scheduler, config } = await setup();
 	const id = await save({ driver });
@@ -112,9 +114,23 @@ it.each([
 	expect(readInfra).toHaveBeenCalledTimes(24);
 });
 
-it("never polls other new connections before an admin opts in", async () => {
+it("checks a new Beszel connection often enough for its hourly chart", async () => {
+	const { save, config } = await setup();
+	const id = await save({ driver: "beszel", identity: "home@example.test" });
+	expect(config(id).schedule.intervalMinutes).toBe(15);
+});
+
+it.each([
+	"home-assistant",
+	"tailscale",
+	"plex",
+	"qbittorrent",
+] as const)("never polls a new %s before an admin opts in", async (driver) => {
 	const { save, readInfra, scheduler, config } = await setup();
-	const id = await save({ driver: "caddy", token: undefined });
+	const id = await save({
+		driver,
+		...(driver === "tailscale" && { baseUrl: "https://api.tailscale.com" }),
+	});
 	scheduler.start();
 	await vi.advanceTimersByTimeAsync(3 * 24 * 60 * MINUTE);
 	expect(readInfra).not.toHaveBeenCalled();
@@ -165,7 +181,8 @@ it("tries a silent name server every 4 hours, and records one outage once", asyn
 
 it.each([
 	["technitium", 4],
-	["caddy", 24],
+	["caddy", 4],
+	["home-assistant", 24],
 ] as const)("checks %s again after the clock was a year ahead", async (driver, hours) => {
 	const { call, save, readInfra, scheduler, config, db, providers } =
 		await setup();
@@ -199,11 +216,11 @@ it.each([
 	);
 });
 
-it("tries any other server that keeps failing once a day at last", async () => {
+it("tries a Home Assistant that keeps failing once a day at last", async () => {
 	const { call, save, readInfra, scheduler } = await setup(async () => {
 		throw new Error("synthetic outage");
 	});
-	const id = await save({ driver: "caddy", token: undefined });
+	const id = await save({ driver: "home-assistant" });
 	await call("POST", { action: "schedule", id, intervalMinutes: 60 });
 	scheduler.start();
 	await vi.advanceTimersByTimeAsync(7 * 24 * 60 * MINUTE);
@@ -296,6 +313,7 @@ it("never contacts a disabled row, even a legacy one with a due schedule", async
 	const { call, save, readInfra, scheduler, config, db, providers } =
 		await setup();
 	const live = await save({ driver: "caddy", token: undefined });
+	await call("POST", { action: "schedule", id: live, intervalMinutes: null });
 	const legacyConfig = JSON.stringify({
 		schedule: {
 			intervalMinutes: 15,

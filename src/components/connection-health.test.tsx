@@ -214,8 +214,19 @@ it("offers hourly checks in one press where Ancharr would forget the device name
 		expect(html).toContain("forgets device names a day after the last check");
 		expect(html).toContain(offer);
 	}
-	for (const html of [shown("pihole", 60), shown("pihole", 360), shown("npm")])
+	for (const html of [
+		shown("pihole", 60),
+		shown("pihole", 360),
+		shown("npm", 1440),
+	])
 		expect(html).not.toContain(offer);
+	// A connection saved before checks ran by default, and one that never starts them itself.
+	expect(shown("npm")).toContain(offer);
+	expect(shown("npm")).not.toContain("forgets device names");
+	expect(shown("beszel")).toContain("Check every 15 minutes");
+	expect(shown("plex")).toContain("off, because each start, pause or end");
+	expect(shown("home-assistant")).toContain("may block Ancharr");
+	expect(shown("home-assistant")).toContain(offer);
 	expect(shown("pihole", 60)).toContain("Ancharr checks this by itself");
 	expect(shown("pihole")).toContain("Nothing is contacted until you do");
 });
@@ -303,7 +314,7 @@ it("does not promise that only Check contacts a service", () => {
 		/>,
 	);
 	expect(html).toContain("No connections yet");
-	expect(html).toContain("are checked every hour");
+	expect(html).toContain("offer it in one press");
 	expect(html).not.toContain("Nothing is contacted");
 	const schedule = { intervalMinutes: 60, nextAt: at(0), failures: 0 } as const;
 	expect(connectionHealth({ schedule }, now).hint).toBe(

@@ -1,8 +1,8 @@
 import {
 	type Driver,
-	defaultIntervals,
 	driverLabels,
 	drivers,
+	nameDrivers,
 	type Provider,
 	type ReadingItem,
 } from "#/lib/adapters/providers";
@@ -305,7 +305,7 @@ const staleChecks: RoutineDef = {
 					finding("stale-checks", "no-schedule", subject, {
 						severity: "info",
 						title: `${title} was last checked ${ago(age)} ago`,
-						detail: defaultIntervals[provider.driver]
+						detail: nameDrivers.has(provider.driver)
 							? "Automatic checks are off for this connection, so Ancharr no longer knows the names of your devices from it. Turn them on under Connections."
 							: "Automatic checks are off for this connection.",
 						source: readingSource(provider),

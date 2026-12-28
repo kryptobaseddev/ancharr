@@ -173,10 +173,10 @@ it("adds, edits, checks, schedules and deletes a connection, with the key only o
 
 	const schedule = await t.ask("connection_schedule", {
 		id,
-		intervalMinutes: 60,
+		intervalMinutes: 15,
 	});
 	expect(schedule.status).toBe("succeeded");
-	expect(t.providers()[0].schedule?.intervalMinutes).toBe(60);
+	expect(t.providers()[0].schedule?.intervalMinutes).toBe(15);
 	expect((await t.undo(schedule.id)).status).toBe(200);
 	expect(t.providers()[0].schedule).toBeUndefined();
 	expect((await t.undo(schedule.id)).status).toBe(409);
@@ -325,8 +325,15 @@ it("puts a named connection that needs no key back where a scan bound it", async
 		baseUrl: "http://192.168.1.21:2019",
 	});
 	expect((await t.approve(moved.id)).body.job.status).toBe("succeeded");
-	expect(stored()).toEqual({ baseUrl: "http://192.168.1.21:2019", config: {} });
+	expect(stored()).toEqual({
+		baseUrl: "http://192.168.1.21:2019",
+		config: {
+			schedule: { ...before.config.schedule, nextAt: expect.any(String) },
+		},
+	});
 	expect((await t.undo(moved.id)).status).toBe(200);
+	// Counted from now again, as for any saved address.
+	before.config.schedule.nextAt = expect.any(String);
 	expect(stored()).toEqual(before);
 });
 
@@ -808,7 +815,6 @@ it("waits for the owner when a change makes Ancharr watch less, however it is re
 	};
 	await t.ask("connection_save", caddy);
 	const [{ id }] = t.providers();
-	await t.ask("connection_schedule", { id, intervalMinutes: 60 });
 	for (const intervalMinutes of [1440, null])
 		expect(
 			(await t.ask("connection_schedule", { id, intervalMinutes })).status,
