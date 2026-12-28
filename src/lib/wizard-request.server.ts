@@ -1,5 +1,6 @@
 import { authorize } from "#/lib/auth.server";
 import { readJson } from "#/lib/json.server";
+import { isServerAdmin } from "#/lib/organization.server";
 import {
 	readWizard,
 	updateWizard,
@@ -23,7 +24,12 @@ export async function handleWizard(request: Request) {
 				{ error: "Expected a wizard setting" },
 				{ status: 400, headers },
 			);
-		return Response.json(updateWizard(actor.user.id, parsed.data), { headers });
+		// Whether the guide exists at all is for the whole server. Everyone has their own progress.
+		const { enabled, ...own } = parsed.data;
+		const update = isServerAdmin(actor.user)
+			? parsed.data
+			: { ...(enabled && { outcome: null }), ...own };
+		return Response.json(updateWizard(actor.user.id, update), { headers });
 	}
 	return Response.json(readWizard(actor.user.id), { headers });
 }

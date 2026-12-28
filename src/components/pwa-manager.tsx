@@ -13,6 +13,7 @@ import {
 	useSessionExpired,
 } from "#/lib/offline-snapshot";
 import { useOnlineStatus } from "#/lib/offline-status";
+import { managesHub } from "#/lib/organization-access";
 import { sessionConfirmedSignedOut } from "#/lib/push-client";
 
 interface InstallPromptEvent extends Event {
@@ -56,11 +57,7 @@ export async function purgeExpiredOwnerWorkspace(
 
 function isOwnerAdmin(session: AuthSession | null | undefined): boolean {
 	if (!session || session.user.isAnonymous) return false;
-	return (
-		session.access?.canManageUsers ??
-		session.user.role?.split(",").some((role) => role.trim() === "admin") ??
-		false
-	);
+	return managesHub(session);
 }
 
 function isWorkspaceArchiveKey(

@@ -55,7 +55,11 @@ import {
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
 import { dropOAuthRequest, readOAuthRequest } from "#/lib/oauth-request";
-import { useSessionExpired } from "#/lib/offline-snapshot";
+import {
+	clearPrivateOfflineSnapshot,
+	useSessionExpired,
+} from "#/lib/offline-snapshot";
+import { managesHub, runsServer } from "#/lib/organization-access";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import type { DeviceFormState } from "./add-device";
 import { AuthScreen } from "./auth-screen";
@@ -812,6 +816,9 @@ const AccountSettings = lazyScreen(async () => ({
 const AgentKeys = lazyScreen(async () => ({
 	default: (await import("./agent-keys")).AgentKeys,
 }));
+const OrganizationSettings = lazyScreen(async () => ({
+	default: (await import("./organization-settings")).OrganizationSettings,
+}));
 const UserAdmin = lazyScreen(async () => ({
 	default: (await import("./user-admin")).UserAdmin,
 }));
@@ -1092,9 +1099,23 @@ export function Hub() {
 	);
 	const [oauthExpired, setOAuthExpired] = useState(false);
 	const userId = session?.user.isAnonymous ? undefined : session?.user.id;
+	// Null when none is open to this person, such as after they were removed from it.
+	const organization = userId ? session?.access?.organization : undefined;
+	const organizationId = organization?.id;
+	const opened = useRef<{ userId: string; organizationId: string }>(undefined);
+	useEffect(() => {
+		if (!userId || !organizationId) return;
+		const before = opened.current;
+		opened.current = { userId, organizationId };
+		if (before?.userId !== userId || before.organizationId === organizationId)
+			return;
+		// Everything on the page, and any request on its way, is another organization's.
+		clearPrivateOfflineSnapshot({ keepOwner: true });
+		window.location.reload();
+	}, [userId, organizationId]);
 	const archiveQuery = useQuery({
 		...workspaceSnapshotQuery(userId ?? "signed-out"),
-		enabled: !!userId && !showSample,
+		enabled: !!userId && !showSample && organization !== null,
 	});
 	// Both sides are undefined while signed out; never read an archive then.
 	const archive =
@@ -1281,6 +1302,24 @@ export function Hub() {
 					setNeedsSetup(false);
 				}}
 			/>
+		);
+	if (organization === null && !showSample)
+		return (
+			<main className="mx-auto grid w-full max-w-2xl min-w-0 gap-4 p-4">
+				<SuspenseBoundary
+					fallback={<p className="hub-caption">Loading organizations…</p>}
+				>
+					<OrganizationSettings heading="h1" />
+				</SuspenseBoundary>
+				<Button
+					type="button"
+					variant="outline"
+					className="h-11"
+					onClick={() => void signOut().catch(() => undefined)}
+				>
+					Sign out
+				</Button>
+			</main>
 		);
 	const workspaceArchive = showSample
 		? sampleArchive
@@ -1611,10 +1650,7 @@ export function Workspace({
 	const warnings = hosts.filter(needsAttention);
 	const containers = services.filter((service) => service.container);
 	const owner = session?.user.name || inventory.owner || "Owner";
-	const isAdmin =
-		session?.access?.canManageUsers ??
-		session?.user.role?.split(",").some((role) => role.trim() === "admin") ??
-		false;
+	const isAdmin = managesHub(session);
 	const identified = !!session && !session.user.isAnonymous;
 	const connections = useConnections({
 		userId: identified ? session.user.id : undefined,
@@ -2709,8 +2745,12 @@ export function Workspace({
 							</p>
 						</div>
 						<ProxyQuestion settled />
-						<UserAdmin />
-						<OAuthAdmin />
+						{runsServer(session) && (
+							<>
+								<UserAdmin />
+								<OAuthAdmin />
+							</>
+						)}
 						<AgentKeys />
 					</div>
 				);

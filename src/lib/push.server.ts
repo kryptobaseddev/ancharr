@@ -10,11 +10,13 @@ import {
 	sendNotification,
 } from "web-push";
 import { z } from "zod";
-import { db, dbPath, sqlite } from "#/db";
+import { db, dbPath } from "#/db";
 import { pushSubscriptions } from "#/db/schema";
-import { authorize, isAdmin } from "#/lib/auth.server";
+import { runAsSignedInUser } from "#/lib/audit-context.server";
+import { authorize } from "#/lib/auth.server";
 import { authOrigin } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
+import { accountAccess } from "#/lib/organization.server";
 import {
 	DEFAULT_PUSH_EVENTS,
 	PUSH_EVENTS,
@@ -309,14 +311,8 @@ type PushResult = { sent: number; removed: number; failed: number };
 const adminEvents = new Set<PushEvent>(["action-status", "new-device"]);
 
 function activeEligibleAccount(userId: string, event: PushEvent): boolean {
-	const account = sqlite
-		.prepare('SELECT role, banned FROM "user" WHERE id = ?')
-		.get(userId) as
-		| { role: string | null; banned: number | boolean | null }
-		| undefined;
-	return Boolean(
-		account && !account.banned && (!adminEvents.has(event) || isAdmin(account)),
-	);
+	const access = accountAccess(userId);
+	return Boolean(access && (!adminEvents.has(event) || access.canManage));
 }
 
 /** Send a fixed, non-private event notification to one account's opted-in browsers. */
@@ -423,8 +419,16 @@ export async function handlePushRequest(
 ): Promise<Response> {
 	const session = await authorize(request, "member");
 	if (session instanceof Response) return session;
-	const userId = session.user.id;
+	return runAsSignedInUser(session, () =>
+		respond(request, session.user.id, transport),
+	);
+}
 
+async function respond(
+	request: Request,
+	userId: string,
+	transport: PushTransport,
+): Promise<Response> {
 	try {
 		if (request.method === "GET") {
 			// Create the VAPID key only when a browser is opting in (?key), not on every settings view.

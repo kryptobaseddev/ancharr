@@ -23,9 +23,10 @@ const users = {
 
 /**
  * Replace Better Auth with synthetic cookie sessions so route tests never touch a real auth DB.
+ * The sessions work in the home organization, or in none with null.
  * Call after vi.resetModules() and before importing a handler.
  */
-export function stubAuth(): void {
+export function stubAuth(activeOrganizationId: string | null = "home"): void {
 	vi.doMock("#/lib/better-auth.server", () => ({
 		OWNER_ROLE: "admin",
 		authOrigin: testOrigin,
@@ -77,7 +78,7 @@ export function stubAuth(): void {
 					return user
 						? {
 								user: { ...user, email: `${name}@example.org`, name },
-								session: {},
+								session: { activeOrganizationId },
 							}
 						: null;
 				},
@@ -91,7 +92,11 @@ export function sessionHeaders(
 	session: string,
 	origin: string | null = testOrigin,
 ): Headers {
-	const headers = new Headers({ "Content-Type": "application/json" });
+	const headers = new Headers({
+		"Content-Type": "application/json",
+		// As every browser tab sends it.
+		"X-Ancharr-Expected-Organization": "home",
+	});
 	if (session) headers.set("Cookie", `test_session=${session}`);
 	if (origin) headers.set("Origin", origin);
 	return headers;

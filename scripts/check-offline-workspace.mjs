@@ -394,6 +394,7 @@ async function main() {
 			headers: {
 				"Content-Type": "application/json",
 				Cookie: ownerCookie,
+				"X-Ancharr-Expected-Organization": "home",
 				Origin: baseUrl,
 			},
 			body: JSON.stringify({ action: "import", data: syntheticArchive }),
@@ -409,6 +410,7 @@ async function main() {
 			headers: {
 				"Content-Type": "application/json",
 				Cookie: ownerCookie,
+				"X-Ancharr-Expected-Organization": "home",
 				Origin: baseUrl,
 			},
 			body: JSON.stringify({ enabled: false, outcome: "completed" }),
@@ -426,6 +428,7 @@ async function main() {
 			headers: {
 				"Content-Type": "application/json",
 				Cookie: ownerCookie,
+				"X-Ancharr-Expected-Organization": "home",
 				Origin: baseUrl,
 			},
 			body: JSON.stringify({

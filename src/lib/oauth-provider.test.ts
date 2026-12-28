@@ -1721,3 +1721,19 @@ it("issues no stateless access token that a ban could not end", async () => {
 	expect(token.status).toBe(400);
 	expect(await token.json()).toMatchObject({ error: "invalid_target" });
 });
+
+it("keeps the owner of an organization out of OAuth clients, which belong to the server", async () => {
+	const h = await openProvider();
+	const cam = await h.addUser("cam");
+	const { controlSqlite } = await import("#/db");
+	controlSqlite
+		.prepare("UPDATE member SET role = 'owner' WHERE userId = ?")
+		.run(cam.id);
+	const { accountAccess } = await import("#/lib/organization.server");
+	expect(accountAccess(cam.id)?.canManage).toBe(true);
+	expect((await h.manage("GET", undefined, cam.cookie)).status).toBe(403);
+	expect((await h.manage("DELETE", "any", cam.cookie)).status).toBe(403);
+	expect((await h.provision({ client_name: "Mine" }, cam.cookie)).status).toBe(
+		403,
+	);
+});

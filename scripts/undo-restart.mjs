@@ -30,6 +30,7 @@ export async function checkUndoRestart(session) {
 			headers: {
 				Cookie: cookie,
 				Origin: origin,
+				"X-Ancharr-Expected-Organization": "home",
 				"Content-Type": "application/json",
 				Connection: "close",
 			},

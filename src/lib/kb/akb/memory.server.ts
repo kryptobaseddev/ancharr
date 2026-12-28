@@ -1,5 +1,5 @@
 import type { Actor, Akb } from "@cleocode/akb-core";
-import { sqlite } from "#/db";
+import { controlSqlite } from "#/db";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { notesRead } from "#/lib/audit-context.server";
 import {
@@ -328,7 +328,7 @@ export async function recallMemory({
 
 /** The name an account shows, for an author such as user:<id>. */
 function personName(author?: string | null) {
-	const row = sqlite
+	const row = controlSqlite
 		.prepare<[string], { name?: string | null }>(
 			'SELECT * FROM "user" WHERE id=?',
 		)

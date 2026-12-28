@@ -806,12 +806,12 @@ it(
 );
 
 it.each([
-	["the homelab", buildHomelab],
-	["the silent home", buildSilentLab],
-	["the home with published ports", buildPublishedPortsLab],
+	["the homelab", buildHomelab, 13],
+	["the silent home", buildSilentLab, 1],
+	["the home with published ports", buildPublishedPortsLab, 13],
 ])(
 	"counts how many devices of %s stay unknown without a model",
-	async (home, build) => {
+	async (home, build, most) => {
 		const { harness, network, transport, lab } = await setup(build());
 		const runId = await harness.start({ network, transport, lab, model: null });
 		await harness.kick(runId);
@@ -827,9 +827,8 @@ it.each([
 				`${home}: ${identified} identified, ${partly} partly, ${unknown} unknown\n`,
 			);
 		expect(identified + partly).toBeGreaterThan(0);
-		expect(identified + partly + unknown).toBeLessThanOrEqual(
-			view.devices.length + view.work.length,
-		);
+		// More of them than today means that setup recognizes less.
+		expect(unknown).toBeLessThanOrEqual(most);
 	},
 	20 * minutes,
 );

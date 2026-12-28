@@ -1,5 +1,5 @@
 import { and, eq, gte, inArray, or } from "drizzle-orm";
-import { db, sqlite } from "#/db";
+import { db, onDatabaseOpen, sqlite } from "#/db";
 import { jobs } from "#/db/schema";
 import {
 	ActionFailure,
@@ -23,8 +23,10 @@ const step = "save";
 const runOf = (jobId: string) => `${CHAT_RUN}${jobId}`;
 const leaseMs = 60_000;
 
-sqlite.exec(
-	"CREATE TABLE IF NOT EXISTS kb_saves (job_id TEXT PRIMARY KEY, until INTEGER NOT NULL)",
+onDatabaseOpen((sqlite) =>
+	sqlite.exec(
+		"CREATE TABLE IF NOT EXISTS kb_saves (job_id TEXT PRIMARY KEY, until INTEGER NOT NULL)",
+	),
 );
 
 /** A process works on this save. It says so again until it is done; when it stops, it died. */

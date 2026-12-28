@@ -4,7 +4,7 @@ import { sqlite } from "#/db";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { knownDevices } from "#/lib/adapters/registry.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
-import { authorize, isAdmin } from "#/lib/auth.server";
+import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import { deviceAt, withAsked } from "#/lib/discovery/identity";
 import { askedHosts } from "#/lib/discovery/store.server";
@@ -47,6 +47,7 @@ import {
 	kbRecordFactInputSchema,
 	kbSearchInputSchema,
 } from "#/lib/mcp/tools";
+import { canManageHub } from "#/lib/organization.server";
 import { proveOwner } from "#/lib/owner-proof.server";
 
 const maxBodyBytes = 4 * 1024 * 1024;
@@ -325,7 +326,7 @@ async function respond(
 				{
 					ok: false,
 					error:
-						error instanceof KnowledgeUnavailable && isAdmin(viewer.user)
+						error instanceof KnowledgeUnavailable && canManageHub(viewer.user)
 							? error.detail
 							: error.message,
 					...(error instanceof KnowledgeUnavailable && {

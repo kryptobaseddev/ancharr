@@ -1,6 +1,6 @@
 import { APIError } from "better-auth/api";
 import { z } from "zod";
-import { sqlite } from "#/db";
+import { controlSqlite as sqlite } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
@@ -147,7 +147,7 @@ export async function handleOAuthClients(request: Request): Promise<Response> {
 	const site = request.headers.get("sec-fetch-site");
 	if (site !== null && site !== "same-origin")
 		return json({ error: "Cross-origin request rejected" }, 403);
-	const session = await authorize(request, "admin");
+	const session = await authorize(request, "server");
 	if (session instanceof Response) return session;
 	if (request.method !== "GET" && session.session.impersonatedBy)
 		return json(

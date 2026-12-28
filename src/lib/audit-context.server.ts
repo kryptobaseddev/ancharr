@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { currentOrganization, runInOrganization } from "#/db/tenant";
 
 // Server-owned: set only from a Better Auth session returned by authorize(), never from input or headers.
 export interface SignedInRequest {
@@ -18,8 +19,20 @@ const context = new AsyncLocalStorage<{
 	assistant?: true;
 }>();
 
+const organizations = new WeakMap<object, string>();
+
+/** Remember which organization authorize() let this session into, for as long as its request runs. */
+export function openedOrganization(session: object, id: string): void {
+	organizations.set(session, id);
+}
+
+/** The organization authorize() let this session into. */
+export function openOrganization(session: object): string | undefined {
+	return organizations.get(session);
+}
+
 /**
- * Run fn with the authorized session's immutable internal user ID as audit context. The request
+ * Run fn on the data of the session's organization, with the authorized session's immutable internal user ID as audit context. The request
  * ends when fn returns, or when the promise it returns settles. Only with stillAdmin may an
  * assistant change anything directly for this person.
  */
@@ -42,7 +55,10 @@ export function runAsSignedInUser<T>(
 	};
 	let pending = false;
 	try {
-		const result = context.run({ request }, fn);
+		const result = runInOrganization(
+			organizations.get(session) ?? currentOrganization(),
+			() => context.run({ request }, fn),
+		);
 		if (result instanceof Promise) {
 			pending = true;
 			// A handler that failed streams nothing, whatever it had announced.

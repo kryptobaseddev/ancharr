@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, gte, ne, or } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "#/db";
+import { currentOrganization, db, HOME_ORGANIZATION } from "#/db";
 import { jobSteps, jobs, providers as providersTable } from "#/db/schema";
 import { connectionOrigin } from "#/lib/adapters/pinned-fetch.server";
 import {
@@ -97,7 +97,11 @@ function configuredId(name: string, raw: string | undefined): string | null {
 function restartConfig(required: true): RestartConfig;
 function restartConfig(required?: false): RestartConfig | null;
 function restartConfig(required = false): RestartConfig | null {
-	const raw = process.env.ANCHARR_DOCKER_RESTART_ENDPOINT?.trim();
+	// The endpoint is this server's own Docker, which only the home organization runs.
+	const raw =
+		currentOrganization() === HOME_ORGANIZATION
+			? process.env.ANCHARR_DOCKER_RESTART_ENDPOINT?.trim()
+			: undefined;
 	if (!raw) {
 		if (required)
 			throw new ActionFailure(

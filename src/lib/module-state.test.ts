@@ -23,12 +23,14 @@ const allowed: Record<string, string> = {
 	"lib/ai/setup-agent/plan.server.ts rawNames":
 		"a device name from the preview an approval has just read; without it the approval is refused",
 	"lib/ai/setup-agent/runner.server.ts shared":
-		"one runner per copy; the lease in SQLite decides which one drives",
+		"one runner per copy and organization; the lease in SQLite decides which one drives",
 	"lib/ai/setup-agent/store.server.ts holder":
 		"marks the running call chain only",
 	"lib/ai/setup-agent/tools.server.ts phaseBatch":
 		"groups questions for display; the copy that drives the run uses it",
 	"lib/audit-context.server.ts context": "marks the running call chain only",
+	"lib/audit-context.server.ts organizations":
+		"marks one request's session; the copy that authorized it also runs it",
 	"lib/adapters/registry.server.ts activePolls": "shared through globalThis",
 	"lib/better-auth.server.ts url": "read from the environment once, at load",
 	"lib/better-auth.server.ts oneTapPluginOptions":
@@ -48,16 +50,14 @@ const allowed: Record<string, string> = {
 	"lib/kb/akb/position.server.ts unsettled":
 		"marks an open knowledge file; each copy opens and checks its own",
 	"lib/kb/akb/runtime.server.ts registry": "shared through globalThis",
-	"lib/kb/akb/runtime.server.ts shared": "shared through globalThis",
+	"lib/kb/akb/runtime.server.ts files": "shared through globalThis",
+	"lib/kb/akb/runtime.server.ts openedFiles":
+		"the open file of each organization; checked on every refresh",
 	"lib/auth.server.ts admins":
 		"proof within one request; another copy refuses it",
 	"lib/checks.ts fatal": "marks objects within one validation",
 	"lib/kb/akb/generation.server.ts drivers":
 		"belongs to an open knowledge file",
-	"lib/kb/akb/runtime.server.ts selected":
-		"the open file; checked on every refresh",
-	"lib/kb/akb/runtime.server.ts store":
-		"the open file; checked on every refresh",
 	"lib/auth-client.ts sentFor":
 		"browser-only; ties an answer to the session its request was sent for",
 	"lib/offline-snapshot.ts knownSession":
@@ -83,6 +83,10 @@ const allowed: Record<string, string> = {
 		"browser-only store subscriptions; a server render never subscribes",
 	"lib/owner-proof.server.ts issued":
 		"proof within one request; another copy refuses it",
+	"lib/owner-request.ts memoryExpectedOrganization":
+		"browser-only; the organization this page writes to while tab storage is unavailable",
+	"lib/owner-request.ts initializedTabStorage":
+		"browser-only; whether this page load already took its organization",
 	"lib/rate-limit.server.ts failuresPerMinute": "shared through globalThis",
 	"lib/rate-limit.server.ts failuresPerHour": "shared through globalThis",
 	"lib/rate-limit.server.ts allFailures": "shared through globalThis",
@@ -90,6 +94,7 @@ const allowed: Record<string, string> = {
 	"lib/rate-limit.server.ts setup": "used by routes only",
 	"lib/rate-limit.server.ts actions": "used by routes only",
 	"lib/routines/alive.ts shared": "shared through globalThis",
+	"lib/routines/engine.server.ts passes": "shared through globalThis",
 	"lib/routines/engine.server.ts shared": "shared through globalThis",
 	"lib/curator/runner.server.ts shared": "shared through globalThis",
 	"lib/curator/runner.server.ts active": "shared through globalThis",

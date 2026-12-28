@@ -5,7 +5,7 @@ import { db } from "#/db";
 import { auditLog, providers as providersTable } from "#/db/schema";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
-import { authorize, isAdmin } from "#/lib/auth.server";
+import { authorize } from "#/lib/auth.server";
 import { type AuthSession, authOrigin } from "#/lib/better-auth.server";
 import { forgetTold, noteTold } from "#/lib/curator/store.server";
 import {
@@ -28,6 +28,7 @@ import {
 	retireProviderReadingsFromKb,
 	syncProviderReadingToKb,
 } from "#/lib/kb/akb/provider-sync.server";
+import { canManageHub } from "#/lib/organization.server";
 import { proveOwner } from "#/lib/owner-proof.server";
 import {
 	broadcastPushEvent,
@@ -1599,7 +1600,7 @@ async function respond(
 ): Promise<Response> {
 	try {
 		if (method === "GET") {
-			const admin = isAdmin(viewer.user);
+			const admin = canManageHub(viewer.user);
 			return json({
 				providers: listPublicProviders(),
 				canSave: hasMasterKey() && admin,

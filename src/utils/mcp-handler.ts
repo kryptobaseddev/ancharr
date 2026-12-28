@@ -6,6 +6,7 @@ import {
 	isJSONRPCRequest,
 	type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
+import { runInOrganization } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import type { AgentKeyScope } from "#/lib/agent-keys.server";
 import { readJson } from "#/lib/json.server";
@@ -24,6 +25,8 @@ export interface McpPrincipal {
 	kind: "api-key";
 	scope: AgentKeyScope;
 	keyId: string;
+	/** Everything the caller does happens in this organization. */
+	organizationId: string;
 }
 
 function errorResponse(status: number, code: number, message: string) {
@@ -87,6 +90,7 @@ export async function authenticateMcpRequest(
 			kind: "api-key",
 			scope: verified.scope,
 			keyId: verified.keyId,
+			organizationId: verified.organizationId,
 		},
 	};
 }
@@ -170,6 +174,16 @@ export async function handleMcpRequest(
 	const authResult = await authenticateMcpRequest(request);
 	if ("denied" in authResult) return authResult.denied;
 	const { principal } = authResult;
+	return runInOrganization(principal.organizationId, () =>
+		respond(request, principal, server),
+	);
+}
+
+async function respond(
+	request: Request,
+	principal: McpPrincipal,
+	server?: McpServer,
+): Promise<Response> {
 	const [client, transport] = InMemoryTransport.createLinkedPair();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {

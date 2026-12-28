@@ -19,19 +19,20 @@ import {
 } from "./scope";
 import type { Cidr, ScopeRange } from "./types";
 
-const readVersion = sqlite
-	.prepare("SELECT version FROM contact_rules WHERE id = 1")
-	.pluck();
-const raiseVersion = sqlite.prepare(
-	"UPDATE contact_rules SET version = version + 1 WHERE id = 1",
-);
+const readVersion = () =>
+	sqlite
+		.prepare("SELECT version FROM contact_rules WHERE id = 1")
+		.pluck()
+		.get();
 
 /** Every change to either list goes through here, so a running scan sees it at its next contact. */
 function change<T>(work: () => T): T {
 	return sqlite
 		.transaction(() => {
 			const result = work();
-			raiseVersion.run();
+			sqlite
+				.prepare("UPDATE contact_rules SET version = version + 1 WHERE id = 1")
+				.run();
 			return result;
 		})
 		.immediate();
@@ -301,10 +302,10 @@ export function contactCheck(
 		});
 		return { allowed, exceptions };
 	};
-	let seen = readVersion.get();
+	let seen = readVersion();
 	let lists = read();
 	return (ip) => {
-		const version = readVersion.get();
+		const version = readVersion();
 		if (seen !== version) {
 			seen = version;
 			lists = read();

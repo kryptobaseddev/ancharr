@@ -131,6 +131,13 @@ it("counts identified, partly identified and unknown devices, each device once",
 				{ ...radarr, id: "again", port: 80 },
 				lost,
 				{ ...lost, id: "u4", ip: "192.168.50.34", status: "skipped" },
+				{
+					...lost,
+					id: "u5",
+					ip: "192.168.50.33",
+					status: "skipped",
+					detail: { ...lost.detail, sameAs: "u4" },
+				},
 				{ ...lost, id: "u2", port: 81 },
 				// What answers to a name is behind the proxy, not a device.
 				{

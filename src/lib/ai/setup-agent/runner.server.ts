@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sqlite } from "#/db";
+import { currentOrganization, sqlite } from "#/db";
 import { ActionFailure } from "#/lib/actions/journal.server";
 import { tailscaleTaggingEnabled } from "#/lib/actions/tailscale-tag.server";
 import { type Driver, driverLabels } from "#/lib/adapters/providers";
@@ -1765,12 +1765,17 @@ function timeBudget(
 	return { signal: spent.signal, stop: () => clearTimeout(timer) };
 }
 
-let shared: SetupRunner | undefined;
+const shared = new Map<string, SetupRunner>();
 
-/** The process-wide runner the HTTP layer and the server plugin share; options apply on first use. */
+/**
+ * The current organization's runner, which the HTTP layer and the server plugin share; options
+ * apply on first use.
+ */
 export function sharedRunner(options?: RunnerOptions): SetupRunner {
-	shared ??= new SetupRunner(options);
-	return shared;
+	const organization = currentOrganization();
+	const runner = shared.get(organization) ?? new SetupRunner(options);
+	shared.set(organization, runner);
+	return runner;
 }
 
 /** The phase that uses an answer to this question. */

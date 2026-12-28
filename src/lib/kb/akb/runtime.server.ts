@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { type Actor, type Akb, AkbError } from "@cleocode/akb-core";
-import { dbPath, sqlite } from "#/db";
+import {
+	currentOrganization,
+	HOME_ORGANIZATION,
+	organizationDbPath,
+	sqlite,
+} from "#/db";
 import { notesRead, signedInUserId } from "#/lib/audit-context.server";
 import type { KnowledgeArchive } from "../archive";
 import { assistantBlock, isUnconfirmed } from "../unconfirmed";
@@ -71,16 +76,36 @@ const registry = globalThis as typeof globalThis & {
 	__ancharrKnowledge?: Map<string, Shared>;
 };
 registry.__ancharrKnowledge ??= new Map();
-const shared: Shared = registry.__ancharrKnowledge.get(dbPath) ?? {
-	tail: Promise.resolve(),
-	closers: new Set(),
-};
-registry.__ancharrKnowledge.set(dbPath, shared);
+const files = registry.__ancharrKnowledge;
 
-let selected: { file: string; digest: string } | undefined;
-let store: Akb | undefined;
+/** One organization's knowledge file, as this copy of the module holds it. */
+interface Opened {
+	dbPath: string;
+	shared: Shared;
+	selected?: { file: string; digest: string };
+	store?: Akb;
+	close: () => Promise<void>;
+}
+const openedFiles = new Map<string, Opened>();
+
+/** The current organization's. No function reads another's, and each has its own queue. */
+function here(): Opened {
+	const dbPath = organizationDbPath();
+	const known = openedFiles.get(dbPath);
+	if (known) return known;
+	const shared: Shared = files.get(dbPath) ?? {
+		tail: Promise.resolve(),
+		closers: new Set(),
+	};
+	files.set(dbPath, shared);
+	// Another copy, working for another organization, may be the one that calls close.
+	const opened: Opened = { dbPath, shared, close: () => close(opened) };
+	openedFiles.set(dbPath, opened);
+	return opened;
+}
 
 function current() {
+	const { shared } = here();
 	const { published } = shared;
 	if (!published)
 		throw shared.failure
@@ -117,6 +142,7 @@ function reader(): Actor {
 }
 
 function ordered<T>(work: (call: number) => Promise<T>) {
+	const { shared } = here();
 	const call = (shared.calls ?? 0) + 1;
 	shared.calls = call;
 	const result = shared.tail.then(() => work(call));
@@ -127,16 +153,17 @@ function ordered<T>(work: (call: number) => Promise<T>) {
 	return result;
 }
 
-async function close() {
-	const kb = store;
-	store = undefined;
+async function close(opened: Opened) {
+	const { shared, store: kb } = opened;
+	opened.store = undefined;
 	shared.published = undefined;
-	shared.closers.delete(close);
+	shared.closers.delete(opened.close);
 	await kb?.close();
 }
 
 /** Wait for every queued read and write, then close each open copy. */
 export function closePrimary() {
+	const { shared } = here();
 	return ordered(async () => {
 		shared.failure = undefined;
 		for (const closer of [...shared.closers]) await closer();
@@ -180,14 +207,19 @@ function warnNetworkShare(file: string) {
 
 /** Find this database's knowledge file, creating or importing it on the very first start. */
 function select() {
-	const real = fs.realpathSync(dbPath);
+	const { shared } = here();
+	// Asking for the name opens the database, which creates the file of a new organization.
+	const real = fs.realpathSync(sqlite.name);
 	return withDataLock(
 		real,
 		async () => {
 			await importPrevious(
 				real,
 				sqlite,
-				path.resolve(process.env.ANCHARR_KB_DIR || "./kb/local"),
+				// An earlier release's folder has the home organization's records. Others start empty.
+				currentOrganization() === HOME_ORGANIZATION
+					? path.resolve(process.env.ANCHARR_KB_DIR || "./kb/local")
+					: path.join(path.dirname(real), "kb"),
 			);
 			if (!activeGeneration(real, sqlite))
 				throw new Error("Missing AKB generation");
@@ -211,7 +243,7 @@ function closedReason(error: unknown) {
 		damaged: "The knowledge base file is damaged.",
 		mismatched: "The knowledge base file does not belong to this database.",
 	}[error.condition];
-	const folder = path.join(path.dirname(dbPath), backupFolder);
+	const folder = path.join(path.dirname(here().dbPath), backupFolder);
 	const copies =
 		fs.existsSync(folder) && fs.readdirSync(folder).length
 			? ` Ancharr's own earlier copies are in the data folder, under ${backupFolder}.`
@@ -235,6 +267,8 @@ async function refresh(
 	call = Number.POSITIVE_INFINITY,
 	mode: "live" | "snapshot" | "trailing" | "health" = "live",
 ) {
+	const opened = here();
+	const { dbPath, shared } = opened;
 	if (shared.failure) throw KnowledgeUnavailable.because(shared.failure);
 	// Queued while an earlier call waited for another process in vain. One wait answers them all.
 	if (call <= (shared.waited ?? 0))
@@ -242,15 +276,16 @@ async function refresh(
 	if (!shared.begun) clearFailure(dbPath);
 	shared.begun = true;
 	try {
-		selected ??= await select();
+		opened.selected ??= await select();
+		const { selected } = opened;
 		shared.busy = false;
 		if (
 			activeGeneration(fs.realpathSync(dbPath), sqlite)?.digest !==
 			selected.digest
 		)
 			throw new Error("Missing AKB generation");
-		if (!store) {
-			store = await openGeneration(selected.file, selected.digest).catch(
+		if (!opened.store) {
+			opened.store = await openGeneration(selected.file, selected.digest).catch(
 				(error: Error) => {
 					if (isBusy(error)) throw new DataFolderBusy();
 					if (accessFailed(error)) throw error;
@@ -259,10 +294,10 @@ async function refresh(
 					);
 				},
 			);
-			shared.closers.add(close);
-			await checkPosition(sqlite, store);
+			shared.closers.add(opened.close);
+			await checkPosition(sqlite, opened.store);
 		}
-		const kb = store;
+		const kb = opened.store;
 		const actor = reader();
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const head = await kb.head();
@@ -316,8 +351,8 @@ async function refresh(
 		if (mode === "snapshot" && shared.published?.readerId === actor.id)
 			return kb;
 	} catch (error) {
-		await close();
-		selected = undefined;
+		await opened.close();
+		opened.selected = undefined;
 		noteFailure(dbPath, error);
 		const refused = importRefusal(error);
 		if (!refused) throw KnowledgeUnavailable.because(closedReason(error));
@@ -348,6 +383,7 @@ export function ensurePrimary(
 
 /** An admin asked to try the import or the open again. */
 export function retryPrimary(): Promise<void> {
+	const { shared } = here();
 	return ordered(async (call) => {
 		shared.failure = undefined;
 		await refresh(call);
@@ -358,6 +394,7 @@ export function retryPrimary(): Promise<void> {
 export function withPrimary<T>(
 	work: (runtime: PrimaryRuntime) => Promise<T>,
 ): Promise<T> {
+	const { shared } = here();
 	return ordered(async (call) => {
 		const kb = await refresh(call);
 		await finishCheck(sqlite, kb).catch(() => {

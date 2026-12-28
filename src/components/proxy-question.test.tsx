@@ -90,7 +90,9 @@ it("is asked in setup, Admin, the briefing and Knowledge, and both routes use th
 		readFileSync(join(import.meta.dirname, "..", file), "utf8");
 	const hub = source("components/hub.tsx");
 	expect(hub).toMatch(/<ProxyQuestion \/>\s*\{setupGuide\}/);
-	expect(hub).toMatch(/<ProxyQuestion settled \/>\s*<UserAdmin \/>/);
+	expect(hub).toMatch(
+		/<ProxyQuestion settled \/>\s*\{runsServer\(session\) && \(\s*<>\s*<UserAdmin \/>/,
+	);
 	for (const screen of ["briefing", "knowledge-explorer"])
 		expect(source(`components/${screen}.tsx`)).toMatch(
 			/canManage && <ProxyQuestion \/>/,

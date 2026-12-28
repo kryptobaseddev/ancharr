@@ -917,7 +917,7 @@ function Conversation({
 				body: { provider, model, ollamaOrigin },
 				fetchClient: async (url, init) => {
 					assertOnlineForWrite();
-					const response = await fetch(url, init);
+					const response = await sessionFetch(url.toString(), init);
 					if (await providerChanged(response)) {
 						const token = writeToken.current;
 						if (!isPrivateWriteCurrent(token)) return response;

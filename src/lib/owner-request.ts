@@ -11,6 +11,7 @@ type ApiPath =
 	| "/api/setup?wizard"
 	| "/api/setup?proxy"
 	| "/api/agent-keys"
+	| "/api/organization"
 	| "/api/ai/settings"
 	| "/api/ai/settings?check"
 	| "/api/ai/settings?test"
@@ -20,6 +21,71 @@ type ApiPath =
 	| "/api/providers"
 	| `/api/docker/logs?${string}`
 	| "/api/routines";
+
+export const EXPECTED_ORGANIZATION_HEADER = "X-Ancharr-Expected-Organization";
+const EXPECTED_ORGANIZATION_KEY = "ancharr.expectedOrganization.v1";
+let memoryExpectedOrganization: string | undefined;
+let initializedTabStorage: Storage | null | undefined;
+
+function tabStorage(): Storage | null {
+	try {
+		return typeof window === "undefined" ? null : window.sessionStorage;
+	} catch {
+		return null;
+	}
+}
+
+function expectedOrganization(): string | undefined {
+	const storage = tabStorage();
+	if (storage)
+		try {
+			return storage.getItem(EXPECTED_ORGANIZATION_KEY) ?? undefined;
+		} catch {
+			// Use the current visit's copy when storage is unavailable.
+		}
+	return memoryExpectedOrganization;
+}
+
+function writeExpectedOrganization(id: string): void {
+	memoryExpectedOrganization = id;
+	try {
+		tabStorage()?.setItem(EXPECTED_ORGANIZATION_KEY, id);
+	} catch {
+		// The in-memory copy still pins this page.
+	}
+}
+
+/** Initialize each page load from its first verified session; later refreshes cannot move it. */
+export function initializeExpectedOrganization(id: unknown): void {
+	const storage = tabStorage();
+	if (initializedTabStorage === storage) return;
+	if (typeof id === "string" && id.length > 0) writeExpectedOrganization(id);
+	else clearExpectedOrganization();
+	initializedTabStorage = storage;
+}
+
+/** Move this tab after an organization switch explicitly completed here. */
+export function setExpectedOrganization(id: string): void {
+	writeExpectedOrganization(id);
+	initializedTabStorage = tabStorage();
+}
+
+/** Remove the pin when this tab signs out or changes accounts. */
+export function clearExpectedOrganization(): void {
+	memoryExpectedOrganization = undefined;
+	initializedTabStorage = undefined;
+	try {
+		tabStorage()?.removeItem(EXPECTED_ORGANIZATION_KEY);
+	} catch {
+		// The in-memory copy is already clear.
+	}
+}
+
+/** Add this tab's pin to a browser write, when an organization is open. */
+export function setExpectedOrganizationHeader(headers: Headers): void {
+	const organization = expectedOrganization();
+	if (organization) headers.set(EXPECTED_ORGANIZATION_HEADER, organization);
+}
 
 /**
  * Sent as X-Forwarded-For with the question about the proxy; an address reserved for documentation.
@@ -46,7 +112,16 @@ export async function sessionFetch(
 	init?: RequestInit,
 ): Promise<Response> {
 	const session = beginSessionRequest();
-	const response = await fetch(input, init);
+	const method = (init?.method ?? "GET").toUpperCase();
+	const organization =
+		method === "GET" || method === "HEAD" ? undefined : expectedOrganization();
+	let request = init;
+	if (organization) {
+		const headers = new Headers(init?.headers);
+		setExpectedOrganizationHeader(headers);
+		request = { ...init, headers };
+	}
+	const response = await fetch(input, request);
 	if (response.status === 401) {
 		if (!isSessionRequestCurrent(session)) throw new SessionChangedError();
 		clearPrivateOfflineSnapshot();

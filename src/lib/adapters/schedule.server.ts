@@ -1,3 +1,4 @@
+import { inEveryOrganization } from "#/db";
 import { ProviderError } from "./provider-fetch.server";
 import {
 	CHECK_BUSY,
@@ -70,7 +71,7 @@ export function createProviderScheduler(
 
 	function tick(): Promise<void> {
 		// Never overlap: a slow pass makes later ticks wait for it.
-		running ??= pass()
+		running ??= inEveryOrganization(pass)
 			.then(() => {
 				reported = false;
 			})

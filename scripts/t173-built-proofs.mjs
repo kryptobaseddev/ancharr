@@ -277,7 +277,12 @@ async function checkWithdrawal(db, cookie) {
 	for (const action of ["withdraw-range", "lift-exception"]) {
 		const response = await fetch(origin + "/api/providers", {
 			method: "POST",
-			headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+			headers: {
+				Origin: origin,
+				Cookie: cookie,
+				"Content-Type": "application/json",
+				"X-Ancharr-Expected-Organization": "home",
+			},
 			body: JSON.stringify({ action, cidr }),
 			redirect: "error",
 			signal: AbortSignal.timeout(10_000),

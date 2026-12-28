@@ -1490,7 +1490,12 @@ export function deviceKnowledge(view: SetupRunView): DeviceKnowledge {
 	const ignored = new Set(
 		view.work
 			.filter(
-				({ kind, status }) => kind === "candidate" && status === "skipped",
+				// Setup itself skips what it found elsewhere, and what is behind a proxy's name.
+				({ kind, status, detail }) =>
+					kind === "candidate" &&
+					status === "skipped" &&
+					!detail.sameAs &&
+					!detail.hostHeader,
 			)
 			.map(({ ip }) => ip),
 	);

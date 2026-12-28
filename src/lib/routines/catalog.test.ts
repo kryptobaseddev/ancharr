@@ -587,6 +587,175 @@ describe("briefing", () => {
 		expect(storageProblems(pool("Degraded", "drive"), emptyArchive)).toEqual(
 			[],
 		);
+		// Recorded drive and host health match StoragePanel attention even when volumes are healthy or absent.
+		const recordedHost = (
+			host: Partial<
+				NonNullable<KnowledgeArchive["inventory"]["hosts"]>[number]
+			>,
+		): KnowledgeArchive => ({
+			version: 1,
+			inventory: {
+				hosts: [
+					{
+						id: "nas",
+						name: "Attic box",
+						role: "NAS",
+						ip: "192.0.2.10",
+						status: "online",
+						...host,
+					},
+				],
+			},
+			facts: [],
+		});
+		for (const driveArchive of [
+			recordedHost({
+				volumes: [{ name: "Archive", state: "healthy" }],
+				drives: [
+					{ bay: "01", status: "healthy" },
+					{ bay: "04", status: "degraded" },
+				],
+			}),
+			recordedHost({
+				drives: [{ bay: "04", status: "degraded" }],
+			}),
+		]) {
+			expect(
+				composeBriefing([], storageProblems([], driveArchive)),
+			).toMatchObject({
+				status: "attention",
+				headline: "Storage is recorded as degraded",
+				storage: [
+					expect.stringContaining("Attic box is recorded as “degraded”"),
+				],
+			});
+		}
+		for (const hostArchive of [
+			recordedHost({
+				role: "Server",
+				status: "degraded",
+				volumes: [{ name: "Archive", state: "healthy" }],
+				drives: [{ bay: "01", status: "healthy" }],
+			}),
+			recordedHost({ status: "degraded" }),
+			recordedHost({ role: "Storage and Docker", status: "degraded" }),
+		]) {
+			expect(
+				composeBriefing([], storageProblems([], hostArchive)),
+			).toMatchObject({
+				status: "attention",
+				headline: "Storage is recorded as degraded",
+				storage: [
+					expect.stringContaining("Attic box is recorded as “degraded”"),
+				],
+			});
+		}
+		expect(
+			composeBriefing(
+				[],
+				storageProblems([], recordedHost({ role: "NAS", status: "offline" })),
+			),
+		).toMatchObject({
+			status: "attention",
+			headline: "Storage needs attention",
+			storage: [expect.stringContaining("Attic box is recorded as “offline”")],
+		});
+		// Non-storage hosts without recorded volumes or drives never raise storage notices.
+		for (const nonStorage of [
+			recordedHost({
+				id: "laptop",
+				name: "Laptop",
+				role: "Laptop",
+				status: "offline",
+			}),
+			recordedHost({
+				id: "router",
+				name: "Router",
+				role: "Router or access point",
+				status: "failed",
+			}),
+			recordedHost({
+				id: "printer",
+				name: "Printer",
+				role: "Printer",
+				status: "degraded",
+			}),
+		]) {
+			expect(storageProblems([], nonStorage)).toEqual([]);
+			expect(
+				composeBriefing([], storageProblems([], nonStorage)),
+			).toMatchObject({ status: "clear", headline: "All clear", storage: [] });
+		}
+		// Unconfirmed storage records never echo unconfirmed host names or status wording.
+		const unconfirmedHost: KnowledgeArchive = {
+			version: 1,
+			inventory: {
+				hosts: [
+					Object.assign(
+						{
+							id: "nas-unconfirmed",
+							name: "Untrusted NAS Name",
+							role: "NAS",
+							ip: "192.0.2.10",
+							status: "degraded",
+						},
+						{ provenance: { run: "chat.1" } },
+					),
+				],
+			},
+			facts: [],
+		};
+		expect(
+			composeBriefing([], storageProblems([], unconfirmedHost)),
+		).toMatchObject({
+			status: "attention",
+			headline: "Storage is recorded as degraded",
+			storage: [
+				"Storage on nas-unconfirmed is recorded with a problem. If that is solved, update the device.",
+			],
+		});
+		expect(
+			composeBriefing(
+				[],
+				storageProblems([], recordedHost({ status: " WARNING " })),
+			),
+		).toMatchObject({
+			status: "attention",
+			headline: "Storage needs attention",
+			storage: [expect.stringContaining("Attic box is recorded as “WARNING”")],
+		});
+		expect(
+			composeBriefing(
+				[],
+				storageProblems(
+					[],
+					recordedHost({
+						status: "online",
+						volumes: [{ name: "Archive", state: "healthy" }],
+						drives: [{ bay: "01", status: "healthy" }],
+					}),
+				),
+			),
+		).toMatchObject({
+			status: "clear",
+			headline: "All clear",
+			storage: [],
+		});
+		for (const benign of [
+			"online",
+			"no warnings",
+			"warnings: 0",
+			"not degraded",
+		])
+			expect(
+				storageProblems(
+					[],
+					recordedHost({
+						status: benign,
+						drives: [{ bay: "01", status: benign }],
+					}),
+				),
+			).toEqual([]);
 		const mixed = composeBriefing([
 			f("info", "a"),
 			f("warning", "b"),

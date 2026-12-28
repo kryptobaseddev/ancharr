@@ -16,6 +16,7 @@ import { Route as ApiActionsRouteImport } from './routes/api.actions'
 import { Route as ApiAgentKeysRouteImport } from './routes/api.agent-keys'
 import { Route as ApiHealthRouteImport } from './routes/api.health'
 import { Route as ApiKbRouteImport } from './routes/api.kb'
+import { Route as ApiOrganizationRouteImport } from './routes/api.organization'
 import { Route as ApiProvidersRouteImport } from './routes/api.providers'
 import { Route as ApiPushRouteImport } from './routes/api.push'
 import { Route as ApiRoutinesRouteImport } from './routes/api.routines'
@@ -62,6 +63,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
 const ApiKbRoute = ApiKbRouteImport.update({
   id: '/api/kb',
   path: '/api/kb',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOrganizationRoute = ApiOrganizationRouteImport.update({
+  id: '/api/organization',
+  path: '/api/organization',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiProvidersRoute = ApiProvidersRouteImport.update({
@@ -138,6 +144,7 @@ export interface FileRoutesByFullPath {
   '/api/agent-keys': typeof ApiAgentKeysRoute
   '/api/health': typeof ApiHealthRoute
   '/api/kb': typeof ApiKbRoute
+  '/api/organization': typeof ApiOrganizationRoute
   '/api/providers': typeof ApiProvidersRoute
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByTo {
   '/api/agent-keys': typeof ApiAgentKeysRoute
   '/api/health': typeof ApiHealthRoute
   '/api/kb': typeof ApiKbRoute
+  '/api/organization': typeof ApiOrganizationRoute
   '/api/providers': typeof ApiProvidersRoute
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
@@ -181,6 +189,7 @@ export interface FileRoutesById {
   '/api/agent-keys': typeof ApiAgentKeysRoute
   '/api/health': typeof ApiHealthRoute
   '/api/kb': typeof ApiKbRoute
+  '/api/organization': typeof ApiOrganizationRoute
   '/api/providers': typeof ApiProvidersRoute
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
@@ -205,6 +214,7 @@ export interface FileRouteTypes {
     | '/api/agent-keys'
     | '/api/health'
     | '/api/kb'
+    | '/api/organization'
     | '/api/providers'
     | '/api/push'
     | '/api/routines'
@@ -225,6 +235,7 @@ export interface FileRouteTypes {
     | '/api/agent-keys'
     | '/api/health'
     | '/api/kb'
+    | '/api/organization'
     | '/api/providers'
     | '/api/push'
     | '/api/routines'
@@ -247,6 +258,7 @@ export interface FileRouteTypes {
     | '/api/agent-keys'
     | '/api/health'
     | '/api/kb'
+    | '/api/organization'
     | '/api/providers'
     | '/api/push'
     | '/api/routines'
@@ -270,6 +282,7 @@ export interface RootRouteChildren {
   ApiAgentKeysRoute: typeof ApiAgentKeysRoute
   ApiHealthRoute: typeof ApiHealthRoute
   ApiKbRoute: typeof ApiKbRoute
+  ApiOrganizationRoute: typeof ApiOrganizationRoute
   ApiProvidersRoute: typeof ApiProvidersRoute
   ApiPushRoute: typeof ApiPushRoute
   ApiRoutinesRoute: typeof ApiRoutinesRoute
@@ -333,6 +346,13 @@ declare module '@tanstack/react-router' {
       path: '/api/kb'
       fullPath: '/api/kb'
       preLoaderRoute: typeof ApiKbRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/organization': {
+      id: '/api/organization'
+      path: '/api/organization'
+      fullPath: '/api/organization'
+      preLoaderRoute: typeof ApiOrganizationRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/providers': {
@@ -448,6 +468,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAgentKeysRoute: ApiAgentKeysRoute,
   ApiHealthRoute: ApiHealthRoute,
   ApiKbRoute: ApiKbRoute,
+  ApiOrganizationRoute: ApiOrganizationRoute,
   ApiProvidersRoute: ApiProvidersRoute,
   ApiPushRoute: ApiPushRoute,
   ApiRoutinesRoute: ApiRoutinesRoute,

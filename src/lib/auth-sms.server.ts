@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { dbPath, sqlite } from "#/db";
+import { dbPath, controlSqlite as sqlite } from "#/db";
 import { serverAuthSecretForSealing } from "#/lib/auth-secret.server";
 import { getRuntimeAuthSettings } from "#/lib/auth-settings.server";
 

@@ -14,12 +14,43 @@ export default definePlugin((nitroApp) => {
 	}
 	let closed = false;
 	let stop: (() => Promise<void>) | undefined;
-	void import("#/lib/ai/setup-agent/runner.server")
-		.then(({ sharedRunner }) => {
+	void Promise.all([
+		import("#/lib/ai/setup-agent/runner.server"),
+		import("#/db"),
+	])
+		.then(([{ sharedRunner }, { organizationIds, runInOrganization }]) => {
 			if (closed) return;
-			const runner = sharedRunner();
-			runner.start();
-			stop = () => runner.stop();
+			const runners = new Map<string, ReturnType<typeof sharedRunner>>();
+			/** One runner for each organization, those made or deleted since included. */
+			const follow = () => {
+				const ids = organizationIds();
+				for (const id of ids) {
+					if (runners.has(id)) continue;
+					runInOrganization(id, () => {
+						const runner = sharedRunner();
+						runners.set(id, runner);
+						runner.start();
+					});
+				}
+				for (const [id, runner] of runners)
+					if (!ids.includes(id)) {
+						runners.delete(id);
+						void runner.stop();
+					}
+			};
+			const timer = setInterval(() => {
+				try {
+					follow();
+				} catch {
+					console.error("[ancharr] The setup agent could not start");
+				}
+			}, 15_000);
+			timer.unref?.();
+			stop = async () => {
+				clearInterval(timer);
+				await Promise.all([...runners.values()].map((runner) => runner.stop()));
+			};
+			follow();
 		})
 		.catch(() => {
 			console.error("[ancharr] The setup agent could not start");

@@ -1167,6 +1167,7 @@ it("supports provisioned usernames and sample-only guest account conversion", as
 					data: { username: "Test.User" },
 				},
 				adminCookie,
+				{ "X-Ancharr-Expected-Organization": "home" },
 			)
 		).status,
 	).toBe(200);
@@ -2180,6 +2181,7 @@ it("limits enabled admin impersonation to one hour and restores the admin sessio
 			role: "user",
 		},
 		adminCookie,
+		{ "X-Ancharr-Expected-Organization": "home" },
 	);
 	const member = (await created.json()).user as { id: string };
 	const started = Date.now();
@@ -2228,6 +2230,7 @@ it("lets admins manage profiles, passwords, sessions, removal, and impersonation
 			role: "user",
 		},
 		adminCookie,
+		{ "X-Ancharr-Expected-Organization": "home" },
 	);
 	expect(created.status).toBe(200);
 	const member = (await created.json()).user as { id: string; name: string };
@@ -2479,6 +2482,7 @@ it("uses the environment only once and never reopens ownership even if the wizar
 					"Content-Type": "application/json",
 					Origin: source,
 					Cookie: authCookie,
+					...(authCookie && { "X-Ancharr-Expected-Organization": "home" }),
 				},
 				body: JSON.stringify({ enabled }),
 			}),

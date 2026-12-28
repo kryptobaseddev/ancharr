@@ -4,21 +4,38 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 
 import * as schema from "./schema.ts";
+import {
+	currentOrganization,
+	HOME_ORGANIZATION,
+	runInOrganization,
+} from "./tenant.ts";
+
+export { currentOrganization, HOME_ORGANIZATION, runInOrganization };
 
 export const dbPath = path.resolve(
 	process.env.DATABASE_URL || "./data/ancharr.db",
 );
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
-export const sqlite = new Database(dbPath);
-sqlite.pragma("journal_mode = WAL");
-sqlite.pragma("foreign_keys = ON");
+function openFile(file: string) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const connection = new Database(file);
+	connection.pragma("journal_mode = WAL");
+	connection.pragma("foreign_keys = ON");
+	return connection;
+}
+
+/**
+ * The main database, whichever organization is current: accounts, sessions, organizations, API keys
+ * and sign-in settings. The home organization's own data is in it too.
+ */
+export const controlSqlite = openFile(dbPath);
 
 /**
  * Ensures all of Ancharr's own tables exist on cold start. Knowledge lives in AKB, never here
  * (works seamlessly alongside Drizzle migrations for zero-config self-hosting).
  */
-sqlite.exec(`
+function createTables(sqlite: Database.Database): void {
+	sqlite.exec(`
   CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -256,6 +273,7 @@ sqlite.exec(`
   INSERT OR IGNORE INTO contact_rules (id, version) VALUES (1, 0);
   CREATE UNIQUE INDEX IF NOT EXISTS contact_exceptions_active ON contact_exceptions(cidr) WHERE lifted_at IS NULL;
 `);
+}
 
 /**
  * Ensure Ancharr's dynamic auth configuration, OAuth provider registry, and shared rate-limit
@@ -294,7 +312,7 @@ export function ensureAuthAuxTables(dbConn: Database.Database): void {
 	`);
 }
 
-ensureAuthAuxTables(sqlite);
+ensureAuthAuxTables(controlSqlite);
 
 /**
  * SQLite's ALTER TABLE ADD COLUMN cannot add UNIQUE constraints and emits default values
@@ -389,16 +407,18 @@ export function reconcileUpgradedUserTable(dbConn: Database.Database): void {
 	}
 }
 
-// The list of approved ranges. A stored scan is not an approval, so the first start carries over
-// only the ranges of completed setup runs that a current owner started.
-sqlite
-	.transaction(() => {
-		const has = (table: string) =>
-			sqlite
-				.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
-				.get(table) !== undefined;
-		if (has("approved_ranges")) return;
-		sqlite.exec(`
+/** Bring tables of an earlier version up to date. */
+function upgradeTables(sqlite: Database.Database): void {
+	// The list of approved ranges. A stored scan is not an approval, so the first start carries over
+	// only the ranges of completed setup runs that a current owner started.
+	sqlite
+		.transaction(() => {
+			const has = (table: string) =>
+				sqlite
+					.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+					.get(table) !== undefined;
+			if (has("approved_ranges")) return;
+			sqlite.exec(`
   CREATE TABLE approved_ranges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cidr TEXT NOT NULL,
@@ -409,8 +429,8 @@ sqlite
   );
   CREATE UNIQUE INDEX approved_ranges_active ON approved_ranges(cidr) WHERE withdrawn_at IS NULL;
 `);
-		if (!has("setup_runs") || !has("user")) return;
-		sqlite.exec(`
+			if (!has("setup_runs") || !has("user")) return;
+			sqlite.exec(`
   INSERT INTO approved_ranges (cidr, kind, approved_by, approved_at)
   SELECT range.value,
     CASE WHEN range.value LIKE '100.%' THEN 'tailscale' ELSE 'lan' END,
@@ -427,68 +447,192 @@ sqlite
     AND NOT COALESCE(owner.banned, 0)
   GROUP BY range.value;
 `);
-	})
-	.immediate();
+		})
+		.immediate();
 
-// Existing installations must opt in again before any household data leaves the hub.
-sqlite
-	.transaction(() => {
-		if (
-			!sqlite
-				.prepare(
-					"SELECT 1 FROM pragma_table_info('ai_settings') WHERE name='cloud_context_allowed'",
-				)
-				.get()
-		) {
-			sqlite.exec(
-				"ALTER TABLE ai_settings ADD COLUMN cloud_context_allowed INTEGER NOT NULL DEFAULT 0",
-			);
-		}
-		if (
-			!sqlite
-				.prepare(
-					"SELECT 1 FROM pragma_table_info('audit_log') WHERE name='user_id'",
-				)
-				.get()
-		) {
-			sqlite.exec("ALTER TABLE audit_log ADD COLUMN user_id TEXT");
-		}
-		if (
-			!sqlite
-				.prepare(
-					"SELECT 1 FROM pragma_table_info('ai_settings') WHERE name='reasoning'",
-				)
-				.get()
-		) {
-			sqlite.exec("ALTER TABLE ai_settings ADD COLUMN reasoning TEXT");
-		}
-		// Older proposals keep a null issuer and their original approval hashes.
-		if (
-			!sqlite
-				.prepare(
-					"SELECT 1 FROM pragma_table_info('jobs') WHERE name='agent_key_id'",
-				)
-				.get()
-		) {
-			sqlite.exec("ALTER TABLE jobs ADD COLUMN agent_key_id TEXT");
-		}
-		// Discovery tables created before these columns (integrate builds of 0.4.0).
-		const added: [table: string, column: string, type: string][] = [
-			["discovery_runs", "heartbeat_at", "TEXT"],
-			["discovery_runs", "claim", "TEXT"],
-			["discovery_candidates", "specific", "INTEGER NOT NULL DEFAULT 0"],
-			["discovery_candidates", "changed", "INTEGER NOT NULL DEFAULT 0"],
-			["discovery_candidates", "previous_tls_key", "TEXT"],
-			["discovery_candidates", "not_seen_at", "TEXT"],
-		];
-		for (const [table, column, type] of added)
+	// Existing installations must opt in again before any household data leaves the hub.
+	sqlite
+		.transaction(() => {
 			if (
 				!sqlite
-					.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`)
-					.get(column)
-			)
-				sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-	})
-	.immediate();
+					.prepare(
+						"SELECT 1 FROM pragma_table_info('ai_settings') WHERE name='cloud_context_allowed'",
+					)
+					.get()
+			) {
+				sqlite.exec(
+					"ALTER TABLE ai_settings ADD COLUMN cloud_context_allowed INTEGER NOT NULL DEFAULT 0",
+				);
+			}
+			if (
+				!sqlite
+					.prepare(
+						"SELECT 1 FROM pragma_table_info('audit_log') WHERE name='user_id'",
+					)
+					.get()
+			) {
+				sqlite.exec("ALTER TABLE audit_log ADD COLUMN user_id TEXT");
+			}
+			if (
+				!sqlite
+					.prepare(
+						"SELECT 1 FROM pragma_table_info('ai_settings') WHERE name='reasoning'",
+					)
+					.get()
+			) {
+				sqlite.exec("ALTER TABLE ai_settings ADD COLUMN reasoning TEXT");
+			}
+			// Older proposals keep a null issuer and their original approval hashes.
+			if (
+				!sqlite
+					.prepare(
+						"SELECT 1 FROM pragma_table_info('jobs') WHERE name='agent_key_id'",
+					)
+					.get()
+			) {
+				sqlite.exec("ALTER TABLE jobs ADD COLUMN agent_key_id TEXT");
+			}
+			// Discovery tables created before these columns (integrate builds of 0.4.0).
+			const added: [table: string, column: string, type: string][] = [
+				["discovery_runs", "heartbeat_at", "TEXT"],
+				["discovery_runs", "claim", "TEXT"],
+				["discovery_candidates", "specific", "INTEGER NOT NULL DEFAULT 0"],
+				["discovery_candidates", "changed", "INTEGER NOT NULL DEFAULT 0"],
+				["discovery_candidates", "previous_tls_key", "TEXT"],
+				["discovery_candidates", "not_seen_at", "TEXT"],
+			];
+			for (const [table, column, type] of added)
+				if (
+					!sqlite
+						.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`)
+						.get(column)
+				)
+					sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+		})
+		.immediate();
+}
 
-export const db = drizzle(sqlite, { schema });
+function connect(sqlite: Database.Database) {
+	return { sqlite, db: drizzle(sqlite, { schema }) };
+}
+type Connection = ReturnType<typeof connect>;
+type DatabaseSetup = (sqlite: Database.Database) => void;
+interface SharedDatabases {
+	connections: Map<string, Connection>;
+	setups: DatabaseSetup[];
+	retired: Set<string>;
+}
+
+// Nitro's route and plugin copies share connections, setup callbacks and deletion tombstones.
+const registryKey = Symbol.for("ancharr.organizationDatabases");
+const registry = globalThis as { [registryKey]?: SharedDatabases };
+registry[registryKey] ??= {
+	connections: new Map(),
+	setups: [],
+	retired: new Set(),
+};
+const { connections: others, setups, retired } = registry[registryKey];
+
+const home = connect(controlSqlite);
+
+/** Create a module's own tables: now in every open database, later in each one that opens. */
+export function onDatabaseOpen(
+	setup: (sqlite: Database.Database) => void,
+): void {
+	setups.push(setup);
+	for (const { sqlite } of [home, ...others.values()]) setup(sqlite);
+}
+onDatabaseOpen(createTables);
+onDatabaseOpen(upgradeTables);
+
+/** The database file of the current organization. Its knowledge and backups are beside it. */
+export function organizationDbPath(id = currentOrganization()): string {
+	return id === HOME_ORGANIZATION
+		? dbPath
+		: path.join(path.dirname(dbPath), "organizations", id, "ancharr.db");
+}
+
+function connection(): Connection {
+	const id = currentOrganization();
+	if (id === HOME_ORGANIZATION) return home;
+	const file = organizationDbPath(id);
+	// Deletion starts before the control row goes away: no copy may keep using a cached handle.
+	if (retired.has(file)) throw new Error("This organization no longer exists");
+	const known = others.get(file);
+	if (known) return known;
+	// Work left over from a deleted organization must not start its database again.
+	if (!organizationIds().includes(id))
+		throw new Error("This organization no longer exists");
+	const sqlite = openFile(file);
+	try {
+		for (const setup of setups) setup(sqlite);
+	} catch (error) {
+		sqlite.close();
+		throw error;
+	}
+	const opened = connect(sqlite);
+	others.set(file, opened);
+	return opened;
+}
+
+/** Every organization, the home one first. Background work runs once in each. */
+export function organizationIds(): string[] {
+	const exists = controlSqlite
+		.prepare(
+			"SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization'",
+		)
+		.get();
+	const ids = exists
+		? controlSqlite
+				.prepare<[string], string>(
+					"SELECT id FROM organization WHERE id <> ? ORDER BY createdAt, id",
+				)
+				.pluck()
+				.all(HOME_ORGANIZATION)
+		: [];
+	return [HOME_ORGANIZATION, ...ids];
+}
+
+/** Do the same work for every organization. One that fails stops no other, and is reported last. */
+export async function inEveryOrganization(work: () => unknown): Promise<void> {
+	const results = await Promise.allSettled(
+		organizationIds().map((id) =>
+			runInOrganization(id, async () => {
+				await work();
+			}),
+		),
+	);
+	for (const result of results)
+		if (result.status === "rejected") throw result.reason;
+}
+
+/** Stop every module copy from using an organization before its control row is deleted. */
+export function retireOrganization(id: string): void {
+	retired.add(organizationDbPath(id));
+}
+
+/** Close a deleted organization's database. Its files stay on disk. */
+export function closeOrganization(id: string): void {
+	retireOrganization(id);
+	const file = organizationDbPath(id);
+	others.get(file)?.sqlite.close();
+	others.delete(file);
+}
+
+/** Stands for the current organization's connection, chosen anew at each use. */
+function current<T extends object>(first: T, pick: () => T): T {
+	return new Proxy(first, {
+		get(_, name) {
+			const target = pick();
+			const value: unknown = Reflect.get(target, name, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+}
+
+/**
+ * The current organization's data. Never keep a statement prepared from it in a module variable:
+ * it would belong to one organization for good.
+ */
+export const sqlite = current(home.sqlite, () => connection().sqlite);
+export const db = current(home.db, () => connection().db);

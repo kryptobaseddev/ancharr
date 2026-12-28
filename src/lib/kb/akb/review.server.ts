@@ -1,5 +1,5 @@
 import type { Actor } from "@cleocode/akb-core";
-import { db, sqlite } from "#/db";
+import { controlSqlite, currentOrganization, db, sqlite } from "#/db";
 import { auditLog, jobSteps } from "#/db/schema";
 import {
 	type ActionActor,
@@ -12,8 +12,9 @@ import {
 	settleAction,
 	type WritePlan,
 } from "#/lib/actions/journal.server";
-import { parseAgentKeyScope } from "#/lib/agent-keys.server";
+import { keyOrganization, parseAgentKeyScope } from "#/lib/agent-keys.server";
 import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
+import { canManageHub } from "#/lib/organization.server";
 import type { ActingOwner } from "#/lib/owner-proof.server";
 import { agentKeyActor, hubAiActor, sessionActor } from "./actors.server";
 import {
@@ -52,14 +53,14 @@ export function owner(acting: ActingOwner) {
 
 function activeOwner(id: string | null) {
 	if (!id) denied();
-	const user = sqlite
+	const user = controlSqlite
 		.prepare<[string], { id: string; role: string | null }>(
 			'SELECT id,role FROM "user" WHERE id=? AND banned IS NOT 1',
 		)
 		.get(id);
 	if (!user) denied();
+	if (!canManageHub(user)) denied();
 	const actor = sessionActor({ user });
-	if (!actor.roles?.includes("owner")) denied();
 	return actor;
 }
 
@@ -78,20 +79,20 @@ function author(
 		return hubAiActor(userId);
 	}
 	if (!keyId) denied();
-	const key = sqlite
+	const key = controlSqlite
 		.prepare<
 			[string],
 			{
 				referenceId: string;
 				permissions: string;
 				expiresAt: string | number | null;
+				metadata?: string | null;
 			}
-		>(
-			"SELECT referenceId,permissions,expiresAt FROM apikey WHERE id=? AND enabled=1",
-		)
+		>("SELECT * FROM apikey WHERE id=? AND enabled=1")
 		.get(keyId);
 	if (
 		!key ||
+		keyOrganization(key.metadata) !== currentOrganization() ||
 		(key.expiresAt !== null &&
 			!(new Date(key.expiresAt).getTime() > Date.now()))
 	)

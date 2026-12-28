@@ -30,13 +30,19 @@ import {
 	multiSession,
 	oAuthProxy,
 	oneTap,
+	organization,
 	phoneNumber,
 	twoFactor,
 	username,
 } from "better-auth/plugins";
 import { oneTimeToken } from "better-auth/plugins/one-time-token";
 import { z } from "zod";
-import { dbPath, reconcileUpgradedUserTable, sqlite } from "#/db";
+import {
+	dbPath,
+	HOME_ORGANIZATION,
+	reconcileUpgradedUserTable,
+	controlSqlite as sqlite,
+} from "#/db";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { readCaptchaConfig } from "#/lib/auth-captcha.server";
 import { authEmailConfigured, deliverAuthEmail } from "#/lib/auth-email.server";
@@ -88,6 +94,26 @@ import {
 	readOAuthProviderConfig,
 	unauditedOAuthClientPaths,
 } from "#/lib/oauth-provider-policy.server";
+import {
+	closeDeletedOrganization,
+	customRoleRefusal,
+	defaultOrganization,
+	forgetAccount,
+	isServerAdmin,
+	joinCreatorsOrganization,
+	memberChangeRefusal,
+	organizationAccess,
+	prepareOrganizations,
+	SERVER_ADMIN_ROLE,
+	sessionOrganization,
+	stopOrganization,
+} from "#/lib/organization.server";
+import {
+	type OrganizationAccess,
+	organizationAc,
+	organizationRoles,
+	roleNames,
+} from "#/lib/organization-access";
 import { checkBreachedPassword } from "#/lib/password-breach.server";
 import {
 	clientAddressHeader,
@@ -98,7 +124,7 @@ import {
 import { initializeWizard, wizardEnabled } from "#/lib/setup-wizard.server";
 
 /** Role given to the first owner; the admin plugin treats it as the only admin role. */
-export const OWNER_ROLE = "admin";
+export const OWNER_ROLE = SERVER_ADMIN_ROLE;
 
 const url = new URL(
 	process.env.BETTER_AUTH_URL?.trim() ||
@@ -367,6 +393,10 @@ function revokeTrustedDevices(userId: string): void {
 		.run(userId);
 }
 
+function refuse(reason: string | undefined): void {
+	if (reason) throw new APIError("FORBIDDEN", { message: reason });
+}
+
 const baseOptions = {
 	appName: "Ancharr",
 	baseURL: authOrigin,
@@ -445,6 +475,28 @@ const baseOptions = {
 						.prepare('SELECT banned FROM "user" WHERE id = ?')
 						.get(session.userId) as { banned: number | null } | undefined;
 					if (row?.banned) return false;
+					return {
+						data: {
+							...session,
+							activeOrganizationId: defaultOrganization(session.userId),
+						},
+					};
+				},
+			},
+		},
+		user: {
+			create: {
+				after: async (user, ctx) => {
+					const creator = ctx?.context.session;
+					joinCreatorsOrganization(
+						user,
+						creator
+							? {
+									user: creator.user,
+									organizationId: creator.session.activeOrganizationId,
+								}
+							: undefined,
+					);
 				},
 			},
 		},
@@ -469,6 +521,7 @@ const baseOptions = {
 			},
 			afterDelete: async (user) => {
 				cleanupDeletedAccountState(sqlite, user.id);
+				forgetAccount(user.id);
 			},
 		},
 		changeEmail: {
@@ -557,6 +610,29 @@ const baseOptions = {
 					});
 				}
 			}
+			const browserOrganizationWrite =
+				ctx.request &&
+				!["GET", "HEAD"].includes(ctx.request.method) &&
+				(ctx.path === "/admin/create-user" ||
+					ctx.path.startsWith("/organization/"));
+			if (browserOrganizationWrite) {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const activeOrganization = session
+					? sessionOrganization(
+							session.user,
+							session.session.activeOrganizationId,
+						)?.id
+					: undefined;
+				if (
+					activeOrganization &&
+					ctx.request?.headers.get("X-Ancharr-Expected-Organization") !==
+						activeOrganization
+				)
+					throw new APIError("CONFLICT", {
+						message:
+							"Another organization is open now, or Ancharr was updated. Reload this page before you change anything.",
+					});
+			}
 			if (
 				!bearerEnabled &&
 				!oauthAuthorizationHeaderPaths.has(ctx.path) &&
@@ -609,6 +685,31 @@ const baseOptions = {
 				if (body.requestSignUp === true) {
 					body.requestSignUp = false;
 				}
+			}
+
+			if (
+				ctx.path === "/organization/create-role" ||
+				ctx.path === "/organization/update-role"
+			) {
+				const body = (ctx.body ?? {}) as {
+					permission?: unknown;
+					data?: { permission?: unknown };
+				};
+				// Look at the very field the endpoint reads.
+				refuse(
+					customRoleRefusal(
+						ctx.path === "/organization/create-role"
+							? body.permission
+							: body.data?.permission,
+					),
+				);
+			}
+			if (ctx.path === "/organization/leave") {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const id = (ctx.body as { organizationId?: unknown } | undefined)
+					?.organizationId;
+				if (session && typeof id === "string")
+					refuse(memberChangeRefusal(id, session.user.id));
 			}
 
 			// T077: Protect against removing the user's final usable sign-in method.
@@ -806,6 +907,14 @@ const baseOptions = {
 			}
 		}),
 		after: createAuthMiddleware(async (ctx) => {
+			if (ctx.path === "/admin/remove-user") {
+				const { returned } = ctx.context;
+				const refused =
+					returned instanceof APIError ||
+					(returned instanceof Response && !returned.ok);
+				const userId = (ctx.body as { userId?: unknown } | undefined)?.userId;
+				if (!refused && typeof userId === "string") forgetAccount(userId);
+			}
 			if (ctx.path === "/admin/set-user-password") {
 				const returned = ctx.context.returned;
 				if (
@@ -948,6 +1057,54 @@ const baseOptions = {
 			adminRoles: [OWNER_ROLE],
 			impersonationSessionDuration: 3600,
 		}),
+		organization({
+			ac: organizationAc,
+			roles: organizationRoles,
+			dynamicAccessControl: { enabled: true },
+			teams: {
+				enabled: true,
+				defaultTeam: { enabled: false },
+				allowRemovingAllTeams: true,
+			},
+			// Whoever manages an organization can make this server contact addresses on its network.
+			allowUserToCreateOrganization: async (user) =>
+				isServerAdmin({ role: user.role }),
+			invitationExpiresIn: 7 * 24 * 60 * 60,
+			sendInvitationEmail: async ({ email, organization, inviter }) => {
+				if (!authEmailConfigured() || isUserBannedByEmail(sqlite, email))
+					return;
+				deliverAuthEmail({
+					kind: "organization-invitation",
+					to: email,
+					subject: `Join ${organization.name} on Ancharr`,
+					text: `${inviter.user.name} invited you to ${organization.name} on Ancharr.\n\nSign in with this email address, then open Account to accept:\n\n${authOrigin}/#settings\n\nWithout an account, ask the server administrator for one. The invitation expires in seven days.`,
+				});
+			},
+			organizationHooks: {
+				beforeCancelInvitation: async ({ invitation, cancelledBy }) => {
+					if (!roleNames(invitation.role).includes("owner")) return;
+					const role = organizationAccess(
+						cancelledBy,
+						invitation.organizationId,
+					)?.role;
+					if (!roleNames(role ?? "").includes("owner"))
+						refuse(
+							"Only an organization owner can cancel an owner invitation.",
+						);
+				},
+				beforeRemoveMember: async ({ member }) =>
+					refuse(memberChangeRefusal(member.organizationId, member.userId)),
+				beforeUpdateMemberRole: async ({ member }) =>
+					refuse(memberChangeRefusal(member.organizationId, member.userId)),
+				beforeDeleteOrganization: async ({ organization }) => {
+					if (organization.id === HOME_ORGANIZATION)
+						refuse("The home organization cannot be deleted.");
+					await stopOrganization(organization.id);
+				},
+				afterDeleteOrganization: ({ organization }) =>
+					closeDeletedOrganization(organization.id),
+			},
+		}),
 		twoFactor({
 			issuer: "Ancharr",
 			trustDeviceMaxAge: 30 * 24 * 60 * 60,
@@ -964,7 +1121,8 @@ const baseOptions = {
 			},
 			registration: { supportedAlgorithmIDs: [-8, -7, -257] },
 		}),
-		apiKey({ enableSessionForAPIKeys: false }),
+		// The metadata names the organization a key belongs to. Only the server can set it.
+		apiKey({ enableSessionForAPIKeys: false, enableMetadata: true }),
 		lastLoginMethod({
 			storeInDatabase: false,
 			customResolveMethod: (ctx) => {
@@ -982,6 +1140,15 @@ const baseOptions = {
 		},
 	],
 } satisfies BetterAuthOptions;
+
+/** What a session may do. The browser shows and hides by it; the server asks anew each time. */
+interface SessionAccess {
+	/** Runs this server: accounts, sign-in settings and new organizations. */
+	canManageUsers: boolean;
+	/** The organization the session works in, or null when none is open to this person. */
+	organization?: OrganizationAccess | null;
+}
+const accessOf = (access: SessionAccess): SessionAccess => access;
 
 const options = {
 	...baseOptions,
@@ -1003,14 +1170,12 @@ const options = {
 			async ({ user, session }) => ({
 				user,
 				session,
-				access: {
+				access: accessOf({
 					canManageUsers:
-						!user.isAnonymous &&
-						!user.banned &&
-						(user.role ?? "")
-							.split(",")
-							.some((role) => role.trim() === OWNER_ROLE),
-				},
+						!user.isAnonymous && !user.banned && isServerAdmin(user),
+					organization:
+						sessionOrganization(user, session.activeOrganizationId) ?? null,
+				}),
 			}),
 			baseOptions,
 		),
@@ -1442,6 +1607,7 @@ export const authReady: Promise<void> = getMigrations(options)
 		installOAuthGrantGuards(sqlite);
 		pruneExpiredSessions(sqlite);
 		keepActiveAdminInvariant();
+		prepareOrganizations();
 		releaseStrandedClaim();
 		initializeWizard(needsSetup());
 		if (needsSetup()) setupCode();

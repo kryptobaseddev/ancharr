@@ -15,6 +15,7 @@ import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
  *              other          405 after the same guard
  * /api/actions GET POST       admin only (401 anonymous, 403 member, banned or cross-site write)
  *              other          405 after the same guard
+ * /api/organization GET       any account (401 anonymous, 403 banned): what this person may open
  */
 
 const synthetic = "synthetic-passphrase-42";
@@ -46,9 +47,12 @@ function call(
 	body?: unknown,
 	origin: string | null = testOrigin,
 ): Request {
+	const headers = sessionHeaders(session, origin);
+	if (!["GET", "HEAD"].includes(method))
+		headers.set("X-Ancharr-Expected-Organization", "home");
 	return new Request(url, {
 		method,
-		headers: sessionHeaders(session, origin),
+		headers,
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 }
@@ -140,7 +144,7 @@ it("setup: GET is public, POST enrolls once and ignores member or admin sessions
 
 it("push: every method needs an active member or admin and a trusted origin for writes", async () => {
 	vi.resetModules();
-	stubAuth();
+	stubAuth("home");
 	const dir = tempDir("ancharr-matrix-push-");
 	vi.stubEnv("VAPID_PUBLIC_KEY", "");
 	vi.stubEnv("VAPID_PRIVATE_KEY", "");
@@ -262,7 +266,7 @@ it("push: every method needs an active member or admin and a trusted origin for 
 
 it("actions: every method and command shape is admin-only, cross-site writes are refused, other methods are 405", async () => {
 	vi.resetModules();
-	stubAuth();
+	stubAuth("home");
 	const dir = tempDir("ancharr-matrix-actions-");
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	await closeWith(dir);
@@ -310,4 +314,21 @@ it("actions: every method and command shape is admin-only, cross-site writes are
 	for (const method of ["PUT", "DELETE", "PATCH"])
 		expect((await act(method, "admin", {})).status).toBe(405);
 	expect(jobs()).toBe(0);
+});
+
+it("organization: any account asks for its own, also one that manages nothing", async () => {
+	vi.resetModules();
+	stubAuth();
+	await closeWith(tempDir("ancharr-matrix-organization-"));
+	const { authorize } = await import("#/lib/auth.server");
+	const url = `${testOrigin}/api/organization`;
+	for (const [session, expected] of [
+		["", 401],
+		["banned", 403],
+		["member", 200],
+		["admin", 200],
+	] as const) {
+		const result = await authorize(call(url, "GET", session), "account");
+		expect(result instanceof Response ? result.status : 200).toBe(expected);
+	}
 });

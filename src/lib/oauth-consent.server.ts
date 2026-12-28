@@ -106,7 +106,8 @@ const items = (values: string[]) =>
 async function consentingUser(
 	request: Request,
 ): Promise<AuthSession | Response> {
-	const session = await authorize(request, "member");
+	// This is about the person's own account, whichever organization is open.
+	const session = await authorize(request, "account");
 	if (session instanceof Response) {
 		const { error } = (await session.json()) as { error: string };
 		return problem("Authorization refused", session.status, escapeHtml(error));

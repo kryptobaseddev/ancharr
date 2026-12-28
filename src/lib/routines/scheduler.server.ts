@@ -1,3 +1,4 @@
+import { inEveryOrganization } from "#/db";
 import { markAlive } from "./alive";
 import { runRoutines } from "./engine.server";
 
@@ -22,7 +23,9 @@ export function createRoutineScheduler(
 	let reported = false;
 
 	function tick(): Promise<void> {
-		running ??= runRoutines("due", "scheduled", options.now?.())
+		running ??= inEveryOrganization(() =>
+			runRoutines("due", "scheduled", options.now?.()),
+		)
 			.then(() => {
 				reported = false;
 			})
@@ -46,11 +49,13 @@ export function createRoutineScheduler(
 		);
 		markAlive();
 		const now = options.now?.() ?? new Date();
-		try {
-			startQuietJob(now);
-		} finally {
-			await sayStalled(now);
-		}
+		await inEveryOrganization(async () => {
+			try {
+				startQuietJob(now);
+			} finally {
+				await sayStalled(now);
+			}
+		});
 	}
 
 	function arm(): void {

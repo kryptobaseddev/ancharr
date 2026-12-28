@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { chat } from "@tanstack/ai";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "#/db";
+import { currentOrganization, db, HOME_ORGANIZATION } from "#/db";
 import { aiSettings, auditLog } from "#/db/schema";
 import { auditUserId, runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
@@ -84,17 +84,23 @@ const envKeys = {
 	gemini: "GEMINI_API_KEY",
 };
 
+/** The server's own keys and choice of model are the home organization's. Others save their own. */
+const fromEnvironment = (name: string): string | undefined =>
+	currentOrganization() === HOME_ORGANIZATION
+		? process.env[name]?.trim()
+		: undefined;
+
 function selection() {
 	const rows = db.select().from(aiSettings).all();
 	const active = rows.find((row) => row.id === "default");
 	const provider = providerSchema.parse(
-		active?.provider ?? (process.env.ANCHARR_AI_PROVIDER?.trim() || "ollama"),
+		active?.provider ?? (fromEnvironment("ANCHARR_AI_PROVIDER") || "ollama"),
 	);
 	const model = modelSchema
 		.or(z.literal(""))
 		.parse(
 			active?.model ??
-				(process.env.ANCHARR_AI_MODEL?.trim() ||
+				(fromEnvironment("ANCHARR_AI_MODEL") ||
 					(provider === "ollama" ? localDefaultModel : "")),
 		);
 	const origin = ollamaOrigin();
@@ -110,7 +116,7 @@ function selection() {
 		)?.apiKeyEnc;
 	}
 	// A local fallback or a cloud provider alone is not a model choice.
-	const chosen = Boolean(active || process.env.ANCHARR_AI_PROVIDER?.trim());
+	const chosen = Boolean(active || fromEnvironment("ANCHARR_AI_PROVIDER"));
 	const reasoning = z
 		.enum(reasoningLevels)
 		.nullish()
@@ -154,7 +160,7 @@ function savedConfig(): ByokConfig {
 			? undefined
 			: credential
 				? openSecret(credential, `ai:${provider}`)
-				: process.env[envKeys[provider]]?.trim();
+				: fromEnvironment(envKeys[provider]);
 	if (provider !== "ollama" && !apiKey) throw new CheckFailure("no-key");
 	// Unset reasoning stays out of the config, so earlier check revisions still match.
 	return {
@@ -505,7 +511,7 @@ async function testAndSave(request: Request): Promise<Response> {
 				: input.apiKey ||
 					(!input.clearKey && saved
 						? openSecret(saved, `ai:${provider}`)
-						: process.env[envKeys[provider]]?.trim()),
+						: fromEnvironment(envKeys[provider])),
 		...(input.reasoning && { reasoning: input.reasoning }),
 	};
 	return keepAliveJson(request, async () => {
@@ -587,7 +593,7 @@ async function modelCatalog(request: Request): Promise<Response> {
 		parsed.data.apiKey ||
 		(credential
 			? openSecret(credential, `ai:${provider}`)
-			: process.env[envKeys[provider]]?.trim());
+			: fromEnvironment(envKeys[provider]));
 	// Without a list nothing is known about the saved model, so nothing is said about it.
 	const empty = { models: [], latest: [], fetchedAt: null };
 	if (!apiKey)
@@ -664,7 +670,7 @@ function publicSettings(): AISettings {
 	} = selection();
 	function status(name: keyof typeof envKeys) {
 		if (savedKey(name)) return "saved";
-		return process.env[envKeys[name]]?.trim() ? "environment" : "none";
+		return fromEnvironment(envKeys[name]) ? "environment" : "none";
 	}
 	const recent = db
 		.select({
@@ -694,7 +700,7 @@ function publicSettings(): AISettings {
 		lastCheck: lastCheck(),
 		source: active
 			? "saved"
-			: process.env.ANCHARR_AI_PROVIDER?.trim()
+			: fromEnvironment("ANCHARR_AI_PROVIDER")
 				? "environment"
 				: "default",
 		lastMcpRead: lastMcpRead(),

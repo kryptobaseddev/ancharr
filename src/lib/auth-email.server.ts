@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { dbPath, sqlite } from "#/db";
+import { dbPath, controlSqlite as sqlite } from "#/db";
 import { serverAuthSecretForSealing } from "#/lib/auth-secret.server";
 import { getRuntimeAuthSettings } from "#/lib/auth-settings.server";
 
@@ -9,7 +9,8 @@ export type AuthEmailKind =
 	| "password-reset"
 	| "change-email-confirmation"
 	| "magic-link"
-	| "email-otp";
+	| "email-otp"
+	| "organization-invitation";
 
 type AuthEmail = {
 	kind: AuthEmailKind;

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, gte, inArray, like } from "drizzle-orm";
-import { db, sqlite } from "#/db";
+import { currentOrganization, db, sqlite } from "#/db";
 import {
 	auditLog,
 	findings as findingsTable,
@@ -654,7 +654,10 @@ async function startCuratorJobs(
 
 // The server build loads this module twice, for plugins and for routes. Both must see one pass.
 const passKey = Symbol.for("ancharr.routinePass");
-const shared = globalThis as { [passKey]?: Promise<RunSummary> };
+const shared = globalThis as { [passKey]?: Map<string, Promise<RunSummary>> };
+shared[passKey] ??= new Map();
+/** The pass in flight of each organization. */
+const passes = shared[passKey];
 
 const failedKey = (id: ScheduleId) => `${id}:failed`;
 
@@ -793,7 +796,13 @@ export async function runRoutines(
 	/** An administrator asked for exactly these, so the ones that look at the network may run. */
 	look = false,
 ): Promise<RunSummary> {
-	while (shared[passKey]) await shared[passKey].catch(() => undefined);
+	const organization = currentOrganization();
+	for (
+		let busy = passes.get(organization);
+		busy;
+		busy = passes.get(organization)
+	)
+		await busy.catch(() => undefined);
 	const pass = (async () => {
 		const enabled = enabledIds();
 		const wanted = (
@@ -858,11 +867,11 @@ export async function runRoutines(
 			briefing: readBriefing(),
 		};
 	})();
-	shared[passKey] = pass;
+	passes.set(organization, pass);
 	try {
 		return await pass;
 	} finally {
-		shared[passKey] = undefined;
+		passes.delete(organization);
 	}
 }
 

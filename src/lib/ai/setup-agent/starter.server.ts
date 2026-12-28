@@ -1,5 +1,4 @@
-import { sqlite } from "#/db";
-import { isAdmin } from "#/lib/auth.server";
+import { accountAccess } from "#/lib/organization.server";
 import { readRun } from "./store.server";
 
 export const STARTER_GONE =
@@ -12,12 +11,9 @@ export class StarterGone extends Error {
 	}
 }
 
-/** Whether this account exists now, is an administrator and is not banned. */
+/** Whether this account exists now, is not banned and still manages this organization. */
 export function isAdministrator(userId: string): boolean {
-	const user = sqlite
-		.prepare('SELECT role, banned FROM "user" WHERE id = ?')
-		.get(userId) as { role: string | null; banned: unknown } | undefined;
-	return user !== undefined && !user.banned && isAdmin(user);
+	return accountAccess(userId)?.canManage === true;
 }
 
 /** Asked before each phase, and inside the transaction of each saved connection. */

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
+	seedAccounts,
 	sessionHeaders,
 	stubAuth,
 	testMcpKeys,
@@ -134,7 +135,10 @@ async function setup() {
 			headers?: Record<string, string>;
 		} = {},
 	) {
-		const headers = new Headers(options.headers);
+		const headers = new Headers({
+			"X-Ancharr-Expected-Organization": "home",
+			...options.headers,
+		});
 		if (options.cookie) headers.set("Cookie", options.cookie);
 		if (options.body !== undefined) {
 			headers.set("Content-Type", "application/json");
@@ -531,6 +535,7 @@ it("maps every agent-key and MCP method to the session role with isolated synthe
 		sqlite.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
+	seedAccounts(sqlite);
 	const { handleAgentKeysRequest, verifyAgentApiKey } = await import(
 		"#/lib/agent-keys.server"
 	);

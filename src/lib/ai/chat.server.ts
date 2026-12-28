@@ -7,6 +7,7 @@ import {
 	toServerSentEventsResponse,
 	toServerSentEventsStream,
 } from "@tanstack/ai";
+import { currentOrganization } from "#/db";
 import { CONTAINER_LOGS_FIELD } from "#/lib/adapters/docker-logs";
 import {
 	type DockerLogsDeps,
@@ -19,6 +20,7 @@ import {
 	keepAuditContext,
 	keepRequestOpen,
 	notesRead,
+	openOrganization,
 	runAsSignedInUser,
 	unconfirmedNotes,
 } from "#/lib/audit-context.server";
@@ -215,7 +217,14 @@ export async function handleAIChat(
 	return runAsSignedInUser(
 		viewer,
 		() => respond(request, deps),
-		async () => !((await authorize(request, "admin")) instanceof Response),
+		async () => {
+			const now = await authorize(request, "admin");
+			// Someone who opened another organization meanwhile no longer acts in this one.
+			return (
+				!(now instanceof Response) &&
+				openOrganization(now) === currentOrganization()
+			);
+		},
 	);
 }
 

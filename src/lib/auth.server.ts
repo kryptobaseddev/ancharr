@@ -1,21 +1,11 @@
-import {
-	type AuthSession,
-	auth,
-	authReady,
-	OWNER_ROLE,
-} from "#/lib/better-auth.server";
+import { openedOrganization } from "#/lib/audit-context.server";
+import { type AuthSession, auth, authReady } from "#/lib/better-auth.server";
+import { isServerAdmin, sessionOrganization } from "#/lib/organization.server";
 
 const headers = { "Cache-Control": "no-store" };
 
-function deny(status: 401 | 403, error: string): Response {
+function deny(status: 401 | 403 | 409, error: string): Response {
 	return Response.json({ ok: false, error }, { status, headers });
-}
-
-/** True when the admin plugin's comma-separated role list includes the owner role. */
-export function isAdmin(user: { role?: string | null }): boolean {
-	return (user.role ?? "")
-		.split(",")
-		.some((role) => role.trim() === OWNER_ROLE);
 }
 
 const admins = new WeakSet<object>();
@@ -28,11 +18,17 @@ export function isAuthorizedAdmin(session: object): boolean {
 /**
  * Authorize a request from its verified cookie session only. Machine credentials are refused
  * even beside a valid cookie, since agents belong on /mcp. Writes also need a trusted Origin,
- * because cookies alone ride along on cross-site form posts.
+ * because cookies alone ride along on cross-site form posts. A pinned browser tab's organization
+ * writes also need the verified session to still have that same organization open.
+ *
+ * "member" and "admin" are about the organization the session works in: its hub to view, or to
+ * manage. Run the work with runAsSignedInUser, which opens that organization's data. "server" is
+ * for sign-in and proxy settings, which no organization owns, and "account" for what a person may
+ * see about themselves.
  */
 export async function authorize(
 	request: Request,
-	need: "member" | "admin",
+	need: "account" | "member" | "admin" | "server",
 ): Promise<AuthSession | Response> {
 	if (request.headers.has("authorization") || request.headers.has("x-api-key"))
 		return deny(401, "User session required");
@@ -48,8 +44,31 @@ export async function authorize(
 	if (session.user.isAnonymous)
 		return deny(403, "Guest sessions only access the sample dashboard");
 	if (session.user.banned) return deny(403, "Account disabled");
-	if (need === "admin" && !isAdmin(session.user))
+	if (need === "account") return session;
+	if (need === "server")
+		return isServerAdmin(session.user)
+			? session
+			: deny(403, "Admin role required");
+	const expected = request.headers.get("X-Ancharr-Expected-Organization");
+	const activeOrganization = session.session.activeOrganizationId;
+	if (
+		!["GET", "HEAD"].includes(request.method) &&
+		activeOrganization &&
+		expected !== activeOrganization
+	)
+		return deny(
+			409,
+			"Another organization is open now, or Ancharr was updated. Reload this page before you change anything.",
+		);
+	const organization = sessionOrganization(
+		session.user,
+		session.session.activeOrganizationId,
+	);
+	if (!organization)
+		return deny(403, "You have no access to this organization. Open another.");
+	if (need === "admin" && !organization.canManage)
 		return deny(403, "Admin role required");
+	openedOrganization(session, organization.id);
 	if (need === "admin") admins.add(session);
 	return session;
 }

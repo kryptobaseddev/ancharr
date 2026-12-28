@@ -2,7 +2,7 @@ import type { Actor } from "@cleocode/akb-core";
 import type { ActionActor } from "#/lib/actions/journal.server";
 import type { VerifyAgentKeyResult } from "#/lib/agent-keys.server";
 import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
-import { isAdmin } from "#/lib/auth.server";
+import { canManageHub } from "#/lib/organization.server";
 
 // Every actor is built from a verified server session or key, never from tool input.
 // Members and read-only keys carry the reader role, for which primary.schema.yaml denies writes.
@@ -15,7 +15,7 @@ function principalId(id?: string | null): string {
 	return id;
 }
 
-/** The owner reviews and approves; any other member only reads. */
+/** Whoever manages the current organization reviews and approves; any other member only reads. */
 export function sessionActor({
 	user,
 }: {
@@ -23,13 +23,13 @@ export function sessionActor({
 }): Actor {
 	if (user.banned) throw new Error("Account disabled");
 	return actor(`user:${principalId(user.id)}`, "human", [
-		isAdmin(user) ? "owner" : "reader",
+		canManageHub(user) ? "owner" : "reader",
 	]);
 }
 
 /** An MCP machine key: an agent that proposes with the propose scope, and only reads otherwise. */
 export function agentKeyActor(
-	key: Extract<VerifyAgentKeyResult, { ok: true }>,
+	key: Omit<Extract<VerifyAgentKeyResult, { ok: true }>, "organizationId">,
 ): Actor {
 	if (!key.ok || (key.scope !== "read" && key.scope !== "propose"))
 		throw new Error("Missing key scope");

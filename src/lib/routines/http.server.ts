@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
-import { authorize, isAdmin } from "#/lib/auth.server";
+import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import {
 	answerCurator,
@@ -15,6 +15,7 @@ import { removedDevices, watchedDevices } from "#/lib/curator/summary.server";
 import { maxDailyTokens, watchModes } from "#/lib/curator/types";
 import { readJson } from "#/lib/json.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
+import { canManageHub } from "#/lib/organization.server";
 import {
 	acknowledgeFindings,
 	configureRoutine,
@@ -106,6 +107,13 @@ export async function handleRoutinesRequest(
 		request.method === "GET" ? "member" : "admin",
 	);
 	if (session instanceof Response) return session;
+	return runAsSignedInUser(session, () => respond(request, session));
+}
+
+async function respond(
+	request: Request,
+	session: AuthSession,
+): Promise<Response> {
 	if (request.method === "GET") {
 		const url = new URL(request.url);
 		const fingerprint = url.searchParams.get("evidence");
@@ -130,9 +138,9 @@ export async function handleRoutinesRequest(
 			...(history && {
 				resolved: listFindings({ status: "resolved", limit: 50 }),
 			}),
-			canManage: isAdmin(session.user),
+			canManage: canManageHub(session.user),
 			// Unavailable knowledge is reported by the briefing itself.
-			...(isAdmin(session.user) && {
+			...(canManageHub(session.user) && {
 				devices: await watchedDevices().catch(() => []),
 				removed: await removedDevices().catch(() => []),
 			}),
@@ -146,7 +154,7 @@ export async function handleRoutinesRequest(
 	} catch {
 		return json({ error: "Invalid routine request" }, 400);
 	}
-	return runAsSignedInUser(session, () => perform(command, session));
+	return perform(command, session);
 }
 
 async function perform(

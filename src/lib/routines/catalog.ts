@@ -855,6 +855,8 @@ const brokenStorage =
 	/degraded|\b(?:repairing|rebuilding|recovering)\b|removed|failed|offline|\bfault|critical|unhealthy|crash|unavail|suspended|^\s*(?:warning|error)\s*$/i;
 /** "no failed disks" and "not degraded" are good news. */
 const negated = /\b(?:no|not|without|never)\s+[\w-]+/gi;
+/** Inventory roles that denote a storage host even before pools or bays are recorded. */
+const storageRole = /\b(?:nas|storage)\b/i;
 
 /** Storage that is not whole, from saved state alone, whatever ran or was turned off. */
 export function storageProblems(
@@ -881,9 +883,19 @@ export function storageProblems(
 				}));
 		}),
 		...(inventory.hosts ?? []).flatMap((host) => {
-			const states = (host.volumes ?? []).flatMap(({ state }) => {
-				const said = state?.replace(negated, "") ?? "";
-				return brokenStorage.test(said) ? [{ state, said }] : [];
+			const hasStorage =
+				Boolean(host.volumes?.length || host.drives?.length) ||
+				storageRole.test(host.role);
+			const states = [
+				...(host.volumes ?? []).map(({ state }) => state),
+				...(host.drives ?? []).map(({ status }) => status),
+				...(hasStorage ? [host.status] : []),
+			].flatMap((state) => {
+				const trimmed = state?.trim();
+				const said = trimmed?.replace(negated, "") ?? "";
+				return trimmed && brokenStorage.test(said)
+					? [{ state: trimmed, said }]
+					: [];
 			});
 			if (!states.length) return [];
 			// Nobody confirmed the wording of an unconfirmed record, so it is not repeated.

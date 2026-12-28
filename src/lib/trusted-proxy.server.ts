@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sqlite } from "#/db";
+import { controlSqlite as sqlite } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
@@ -156,7 +156,7 @@ export async function handleProxyQuestion(
 	request: Request,
 	peer: string | undefined,
 ): Promise<Response> {
-	const session = await authorize(request, "admin");
+	const session = await authorize(request, "server");
 	if (session instanceof Response) return session;
 	return runAsSignedInUser(session, async () => {
 		const seen = await look(request, peer);

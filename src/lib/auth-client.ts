@@ -10,6 +10,7 @@ import {
 	magicLinkClient,
 	multiSessionClient,
 	oneTimeTokenClient,
+	organizationClient,
 	phoneNumberClient,
 	twoFactorClient,
 	usernameClient,
@@ -28,8 +29,15 @@ import {
 	type SessionToken,
 } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite } from "#/lib/offline-status";
+import { organizationAc, organizationRoles } from "#/lib/organization-access";
+import {
+	clearExpectedOrganization,
+	initializeExpectedOrganization,
+	setExpectedOrganization,
+	setExpectedOrganizationHeader,
+} from "#/lib/owner-request";
 
-const SNAPSHOT_CLEARING_AUTH_PATHS = [
+const ACCOUNT_CHANGING_AUTH_PATHS = [
 	"/sign-out",
 	"/multi-session/set-active",
 	"/multi-session/revoke",
@@ -38,9 +46,24 @@ const SNAPSHOT_CLEARING_AUTH_PATHS = [
 	"/delete-user",
 ];
 
+const SNAPSHOT_CLEARING_AUTH_PATHS = [
+	...ACCOUNT_CHANGING_AUTH_PATHS,
+	// These can open another organization, whose records are not in the copy.
+	"/organization/set-active",
+	"/organization/create",
+	"/organization/accept-invitation",
+	"/organization/leave",
+	"/organization/delete",
+];
+
 function isSnapshotClearingAuthUrl(url: string | URL): boolean {
 	const value = typeof url === "string" ? url : url.toString();
 	return SNAPSHOT_CLEARING_AUTH_PATHS.some((path) => value.includes(path));
+}
+
+function isAccountChangingAuthUrl(url: string | URL): boolean {
+	const value = typeof url === "string" ? url : url.toString();
+	return ACCOUNT_CHANGING_AUTH_PATHS.some((path) => value.includes(path));
 }
 
 /** Who each request was sent for; its answer carries the same request object. */
@@ -54,6 +77,12 @@ export const authClient = createAuthClient({
 		jwtClient(),
 		magicLinkClient(),
 		oneTimeTokenClient(),
+		organizationClient({
+			ac: organizationAc,
+			roles: organizationRoles,
+			teams: { enabled: true },
+			dynamicAccessControl: { enabled: true },
+		}),
 		phoneNumberClient(),
 		twoFactorClient(),
 		usernameClient(),
@@ -73,13 +102,58 @@ export const authClient = createAuthClient({
 			sentFor.set(context, beginSessionRequest());
 			if (method !== "GET" && method !== "HEAD") {
 				assertOnlineForWrite();
+				setExpectedOrganizationHeader(context.headers);
 			}
 			const headers = await captchaRequestHeaders(context.url);
 			for (const [name, value] of Object.entries(headers))
 				context.headers.set(name, value);
 		},
-		onResponse: (context) => {
+		onResponse: async (context) => {
 			const session = sentFor.get(context.request);
+			const url = context.request.url.toString();
+			if (context.response.ok && isAccountChangingAuthUrl(url))
+				clearExpectedOrganization();
+			const opening = [
+				"/organization/set-active",
+				"/organization/create",
+				"/organization/accept-invitation",
+			].find((path) => url.includes(path));
+			if (context.response.ok && opening) {
+				const result = (await context.response
+					.clone()
+					.json()
+					.catch(() => undefined)) as
+					| {
+							id?: unknown;
+							member?: { organizationId?: unknown };
+					  }
+					| null
+					| undefined;
+				if (result === null && opening === "/organization/set-active")
+					clearExpectedOrganization();
+				else {
+					const id =
+						opening === "/organization/accept-invitation"
+							? result?.member?.organizationId
+							: result?.id;
+					if (typeof id === "string") setExpectedOrganization(id);
+				}
+			}
+			if (context.response.ok && url.includes("/get-session")) {
+				const data = (await context.response
+					.clone()
+					.json()
+					.catch(() => undefined)) as
+					| {
+							access?: {
+								organization?: { id?: unknown } | null;
+							} | null;
+					  }
+					| null
+					| undefined;
+				if (data === null) clearExpectedOrganization();
+				else initializeExpectedOrganization(data?.access?.organization?.id);
+			}
 			// Again once it is done: another tab may have read while the hub still said yes.
 			if (isSnapshotClearingAuthUrl(context.request.url))
 				markPrivateOfflineSignOut();

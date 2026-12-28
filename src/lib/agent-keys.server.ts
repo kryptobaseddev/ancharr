@@ -1,11 +1,13 @@
 import { API_KEY_TABLE_NAME } from "@better-auth/api-key";
 import { APIError } from "better-auth/api";
 import { z } from "zod";
+import { currentOrganization, HOME_ORGANIZATION } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
-import { authorize, isAdmin } from "#/lib/auth.server";
+import { authorize } from "#/lib/auth.server";
 import { type AuthSession, auth, authReady } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
+import { accountAccess } from "#/lib/organization.server";
 
 /** Narrowly scoped MCP machine key capability levels. Approvals are never granted to keys. */
 export type AgentKeyScope = "read" | "propose";
@@ -30,6 +32,8 @@ export type VerifyAgentKeyResult =
 			keyId: string;
 			name: string | null;
 			scope: AgentKeyScope;
+			/** The only organization whose data this key reaches. */
+			organizationId: string;
 	  }
 	| {
 			ok: false;
@@ -56,21 +60,46 @@ function json(body: unknown, status = 200): Response {
 	return Response.json(body, { status, headers: noStore });
 }
 
+/**
+ * Versions before organizations open the home one for every key with "mcp" and know no other name,
+ * so after going back to one, a key of another organization opens nothing.
+ */
+const permissionName = (organizationId: string) =>
+	organizationId === HOME_ORGANIZATION ? "mcp" : "organization-mcp";
+
 function permissionsForScope(scope: AgentKeyScope): Record<string, string[]> {
-	return scope === "propose" ? { mcp: ["read", "propose"] } : { mcp: ["read"] };
+	return {
+		[permissionName(currentOrganization())]:
+			scope === "propose" ? ["read", "propose"] : ["read"],
+	};
 }
 
 /** Resolve an Ancharr MCP scope from stored Better Auth API key permissions. */
 export function parseAgentKeyScope(permissions: unknown): AgentKeyScope | null {
-	if (
-		!permissions ||
-		typeof permissions !== "object" ||
-		!("mcp" in permissions)
-	)
-		return null;
-	const { mcp } = permissions;
+	if (!permissions || typeof permissions !== "object") return null;
+	const mcp =
+		"mcp" in permissions
+			? permissions.mcp
+			: "organization-mcp" in permissions && permissions["organization-mcp"];
 	if (!Array.isArray(mcp) || !mcp.includes("read")) return null;
 	return mcp.includes("propose") ? "propose" : "read";
+}
+
+/**
+ * The organization a key was issued in. Keys from before there were others belong to the home one;
+ * metadata that cannot be read belongs to none.
+ */
+export function keyOrganization(metadata: unknown): string | null {
+	if (metadata === null || metadata === undefined) return HOME_ORGANIZATION;
+	try {
+		const value: unknown =
+			typeof metadata === "string" ? JSON.parse(metadata) : metadata;
+		if (value === null) return HOME_ORGANIZATION;
+		const { organizationId } = value as { organizationId?: unknown };
+		return typeof organizationId === "string" ? organizationId : null;
+	} catch {
+		return null;
+	}
 }
 
 function formatMaskedKey(start: string | null, prefix: string | null): string {
@@ -121,6 +150,7 @@ type StoredKey = {
 	expiresAt: Date | string | null;
 	lastRequest: Date | string | null;
 	permissions: string | null;
+	metadata: unknown;
 };
 const storedKeyFields = [
 	"id",
@@ -132,6 +162,7 @@ const storedKeyFields = [
 	"expiresAt",
 	"lastRequest",
 	"permissions",
+	"metadata",
 ];
 
 function parsePermissions(raw: string | null): Record<string, string[]> | null {
@@ -147,19 +178,21 @@ function parsePermissions(raw: string | null): Record<string, string[]> | null {
  * auth.api.listApiKeys and deleteApiKey only reach keys whose referenceId is the caller
  * (@better-auth/api-key 1.7.31, list-api-keys and delete-api-key routes), so one admin could
  * not see or revoke another admin's key. Ancharr keys use the default database storage, so
- * any admin manages every MCP key through the adapter here. Keys without mcp permissions
- * stay invisible and unrevokable from this route.
+ * whoever manages an organization manages all of its MCP keys through the adapter here. Keys of
+ * another organization, and keys without mcp permissions, stay invisible and unrevokable.
  */
 async function listMcpKeys(): Promise<AgentKeySummary[]> {
 	const { adapter } = await auth.$context;
 	const rows = await adapter.findMany<StoredKey>({
 		model: API_KEY_TABLE_NAME,
-		where: [{ field: "permissions", operator: "contains", value: '"mcp"' }],
+		where: [{ field: "permissions", operator: "contains", value: 'mcp"' }],
 		select: storedKeyFields,
 		sortBy: { field: "createdAt", direction: "desc" },
-		limit: 1000,
+		// Of every organization together; they are told apart below.
+		limit: 10_000,
 	});
 	return rows
+		.filter((row) => keyOrganization(row.metadata) === currentOrganization())
 		.map((row) =>
 			toAgentKeySummary({
 				...row,
@@ -173,12 +206,18 @@ async function listMcpKeys(): Promise<AgentKeySummary[]> {
 async function revokeMcpKey(id: string): Promise<boolean> {
 	const { adapter } = await auth.$context;
 	const where = [{ field: "id", value: id }];
-	const row = await adapter.findOne<Pick<StoredKey, "id" | "permissions">>({
+	const row = await adapter.findOne<
+		Pick<StoredKey, "id" | "permissions" | "metadata">
+	>({
 		model: API_KEY_TABLE_NAME,
 		where,
-		select: ["id", "permissions"],
+		select: ["id", "permissions", "metadata"],
 	});
-	if (!row || !parseAgentKeyScope(parsePermissions(row.permissions)))
+	if (
+		!row ||
+		!parseAgentKeyScope(parsePermissions(row.permissions)) ||
+		keyOrganization(row.metadata) !== currentOrganization()
+	)
 		return false;
 	await adapter.delete({ model: API_KEY_TABLE_NAME, where });
 	return true;
@@ -192,10 +231,7 @@ export async function verifyAgentApiKey(
 	try {
 		await authReady;
 		const verified = await auth.api.verifyApiKey({
-			body: {
-				key: rawKey,
-				permissions: { mcp: ["read"] },
-			},
+			body: { key: rawKey },
 		});
 		if (!verified.valid || !verified.key) {
 			const code = verified.error?.code;
@@ -208,17 +244,13 @@ export async function verifyAgentApiKey(
 		const scope = parseAgentKeyScope(verified.key.permissions);
 		if (!scope) return { ok: false };
 
-		// Machine keys follow the issuing administrator's current status.
-		const context = await auth.$context;
-		const issuer = await context.adapter.findOne<{
-			id: string;
-			role?: string | null;
-			banned?: boolean | null;
-		}>({
-			model: "user",
-			where: [{ field: "id", value: verified.key.referenceId }],
-		});
-		if (!issuer || Boolean(issuer.banned) || !isAdmin(issuer)) {
+		// A key works only while the person who issued it still manages its organization.
+		const organizationId = keyOrganization(verified.key.metadata);
+		if (
+			!organizationId ||
+			!verified.key.permissions?.[permissionName(organizationId)] ||
+			!accountAccess(verified.key.referenceId, organizationId)?.canManage
+		) {
 			return { ok: false };
 		}
 
@@ -227,13 +259,14 @@ export async function verifyAgentApiKey(
 			keyId: verified.key.id,
 			name: verified.key.name,
 			scope,
+			organizationId,
 		};
 	} catch {
 		return { ok: false };
 	}
 }
 
-/** Admin-only API surface for listing, issuing and revoking scoped MCP agent keys of every admin. */
+/** Admin-only API surface for listing, issuing and revoking the organization's scoped MCP agent keys. */
 export async function handleAgentKeysRequest(
 	request: Request,
 ): Promise<Response> {
@@ -286,6 +319,7 @@ async function respond(
 					prefix: keyPrefix,
 					expiresIn: parsed.data.expiresInDays * secondsPerDay,
 					permissions: permissionsForScope(parsed.data.scope),
+					metadata: { organizationId: currentOrganization() },
 					rateLimitEnabled: true,
 					rateLimitTimeWindow: keyRateLimitWindowMs,
 					rateLimitMax: keyRateLimitMax,

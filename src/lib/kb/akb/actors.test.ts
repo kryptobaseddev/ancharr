@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeText } from "@tanstack/ai/testing";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { sessionHeaders, stubAuth, testMcpKeys } from "#/lib/test-auth";
+import {
+	seedAccounts,
+	sessionHeaders,
+	stubAuth,
+	testMcpKeys,
+} from "#/lib/test-auth";
 import { parseKnowledgeArchive } from "../archive";
 
 afterEach(() => {
@@ -158,6 +163,7 @@ it("requires a verified identity for each shared read, regardless of writer scop
 
 it("binds MCP resource reads and tools to the same verified key and blocks revoked or read-only writes", async () => {
 	await instance();
+	seedAccounts((await import("#/db")).sqlite);
 	const tools = await import("#/lib/mcp/tools");
 	const { handleMcpRequest } = await import("#/utils/mcp-handler");
 	const keys = await import("#/lib/agent-keys.server");
@@ -218,6 +224,7 @@ it("binds MCP resource reads and tools to the same verified key and blocks revok
 		scope: "propose",
 		keyId: "",
 		name: null,
+		organizationId: "home",
 	});
 	expect((await rpc("tools/call", write, testMcpKeys.propose)).status).toBe(
 		401,

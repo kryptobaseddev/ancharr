@@ -45,7 +45,10 @@ it("never lets two routine passes overlap, whichever copy starts them", async ()
 			.then(() => order.push(`${name} done`));
 	};
 	const pass = Symbol.for("ancharr.routinePass");
-	const current = () => (globalThis as { [pass]?: Promise<unknown> })[pass];
+	const current = () =>
+		(globalThis as { [pass]?: Map<string, Promise<unknown>> })[pass]?.get(
+			"home",
+		);
 	const first = run("scheduled", plugins);
 	const scheduled = current();
 	expect(scheduled).toBeDefined();

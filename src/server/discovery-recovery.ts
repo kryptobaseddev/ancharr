@@ -9,8 +9,9 @@ export default definePlugin(() => {
 	if ((import.meta as { prerender?: boolean }).prerender || process.env.VITEST)
 		return;
 	void import("#/lib/discovery/store.server")
-		.then(({ recoverInterruptedRuns }) => {
-			recoverInterruptedRuns();
+		.then(async ({ recoverInterruptedRuns }) => {
+			const { inEveryOrganization } = await import("#/db");
+			await inEveryOrganization(recoverInterruptedRuns);
 		})
 		.catch(() => {
 			console.error("[ancharr] Interrupted discovery runs could not be marked");

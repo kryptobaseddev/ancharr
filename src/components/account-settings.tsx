@@ -24,6 +24,7 @@ import { AccountSwitch } from "./account-switch";
 import { EmailOtpSettings } from "./email-otp";
 import { FreshSessionDialog, isFreshSessionError } from "./fresh-session";
 import { OfflineReadOnlyNotice } from "./offline-notice";
+import { OrganizationSettings } from "./organization-settings";
 import { PhoneSettings } from "./phone-auth";
 import { PushSettings } from "./push-settings";
 import { SourceLink } from "./source-link";
@@ -1319,6 +1320,7 @@ export function AccountSettings({
 					</p>
 				)}
 			</section>
+			<OrganizationSettings />
 			<Passkeys onFreshSession={onFreshSession} />
 			<Authenticator session={session} />
 			<PushSettings isAdmin={isAdmin} />

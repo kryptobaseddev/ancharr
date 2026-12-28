@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { sqlite } from "#/db";
+import { onDatabaseOpen, sqlite } from "#/db";
 import { type Sighting, withoutFuture } from "./sightings";
 import {
 	defaultDailyTokens,
@@ -16,7 +16,8 @@ import {
  * Durable state of the curator. One lease covers all its jobs, so two processes never run the same
  * one, and every write a pass makes checks that lease in its own transaction.
  */
-sqlite.exec(`
+onDatabaseOpen((sqlite) =>
+	sqlite.exec(`
   CREATE TABLE IF NOT EXISTS curator_lease (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     run_id TEXT NOT NULL,
@@ -90,7 +91,8 @@ sqlite.exec(`
     key TEXT PRIMARY KEY,
     at INTEGER NOT NULL
   );
-`);
+`),
+);
 
 /** The start of the run id of each answer the owner gave, and of the proposal behind it. */
 export const CURATOR_PROPOSAL = "curator-question";

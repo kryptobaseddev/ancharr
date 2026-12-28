@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { sqlite } from "#/db";
+import { onDatabaseOpen, sqlite } from "#/db";
 import { rejectPending } from "#/lib/actions/journal.server";
 import type { Driver } from "#/lib/adapters/providers";
 import { AGENT_CHANGE_ACTION } from "#/lib/kb/akb/agent-lane.server";
@@ -36,7 +36,8 @@ import {
  * Durable state of setup runs. Everything a run needs to continue after a restart or a
  * closed tab lives here: phase cursor, work list, questions, events, budgets and the undo ledger.
  */
-sqlite.exec(`
+onDatabaseOpen((sqlite) => {
+	sqlite.exec(`
   CREATE TABLE IF NOT EXISTS setup_runs (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -174,24 +175,25 @@ sqlite.exec(`
   );
 `);
 
-// Columns added after the tables first shipped on this branch, for databases created before them.
-for (const [table, column, type] of [
-	["setup_runs", "pace_confirmed", "INTEGER NOT NULL DEFAULT 0"],
-	["setup_runs", "progress_at", "INTEGER"],
-	["setup_questions", "text_purpose", "TEXT"],
-	["setup_plans", "options_json", "TEXT"],
-	["setup_runs", "undo_owner", "TEXT"],
-	["setup_runs", "undo_until", "INTEGER"],
-	["setup_runs", "undo_from", "TEXT"],
-	["setup_runs", "undo_change", "TEXT"],
-	["setup_plans", "job_id", "TEXT"],
-] as const) {
-	const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all() as {
-		name: string;
-	}[];
-	if (!columns.some((c) => c.name === column))
-		sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-}
+	// Columns added after the tables first shipped on this branch, for databases created before them.
+	for (const [table, column, type] of [
+		["setup_runs", "pace_confirmed", "INTEGER NOT NULL DEFAULT 0"],
+		["setup_runs", "progress_at", "INTEGER"],
+		["setup_questions", "text_purpose", "TEXT"],
+		["setup_plans", "options_json", "TEXT"],
+		["setup_runs", "undo_owner", "TEXT"],
+		["setup_runs", "undo_until", "INTEGER"],
+		["setup_runs", "undo_from", "TEXT"],
+		["setup_runs", "undo_change", "TEXT"],
+		["setup_plans", "job_id", "TEXT"],
+	] as const) {
+		const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all() as {
+			name: string;
+		}[];
+		if (!columns.some((c) => c.name === column))
+			sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+	}
+});
 
 type Row = Record<string, unknown>;
 const text = (value: unknown): string => String(value);

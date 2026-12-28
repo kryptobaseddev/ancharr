@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sqlite } from "#/db";
+import { controlSqlite as sqlite } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
@@ -107,7 +107,7 @@ export async function handleAdminOAuthRequest(
 			return json({ error: "Cross-origin request rejected" }, 403);
 		}
 	}
-	const session = await authorize(request, "admin");
+	const session = await authorize(request, "server");
 	if (session instanceof Response) return session;
 	if (
 		method === "POST" &&

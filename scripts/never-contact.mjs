@@ -22,7 +22,12 @@ export async function checkNeverContact(session) {
 	const post = async (path, body) => {
 		const response = await fetch(origin + path, {
 			method: "POST",
-			headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+			headers: {
+				Origin: origin,
+				Cookie: cookie,
+				"Content-Type": "application/json",
+				"X-Ancharr-Expected-Organization": "home",
+			},
 			body: JSON.stringify(body),
 			redirect: "error",
 			signal: AbortSignal.timeout(12_000),

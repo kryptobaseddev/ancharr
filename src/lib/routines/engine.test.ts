@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Reading } from "#/lib/adapters/providers";
 import {
+	editKnowledge,
 	seedAccounts,
 	sessionHeaders,
 	stubAuth,
@@ -138,6 +139,153 @@ it("says that storage is degraded before any run and with the check turned off",
 	saveReading("nas", "ugreen", volume(40));
 	expect(read()).toMatchObject({ storage: [] });
 	expect(read().headline).not.toContain("degraded");
+});
+
+it("reports inventory-only degraded drive and host status without providers and clears on recovery", async () => {
+	const { engine, call } = await setup();
+	const clear = { status: "clear", headline: "All clear", storage: [] };
+	const degradedFor = (name: string) => ({
+		status: "attention",
+		headline: "Storage is recorded as degraded",
+		storage: [
+			`Storage on ${name} is recorded as “degraded”. If that is solved, update the device.`,
+		],
+	});
+
+	// 1. Drive-only degraded with a healthy volume (before and after running routines).
+	const driveWithVol = {
+		id: "nas-drive-vol",
+		name: "Archive NAS",
+		role: "NAS",
+		ip: "192.0.2.43",
+		status: "online",
+		volumes: [{ name: "Archive", capacity: "16 TB", state: "healthy" }],
+	};
+	await editKnowledge({
+		inventory: {
+			hosts: [
+				{
+					...driveWithVol,
+					drives: [
+						{ bay: "01", status: "healthy" },
+						{ bay: "04", status: "degraded" },
+					],
+				},
+			],
+		},
+	});
+	expect(await engine.currentBriefing()).toMatchObject({
+		...degradedFor("Archive NAS"),
+		lastRunAt: null,
+	});
+	await engine.runRoutines("all", "manual");
+	expect((await call("GET", "member")).body.briefing).toMatchObject(
+		degradedFor("Archive NAS"),
+	);
+	await editKnowledge({
+		inventory: {
+			hosts: [
+				{
+					...driveWithVol,
+					drives: [
+						{ bay: "01", status: "healthy" },
+						{ bay: "04", status: "healthy" },
+					],
+				},
+			],
+		},
+	});
+	expect(await engine.currentBriefing()).toMatchObject(clear);
+
+	// 2. Drive-only degraded with volumes absent.
+	const driveOnly = {
+		id: "nas-drive-only",
+		name: "Bay NAS",
+		role: "NAS",
+		ip: "192.0.2.44",
+		status: "online",
+	};
+	await editKnowledge({
+		inventory: {
+			hosts: [{ ...driveOnly, drives: [{ bay: "02", status: "degraded" }] }],
+		},
+	});
+	expect(await engine.currentBriefing()).toMatchObject(degradedFor("Bay NAS"));
+	await editKnowledge({
+		inventory: {
+			hosts: [{ ...driveOnly, drives: [{ bay: "02", status: "healthy" }] }],
+		},
+	});
+	expect(await engine.currentBriefing()).toMatchObject(clear);
+
+	// 3. Host status degraded with healthy volume and drives.
+	const hostWithVol = {
+		id: "nas-host-vol",
+		name: "Vault NAS",
+		role: "NAS",
+		ip: "192.0.2.45",
+		volumes: [{ name: "Vault", capacity: "8 TB", state: "healthy" }],
+		drives: [{ bay: "01", status: "healthy" }],
+	};
+	await editKnowledge({
+		inventory: { hosts: [{ ...hostWithVol, status: "degraded" }] },
+	});
+	expect(await engine.currentBriefing()).toMatchObject(
+		degradedFor("Vault NAS"),
+	);
+	await editKnowledge({
+		inventory: { hosts: [{ ...hostWithVol, status: "online" }] },
+	});
+	expect(await engine.currentBriefing()).toMatchObject(clear);
+
+	// 4. Host status degraded and offline on a NAS host with volumes and drives absent.
+	const hostOnly = {
+		id: "nas-host-only",
+		name: "Edge NAS",
+		role: "NAS",
+		ip: "192.0.2.46",
+	};
+	await editKnowledge({
+		inventory: { hosts: [{ ...hostOnly, status: "degraded" }] },
+	});
+	expect(await engine.currentBriefing()).toMatchObject(degradedFor("Edge NAS"));
+	await editKnowledge({
+		inventory: { hosts: [{ ...hostOnly, status: "offline" }] },
+	});
+	expect(await engine.currentBriefing()).toMatchObject({
+		status: "attention",
+		headline: "Storage needs attention",
+		storage: [
+			"Storage on Edge NAS is recorded as “offline”. If that is solved, update the device.",
+		],
+	});
+	await editKnowledge({
+		inventory: { hosts: [{ ...hostOnly, status: "online" }] },
+	});
+	expect(await engine.currentBriefing()).toMatchObject(clear);
+
+	// 5. Non-storage hosts with offline or failed status and no drives/volumes stay clear.
+	await editKnowledge({
+		inventory: {
+			hosts: [
+				{
+					id: "laptop",
+					name: "Laptop",
+					role: "Laptop",
+					ip: "192.0.2.50",
+					status: "offline",
+				},
+				{
+					id: "router",
+					name: "Router",
+					role: "Router or access point",
+					ip: "192.0.2.1",
+					status: "failed",
+				},
+			],
+		},
+	});
+	expect(await engine.currentBriefing()).toMatchObject(clear);
 });
 
 it("schedules due routines, records only meaningful scheduled runs and resolves when disabled", async () => {
