@@ -689,7 +689,9 @@ async function connect(ctx: ToolContext): Promise<void> {
 			try {
 				await connectCandidate(ctx, looked);
 				const saved = readWork(work.id);
-				if (saved?.detail.signInRefused === true) askCredential(ctx, saved);
+				// No key was entered for the others, such as a Docker proxy that forbids a list.
+				if (answer === "provided" && saved?.detail.signInRefused === true)
+					askCredential(ctx, saved);
 			} catch (error) {
 				if (stops(error)) throw error;
 				appendEvent(

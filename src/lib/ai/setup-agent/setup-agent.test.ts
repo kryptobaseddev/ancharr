@@ -4751,3 +4751,28 @@ it("reopens a refused key card during setup without a model", async () => {
 	await refused.kick();
 	expect(cards(refused.run.id)).toHaveLength(2);
 });
+
+it("asks for no key when a service that needs none refuses a read", async () => {
+	const h = await hub();
+	const run = h.newRun();
+	const fake = fakeEngine(
+		[candidate("192.168.1.46", 2019, "caddy", "caddy", 0.9, false)],
+		[],
+	);
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: fake.engine,
+			providers: {
+				fetchImpl: vi.fn(async () => new Response("", { status: 403 })),
+			},
+			model: null,
+		},
+	}).kick(run.id);
+	const [work] = h.store
+		.listWork(run.id, "candidate")
+		.filter(({ driver }) => driver === "caddy");
+	expect(work?.detail.signInRefused).toBe(true);
+	expect(
+		h.store.listQuestions(run.id).filter((q) => q.kind === "credential"),
+	).toEqual([]);
+});
