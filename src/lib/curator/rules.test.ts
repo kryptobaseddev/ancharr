@@ -61,7 +61,7 @@ function look(
 	};
 }
 
-function after(...looks: Look[]): Map<string, Sighting> {
+function rowsAfter(...looks: Look[]): Map<string, Sighting> {
 	const rows = new Map<string, Sighting>();
 	for (const one of looks)
 		for (const row of foldLook(rows, one)) rows.set(row.ip, row);
@@ -101,16 +101,19 @@ it("calls something silent only after three finished looks over ten minutes", ()
 		look(minutes, {}, [ip], complete);
 	const silent = (rows: Map<string, Sighting>, minutes: number) =>
 		isSilent(rows.get(ip) as Sighting, at(minutes));
-	expect(silent(after(up, miss(60)), 60)).toBe(false);
-	expect(silent(after(up, miss(60), miss(61), miss(62)), 62)).toBe(false);
-	expect(silent(after(up, miss(60), miss(65), miss(71)), 71)).toBe(true);
+	expect(silent(rowsAfter(up, miss(60)), 60)).toBe(false);
+	expect(silent(rowsAfter(up, miss(60), miss(61), miss(62)), 62)).toBe(false);
+	expect(silent(rowsAfter(up, miss(60), miss(65), miss(71)), 71)).toBe(true);
 	// A look that was cut short proves nothing about what it did not reach.
 	expect(
-		silent(after(up, miss(60, false), miss(65, false), miss(71, false)), 71),
+		silent(
+			rowsAfter(up, miss(60, false), miss(65, false), miss(71, false)),
+			71,
+		),
 	).toBe(false);
-	expect(silent(after(up, miss(60), miss(65), up), 71)).toBe(false);
+	expect(silent(rowsAfter(up, miss(60), miss(65), up), 71)).toBe(false);
 	// An address that never answered is not a device that went away.
-	expect(after(miss(0)).size).toBe(0);
+	expect(rowsAfter(miss(0)).size).toBe(0);
 });
 
 it("knows a device that is often off from one that is always on", () => {
@@ -130,17 +133,17 @@ it("knows a device that is often off from one that is always on", () => {
 			...more,
 		});
 	// A phone is never expected to be on, however often it answers, unless the owner says so.
-	expect(watched(after(...always), { name: "Anna's iPhone" })).toBe(false);
+	expect(watched(rowsAfter(...always), { name: "Anna's iPhone" })).toBe(false);
 	expect(
 		watched(
-			after(...often),
+			rowsAfter(...often),
 			{ name: "Anna's iPhone" },
 			{ watch: new Map([["box", "yes"]]) },
 		),
 	).toBe(true);
-	expect(watched(after(...always), { id: "other" })).toBe(false);
-	expect(watched(after(...often))).toBe(false);
-	expect(watched(after(...always))).toBe(true);
+	expect(watched(rowsAfter(...always), { id: "other" })).toBe(false);
+	expect(watched(rowsAfter(...often))).toBe(false);
+	expect(watched(rowsAfter(...always))).toBe(true);
 });
 
 it("is cut off only when the router and most of the usual devices go silent together", () => {
@@ -153,7 +156,7 @@ it("is cut off only when the router and most of the usual devices go silent toge
 	const everyone = Object.fromEntries(
 		[...ips, ...strangers].map((one) => [one, {}]),
 	);
-	const rows = after(look(0, everyone));
+	const rows = rowsAfter(look(0, everyone));
 	const only = (...up: string[]) =>
 		look(
 			60,
@@ -178,7 +181,7 @@ it("is cut off only when the router and most of the usual devices go silent toge
 
 it("counts silence while cut off from its true start", () => {
 	const up = look(0, { [ip]: { 443: web } });
-	let rows = after(up);
+	let rows = rowsAfter(up);
 	for (const minutes of [60, 65, 70])
 		for (const row of foldLook(rows, look(minutes, {}, [ip]), true))
 			rows = new Map(rows).set(row.ip, row);
@@ -204,8 +207,10 @@ describe("a certificate key at several addresses", () => {
 			...gone(60, first),
 			look(80, { [second]: here }, [first]),
 		];
-		expect(moved(after(...there), first, second)).toMatchObject({ sure: true });
-		const back = after(
+		expect(moved(rowsAfter(...there), first, second)).toMatchObject({
+			sure: true,
+		});
+		const back = rowsAfter(
 			...there,
 			...gone(200, second),
 			look(220, { [first]: here }, [second]),
@@ -214,7 +219,7 @@ describe("a certificate key at several addresses", () => {
 	});
 
 	it("remembers that two devices had it, also after one was forgotten", () => {
-		const rows = after(
+		const rows = rowsAfter(
 			look(0, { [first]: here, [second]: here }),
 			...gone(60, first, second),
 		);
@@ -226,7 +231,7 @@ describe("a certificate key at several addresses", () => {
 
 	it("counts it as held where it still waits to be believed", () => {
 		const own = { 443: { ...web, tlsKey: "b".repeat(64) } };
-		const rows = after(
+		const rows = rowsAfter(
 			look(0, { [first]: here, [second]: own }),
 			...gone(60, first).map((one) => ({
 				...one,
@@ -241,9 +246,9 @@ describe("a certificate key at several addresses", () => {
 
 	it("marks both addresses, and never one that only comes back", () => {
 		const both = { [first]: here, [second]: here };
-		const rows = after(look(0, both));
+		const rows = rowsAfter(look(0, both));
 		expect(rows.get(first)?.ports[443].copied).toBe(true);
-		const alone = after(
+		const alone = rowsAfter(
 			look(0, { [first]: here }),
 			...gone(60, first),
 			look(80, { [first]: here }),
@@ -253,7 +258,7 @@ describe("a certificate key at several addresses", () => {
 });
 
 it("does not trust times from the future", () => {
-	const rows = after(look(9000, { [ip]: { 443: web } }));
+	const rows = rowsAfter(look(9000, { [ip]: { 443: web } }));
 	const row = withoutFuture(rows.get(ip) as Sighting, at(10));
 	expect(row.firstSeen).toBe(at(10).toISOString());
 	expect(row.ports[443].keySeen).toBe(at(10).toISOString());
@@ -267,7 +272,7 @@ it("believes a different service or certificate key only when a second look agre
 		tlsKey: "b".repeat(64),
 	};
 	const kinds = (minutes: number, ...looks: Look[]) =>
-		compare({ ...base, sightings: after(...looks), now: at(minutes) }).map(
+		compare({ ...base, sightings: rowsAfter(...looks), now: at(minutes) }).map(
 			({ kind }) => kind,
 		);
 	const first = look(0, { [ip]: { 443: web } });
@@ -283,7 +288,7 @@ it("believes a different service or certificate key only when a second look agre
 		compare({
 			...base,
 			allows: () => false,
-			sightings: after(first, changed(60), changed(120)),
+			sightings: rowsAfter(first, changed(60), changed(120)),
 			now: at(120),
 		}),
 	).toEqual([]);
@@ -321,7 +326,7 @@ describe("services known by a name behind one proxy", () => {
 				...base.archive,
 				inventory: { ...base.archive.inventory, services: services as never },
 			},
-			sightings: after(...looks),
+			sightings: rowsAfter(...looks),
 			now: at(minutes),
 		});
 	const seen = (minutes: number, port: SeenPort) =>
@@ -386,26 +391,29 @@ it("calls it a move only when one new address proves to be the same device, for 
 	const gone = (answers: Record<string, Record<number, SeenPort>>) =>
 		[60, 65, 71, 95].map((m) => look(m, answers, [ip]));
 	const first = look(0, { [ip]: { 443: web } });
-	const there = after(first, ...gone({ [to]: { 443: web } }));
+	const there = rowsAfter(first, ...gone({ [to]: { 443: web } }));
 	expect(moved(there)).toEqual([[to, false, true]]);
 	// The key alone, or with a mere title, may be a restored backup.
 	for (const less of [{ service: null }, { proven: false }])
 		expect(
-			moved(after(first, ...gone({ [to]: { 443: { ...web, ...less } } }))),
+			moved(rowsAfter(first, ...gone({ [to]: { 443: { ...web, ...less } } }))),
 		).toEqual([[to, false, false]]);
 	// A wildcard or a factory certificate may be on several machines.
 	const wild = { ...web, shared: true };
 	expect(
 		moved(
-			after(look(0, { [ip]: { 443: wild } }), ...gone({ [to]: { 443: wild } })),
+			rowsAfter(
+				look(0, { [ip]: { 443: wild } }),
+				...gone({ [to]: { 443: wild } }),
+			),
 		),
 	).toEqual([]);
 	expect(
-		moved(after(first, ...gone({ [to]: { 443: web } }).slice(0, 3)), 71),
+		moved(rowsAfter(first, ...gone({ [to]: { 443: web } }).slice(0, 3)), 71),
 	).toEqual([]);
 	expect(
 		moved(
-			after(
+			rowsAfter(
 				first,
 				...gone({ [to]: { 443: { ...web, tlsKey: "c".repeat(64) } } }),
 			),
@@ -414,7 +422,7 @@ it("calls it a move only when one new address proves to be the same device, for 
 	// A wildcard certificate on two devices identifies neither.
 	expect(
 		moved(
-			after(
+			rowsAfter(
 				first,
 				...gone({ [to]: { 443: web }, "192.168.1.45": { 443: web } }),
 			),
@@ -422,7 +430,7 @@ it("calls it a move only when one new address proves to be the same device, for 
 	).toEqual([]);
 	// It was there before the old address went silent, so it is another device.
 	const both = look(0, { [ip]: { 443: web }, [to]: { 443: web } });
-	expect(moved(after(both, ...gone({ [to]: { 443: web } })))).toEqual([]);
+	expect(moved(rowsAfter(both, ...gone({ [to]: { 443: web } })))).toEqual([]);
 });
 
 it("follows a device whose old address was given to another one", () => {
@@ -431,7 +439,7 @@ it("follows a device whose old address was given to another one", () => {
 	const run = (old: Record<number, SeenPort>, now: Record<number, SeenPort>) =>
 		compare({
 			...base,
-			sightings: after(
+			sightings: rowsAfter(
 				look(0, { [ip]: { 443: web } }),
 				...[60, 65, 71, 95].map((m) => look(m, { [ip]: old, [to]: now })),
 			),
@@ -465,7 +473,7 @@ describe("a MAC address as proof of a move", () => {
 	) =>
 		compare({
 			...base,
-			sightings: after(
+			sightings: rowsAfter(
 				look(0, { [ip]: { 443: first }, ...others }),
 				...minutes.map((m) =>
 					look(
@@ -545,7 +553,7 @@ it("says it could not tell when only a name speaks for the new address", () => {
 		for (const each of ips) one.seen.get(each)?.names.push("box.lan");
 		return one;
 	};
-	const sightings = after(
+	const sightings = rowsAfter(
 		named(look(0, { [ip]: { 443: plain } }), ip),
 		...[60, 65, 71, 95].map((m) =>
 			named(look(m, { [ip]: {}, [to]: { 443: plain } }), to),
