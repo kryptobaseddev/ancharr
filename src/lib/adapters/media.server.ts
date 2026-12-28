@@ -989,29 +989,41 @@ async function readJellyfin(
 	return [...streams, ...libraries];
 }
 
-const homeAttributesSchema = z.object({
-	friendly_name: z.string().max(160).nullish().catch(undefined),
-	/** What a scene switches; not every maker's scenes say it. */
-	entity_id: z.array(z.string().max(160)).max(200).optional().catch(undefined),
-	brightness: z.number().min(0).max(255).nullish().catch(undefined),
-	temperature: z.number().min(-100).max(100).nullish().catch(undefined),
-	current_temperature: z.number().min(-100).max(100).nullish().catch(undefined),
-	unit_of_measurement: z.string().max(16).nullish().catch(undefined),
-});
 export const homeEntitySchema = z.object({
 	entity_id: z.string(),
 	state: z.string(),
-	attributes: homeAttributesSchema.optional().catch(undefined),
+	attributes: z
+		.object({
+			friendly_name: z.string().nullish().catch(undefined),
+			/** What a scene switches; not every maker's scenes say it. Never capped: a cut list hides a lock. */
+			entity_id: z.array(z.string()).optional().catch(undefined),
+		})
+		.optional()
+		.catch(undefined),
 });
 type HomeEntity = z.output<typeof homeEntitySchema>;
-const homeReadingSchema = z.array(
-	homeEntitySchema.extend({
-		state: z.string().max(160).optional().catch(undefined),
-		area_id: z.string().max(120).nullish().catch(undefined),
-		area_name: z.string().max(160).nullish().catch(undefined),
-	}),
-);
-type HomeReading = z.output<typeof homeReadingSchema>[number];
+const homeDegrees = z.number().min(-100).max(200).nullish().catch(undefined);
+const homeReadingSchema = homeEntitySchema.extend({
+	state: z.string().max(160).optional().catch(undefined),
+	area_id: z.string().max(120).nullish().catch(undefined),
+	area_name: z.string().max(160).nullish().catch(undefined),
+	attributes: homeEntitySchema.shape.attributes
+		.unwrap()
+		.unwrap()
+		.extend({
+			brightness: z.number().min(0).max(255).nullish().catch(undefined),
+			temperature: homeDegrees,
+			current_temperature: homeDegrees,
+		})
+		.optional()
+		.catch(undefined),
+});
+type HomeReading = z.output<typeof homeReadingSchema>;
+/** `total` counts every device of the listed domains, also those past the cap. */
+const homeRoomsSchema = z.object({
+	total: z.number().int().min(0),
+	entities: z.array(homeReadingSchema),
+});
 
 export const homeEntityName = ({
 	entity_id,
@@ -1080,7 +1092,6 @@ const namedDomains = [
 	"switch",
 	"scene",
 ];
-const namedDomainSet = new Set<string>(namedDomains);
 /** What one saved reading may hold, rooms included. */
 const homeItems = 200;
 const homeAreas = 40;
@@ -1095,34 +1106,37 @@ const activeStates = new Set([
 ]);
 
 /**
- * One documented, read-only template request returns JSON for selected domains only. The fixed
- * query caps entities before the shared transport caps its response; no person or tracker state is read.
+ * One documented, read-only template request returns JSON for the listed domains only, so no person or
+ * tracker is asked about. Without states it still says which devices do not answer.
  */
 function homeTemplate(includeStates: boolean): string {
 	return `{% set domains = ${JSON.stringify(namedDomains)} %}
-{% set ns = namespace(entities=[]) %}
+{% set ns = namespace(entities=[], total=0) %}
 {% for domain in domains %}
   {% for entity in states[domain] | sort(attribute="entity_id") %}
+    {% set ns.total = ns.total + 1 %}
     {% if ns.entities | length < ${homeItems} %}
       {% set attributes = {"friendly_name": entity.attributes.get("friendly_name"), "entity_id": entity.attributes.get("entity_id", [])} %}
-      {% if ${includeStates ? "true" : "false"} %}
-        {% set attributes = dict(attributes, brightness=entity.attributes.get("brightness"), temperature=entity.attributes.get("temperature"), current_temperature=entity.attributes.get("current_temperature"), unit_of_measurement=entity.attributes.get("unit_of_measurement")) %}
+      {% if ${includeStates} %}
+        {% set attributes = dict(attributes, brightness=entity.attributes.get("brightness"), temperature=entity.attributes.get("temperature"), current_temperature=entity.attributes.get("current_temperature")) %}
       {% endif %}
       {% set item = {"entity_id": entity.entity_id, "area_id": area_id(entity.entity_id), "area_name": area_name(entity.entity_id), "attributes": attributes} %}
-      {% if ${includeStates ? "true" : "false"} %}
+      {% if ${includeStates} or entity.state == "unavailable" %}
         {% set item = dict(item, state=entity.state) %}
       {% endif %}
       {% set ns.entities = ns.entities + [item] %}
     {% endif %}
   {% endfor %}
 {% endfor %}
-{{ ns.entities | to_json }}`;
+{{ {"total": ns.total, "entities": ns.entities} | to_json }}`;
 }
 
 function homeState(entity: HomeReading): string | undefined {
 	if (entity.state === undefined) return;
 	const state = entity.state.toLowerCase();
 	if (state === "unavailable") return "Not reachable";
+	// A scene's state is the time somebody last turned it on.
+	if (entity.entity_id.startsWith("scene.")) return;
 	if (entity.entity_id.startsWith("light.")) {
 		if (state === "off") return "Off";
 		if (
@@ -1136,74 +1150,86 @@ function homeState(entity: HomeReading): string | undefined {
 		const temperature =
 			entity.attributes?.current_temperature ?? entity.attributes?.temperature;
 		if (temperature !== null && temperature !== undefined) {
-			return `${temperature}${entity.attributes?.unit_of_measurement ?? ""}`;
+			return `${temperature}°`;
 		}
 	}
 	return human(entity.state, "Unknown").slice(0, 80);
 }
 
+const homeRank = ({ entity_id }: HomeReading) =>
+	namedDomains.indexOf(entity_id.slice(0, entity_id.indexOf(".")));
+
 /**
- * Home Assistant answers templates, and so rooms, only to an administrator's token. Any other token
- * still gets the plain state list, from which only the listed domains are kept.
+ * Home Assistant answers templates, and so rooms, only to an administrator's token, and counts any other
+ * try as a failed sign-in that can ban this address. So rooms are asked for only when an administrator
+ * says the token may; otherwise, or when this template is refused as such, the plain state list is read.
  */
 async function homeEntities(
 	config: Config,
 	request: Request,
-): Promise<HomeReading[]> {
+): Promise<z.output<typeof homeRoomsSchema>> {
 	const headers = config.token
 		? { Authorization: `Bearer ${config.token}` }
 		: undefined;
-	try {
-		const value = await request("/api/template", {
-			method: "POST",
-			headers: { ...headers, "Content-Type": "application/json" },
-			body: JSON.stringify({
-				template: homeTemplate(config.homeStates === true),
-			}),
-		});
-		return parse(homeReadingSchema, value, "Home Assistant");
-	} catch (error) {
-		if (!(error instanceof Error && /HTTP 40[13]$/.test(error.message)))
-			throw error;
+	if (config.homeRooms === true) {
+		try {
+			const value = await request("/api/template", {
+				method: "POST",
+				headers: { ...headers, "Content-Type": "application/json" },
+				body: JSON.stringify({
+					template: homeTemplate(config.homeStates === true),
+				}),
+			});
+			return parse(homeRoomsSchema, value, "Home Assistant");
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "";
+			if (/HTTP 40[13]$/.test(message))
+				throw new ProviderError(
+					502,
+					"Home Assistant refused this token for rooms. Use an administrator's token, or turn rooms off for this connection.",
+				);
+			if (!/HTTP 400$/.test(message)) throw error;
+		}
 	}
 	const listed = parse(
-		homeReadingSchema,
+		z.array(homeReadingSchema),
 		await request("/api/states", { headers }),
 		"Home Assistant",
-	);
-	const rank = ({ entity_id }: HomeReading) =>
-		namedDomains.indexOf(entity_id.slice(0, entity_id.indexOf(".")));
-	return listed
-		.filter((entity) => rank(entity) >= 0)
-		.sort((a, b) => rank(a) - rank(b) || (a.entity_id < b.entity_id ? -1 : 1))
+	)
+		.filter((entity) => homeRank(entity) >= 0)
+		.sort(
+			(a, b) =>
+				homeRank(a) - homeRank(b) || (a.entity_id < b.entity_id ? -1 : 1),
+		)
 		.map((entity) =>
-			config.homeStates === true
+			config.homeStates === true || entity.state === "unavailable"
 				? entity
-				: {
-						entity_id: entity.entity_id,
-						attributes: {
-							friendly_name: entity.attributes?.friendly_name,
-							entity_id: entity.attributes?.entity_id,
-						},
-					},
+				: { ...entity, state: undefined },
 		);
+	return { total: listed.length, entities: listed };
 }
 
 async function readHomeAssistant(
 	config: Config,
 	request: Request,
 ): Promise<ReadingItem[]> {
-	const entities = (await homeEntities(config, request))
-		.filter((entity) => {
-			const [domain, id] = entity.entity_id.split(".");
-			return namedDomainSet.has(domain) && /^[a-z0-9_]+$/.test(id ?? "");
-		})
+	const { total, entities: listed } = await homeEntities(config, request);
+	const entities = listed
+		.filter(
+			(entity) =>
+				homeRank(entity) >= 0 && /^[a-z_]+\.[a-z0-9_]+$/.test(entity.entity_id),
+		)
 		.slice(0, homeItems);
 	const areas = new Map<string, { name: string; entities: HomeReading[] }>();
+	const roomsLeftOut = new Set<string>();
 	for (const entity of entities) {
 		const id = entity.area_id?.trim();
 		const name = entity.area_name?.trim().slice(0, 160);
-		if (!id || !name || (!areas.has(id) && areas.size >= homeAreas)) continue;
+		if (!id || !name) continue;
+		if (!areas.has(id) && areas.size >= homeAreas) {
+			roomsLeftOut.add(id);
+			continue;
+		}
 		const area = areas.get(id) ?? { name, entities: [] };
 		area.entities.push(entity);
 		areas.set(id, area);
@@ -1218,12 +1244,23 @@ async function readHomeAssistant(
 			id: `home-assistant:room:${id}`,
 			name: area.name,
 			kind: "room",
-			status: `${area.entities.length} ${area.entities.length === 1 ? "entity" : "entities"}`,
+			// Past the cap a room may hold more than was read.
+			status: `${area.entities.length} ${total > entities.length ? "listed" : area.entities.length === 1 ? "entity" : "entities"}`,
 			...(config.homeStates === true && { detail: `${active} active` }),
 			labels: { area: id },
 		};
 	});
-	const named = entities.slice(0, homeItems - rooms.length).map((entity) => {
+	const room = homeItems - rooms.length;
+	const shown =
+		total > room || roomsLeftOut.size > 0
+			? entities.slice(0, room - 1)
+			: entities;
+	const left = [
+		total > shown.length && `${total - shown.length} devices not listed`,
+		roomsLeftOut.size > 0 &&
+			`${roomsLeftOut.size} ${roomsLeftOut.size === 1 ? "room" : "rooms"} not listed`,
+	].filter(Boolean);
+	const named: ReadingItem[] = shown.map((entity) => {
 		const domain = entity.entity_id.slice(0, entity.entity_id.indexOf("."));
 		const state = homeState(entity);
 		return {
@@ -1240,7 +1277,20 @@ async function readHomeAssistant(
 			},
 		};
 	});
-	return [...rooms, ...named];
+	return [
+		...rooms,
+		...named,
+		...(left.length > 0
+			? [
+					{
+						id: "home-assistant:more",
+						name: "More in Home Assistant",
+						kind: "service" as const,
+						status: left.join(" · "),
+					},
+				]
+			: []),
+	];
 }
 
 const sabSchema = z.object({

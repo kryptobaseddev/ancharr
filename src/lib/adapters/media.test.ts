@@ -8,7 +8,7 @@ type Call = { path: string; options?: RequestInit };
 async function read(
 	driver: Driver,
 	responses: Map<string, unknown>,
-	options?: { homeStates?: boolean },
+	options?: { homeStates?: boolean; homeRooms?: boolean },
 ) {
 	const calls: Call[] = [];
 	const request = vi.fn(async (path: string, options?: RequestInit) => {
@@ -624,33 +624,37 @@ it("reads named Home Assistant rooms without states, people or presence", async 
 		new Map([
 			[
 				"/api/template",
-				[
-					{
-						entity_id: "light.one",
-						area_id: "living",
-						area_name: "Living room",
-						attributes: { friendly_name: "Kitchen lamp" },
-					},
-					{ entity_id: "light.two_left", attributes: {} },
-					{
-						entity_id: "person.sam",
-						state: "home",
-						attributes: { friendly_name: "Private person" },
-					},
-					{ entity_id: "device_tracker.phone", state: "home" },
-					{ entity_id: "presence.sam", state: "home" },
-					{
-						entity_id: "sensor.bedroom",
-						state: "21.5",
-						attributes: { friendly_name: "Private sensor" },
-					},
-					{
-						entity_id: "scene.movie",
-						attributes: { entity_id: ["light.one"] },
-					},
-				],
+				{
+					total: 3,
+					entities: [
+						{
+							entity_id: "light.one",
+							area_id: "living",
+							area_name: "Living room",
+							attributes: { friendly_name: "Kitchen lamp" },
+						},
+						{ entity_id: "light.two_left", attributes: {} },
+						{
+							entity_id: "person.sam",
+							state: "home",
+							attributes: { friendly_name: "Private person" },
+						},
+						{ entity_id: "device_tracker.phone", state: "home" },
+						{ entity_id: "presence.sam", state: "home" },
+						{
+							entity_id: "sensor.bedroom",
+							state: "21.5",
+							attributes: { friendly_name: "Private sensor" },
+						},
+						{
+							entity_id: "scene.movie",
+							attributes: { entity_id: ["light.one"] },
+						},
+					],
+				},
 			],
 		]),
+		{ homeRooms: true },
 	);
 	expect(calls).toHaveLength(1);
 	expect(calls[0]).toMatchObject({
@@ -706,68 +710,89 @@ it("reads named Home Assistant rooms without states, people or presence", async 
 	);
 });
 
+const homeConfig = {
+	driver: "home-assistant" as const,
+	baseUrl: "https://provider.example.test",
+	token: "synthetic-token",
+};
+const homeStateList = [
+	{
+		entity_id: "switch.fan",
+		state: "unavailable",
+		attributes: { friendly_name: "Fan" },
+	},
+	{
+		entity_id: "light.one",
+		state: "on",
+		attributes: { friendly_name: "Lamp", brightness: 255 },
+	},
+	{ entity_id: "scene.movie", state: "2026-12-24T20:15:00+00:00" },
+	{ entity_id: "person.sam", state: "home", attributes: {} },
+	{ entity_id: "device_tracker.phone", state: "home" },
+	{ entity_id: "sensor.bedroom", state: "21.5" },
+];
+
 it.each([
-	401, 403,
-])("lists devices without rooms when Home Assistant answers a template with %i", async (status) => {
-	const states = [
-		{
-			entity_id: "switch.fan",
-			state: "on",
-			attributes: { friendly_name: "Fan" },
-		},
-		{
-			entity_id: "light.one",
-			state: "on",
-			attributes: { friendly_name: "Lamp", brightness: 255 },
-		},
-		{ entity_id: "person.sam", state: "home", attributes: {} },
-		{ entity_id: "device_tracker.phone", state: "home" },
-		{ entity_id: "sensor.bedroom", state: "21.5" },
-	];
-	const list = async (homeStates: boolean) => {
-		const paths: string[] = [];
-		const items = await readMedia(
-			{
-				driver: "home-assistant",
-				baseUrl: "https://provider.example.test",
-				token: "synthetic-token",
-				homeStates,
-			},
-			async (path) => {
-				paths.push(path);
-				if (path === "/api/template")
-					throw new Error(`Provider returned HTTP ${status}`);
-				return states;
-			},
-		);
-		expect(paths).toEqual(["/api/template", "/api/states"]);
-		return items.map(({ name, detail }) => [name, detail]);
-	};
-	expect(await list(false)).toEqual([
-		["Lamp", undefined],
-		["Fan", undefined],
+	[false, undefined],
+	[true, "100%"],
+])("lists devices without asking for rooms unless told to, states saved: %s", async (homeStates, lamp) => {
+	const request = vi.fn(async (_path: string) => homeStateList);
+	const items = await readMedia({ ...homeConfig, homeStates }, request);
+	// A template request with an ordinary token would count as a failed sign-in at every check.
+	expect(request.mock.calls.map(([path]) => path)).toEqual(["/api/states"]);
+	expect(items.map(({ name, detail }) => [name, detail])).toEqual([
+		["Lamp", lamp],
+		["Fan", "Not reachable"],
+		["Movie", undefined],
 	]);
-	expect(await list(true)).toEqual([
-		["Lamp", "100%"],
-		["Fan", "On"],
-	]);
+	expect(JSON.stringify(items)).not.toMatch(/2026-12-24|sam|phone|21\.5/);
 });
 
-it("does not try the state list when the template request fails otherwise", async () => {
+it.each([
+	401, 403,
+])("says what to do when the token may not read rooms (%i), and asks nothing more", async (status) => {
 	const request = vi.fn(async () => {
-		throw new Error("Provider returned HTTP 500");
+		throw new Error(`Provider returned HTTP ${status}`);
 	});
 	await expect(
-		readMedia(
-			{
-				driver: "home-assistant",
-				baseUrl: "https://provider.example.test",
-				token: "synthetic-token",
-			},
-			request,
-		),
-	).rejects.toThrow("HTTP 500");
+		readMedia({ ...homeConfig, homeRooms: true }, request),
+	).rejects.toThrow("Use an administrator's token, or turn rooms off");
 	expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("lists devices without rooms when Home Assistant refuses the template itself", async () => {
+	const items = await readMedia(
+		{ ...homeConfig, homeRooms: true },
+		async (path) => {
+			if (path === "/api/template")
+				throw new Error("Provider returned HTTP 400");
+			return homeStateList;
+		},
+	);
+	expect(items.map(({ name }) => name)).toEqual(["Lamp", "Fan", "Movie"]);
+});
+
+it("keeps every member of a long scene, so a lock in it is never hidden", async () => {
+	const members = [
+		...Array.from({ length: 200 }, (_, index) => `light.lamp_${index}`),
+		"lock.front_door",
+	];
+	const [scene] = await readMedia(homeConfig, async () => [
+		{
+			entity_id: "scene.leave",
+			state: "unknown",
+			attributes: { entity_id: members },
+		},
+	]);
+	expect(scene?.labels?.changes).toContain("lock.front_door");
+	const [other] = await readMedia(homeConfig, async () => [
+		{
+			entity_id: "scene.leave",
+			state: "unknown",
+			attributes: { entity_id: members.slice(1) },
+		},
+	]);
+	expect(other?.labels?.members).not.toBe(scene?.labels?.members);
 });
 
 it("shows only selected state attributes when an administrator opts in", async () => {
@@ -776,36 +801,38 @@ it("shows only selected state attributes when an administrator opts in", async (
 		new Map([
 			[
 				"/api/template",
-				[
-					{
-						entity_id: "light.lamps",
-						state: "on",
-						area_id: "living",
-						area_name: "Living room",
-						attributes: { friendly_name: "Lamps", brightness: 204 },
-					},
-					{
-						entity_id: "cover.shades",
-						state: "open",
-						area_id: "living",
-						area_name: "Living room",
-						attributes: { friendly_name: "Shades", private: "not returned" },
-					},
-					{
-						entity_id: "climate.thermostat",
-						state: "heat",
-						area_id: "living",
-						area_name: "Living room",
-						attributes: {
-							friendly_name: "Thermostat",
-							current_temperature: 71,
-							unit_of_measurement: "°F",
+				{
+					total: 3,
+					entities: [
+						{
+							entity_id: "light.lamps",
+							state: "on",
+							area_id: "living",
+							area_name: "Living room",
+							attributes: { friendly_name: "Lamps", brightness: 204 },
 						},
-					},
-				],
+						{
+							entity_id: "cover.shades",
+							state: "open",
+							area_id: "living",
+							area_name: "Living room",
+							attributes: { friendly_name: "Shades", private: "not returned" },
+						},
+						{
+							entity_id: "climate.thermostat",
+							state: "heat",
+							area_id: "living",
+							area_name: "Living room",
+							attributes: {
+								friendly_name: "Thermostat",
+								current_temperature: 71,
+							},
+						},
+					],
+				},
 			],
 		]),
-		{ homeStates: true },
+		{ homeStates: true, homeRooms: true },
 	);
 	expect(JSON.parse(String(calls[0].options?.body)).template).toContain(
 		"{% if true %}",
@@ -819,29 +846,37 @@ it("shows only selected state attributes when an administrator opts in", async (
 		"2 active",
 		"80%",
 		"Open",
-		"71°F",
+		"71°",
 	]);
 	expect(JSON.stringify(items)).not.toContain("private");
 });
 
-it("bounds Home Assistant readings to 200 items including rooms", async () => {
+it("bounds a home to 200 lines and says what was left out", async () => {
 	const { items } = await read(
 		"home-assistant",
 		new Map([
 			[
 				"/api/template",
-				Array.from({ length: 205 }, (_, index) => ({
-					entity_id: `light.lamp_${index}`,
-					area_id: "living",
-					area_name: "Living room",
-					attributes: {},
-				})),
+				{
+					total: 263,
+					entities: Array.from({ length: 200 }, (_, index) => ({
+						entity_id: `light.lamp_${index}`,
+						area_id: `area_${index % 41}`,
+						area_name: `Room ${index % 41}`,
+						attributes: {},
+					})),
+				},
 			],
 		]),
+		{ homeRooms: true },
 	);
 	expect(items).toHaveLength(200);
-	expect(items[0]?.kind).toBe("room");
-	expect(items.filter((item) => item.kind === "service")).toHaveLength(199);
+	expect(items.filter(({ kind }) => kind === "room")).toHaveLength(40);
+	expect(items[0]?.status).toBe("5 listed");
+	expect(items.at(-1)).toMatchObject({
+		id: "home-assistant:more",
+		status: "104 devices not listed · 1 room not listed",
+	});
 });
 
 it("reads SABnzbd queue status and clamps transfer progress", async () => {
@@ -1298,7 +1333,7 @@ it("handles empty and unsupported providers without inventing activity", async (
 it("rejects malformed responses without exposing provider payloads", async () => {
 	const error = await read(
 		"home-assistant",
-		new Map([["/api/template", { private: "synthetic-raw-payload" }]]),
+		new Map([["/api/states", { private: "synthetic-raw-payload" }]]),
 	).catch((cause: unknown) => cause);
 	expect(error).toBeInstanceOf(Error);
 	expect((error as Error).message).toBe("Invalid Home Assistant response");

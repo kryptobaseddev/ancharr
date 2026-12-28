@@ -85,7 +85,7 @@ it("renders confirmed lights, rooms, scenes and timestamps with inspect selector
 	expect(html).toContain(
 		"People, device trackers and presence states are never saved",
 	);
-	expect(html).not.toContain("Room and entity states are off");
+	expect(html).not.toContain("What devices are doing is not saved");
 	expect(html).not.toContain("Start movie night");
 });
 
@@ -108,7 +108,9 @@ it("makes the administrator's states-off choice visible", () => {
 			{...callbacks}
 		/>,
 	);
-	expect(html).toContain("Room and entity states are off for this connection");
+	expect(html).toContain(
+		"What devices are doing is not saved for this connection",
+	);
 	expect(html).not.toContain("80%");
 	expect(html).not.toContain("3 active");
 });
@@ -143,7 +145,7 @@ it("makes aggregate-only, failed, unchecked and unavailable states explicit", ()
 			{...callbacks}
 		/>,
 	);
-	expect(aggregate).toContain("No rooms were returned");
+	expect(aggregate).toContain("Rooms are off for this connection");
 	expect(aggregate).toContain("People, device trackers and presence states");
 
 	const failedReading = renderToStaticMarkup(

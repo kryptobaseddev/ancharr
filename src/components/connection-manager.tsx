@@ -124,6 +124,7 @@ export function PairForm({
 			...(token && { token }),
 			...(driver === "home-assistant" && {
 				homeStates: data.get("homeStates") === "on",
+				homeRooms: data.get("homeRooms") === "on",
 			}),
 		});
 		if (saved) close();
@@ -215,11 +216,28 @@ export function PairForm({
 								? "Leave credentials blank to keep the saved values for this address."
 								: optionalToken
 									? "Leave blank if your private read-only connector or export does not use a bearer token."
-									: driver === "home-assistant"
-										? "Home Assistant tells rooms only to an administrator's token. With another token, devices are listed without rooms. Ancharr sends only fixed read-only questions."
-										: "Credentials are encrypted on the server. Use a read-only account."}
+									: "Credentials are encrypted on the server. Use a read-only account."}
 						</p>
 					</div>
+				)}
+				{driver === "home-assistant" && (
+					<label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm">
+						<input
+							type="checkbox"
+							name="homeRooms"
+							defaultChecked={provider?.homeRooms === true}
+							className="mt-1 size-4 shrink-0 accent-primary"
+							aria-describedby="home-rooms-hint"
+						/>
+						<span>
+							<strong className="block">Group devices by room</strong>
+							<span id="home-rooms-hint" className="hub-caption block">
+								Choose this only if the token belongs to a Home Assistant
+								administrator. Home Assistant counts any other token as a failed
+								sign-in. Without it, devices are listed without rooms.
+							</span>
+						</span>
+					</label>
 				)}
 				{driver === "home-assistant" && (
 					<label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm">
@@ -231,10 +249,11 @@ export function PairForm({
 							aria-describedby="home-states-hint"
 						/>
 						<span>
-							<strong className="block">Include room and entity states</strong>
+							<strong className="block">Save what devices are doing</strong>
 							<span id="home-states-hint" className="hub-caption block">
-								Off saves names, rooms and scene contents without values such as
-								brightness or temperature. People and presence are never saved.
+								For example brightness, temperature, or whether a lock is open.
+								Members, the assistant and agent keys can see it too. People and
+								presence are never saved.
 							</span>
 						</span>
 					</label>

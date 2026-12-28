@@ -369,11 +369,13 @@ export function SmartHome({
 											People, device trackers and presence states are never
 											saved.
 											{provider.homeStates !== true &&
-												" Room and entity states are off for this connection."}
+												" What devices are doing is not saved for this connection."}
 											{!provider.reading.items.some(
 												(item) => item.kind === "room",
 											) &&
-												" No rooms were returned. Home Assistant tells them only to an administrator's token."}
+												(provider.homeRooms === true
+													? " Home Assistant returned no rooms."
+													: " Rooms are off for this connection.")}
 										</p>
 										<div className="smart-reading-groups">
 											{groupReadings(items, provider.reading.items).map(

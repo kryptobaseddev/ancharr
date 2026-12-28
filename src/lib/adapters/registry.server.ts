@@ -203,6 +203,7 @@ const commandSchema = z.discriminatedUnion("action", [
 		identity: z.string().trim().min(1).max(256).optional(),
 		token: z.string().min(1).max(4096).optional(),
 		homeStates: z.boolean().optional(),
+		homeRooms: z.boolean().optional(),
 	}),
 	z.strictObject({
 		action: z.literal("poll"),
@@ -300,6 +301,8 @@ interface StoredProviderConfig {
 	schedule?: ProviderSchedule;
 	/** Home Assistant only: the administrator's choice to save room/entity states. */
 	homeStates?: boolean;
+	/** Home Assistant only: the token is an administrator's, so rooms are read. */
+	homeRooms?: boolean;
 	/** The one address, and for HTTPS the certificate key, this connection may use. */
 	pin?: OriginPin;
 }
@@ -393,6 +396,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 		const lastOkParsed = z.iso.datetime().safeParse(record.lastOkAt);
 		const lastGoodParsed = readingSchema.safeParse(record.lastGood);
 		const homeStates = z.boolean().safeParse(record.homeStates);
+		const homeRooms = z.boolean().safeParse(record.homeRooms);
 		// A damaged pin is dropped, and a name without a pin is refused.
 		const pinParsed = pinSchema.safeParse(record.pin);
 		return {
@@ -403,6 +407,7 @@ export function parseStoredConfig(raw: string): StoredProviderConfig {
 			...(lastGoodParsed.success && { lastGood: lastGoodParsed.data }),
 			...(scheduleParsed.success && { schedule: scheduleParsed.data }),
 			...(homeStates.success && { homeStates: homeStates.data }),
+			...(homeRooms.success && { homeRooms: homeRooms.data }),
 			...(pinParsed.success && { pin: pinParsed.data }),
 		};
 	} catch {
@@ -450,6 +455,7 @@ function toPublicProvider(
 		updatedAt: (row.updatedAt ?? new Date(0)).toISOString(),
 		...(driver.data === "home-assistant" && {
 			homeStates: stored.homeStates === true,
+			homeRooms: stored.homeRooms === true,
 		}),
 		...(stored.reading && {
 			// Older saved Synology v1 disk rows are rewritten to the current shape for every consumer.
@@ -810,6 +816,7 @@ export function saveProvider(
 				...(schedule && { schedule }),
 				...(input.driver === "home-assistant" && {
 					homeStates: input.homeStates ?? priorConfig.homeStates ?? false,
+					homeRooms: input.homeRooms ?? priorConfig.homeRooms ?? false,
 				}),
 			};
 			const values = {
@@ -1080,6 +1087,7 @@ export async function pollProvider(
 			...credentials,
 			...(driver === "home-assistant" && {
 				homeStates: stored.homeStates === true,
+				homeRooms: stored.homeRooms === true,
 			}),
 		};
 
@@ -1187,6 +1195,10 @@ export async function pollProvider(
 					...(!reading.ok && lastGood && { lastGood }),
 					...(currentConfig.schedule && { schedule: currentConfig.schedule }),
 					...(currentConfig.pin && { pin: currentConfig.pin }),
+					...(driver === "home-assistant" && {
+						homeStates: currentConfig.homeStates === true,
+						homeRooms: currentConfig.homeRooms === true,
+					}),
 				};
 				const updated = tx
 					.update(providersTable)

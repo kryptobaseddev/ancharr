@@ -10,6 +10,8 @@ export interface ProviderConfig {
 	token?: string;
 	/** Home Assistant room/entity values are read only after an administrator opts in. */
 	homeStates?: boolean;
+	/** Home Assistant rooms need an administrator's token, so they are asked for only when one says so. */
+	homeRooms?: boolean;
 }
 
 /** Fixed-origin JSON request helper passed to provider readers. */

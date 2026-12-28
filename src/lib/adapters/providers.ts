@@ -174,6 +174,8 @@ export interface Provider {
 	reading?: Reading;
 	/** Home Assistant only: whether the administrator chose to save room/entity states. */
 	homeStates?: boolean;
+	/** Home Assistant only: whether the token is an administrator's and rooms are read. */
+	homeRooms?: boolean;
 	/** When a check last succeeded against the saved target; kept when a later check fails. */
 	lastOkAt?: string;
 	schedule?: ProviderSchedule;

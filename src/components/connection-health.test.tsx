@@ -348,8 +348,10 @@ it("lets an administrator leave Home Assistant states out", () => {
 			close={() => undefined}
 		/>,
 	);
-	expect(off).toContain("Include room and entity states");
+	expect(off).toContain("Save what devices are doing");
 	expect(off).toContain('name="homeStates"');
+	expect(off).toContain('name="homeRooms"');
+	expect(off).toContain("Members, the assistant and agent keys can see it too");
 	expect(off).not.toContain('checked=""');
 	expect(off).toContain("People and presence are never saved");
 	const on = renderToStaticMarkup(
@@ -360,7 +362,7 @@ it("lets an administrator leave Home Assistant states out", () => {
 			close={() => undefined}
 		/>,
 	);
-	expect(on).toContain('checked=""');
+	expect(on.match(/checked=""/g)).toHaveLength(1);
 });
 
 it("shows the configured secure sign-in address and explains the HTTP shortcut", () => {

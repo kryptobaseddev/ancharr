@@ -258,6 +258,7 @@ it("persists the Home Assistant state choice and hides people and presence from 
 		baseUrl: "http://192.168.1.50:8123",
 		token: "synthetic-ha-token",
 		homeStates: true,
+		homeRooms: true,
 	});
 	expect(saved.status).toBe(201);
 	const { provider } = (await saved.json()) as {
@@ -265,8 +266,10 @@ it("persists the Home Assistant state choice and hides people and presence from 
 	};
 	expect(provider.homeStates).toBe(true);
 	const choices: boolean[] = [];
+	const rooms: boolean[] = [];
 	const readMedia: ProviderReader = async (config) => {
 		choices.push(config.homeStates === true);
+		rooms.push(config.homeRooms === true);
 		return [
 			{
 				id: "home-assistant:person",
@@ -304,6 +307,14 @@ it("persists the Home Assistant state choice and hides people and presence from 
 	expect(member).not.toMatch(/Private person|Private phone|"Home"/);
 	expect(member).toContain("Synthetic lamp");
 
+	// A check writes its result back without losing the choices.
+	await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ readMedia },
+	);
+
 	const omitted = await call("POST", "admin", {
 		action: "save",
 		id: provider.id,
@@ -320,7 +331,9 @@ it("persists the Home Assistant state choice and hides people and presence from 
 		{ action: "poll", id: provider.id },
 		{ readMedia },
 	);
-	expect(choices).toEqual([true, false]);
+	expect(choices).toEqual([true, true, false]);
+	// A save that does not mention rooms keeps the choice.
+	expect(rooms).toEqual([true, true, true]);
 });
 
 it("encrypts credentials at rest, never exposes secrets, and handles concurrent edits/deletes during polls safely", async () => {
