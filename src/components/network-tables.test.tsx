@@ -338,6 +338,63 @@ it("tells empty, disconnected, unchecked, failed and old readings apart", () => 
 	).toMatch(/Readings unavailable\.$/);
 });
 
+it("shows saved media metadata with its check age and omits unreported values", () => {
+	const metadata = (id: string, name: string, status: string): ReadingItem => ({
+		id,
+		name,
+		kind: "library",
+		status,
+	});
+	const apps = [
+		connection("plex", "Films", "192.168.1.42", {
+			items: [metadata("plex:library:1", "Movies", "31")],
+		}),
+		connection("prowlarr", "Indexers", "192.168.1.42", {
+			items: [metadata("prowlarr:indexers:enabled", "Indexers", "2 enabled")],
+		}),
+		connection("bazarr", "Subtitles", "192.168.1.42", {
+			checkedAt: "2026-01-01T00:00:00Z",
+			items: [metadata("bazarr:wanted:movies", "Movie subtitles", "7 missing")],
+		}),
+	];
+	const text = words(
+		renderToStaticMarkup(
+			<ConnectedServices {...shared} model={model(apps)} open={vi.fn()} />,
+		),
+	);
+	// Library totals have their own card on Media.
+	expect(text).not.toContain("Movies: 31");
+	expect(text).toMatch(/Indexers: 2 enabled.*Checked 2 h ago/);
+	expect(text).toMatch(/Movie subtitles: 7 missing.*Reading is out of date/);
+	const missing = words(
+		renderToStaticMarkup(
+			<ConnectedServices
+				{...shared}
+				model={model([connection("prowlarr", "Search", "192.168.1.42", {})])}
+				open={vi.fn()}
+			/>,
+		),
+	);
+	expect(missing).not.toContain("Indexers:");
+	const failed = words(
+		renderToStaticMarkup(
+			<ConnectedServices
+				{...shared}
+				model={model([
+					connection("prowlarr", "Failed search", "192.168.1.42", {
+						ok: false,
+						items: [
+							metadata("prowlarr:indexers:enabled", "Indexers", "99 enabled"),
+						],
+					}),
+				])}
+				open={vi.fn()}
+			/>,
+		),
+	);
+	expect(failed).not.toContain("99 enabled");
+});
+
 it("opens the page that shows each connected app", () => {
 	const open = vi.fn();
 	let tree: ReturnType<typeof create> | undefined;

@@ -73,7 +73,7 @@ const plexProvider: Provider = {
 				name: "Arrival",
 				kind: "stream",
 				status: "Playing",
-				detail: "Movie",
+				detail: "Movie · 3840×2160",
 				progress: 64,
 			},
 			{
@@ -538,6 +538,7 @@ it("renders signed-in MediaView with real streams, pipeline activity, stale/fail
 	);
 
 	expect(adminHtml).toContain("Arrival");
+	expect(adminHtml).toContain("3840×2160");
 	expect(adminHtml).toContain("64%");
 	expect(adminHtml).toContain("Progress not reported");
 	expect(adminHtml).toContain("Documentary.2026.1080p");

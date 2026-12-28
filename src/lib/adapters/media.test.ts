@@ -226,13 +226,21 @@ it("rejects a malformed missing list instead of guessing", async () => {
 	}
 });
 
-it("reads Prowlarr alerts and Bazarr version status", async () => {
+it("reads Prowlarr alerts and enabled indexers, and the subtitles Bazarr still misses", async () => {
 	const prowlarr = await read(
 		"prowlarr",
 		new Map([
 			[
 				"/api/v1/health",
 				[{ source: "Indexer", type: "error", message: "Synthetic failure" }],
+			],
+			[
+				"/api/v1/indexer",
+				[
+					{ enable: true, name: "Synthetic private indexer", fields: [] },
+					{ enable: false },
+					{ enable: true },
+				],
 			],
 		]),
 	);
@@ -241,17 +249,37 @@ it("reads Prowlarr alerts and Bazarr version status", async () => {
 		status: "Error",
 		detail: "Synthetic failure",
 	});
+	expect(prowlarr.items[1]).toEqual({
+		id: "prowlarr:indexers:enabled",
+		name: "Indexers",
+		kind: "library",
+		status: "2 enabled",
+	});
+	expect(JSON.stringify(prowlarr.items)).not.toContain(
+		"Synthetic private indexer",
+	);
 
 	const bazarr = await read(
 		"bazarr",
-		new Map([["/api/system/status", { data: { bazarr_version: "1.0-test" } }]]),
+		new Map([
+			["/api/system/status", { data: { bazarr_version: "1.0-test" } }],
+			[
+				"/api/movies/wanted?start=0&length=1",
+				{ total: 7, data: [{ title: "Synthetic private title" }] },
+			],
+			["/api/episodes/wanted?start=0&length=1", { total: 4, data: [{}] }],
+		]),
 	);
-	expect(bazarr.calls).toEqual([
-		{
-			path: "/api/system/status",
+	expect(bazarr.calls).toEqual(
+		[
+			"/api/system/status",
+			"/api/movies/wanted?start=0&length=1",
+			"/api/episodes/wanted?start=0&length=1",
+		].map((path) => ({
+			path,
 			options: { headers: { "X-API-KEY": "synthetic-token" } },
-		},
-	]);
+		})),
+	);
 	expect(bazarr.items).toEqual([
 		{
 			id: "bazarr:status",
@@ -260,6 +288,52 @@ it("reads Prowlarr alerts and Bazarr version status", async () => {
 			status: "Ready",
 			detail: "1.0-test",
 		},
+		{
+			id: "bazarr:wanted:movies",
+			name: "Movie subtitles",
+			kind: "library",
+			status: "7 missing",
+		},
+		{
+			id: "bazarr:wanted:episodes",
+			name: "Episode subtitles",
+			kind: "library",
+			status: "4 missing",
+		},
+	]);
+	expect(JSON.stringify(bazarr.items)).not.toContain("Synthetic private title");
+});
+
+it("keeps existing readings when optional metadata endpoints fail or are unsupported", async () => {
+	const prowlarr = await read(
+		"prowlarr",
+		new Map([
+			[
+				"/api/v1/health",
+				[
+					{
+						source: "Synthetic health",
+						type: "warning",
+						message: "Still here",
+					},
+				],
+			],
+		]),
+	);
+	expect(prowlarr.items).toHaveLength(1);
+	expect(prowlarr.items[0].detail).toBe("Still here");
+
+	const bazarr = await read(
+		"bazarr",
+		new Map([
+			["/api/system/status", { data: { bazarr_version: "1.0-test" } }],
+			["/api/movies/wanted?start=0&length=1", { total: 2, data: [{}] }],
+			["/api/episodes/wanted?start=0&length=1", { data: [{}] }],
+		]),
+	);
+	expect(bazarr.items.map(({ id }) => id)).toEqual([
+		"bazarr:status",
+		"bazarr:wanted:movies",
 	]);
 });
 
@@ -547,6 +621,14 @@ it("maps Plex sessions to playback without user or device details", async () => 
 								viewOffset: 250,
 								Player: { state: "paused", address: "192.0.2.10" },
 								User: { title: "Private viewer" },
+								Media: [
+									{
+										videoResolution: "4k",
+										width: 3840,
+										height: 2160,
+										file: "/private/path",
+									},
+								],
 							},
 						],
 					},
@@ -569,7 +651,7 @@ it("maps Plex sessions to playback without user or device details", async () => 
 			name: "Synthetic series — Episode title",
 			kind: "stream",
 			status: "Paused",
-			detail: "Episode",
+			detail: "Episode · 3840×2160",
 			progress: 25,
 		},
 	]);
@@ -596,6 +678,12 @@ it("maps Tautulli activity and rejects an unsuccessful result safely", async () 
 									state: "playing",
 									duration: "2000",
 									view_offset: "1000",
+									stream_video_full_resolution: "1080p",
+									stream_video_width: "1920",
+									stream_video_height: "1080",
+									video_full_resolution: "4k",
+									video_width: "3840",
+									video_height: "2160",
 								},
 							],
 						},
@@ -610,7 +698,7 @@ it("maps Tautulli activity and rejects an unsuccessful result safely", async () 
 		name: "Synthetic movie",
 		kind: "stream",
 		status: "Playing",
-		detail: "Movie",
+		detail: "Movie · 1920×1080",
 		progress: 50,
 	});
 	await expect(
@@ -1018,6 +1106,7 @@ it("reads library totals as a courtesy and names the app that plays, not the per
 									title: "Private room",
 								},
 								TranscodeSession: { videoDecision: "copy" },
+								Media: [{ videoResolution: "1080" }],
 							},
 						],
 					},
@@ -1048,7 +1137,7 @@ it("reads library totals as a courtesy and names the app that plays, not the per
 			name: "Film",
 			kind: "stream",
 			status: "Playing",
-			detail: "Movie · Plex for Apple TV · Direct stream",
+			detail: "Movie · Plex for Apple TV · Direct stream · 1080p",
 			progress: 61,
 			labels: { position: "1h 42m of 2h 46m" },
 		},
@@ -1173,6 +1262,10 @@ it("reads Jellyfin playback and totals without the person, device or address", a
 							Type: "Episode",
 							RunTimeTicks: 36_000_000_000,
 							Path: "/private/path",
+							MediaStreams: [
+								{ Type: "Audio", Width: 1, Height: 1 },
+								{ Type: "Video", Width: 3840, Height: 2160 },
+							],
 						},
 						PlayState: {
 							IsPaused: true,
@@ -1195,7 +1288,7 @@ it("reads Jellyfin playback and totals without the person, device or address", a
 			name: "Show — Pilot",
 			kind: "stream",
 			status: "Paused",
-			detail: "Episode · Jellyfin Web · Direct play",
+			detail: "Episode · Jellyfin Web · Direct play · 3840×2160",
 			progress: 25,
 			labels: { position: "15m of 1h 0m" },
 		},

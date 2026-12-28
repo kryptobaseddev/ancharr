@@ -203,6 +203,37 @@ it("calls the first check done only when the connection to this very app answere
 	expect(check(app([], "2026-01-03T00:00:00Z")).state).toBe("open");
 });
 
+it("shows Bazarr subtitle values with the receipt check age only when reported", () => {
+	const bazarr = (items?: Partial<ReadingItem>[] | "failed", checkedAt = at) =>
+		connection("bazarr", `http://${host.ip}:8990`, items, checkedAt);
+	const activity: Partial<ReadingItem>[] = [
+		{
+			id: "bazarr:wanted:movies",
+			name: "Movie subtitles",
+			kind: "library",
+			status: "7 missing",
+		},
+		{
+			id: "bazarr:wanted:episodes",
+			name: "Episode subtitles",
+			kind: "library",
+			status: "3 missing",
+		},
+	];
+	expect(lines([bazarr(activity)]).check).toMatchObject({
+		state: "done",
+		detail:
+			"TV answered. Movie subtitles: 7 missing · Episode subtitles: 3 missing",
+		at,
+	});
+	const stale = lines([bazarr(activity, "2025-12-01T00:00:00Z")]).check;
+	expect(stale.state).toBe("open");
+	expect(stale.detail).toContain("7 missing");
+	expect(stale.at).toBe("2025-12-01T00:00:00Z");
+	expect(lines([bazarr([])]).check.detail).toBe("TV answered.");
+	expect(lines([bazarr("failed")]).check.detail).not.toContain("7 missing");
+});
+
 it("takes the private address and HTTPS only from the route's own result", () => {
 	expect(lines([])).toMatchObject({
 		saved: { state: "done", at },

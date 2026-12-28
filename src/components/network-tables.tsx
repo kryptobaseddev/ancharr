@@ -17,7 +17,7 @@ import {
 } from "./hub-media";
 import type { DesktopPage } from "./hub-navigation";
 import type { Inspect } from "./hub-panels";
-import { summarizeMediaSources } from "./media-model";
+import { appCounts, summarizeMediaSources } from "./media-model";
 
 interface Recorded {
 	hosts: readonly HubHost[];
@@ -478,9 +478,13 @@ export function ConnectedServices({
 									>
 										{[
 											waiting(provider),
-											health.state === "ok" && provider.reading
+											appCounts(provider),
+											provider.reading?.ok
 												? `Checked ${relativeTime(provider.reading.checkedAt)}`
 												: health.label,
+											provider.reading?.ok && health.state !== "ok"
+												? health.label
+												: undefined,
 										]
 											.filter(Boolean)
 											.join(" · ")}

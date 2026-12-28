@@ -99,6 +99,14 @@ function apiKey(token: string | undefined): Record<string, string> {
 	return token ? { "X-Api-Key": token } : {};
 }
 
+async function optional<T>(read: () => Promise<T>): Promise<T | undefined> {
+	try {
+		return await read();
+	} catch {
+		return undefined;
+	}
+}
+
 const healthSchema = z.array(
 	z.object({
 		id: z.number().optional(),
@@ -573,6 +581,21 @@ async function readOverseerr(
 	});
 }
 
+const dimension = z
+	.number()
+	.int()
+	.positive()
+	.max(16_384)
+	.nullish()
+	.catch(undefined);
+const resolutionText = z
+	.union([
+		z.string().max(32),
+		z.number().int().positive().max(16_384).transform(String),
+	])
+	.nullish()
+	.catch(undefined);
+
 const plexSchema = z.object({
 	MediaContainer: z.object({
 		Metadata: z
@@ -594,6 +617,16 @@ const plexSchema = z.object({
 					TranscodeSession: z
 						.object({ videoDecision: z.string().optional() })
 						.optional(),
+					Media: z
+						.array(
+							z.object({
+								videoResolution: resolutionText,
+								width: dimension,
+								height: dimension,
+							}),
+						)
+						.nullish()
+						.catch(undefined),
 				}),
 			)
 			.optional(),
@@ -609,7 +642,12 @@ const clock = (ms: number) => {
 
 /** How far a stream is. The player's app is named, never the person, the device or its address. */
 function playback(
-	{ type, app, method }: Partial<Record<"type" | "app" | "method", string>>,
+	{
+		type,
+		app,
+		method,
+		resolution,
+	}: Partial<Record<"type" | "app" | "method" | "resolution", string>>,
 	at?: number,
 	total?: number,
 ): Pick<ReadingItem, "detail" | "progress" | "labels"> {
@@ -620,6 +658,7 @@ function playback(
 				type && human(type, "Media"),
 				untrusted(app, 60).text,
 				method && human(method, ""),
+				resolution,
 			]
 				.filter(Boolean)
 				.join(" · ") || undefined,
@@ -653,6 +692,28 @@ const wholeNumber = z.union([
 		.transform(Number),
 ]);
 type Library = { key: string; name: string; type?: string };
+
+function reportedResolution(
+	width: unknown,
+	height: unknown,
+	label?: unknown,
+): string | undefined {
+	const w = wholeNumber.safeParse(width).data;
+	const h = wholeNumber.safeParse(height).data;
+	if (
+		w !== undefined &&
+		h !== undefined &&
+		w > 0 &&
+		h > 0 &&
+		w <= 16_384 &&
+		h <= 16_384
+	)
+		return `${w}×${h}`;
+	// Plex says "1080" and "4k", Tautulli "1080p".
+	return typeof label === "string"
+		? untrusted(label.trim(), 32).text.replace(/^\d+$/, "$&p") || undefined
+		: undefined;
+}
 
 /** Without a total the library is still named, so nothing looks complete that is not. */
 function libraryItem(
@@ -755,26 +816,32 @@ async function readPlex(
 	const value = await request("/status/sessions", { headers });
 	const streams = (
 		parse(plexSchema, value, "Plex").MediaContainer.Metadata ?? []
-	).map((item, index) => ({
-		id: `plex:stream:${item.sessionId ?? item.ratingKey ?? index}`,
-		name: item.grandparentTitle
-			? `${item.grandparentTitle} — ${item.title || "Unknown episode"}`
-			: item.title || "Unknown media",
-		kind: "stream" as const,
-		status: human(item.Player?.state, "Playing"),
-		...playback(
-			{
-				type: item.type,
-				app: item.Player?.product,
-				method:
-					item.TranscodeSession?.videoDecision === "copy"
-						? "direct stream"
-						: item.TranscodeSession?.videoDecision,
-			},
-			item.viewOffset,
-			item.duration,
-		),
-	}));
+	).map((item, index) => {
+		const resolution = item.Media?.map((media) =>
+			reportedResolution(media.width, media.height, media.videoResolution),
+		).find(Boolean);
+		return {
+			id: `plex:stream:${item.sessionId ?? item.ratingKey ?? index}`,
+			name: item.grandparentTitle
+				? `${item.grandparentTitle} — ${item.title || "Unknown episode"}`
+				: item.title || "Unknown media",
+			kind: "stream" as const,
+			status: human(item.Player?.state, "Playing"),
+			...playback(
+				{
+					type: item.type,
+					app: item.Player?.product,
+					method:
+						item.TranscodeSession?.videoDecision === "copy"
+							? "direct stream"
+							: item.TranscodeSession?.videoDecision,
+					resolution,
+				},
+				item.viewOffset,
+				item.duration,
+			),
+		};
+	});
 	return [...streams, ...(await plexLibraries(headers, request))];
 }
 
@@ -796,6 +863,14 @@ const tautulliSchema = z.object({
 							duration: wholeNumber.optional().catch(undefined),
 							product: z.string().optional(),
 							transcode_decision: z.string().optional(),
+							stream_video_full_resolution: resolutionText,
+							stream_video_resolution: resolutionText,
+							stream_video_width: wholeNumber.optional().catch(undefined),
+							stream_video_height: wholeNumber.optional().catch(undefined),
+							video_full_resolution: resolutionText,
+							video_resolution: resolutionText,
+							video_width: wholeNumber.optional().catch(undefined),
+							video_height: wholeNumber.optional().catch(undefined),
 						}),
 					)
 					.optional(),
@@ -866,6 +941,17 @@ async function readTautulli(
 					item.transcode_decision === "copy"
 						? "direct stream"
 						: item.transcode_decision,
+				resolution:
+					reportedResolution(
+						item.stream_video_width,
+						item.stream_video_height,
+						item.stream_video_full_resolution ?? item.stream_video_resolution,
+					) ??
+					reportedResolution(
+						item.video_width,
+						item.video_height,
+						item.video_full_resolution ?? item.video_resolution,
+					),
 			},
 			item.view_offset,
 			item.duration,
@@ -896,6 +982,18 @@ const jellyfinSchema = z.array(
 				SeriesName: z.string().nullish(),
 				Type: z.string().nullish(),
 				RunTimeTicks: z.number().nullish(),
+				Width: dimension,
+				Height: dimension,
+				MediaStreams: z
+					.array(
+						z.object({
+							Type: z.string().nullish(),
+							Width: dimension,
+							Height: dimension,
+						}),
+					)
+					.nullish()
+					.catch(undefined),
 			})
 			.nullish(),
 		PlayState: z
@@ -936,26 +1034,31 @@ async function readJellyfin(
 		}),
 	);
 	const streams = parse(jellyfinSchema, value, "Jellyfin").flatMap(
-		({ Id, Client, NowPlayingItem: item, PlayState: state }, index) =>
-			item
-				? {
-						id: `jellyfin:stream:${Id ?? index}`,
-						name: item.SeriesName
-							? `${item.SeriesName} — ${item.Name || "Unknown episode"}`
-							: item.Name || "Unknown media",
-						kind: "stream" as const,
-						status: state?.IsPaused ? "Paused" : "Playing",
-						...playback(
-							{
-								type: item.Type ?? undefined,
-								app: Client ?? undefined,
-								method: state?.PlayMethod?.replace(/([a-z])([A-Z])/g, "$1 $2"),
-							},
-							ms(state?.PositionTicks),
-							ms(item.RunTimeTicks),
+		({ Id, Client, NowPlayingItem: item, PlayState: state }, index) => {
+			if (!item) return [];
+			const video = item.MediaStreams?.find(({ Type }) => Type === "Video");
+			return {
+				id: `jellyfin:stream:${Id ?? index}`,
+				name: item.SeriesName
+					? `${item.SeriesName} — ${item.Name || "Unknown episode"}`
+					: item.Name || "Unknown media",
+				kind: "stream" as const,
+				status: state?.IsPaused ? "Paused" : "Playing",
+				...playback(
+					{
+						type: item.Type ?? undefined,
+						app: Client ?? undefined,
+						method: state?.PlayMethod?.replace(/([a-z])([A-Z])/g, "$1 $2"),
+						resolution: reportedResolution(
+							video?.Width ?? item.Width,
+							video?.Height ?? item.Height,
 						),
-					}
-				: [],
+					},
+					ms(state?.PositionTicks),
+					ms(item.RunTimeTicks),
+				),
+			};
+		},
 	);
 	const libraries = await readLibraries(
 		"jellyfin",
@@ -1439,15 +1542,40 @@ const bazarrSchema = z.object({
 	data: z.object({ bazarr_version: z.string().optional() }),
 	version: z.string().optional(),
 });
+const bazarrWantedSchema = z.object({ total: wholeNumber });
+
+/** How many subtitles Bazarr still looks for: one row is asked for, the total comes beside it. */
+async function bazarrWanted(
+	headers: Record<string, string>,
+	request: Request,
+	media: "movies" | "episodes",
+): Promise<ReadingItem | undefined> {
+	return optional(async () => {
+		const { total } = parse(
+			bazarrWantedSchema,
+			await request(`/api/${media}/wanted?start=0&length=1`, { headers }),
+			"Bazarr",
+		);
+		return {
+			id: `bazarr:wanted:${media}`,
+			name: media === "movies" ? "Movie subtitles" : "Episode subtitles",
+			kind: "library" as const,
+			status: `${total} missing`,
+		};
+	});
+}
 
 async function readBazarr(
 	config: Config,
 	request: Request,
 ): Promise<ReadingItem[]> {
 	// Bazarr authenticates the X-API-KEY header (bazarr/api/utils.py), keeping the key out of URLs.
-	const value = await request("/api/system/status", {
-		headers: config.token ? { "X-API-KEY": config.token } : {},
-	});
+	const headers = config.token ? { "X-API-KEY": config.token } : {};
+	const [value, ...wanted] = await Promise.all([
+		request("/api/system/status", { headers }),
+		bazarrWanted(headers, request, "movies"),
+		bazarrWanted(headers, request, "episodes"),
+	]);
 	const status = parse(bazarrSchema, value, "Bazarr");
 	return [
 		{
@@ -1457,6 +1585,7 @@ async function readBazarr(
 			status: "Ready",
 			detail: status.data?.bazarr_version || status.version,
 		},
+		...wanted.filter((item) => item !== undefined),
 	];
 }
 
@@ -1557,6 +1686,40 @@ async function readQbittorrent(
 	];
 }
 
+const prowlarrIndexersSchema = z.array(z.object({ enable: z.boolean() }));
+
+/** Prowlarr's IndexerResource.Enable is the enabled state; names and credentials are discarded. */
+async function readProwlarr(
+	config: Config,
+	request: Request,
+): Promise<ReadingItem[]> {
+	const options = { headers: apiKey(config.token) };
+	const [health, indexers] = await Promise.all([
+		request("/api/v1/health", options),
+		optional(async () =>
+			parse(
+				prowlarrIndexersSchema,
+				await request("/api/v1/indexer", options),
+				"Prowlarr",
+			),
+		),
+	]);
+	const enabled = indexers?.filter(({ enable }) => enable).length;
+	return [
+		...healthItems(config.driver, health),
+		...(enabled === undefined
+			? []
+			: [
+					{
+						id: "prowlarr:indexers:enabled",
+						name: "Indexers",
+						kind: "library" as const,
+						status: `${enabled} enabled`,
+					},
+				]),
+	];
+}
+
 export const readMedia: ProviderReader = async (config, request) => {
 	switch (config.driver) {
 		case "radarr":
@@ -1565,12 +1728,7 @@ export const readMedia: ProviderReader = async (config, request) => {
 		case "lidarr":
 			return readArr(config, request, "v1");
 		case "prowlarr":
-			return healthItems(
-				config.driver,
-				await request("/api/v1/health", {
-					headers: apiKey(config.token),
-				}),
-			);
+			return readProwlarr(config, request);
 		case "bazarr":
 			return readBazarr(config, request);
 		case "overseerr":

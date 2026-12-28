@@ -260,6 +260,21 @@ export function collectLibraries(
 	);
 }
 
+/** What Prowlarr and Bazarr count, from the last successful check: "Indexers: 12 enabled". */
+export function appCounts({
+	driver,
+	reading,
+}: Pick<Provider, "driver" | "reading">): string | undefined {
+	if (!reading?.ok || !["prowlarr", "bazarr"].includes(driver))
+		return undefined;
+	return (
+		reading.items
+			.filter(({ kind }) => kind === "library")
+			.map(({ name, status }) => `${name}: ${status}`)
+			.join(" · ") || undefined
+	);
+}
+
 /** Confirmed transfers and downloader queue summaries for the Downloads screen. */
 export function collectDownloads(
 	providers: readonly Provider[],

@@ -13,6 +13,7 @@ import {
 	worstOf,
 } from "./device-receipt";
 import type { HubHost, HubService } from "./hub-data";
+import { appCounts } from "./media-model";
 
 const addressesOf = (service: HubService, host?: HubHost) =>
 	new Set<string | undefined>([
@@ -113,21 +114,25 @@ function checkPart(
 	if (!providers) return open("Your saved connections are not loaded.");
 	return (
 		worstOf(
-			appConnections(service, host, providers).map(({ name, reading }) => {
-				if (!reading) return open(`${name} has not been checked yet.`);
-				const at = reading.checkedAt;
-				if (!reading.ok)
-					return {
-						state: "failed",
-						detail: `${name}: the last check failed.`,
-						at,
-					};
-				const age = now - Date.parse(at);
-				// A time ahead of the clock proves nothing either.
-				return age <= OLD && age > -5 * 60_000
-					? { state: "done", detail: `${name} answered`, at }
-					: { ...open(`${name} needs a new check.`), at };
-			}),
+			appConnections(service, host, providers).map(
+				({ driver, name, reading }) => {
+					if (!reading) return open(`${name} has not been checked yet.`);
+					const at = reading.checkedAt;
+					if (!reading.ok)
+						return {
+							state: "failed",
+							detail: `${name}: the last check failed.`,
+							at,
+						};
+					const counts = appCounts({ driver, reading });
+					const suffix = counts ? ` ${counts}` : "";
+					const age = now - Date.parse(at);
+					// A time ahead of the clock proves nothing either.
+					return age <= OLD && age > -5 * 60_000
+						? { state: "done", detail: `${name} answered.${suffix}`, at }
+						: { ...open(`${name} needs a new check.${suffix}`), at };
+				},
+			),
 		) ?? open(`Ancharr has no connection to ${service.name} yet.`)
 	);
 }
