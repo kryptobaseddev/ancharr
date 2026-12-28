@@ -143,6 +143,18 @@ it("explains missing traffic and marks an old 1m reading without inventing value
 	]);
 	expect(stale).toContain("Out of date");
 	expect(stale).toContain("Download 2 MB/s Upload 1 MB/s");
+	// A fresh check of a Beszel that stopped recording is not current either.
+	expect(
+		trafficText([
+			connection(
+				"beszel",
+				"Home Beszel",
+				"192.0.2.20",
+				[networkItem("nas", 1_000_000, 2_000_000, 30)],
+				{ checkedAt: new Date(now).toISOString() },
+			),
+		]),
+	).toContain("Reported 30 min ago · Out of date");
 });
 
 const route = (providers: Provider[], rest = {}, recorded = hosts) =>

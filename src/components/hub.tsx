@@ -2909,8 +2909,16 @@ export function Workspace({
 						/>
 						<div className={setupOwns ? "hub-body" : "hub-top"}>
 							{storage}
-							{!sample && !setupOwns && networkCard}
-							{sample ? <SampleTraffic /> : !setupOwns && trafficCard}
+							{sample ? (
+								<SampleTraffic />
+							) : (
+								!setupOwns && (
+									<div className="hub-body content-start">
+										{trafficCard}
+										{networkCard}
+									</div>
+								)
+							)}
 						</div>
 						<div className="hub-middle">
 							{serviceGrid(services.slice(0, 6), true)}
