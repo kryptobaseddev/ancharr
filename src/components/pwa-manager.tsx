@@ -1,7 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { type AuthSession, authClient } from "#/lib/auth-client";
-import type { KnowledgeArchive } from "#/lib/kb/archive";
+import type { WorkspaceRead } from "#/lib/kb/workspace-query";
 import {
 	clearPrivateOfflineSnapshot,
 	formatSnapshotTimestamp,
@@ -20,7 +20,7 @@ interface InstallPromptEvent extends Event {
 	prompt: () => Promise<unknown>;
 }
 
-/** Every private query root an owner can hold; sign-out, account switch and expiry all purge this list. */
+/** Every private query root a person can hold; sign-out, account or organization switch, lost rights and expiry all purge this list. */
 export function ownerPrivateQueryKeys(ownerId: string) {
 	return [
 		["workspace-archive", ownerId],
@@ -33,12 +33,14 @@ export function ownerPrivateQueryKeys(ownerId: string) {
 		["media-requests", ownerId],
 		["downloads-control", ownerId],
 		["tailscale-tagging-capability", ownerId],
+		["scene-control", ownerId],
 	] as const;
 }
 
 /**
  * Purge persisted offline snapshot and cancel+remove all owner-scoped private queries
- * on local session expiry so in-flight reads cannot repopulate TanStack Query or storage.
+ * on local session expiry, or when the person's organization or rights changed, so in-flight reads
+ * cannot repopulate TanStack Query or storage. All of it is gone before the first await.
  */
 export async function purgeExpiredOwnerWorkspace(
 	queryClient: QueryClient,
@@ -47,12 +49,13 @@ export async function purgeExpiredOwnerWorkspace(
 	clearPrivateOfflineSnapshot();
 	if (!ownerId) return;
 	const keys = ownerPrivateQueryKeys(ownerId);
-	await Promise.all(
-		keys.map((queryKey) => queryClient.cancelQueries({ queryKey })),
+	const cancelled = keys.map((queryKey) =>
+		queryClient.cancelQueries({ queryKey }),
 	);
 	for (const queryKey of keys) {
 		queryClient.removeQueries({ queryKey });
 	}
+	await Promise.all(cancelled);
 }
 
 function isOwnerAdmin(session: AuthSession | null | undefined): boolean {
@@ -95,7 +98,11 @@ export function PwaManager() {
 
 	const ownerId =
 		session && isOwnerAdmin(session) ? session.user.id : undefined;
+	const previousAccess = useRef<
+		{ userId: string; organizationId?: string; manages: boolean } | undefined
+	>(undefined);
 	const sessionId = session?.session?.id;
+	const organizationId = session?.access?.organization?.id;
 	const sessionExpiresAt = normalizeSessionExpiresAt(
 		session?.session?.expiresAt,
 	);
@@ -120,6 +127,21 @@ export function PwaManager() {
 		if (userChanged || sessionChanged) {
 			clearPrivateOfflineSnapshot();
 		}
+		if (currentUserId) {
+			const before = previousAccess.current;
+			previousAccess.current = {
+				userId: currentUserId,
+				organizationId,
+				manages: !!ownerId,
+			};
+			// Switched, removed, or no longer managing: nothing read before may be shown or saved again.
+			if (
+				before?.userId === currentUserId &&
+				((before.organizationId && before.organizationId !== organizationId) ||
+					(before.manages && !ownerId))
+			)
+				void purgeExpiredOwnerWorkspace(queryClient, currentUserId);
+		}
 
 		if (signedOutConfirmed || expired) {
 			setActiveSnapshotOwner(null);
@@ -130,8 +152,8 @@ export function PwaManager() {
 			readPrivateOfflineSnapshot();
 			return;
 		}
-		if (!ownerId || !sessionId || !sessionExpiresAt) {
-			// Anonymous visitors, non-admin members, and sessions without valid expiry never retain an owner snapshot.
+		if (!ownerId || !sessionId || !organizationId || !sessionExpiresAt) {
+			// Anonymous visitors, non-admin members, and sessions without an organization or valid expiry never retain an owner snapshot.
 			setActiveSnapshotOwner(null);
 			return;
 		}
@@ -139,14 +161,12 @@ export function PwaManager() {
 		setActiveSnapshotOwner({
 			userId: ownerId,
 			sessionId,
+			organizationId,
 			ownerName,
 			sessionExpiresAt,
 		});
 		const queryKey = ["workspace-archive", ownerId] as const;
-		const state = queryClient.getQueryState<{
-			userId: string;
-			archive: KnowledgeArchive;
-		}>(queryKey);
+		const state = queryClient.getQueryState<WorkspaceRead>(queryKey);
 		if (
 			state?.status === "success" &&
 			state.data?.userId === ownerId &&
@@ -154,12 +174,14 @@ export function PwaManager() {
 		) {
 			syncActiveOwnerOfflineSnapshot(
 				ownerId,
+				state.data.organizationId,
 				state.data.archive,
 				new Date(state.dataUpdatedAt || Date.now()).toISOString(),
 			);
 		}
 	}, [
 		expired,
+		organizationId,
 		ownerId,
 		ownerName,
 		queryClient,
@@ -203,11 +225,12 @@ export function PwaManager() {
 				event.query.state.status === "success"
 			) {
 				const data = event.query.state.data as
-					| { userId?: string; archive?: KnowledgeArchive }
+					| Partial<WorkspaceRead>
 					| undefined;
 				if (data?.userId === ownerId && data.archive) {
 					syncActiveOwnerOfflineSnapshot(
 						ownerId,
+						data.organizationId,
 						data.archive,
 						new Date(
 							event.query.state.dataUpdatedAt || Date.now(),

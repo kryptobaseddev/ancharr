@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "ancharr-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}v2`;
+const CACHE_NAME = `${CACHE_PREFIX}v3`;
 const OFFLINE_URL = "/offline.html";
 const OFFLINE_SCRIPT_URL = "/offline-workspace.js";
 const PUBLIC_ASSETS = [

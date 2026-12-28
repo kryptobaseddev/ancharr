@@ -1,11 +1,13 @@
 import {
 	beginSessionRequest,
 	clearPrivateOfflineSnapshot,
+	getActiveSnapshotOwner,
 	isPrivateWriteCurrent,
 	isSessionRequestCurrent,
 	type PrivateSnapshotReadToken,
 } from "#/lib/offline-snapshot";
 import { assertOnlineForWrite } from "#/lib/offline-status";
+import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
 
 type ApiPath =
 	| "/api/setup?wizard"
@@ -103,9 +105,26 @@ export class SessionChangedError extends Error {
 	}
 }
 
+/** The records in the answer are another organization's than the one this page shows. */
+export class OrganizationChangedError extends SessionChangedError {
+	override name = "OrganizationChangedError";
+}
+
+/** Whether an answer names another organization than this tab's pin or the owner whose copy is saved. */
+function answersForAnotherOrganization(response: Response): boolean {
+	const answered = response.headers.get(ANSWERED_ORGANIZATION_HEADER);
+	return (
+		!!answered &&
+		[expectedOrganization(), getActiveSnapshotOwner()?.organizationId].some(
+			(shown) => !!shown && shown !== answered,
+		)
+	);
+}
+
 /**
  * A fetch whose 401 is judged by the session it was sent for: a current one removes the private offline
  * copy and is returned; one that arrives after somebody else signed in is a SessionChangedError.
+ * An answer from another organization than this page shows is an OrganizationChangedError.
  */
 export async function sessionFetch(
 	input: string,
@@ -126,6 +145,8 @@ export async function sessionFetch(
 		if (!isSessionRequestCurrent(session)) throw new SessionChangedError();
 		clearPrivateOfflineSnapshot();
 	}
+	if (answersForAnotherOrganization(response))
+		throw new OrganizationChangedError();
 	return response;
 }
 

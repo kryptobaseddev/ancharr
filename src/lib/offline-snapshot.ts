@@ -19,6 +19,8 @@ export interface PrivateOfflineSnapshot {
 	role: "owner";
 	userId: string;
 	sessionId: string;
+	/** The organization the records belong to. */
+	organizationId: string;
 	ownerName: string;
 	capturedAt: string;
 	sessionExpiresAt: string;
@@ -31,12 +33,15 @@ export interface PrivateSnapshotReadToken {
 	epoch: number;
 	userId: string;
 	sessionId: string;
+	/** The organization the records are from; empty while unknown, and then they are never saved. */
+	organizationId: string;
 	signOutMarker: string;
 }
 
 export type ActiveSnapshotOwner = {
 	userId: string;
 	sessionId: string;
+	organizationId: string;
 	ownerName: string;
 	sessionExpiresAt: string;
 };
@@ -277,6 +282,9 @@ export function validatePrivateOfflineSnapshot(
 		!parsed.userId.trim() ||
 		typeof parsed.sessionId !== "string" ||
 		!parsed.sessionId.trim() ||
+		// Copies from before organizations were named in them could be any organization's.
+		typeof parsed.organizationId !== "string" ||
+		!parsed.organizationId.trim() ||
 		typeof parsed.ownerName !== "string" ||
 		typeof parsed.capturedAt !== "string" ||
 		typeof parsed.sessionExpiresAt !== "string" ||
@@ -336,11 +344,21 @@ function storedSignOutMarker(): string {
 
 /**
  * Read the persisted private owner snapshot for the current browser origin, if valid and unexpired.
- * Expired or unauthorized snapshots are immediately purged from browser storage.
+ * Expired or unauthorized snapshots are immediately purged from browser storage. One that another tab
+ * saved for another organization is that tab's: it stays stored, and is never given to this page.
  */
 export function readPrivateOfflineSnapshot(
 	now = Date.now(),
 ): PrivateOfflineSnapshot | null {
+	const snapshot = readStoredSnapshot(now);
+	return snapshot &&
+		activeOwner &&
+		snapshot.organizationId !== activeOwner.organizationId
+		? null
+		: snapshot;
+}
+
+function readStoredSnapshot(now: number): PrivateOfflineSnapshot | null {
 	const storage = getStorage();
 	if (!storage) return null;
 	let raw: string | null = null;
@@ -410,7 +428,12 @@ export function setActiveSnapshotOwner(
 	}
 
 	const normalizedExpiry = normalizeSessionExpiresAt(owner.sessionExpiresAt);
-	if (!owner.userId.trim() || !owner.sessionId.trim() || !normalizedExpiry) {
+	if (
+		!owner.userId.trim() ||
+		!owner.sessionId.trim() ||
+		!owner.organizationId.trim() ||
+		!normalizedExpiry
+	) {
 		clearPrivateOfflineSnapshot();
 		activeOwner = null;
 		return;
@@ -423,7 +446,8 @@ export function setActiveSnapshotOwner(
 	const changedOwnerOrSession =
 		activeOwner !== null &&
 		(activeOwner.userId !== owner.userId ||
-			activeOwner.sessionId !== owner.sessionId);
+			activeOwner.sessionId !== owner.sessionId ||
+			activeOwner.organizationId !== owner.organizationId);
 
 	if (changedOwnerOrSession) {
 		clearPrivateOfflineSnapshot();
@@ -432,7 +456,8 @@ export function setActiveSnapshotOwner(
 		if (
 			existing &&
 			(existing.userId !== owner.userId ||
-				existing.sessionId !== owner.sessionId)
+				existing.sessionId !== owner.sessionId ||
+				existing.organizationId !== owner.organizationId)
 		) {
 			clearPrivateOfflineSnapshot();
 		}
@@ -441,6 +466,7 @@ export function setActiveSnapshotOwner(
 	activeOwner = {
 		userId: owner.userId,
 		sessionId: owner.sessionId,
+		organizationId: owner.organizationId,
 		ownerName: owner.ownerName.trim() || "Owner",
 		sessionExpiresAt: normalizedExpiry,
 	};
@@ -519,11 +545,12 @@ export function isSessionRequestCurrent(token: SessionToken): boolean {
 export function beginPrivateSnapshotRead(
 	userId: string,
 ): PrivateSnapshotReadToken {
+	const owner = activeOwner?.userId === userId ? activeOwner : undefined;
 	return {
 		epoch: snapshotEpoch,
 		userId,
-		sessionId:
-			activeOwner && activeOwner.userId === userId ? activeOwner.sessionId : "",
+		sessionId: owner?.sessionId ?? "",
+		organizationId: owner?.organizationId ?? "",
 		signOutMarker: storedSignOutMarker(),
 	};
 }
@@ -544,6 +571,11 @@ export function isPrivateSnapshotReadCurrent(
 	) {
 		return false;
 	}
+	if (
+		token.organizationId &&
+		activeOwner?.organizationId !== token.organizationId
+	)
+		return false;
 	return true;
 }
 
@@ -557,7 +589,8 @@ export function isPrivateWriteCurrent(
 
 /**
  * Persist a sanitized owner snapshot only if the read token is still current,
- * belongs to the active authenticated owner session, and that session has not expired.
+ * belongs to the active authenticated owner session in the organization the records are from, and
+ * that session has not expired.
  */
 export function savePrivateOfflineSnapshot(
 	token: PrivateSnapshotReadToken,
@@ -573,6 +606,7 @@ export function savePrivateOfflineSnapshot(
 	if (!activeOwner || activeOwner.userId !== token.userId) return false;
 	if (token.sessionId && token.sessionId !== activeOwner.sessionId)
 		return false;
+	if (token.organizationId !== activeOwner.organizationId) return false;
 
 	const expiresAt = computeOfflineSnapshotExpiresAt(
 		capturedAt,
@@ -591,6 +625,7 @@ export function savePrivateOfflineSnapshot(
 		role: "owner",
 		userId: activeOwner.userId,
 		sessionId: activeOwner.sessionId,
+		organizationId: activeOwner.organizationId,
 		ownerName: activeOwner.ownerName || sanitized.inventory.owner || "Owner",
 		capturedAt,
 		sessionExpiresAt: activeOwner.sessionExpiresAt,
@@ -615,19 +650,21 @@ export function savePrivateOfflineSnapshot(
 	return true;
 }
 
-/** Persist the latest archive for the active owner (used on in-app archive sync). */
+/** Persist the latest archive for the active owner (used on in-app archive sync), if it is from their organization. */
 export function syncActiveOwnerOfflineSnapshot(
 	userId: string,
+	organizationId: string | undefined,
 	archive: KnowledgeArchive,
 	capturedAt = new Date().toISOString(),
 	now = Date.now(),
 ): boolean {
-	if (!activeOwner || activeOwner.userId !== userId) return false;
+	if (!organizationId || activeOwner?.userId !== userId) return false;
 	return savePrivateOfflineSnapshot(
 		{
 			epoch: snapshotEpoch,
 			userId,
 			sessionId: activeOwner.sessionId,
+			organizationId,
 			signOutMarker: storedSignOutMarker(),
 		},
 		archive,

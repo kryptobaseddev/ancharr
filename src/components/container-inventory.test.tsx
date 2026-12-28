@@ -88,6 +88,21 @@ it("offers Link service to admins only and hides the section in the sample", () 
 	expect(render(true, true, true)).toBe("");
 });
 
+it("keeps container column names whole and scrolls the wide table sideways", () => {
+	const html = render(true, true);
+	// The card around the table breaks text anywhere, so column names must refuse to wrap.
+	const names = html
+		.match(/<thead[\s\S]*?<\/thead>/)?.[0]
+		.match(/<button[^>]*>/g);
+	expect(names).toHaveLength(8);
+	for (const name of names ?? []) expect(name).toContain("whitespace-nowrap");
+	// The table keeps its width and scrolls inside its own frame; phones get the list.
+	expect(html).toMatch(
+		/<div class="hidden overflow-x-auto [^"]*md:block"><table[^>]*class="[^"]*min-w-\[1180px\]/,
+	);
+	expect(html).toMatch(/<ul data-container-list[^>]*class="[^"]*md:hidden"/);
+});
+
 it("keeps read-only access visible without inventing host metrics or stack groups", () => {
 	const reading = providers[0].reading;
 	if (!reading) throw new Error("Expected a reading");

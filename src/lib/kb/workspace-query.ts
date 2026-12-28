@@ -5,7 +5,12 @@ import {
 	isPrivateSnapshotReadCurrent,
 	savePrivateOfflineSnapshot,
 } from "#/lib/offline-snapshot";
-import { SessionChangedError, sessionFetch } from "#/lib/owner-request";
+import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
+import {
+	OrganizationChangedError,
+	SessionChangedError,
+	sessionFetch,
+} from "#/lib/owner-request";
 import type { KnowledgeArchive } from "./archive";
 
 export class WorkspaceUnauthorizedError extends Error {
@@ -21,6 +26,13 @@ export class KnowledgeUnavailableError extends Error {
 		super(message);
 		this.name = "KnowledgeUnavailableError";
 	}
+}
+
+/** The cached workspace, with the organization the hub said its records are from. */
+export interface WorkspaceRead {
+	userId: string;
+	organizationId?: string;
+	archive: KnowledgeArchive;
 }
 
 type Row = Record<string, unknown>;
@@ -100,7 +112,10 @@ export function readWorkspaceArchive(value: unknown): KnowledgeArchive {
 }
 
 /** One read of the workspace, or nothing when the account may have changed before it ended. */
-async function readWorkspace(userId: string, signal?: AbortSignal) {
+async function readWorkspace(
+	userId: string,
+	signal?: AbortSignal,
+): Promise<WorkspaceRead | undefined> {
 	const readToken = beginPrivateSnapshotRead(userId);
 	const response = await sessionFetch("/api/kb?format=workspace", {
 		credentials: "same-origin",
@@ -108,7 +123,12 @@ async function readWorkspace(userId: string, signal?: AbortSignal) {
 		redirect: "error",
 		signal,
 	}).catch((error: unknown) => {
-		if (error instanceof SessionChangedError) return;
+		// Asking again would bring the other organization's records again: the page has to move there.
+		if (
+			error instanceof SessionChangedError &&
+			!(error instanceof OrganizationChangedError)
+		)
+			return;
 		throw error;
 	});
 	if (!response) return;
@@ -125,8 +145,13 @@ async function readWorkspace(userId: string, signal?: AbortSignal) {
 	if (!response.ok) throw new Error("Workspace unavailable");
 	const archive = readWorkspaceArchive(await response.json());
 	if (signal?.aborted || !isPrivateSnapshotReadCurrent(readToken)) return;
-	savePrivateOfflineSnapshot(readToken, archive);
-	return { userId, archive };
+	const organizationId =
+		response.headers.get(ANSWERED_ORGANIZATION_HEADER) ?? undefined;
+	savePrivateOfflineSnapshot(
+		{ ...readToken, organizationId: organizationId ?? "" },
+		archive,
+	);
+	return { userId, ...(organizationId && { organizationId }), archive };
 }
 
 export function workspaceSnapshotQuery(userId: string) {

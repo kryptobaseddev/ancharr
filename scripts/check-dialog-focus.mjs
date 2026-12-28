@@ -56,9 +56,13 @@ class Cdp {
 		this.ws = ws;
 		this.nextId = 1;
 		this.pending = new Map();
+		this.listeners = new Map();
 		ws.addEventListener("message", ({ data }) => {
 			const msg = JSON.parse(String(data));
-			if (!msg.id) return;
+			if (!msg.id) {
+				this.listeners.get(msg.method)?.(msg.params);
+				return;
+			}
 			const pending = this.pending.get(msg.id);
 			if (!pending) return;
 			this.pending.delete(msg.id);
@@ -66,6 +70,10 @@ class Cdp {
 				? pending.reject(new Error(msg.error.message))
 				: pending.resolve(msg.result);
 		});
+	}
+
+	on(method, listener) {
+		this.listeners.set(method, listener);
 	}
 
 	send(method, params = {}) {
@@ -160,6 +168,20 @@ async function press(cdp, key) {
 		windowsVirtualKeyCode,
 		nativeVirtualKeyCode: windowsVirtualKeyCode,
 	});
+	await sleep(150);
+}
+
+async function hotkey(cdp, key, code, windowsVirtualKeyCode) {
+	for (const type of ["keyDown", "keyUp"])
+		await cdp.send("Input.dispatchKeyEvent", {
+			type,
+			key,
+			code,
+			modifiers: 1,
+			windowsVirtualKeyCode,
+			nativeVirtualKeyCode: windowsVirtualKeyCode,
+		});
+	await sleep(150);
 }
 
 async function focusOpener(cdp, selector) {
@@ -223,6 +245,108 @@ async function assertLandmarkFallback(cdp) {
 	);
 }
 
+async function showOverview(cdp) {
+	await cdp.eval("window.location.hash = 'overview'");
+	await sleep(150);
+	if (await cdp.eval("location.hash === '#welcome' || Boolean(document.querySelector('.setup-guide'))")) {
+		await waitFor(async () => cdp.eval("[...document.querySelectorAll('button')].some((button) => button.textContent.trim() === 'Skip for now')"), "synthetic setup skip control");
+		await cdp.eval(`(() => {
+			const skip = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Skip for now');
+			skip.click();
+		})()`);
+	}
+	await waitFor(async () => cdp.eval("location.hash === '#overview' && Boolean(document.querySelector('main.hub-main')) && !document.querySelector('.setup-guide')"), "synthetic overview");
+}
+
+async function checkHotkeySearch(cdp, suffix) {
+	await focusOpener(cdp, 'button.hub-search[aria-label="Search dashboard"]');
+	await cdp.eval(`(() => {
+		const input = document.querySelector('[role=dialog] input[type=search]');
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'synthetic query');
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		document.querySelector('[role=dialog] button[aria-label=Close]').focus();
+	})()`);
+	for (const [key, code, virtualKey] of [["k", "KeyK", 75], ["/", "Slash", 191]]) {
+		await hotkey(cdp, key, code, virtualKey);
+		await sleep(150);
+		assert.equal(
+			await cdp.eval("document.querySelector('[role=dialog] input[type=search]').value"),
+			"synthetic query",
+			`Repeated ${code} cleared Search ${suffix}`,
+		);
+	}
+	await press(cdp, "Escape");
+	await assertReturned(cdp, `Search button opener ${suffix}`);
+	await cdp.eval("document.querySelector('main.hub-main').focus()");
+	await sleep(150);
+	await hotkey(cdp, "k", "KeyK", 75);
+	await sleep(250);
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog] input[type=search]'))"), `fresh hotkey Search ${suffix}`);
+	assert.equal(
+		await cdp.eval("document.querySelector('[role=dialog] input[type=search]').value"),
+		"",
+		`Fresh hotkey Search kept an old query ${suffix}`,
+	);
+	await press(cdp, "Escape");
+	await assertLandmarkFocus(cdp, `hotkey Search focus ${suffix}`);
+	// From a button on the page, a hotkey goes back to that button.
+	await cdp.eval("document.querySelector('button.hub-search').focus()");
+	await hotkey(cdp, "k", "KeyK", 75);
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog] input[type=search]'))"), `Search from a page button ${suffix}`);
+	await press(cdp, "Escape");
+	await sleep(150);
+	assert.equal(
+		await cdp.eval("document.activeElement?.matches('button.hub-search')"),
+		true,
+		`Hotkey Search did not return to the page button ${suffix}`,
+	);
+}
+
+async function checkHotkeyFocus(cdp) {
+	await cdp.send("Emulation.setDeviceMetricsOverride", {
+		width: 1440,
+		height: 960,
+		deviceScaleFactor: 1,
+		mobile: false,
+	});
+	await cdp.eval(`(() => {
+		const trigger = [...document.querySelectorAll('button')].find((button) => button.getAttribute('aria-label')?.endsWith('Account and admin menu') && button.getClientRects().length);
+		trigger.focus();
+	})()`);
+	await press(cdp, "Enter");
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=menuitem]'))"), "account portal");
+	await cdp.eval("document.querySelector('[role=menuitem]').focus()");
+	await hotkey(cdp, "k", "KeyK", 75);
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog]'))"), "Search from account portal");
+	await press(cdp, "Escape");
+	await assertLandmarkFocus(cdp, "hotkey Search opened over account portal");
+
+	await cdp.eval("document.querySelector('.hub-rail nav button').focus()");
+	await hotkey(cdp, "k", "KeyK", 75);
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog]'))"), "Search from navigation");
+	await cdp.send("Emulation.setDeviceMetricsOverride", {
+		width: 402,
+		height: 874,
+		deviceScaleFactor: 1,
+		mobile: true,
+	});
+	await sleep(150);
+	await press(cdp, "Escape");
+	await assertLandmarkFocus(cdp, "hotkey Search opened over stale navigation");
+
+	await cdp.eval(`(() => {
+		const trigger = [...document.querySelectorAll('button')].find((button) => button.getAttribute('aria-label')?.endsWith('Account and admin menu') && button.getClientRects().length);
+		trigger.focus();
+	})()`);
+	await press(cdp, "Enter");
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=menuitem]'))"), "mobile account portal");
+	await cdp.eval("document.querySelector('[role=menuitem]').focus()");
+	await hotkey(cdp, "k", "KeyK", 75);
+	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog]'))"), "Search from mobile account portal");
+	await press(cdp, "Escape");
+	await assertLandmarkFocus(cdp, "hotkey Search opened over mobile account portal");
+}
+
 async function main() {
 	assert.ok(existsSync(serverEntry), `Missing ${serverEntry}; run the production build first`);
 	const temp = mkdtempSync(path.join(os.tmpdir(), "ancharr-t246-focus-"));
@@ -270,6 +394,18 @@ async function main() {
 		);
 		chrome = await launchChrome(path.join(temp, "chrome"));
 		const { cdp } = chrome;
+		const externalRequests = [];
+		cdp.on("Fetch.requestPaused", ({ requestId, request }) => {
+			const local = new URL(request.url).origin === baseUrl;
+			if (!local) externalRequests.push(request.url);
+			void cdp.send(local ? "Fetch.continueRequest" : "Fetch.failRequest", {
+				requestId,
+				...(local ? {} : { errorReason: "BlockedByClient" }),
+			});
+		});
+		await cdp.send("Fetch.enable", {
+			patterns: [{ urlPattern: "http://*/*" }, { urlPattern: "https://*/*" }],
+		});
 		await cdp.send("Page.enable");
 		await cdp.send("Runtime.enable");
 		await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -293,6 +429,7 @@ async function main() {
 		await cdp.eval("window.location.hash = 'overview'");
 		await cdp.send("Page.reload");
 		await waitFor(async () => cdp.eval("document.querySelector('main.hub-main') !== null"), "signed-in workspace");
+		await showOverview(cdp);
 
 		for (const viewport of [
 			{ width: 402, height: 874, mobile: true },
@@ -302,6 +439,7 @@ async function main() {
 				...viewport,
 				deviceScaleFactor: 1,
 			});
+			await showOverview(cdp);
 			const suffix = `${viewport.width}x${viewport.height}`;
 			await closeByEscape(cdp, 'button[aria-label="Notifications"]', `Notifications Escape ${suffix}`);
 			await closeByButton(cdp, 'button[aria-label="Notifications"]', `Notifications Close ${suffix}`);
@@ -318,6 +456,7 @@ async function main() {
 
 			await closeByEscape(cdp, 'button.hub-search[aria-label="Search dashboard"]', `Search Escape ${suffix}`);
 			await closeByButton(cdp, 'button.hub-search[aria-label="Search dashboard"]', `Search Close ${suffix}`);
+			await checkHotkeySearch(cdp, suffix);
 			// A chosen result opens its page, so the keyboard goes on there.
 			await focusOpener(cdp, 'button.hub-search[aria-label="Search dashboard"]');
 			await cdp.eval(`(() => {
@@ -370,11 +509,19 @@ async function main() {
 			await waitFor(async () => cdp.eval("!document.querySelector('[role=dialog]')"), "Add device finishing action closes dialog");
 			await assertLandmarkFocus(cdp, `Add device finishing action fallback ${suffix}`);
 		}
-		await cdp.eval("window.location.hash = 'overview'");
+		await checkHotkeyFocus(cdp);
+		await cdp.send("Emulation.setDeviceMetricsOverride", {
+			width: 1440,
+			height: 960,
+			deviceScaleFactor: 1,
+			mobile: false,
+		});
+		await showOverview(cdp);
 		await waitFor(async () => cdp.eval("document.querySelector('button[aria-label=Notifications]') !== null"), "notification trigger before disconnected fallback");
 		await assertLandmarkFallback(cdp);
+		assert.deepEqual(externalRequests, [], "External browser requests were attempted");
 
-		console.log("T246 Chromium focus checks passed at 402x874 and 1440x960.");
+		console.log("T246 Chromium focus and hotkey checks passed at 402x874 and 1440x960; external requests blocked.");
 	} finally {
 		chrome?.cdp.ws.close();
 		if (chrome?.proc.exitCode === null) chrome.proc.kill("SIGTERM");

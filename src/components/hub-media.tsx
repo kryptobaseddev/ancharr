@@ -25,6 +25,7 @@ import {
 } from "#/lib/adapters/providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { sampleDownloads } from "#/lib/routines/sample";
 import { relativeTime } from "./briefing";
 import { providersQueryRoot } from "./connections";
 import type { HubService } from "./hub-data";
@@ -74,23 +75,6 @@ const streams = [
 		app: "Jellyfin",
 		quality: "HD",
 		percent: 37,
-	},
-];
-
-export const downloads = [
-	{
-		name: "Planet Earth III",
-		app: "SABnzbd",
-		manager: "Sonarr",
-		percent: 72,
-		minutes: 12,
-	},
-	{
-		name: "The Wild Robot",
-		app: "qBittorrent",
-		manager: "Radarr",
-		percent: 38,
-		minutes: 28,
 	},
 ];
 
@@ -2445,7 +2429,7 @@ export function Queue({
 	const [changed, setChanged] = useState<string>();
 	const rows = approved
 		? [
-				...downloads,
+				...sampleDownloads,
 				{
 					name: "North Shore",
 					app: "SABnzbd",
@@ -2454,7 +2438,7 @@ export function Queue({
 					minutes: 0,
 				},
 			]
-		: downloads;
+		: sampleDownloads;
 	return (
 		<section className="hub-queue">
 			<header className="flex items-center justify-between gap-2">

@@ -12,6 +12,7 @@ import {
 import type { ReactNode } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import { saysTrouble } from "#/lib/routines/catalog";
+import { samplePoolUsage, sampleServiceState } from "#/lib/routines/sample";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import {
@@ -214,6 +215,7 @@ export function StoragePanel({
 	select: (host: HubHost) => void;
 }) {
 	const example = sample && host.id === "nas";
+	const examplePool = example ? readingCapacity(samplePoolUsage) : undefined;
 	const { disks: nasDisks, storage: nasStorage } = sample
 		? { disks: [] as ReadingItem[], storage: [] as ReadingItem[] }
 		: collectNasDriveItems(providers);
@@ -362,16 +364,21 @@ export function StoragePanel({
 					{host.statusNote || "No bay readings recorded."}
 				</p>
 			)}
-			{example ? (
+			{examplePool ? (
 				<>
 					<div className="mb-3 flex items-center justify-between text-sm font-medium">
-						<span>18.4 TB of 32 TB</span>
-						<span className="text-primary md:hidden">58%</span>
+						<span>{examplePool.text}</span>
+						<span className="text-primary md:hidden">
+							{samplePoolUsage.progress}%
+						</span>
 						<span className="hidden font-normal text-(--ancharr-secondary) md:inline">
-							13.6 TB free
+							{formatStorageBytes(
+								examplePool.totalBytes - examplePool.usedBytes,
+							)}{" "}
+							free
 						</span>
 					</div>
-					<Meter percent={57.5} />
+					<Meter percent={samplePoolUsage.progress} />
 				</>
 			) : reportedStorage.length > 0 ? (
 				<div className="space-y-3">
@@ -832,7 +839,11 @@ export function ServiceTile({
 					{container ? service.container : service.name}
 				</strong>
 				<span className="hub-caption block truncate">
-					{container ? service.name : sample ? "Online" : service.category}
+					{container
+						? service.name
+						: sample
+							? sampleServiceState.label
+							: service.category}
 				</span>
 			</span>
 		</button>

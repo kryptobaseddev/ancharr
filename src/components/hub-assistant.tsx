@@ -6,12 +6,12 @@ import {
 	KeyRound,
 	SlidersHorizontal,
 	Sparkles,
-	X,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import type { SelectedContainerLogsContext } from "#/lib/adapters/docker-logs";
 import { useOnlineStatus } from "#/lib/offline-status";
+import { HubDialogContent } from "./hub-dialog";
 import {
 	canAccessPage,
 	DESKTOP_PAGES,
@@ -794,8 +794,7 @@ export function HubAssistantBar({
 			<Dialog.Root open={dialogOpen} onOpenChange={handleDialogOpenChange}>
 				<Dialog.Portal>
 					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
-					<Dialog.Content
-						className="hub-dialog"
+					<HubDialogContent
 						onCloseAutoFocus={(event) => {
 							// Ask takes focus itself once it has the question.
 							if (handingOff.current) event.preventDefault();
@@ -842,17 +841,7 @@ export function HubAssistantBar({
 									: undefined
 							}
 						/>
-						<Dialog.Close asChild>
-							<Button
-								aria-label="Close"
-								variant="ghost"
-								size="icon"
-								className="absolute top-3 right-3 size-11"
-							>
-								<X aria-hidden />
-							</Button>
-						</Dialog.Close>
-					</Dialog.Content>
+					</HubDialogContent>
 				</Dialog.Portal>
 			</Dialog.Root>
 		</>

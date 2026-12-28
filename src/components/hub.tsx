@@ -30,7 +30,6 @@ import {
 	Settings,
 	ShieldCheck,
 	Workflow,
-	X,
 } from "lucide-react";
 import { Dialog, DropdownMenu, Tooltip } from "radix-ui";
 import {
@@ -62,8 +61,10 @@ import {
 	useSessionExpired,
 } from "#/lib/offline-snapshot";
 import { managesHub, runsServer } from "#/lib/organization-access";
+import { OrganizationChangedError } from "#/lib/owner-request";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import { isStorageHost } from "#/lib/routines/catalog";
+import { sampleServiceState } from "#/lib/routines/sample";
 import {
 	isReauthenticating,
 	useReauthenticating,
@@ -119,6 +120,7 @@ import {
 	needsAttention,
 	sampleArchive,
 } from "./hub-data";
+import { HubDialogContent } from "./hub-dialog";
 import {
 	DownloadsView,
 	MediaView,
@@ -279,6 +281,7 @@ function RailTooltip({
 /** Accessible avatar menu exposing Account and, for admins, Admin settings. */
 export function HubAccountMenu({
 	owner,
+	open,
 	accountPages,
 	activePage,
 	placement,
@@ -288,6 +291,7 @@ export function HubAccountMenu({
 	onOpenChange,
 }: {
 	owner: string;
+	open?: boolean;
 	accountPages: readonly AccountPage[];
 	activePage: HubPage;
 	placement: "rail" | "toolbar";
@@ -296,7 +300,8 @@ export function HubAccountMenu({
 	onNavigate: (page: AccountPage) => void;
 	onOpenChange?: (open: boolean) => void;
 }): ReactElement {
-	const [menuOpen, setMenuOpen] = useState(false);
+	const [menuOpenState, setMenuOpen] = useState(false);
+	const menuOpen = open ?? menuOpenState;
 	const [tooltipOpen, setTooltipOpen] = useState(false);
 	const navigatingRef = useRef(false);
 	const isAdmin = accountPages.includes("admin");
@@ -443,6 +448,7 @@ export function HubNavRail({
 	sample,
 	signedIn,
 	owner,
+	accountMenuOpen,
 	railRef,
 	toggleRef,
 	onIntent,
@@ -459,6 +465,7 @@ export function HubNavRail({
 	sample: boolean;
 	signedIn: boolean;
 	owner: string;
+	accountMenuOpen?: boolean;
 	railRef?: RefObject<HTMLElement | null>;
 	toggleRef?: RefObject<HTMLButtonElement | null>;
 	onIntent?: (page: Page) => void;
@@ -561,6 +568,7 @@ export function HubNavRail({
 					{!sample && signedIn && accountPages.length > 0 ? (
 						<HubAccountMenu
 							owner={owner}
+							open={accountMenuOpen}
 							accountPages={accountPages}
 							activePage={activePage}
 							placement="rail"
@@ -1113,17 +1121,25 @@ export function Hub() {
 	// Null when none is open to this person, such as after they were removed from it.
 	const organization = userId ? session?.access?.organization : undefined;
 	const organizationId = organization?.id;
-	const opened = useRef<{ userId: string; organizationId: string }>(undefined);
+	const manages = managesHub(session);
+	const opened = useRef<{
+		userId: string;
+		organizationId: string;
+		manages: boolean;
+	}>(undefined);
 	useEffect(() => {
 		if (!userId || !organizationId) return;
 		const before = opened.current;
-		opened.current = { userId, organizationId };
-		if (before?.userId !== userId || before.organizationId === organizationId)
+		opened.current = { userId, organizationId, manages };
+		if (
+			before?.userId !== userId ||
+			(before.organizationId === organizationId && (manages || !before.manages))
+		)
 			return;
-		// Everything on the page, and any request on its way, is another organization's.
+		// Everything on the page, and any request on its way, is another organization's, or a manager's.
 		clearPrivateOfflineSnapshot({ keepOwner: true });
 		window.location.reload();
-	}, [userId, organizationId]);
+	}, [userId, organizationId, manages]);
 	// What was read between the two sessions was refused, so ask again with the new one.
 	const wasReauthenticating = useRef(false);
 	useEffect(() => {
@@ -1136,9 +1152,12 @@ export function Hub() {
 		enabled: !!userId && !showSample && organization !== null,
 	});
 	// Both sides are undefined while signed out; never read an archive then.
+	const read = archiveQuery.data;
 	const archive =
-		userId && archiveQuery.data?.userId === userId
-			? archiveQuery.data.archive
+		userId &&
+		read?.userId === userId &&
+		(read.organizationId ?? organizationId) === organizationId
+			? read.archive
 			: undefined;
 	const knowledgeProblem =
 		archiveQuery.error instanceof KnowledgeUnavailableError
@@ -1229,7 +1248,10 @@ export function Hub() {
 	useEffect(() => {
 		if (archiveQuery.error instanceof WorkspaceUnauthorizedError)
 			expireSession();
-	}, [archiveQuery.error, expireSession]);
+		// Another tab opened another organization. The session read again moves this page there.
+		else if (archiveQuery.error instanceof OrganizationChangedError)
+			void refetch();
+	}, [archiveQuery.error, expireSession, refetch]);
 
 	// A subscription left by a session that expired while the browser was closed.
 	useEffect(() => {
@@ -1258,10 +1280,11 @@ export function Hub() {
 			if (userId && activeUserId.current === userId)
 				queryClient.setQueryData(workspaceSnapshotQuery(userId).queryKey, {
 					userId,
+					organizationId,
 					archive: next,
 				});
 		},
-		[userId, queryClient],
+		[userId, organizationId, queryClient],
 	);
 
 	async function signOut() {
@@ -1807,6 +1830,7 @@ export function Workspace({
 		useDesktopNavigation();
 	const [tabletExpanded, setTabletExpanded] = useState(false);
 	const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+	const [toolbarAccountMenuOpen, setToolbarAccountMenuOpen] = useState(false);
 	const main = useRef<HTMLElement>(null);
 	const railRef = useRef<HTMLElement>(null);
 	const railToggleRef = useRef<HTMLButtonElement>(null);
@@ -1814,6 +1838,7 @@ export function Workspace({
 	const dialogClose = useRef<HTMLButtonElement>(null);
 	const dialogInteracted = useRef(false);
 	const dialogOpener = useRef<HTMLElement | null>(null);
+	const hotkeyDialog = useRef(false);
 	/** Safari does not focus a button when it is pressed, so the opener is remembered here. */
 	const lastPressed = useRef<HTMLElement | null>(null);
 	const focusLoadedDialogControl = useCallback(
@@ -2453,9 +2478,22 @@ export function Workspace({
 				["Address", s.url],
 				["Container", s.container],
 				["Notes", s.desc],
-				["Monitoring", sample ? "Online · example" : "Inventory only"],
+				[
+					"Monitoring",
+					sample ? `${sampleServiceState.label} · example` : "Inventory only",
+				],
 			],
 		});
+	}
+
+	function openHotkeyPanel(next: "search" | "add") {
+		if (requestedPanel) return;
+		setAccountMenuOpen(false);
+		setToolbarAccountMenuOpen(false);
+		if (tabletOverlayOpen) closeTabletOverlay("main");
+		hotkeyDialog.current = true;
+		if (next === "search") setQuery("");
+		setPanel(next);
 	}
 
 	function searchResults() {
@@ -3933,6 +3971,7 @@ export function Workspace({
 				sample={sample}
 				signedIn={identified}
 				owner={owner}
+				accountMenuOpen={accountMenuOpen}
 				railRef={railRef}
 				toggleRef={railToggleRef}
 				onIntent={preloadPage}
@@ -4069,11 +4108,13 @@ export function Workspace({
 						{!sample && session && accountPages.length > 0 && (
 							<HubAccountMenu
 								owner={owner}
+								open={toolbarAccountMenuOpen}
 								accountPages={accountPages}
 								activePage={activePage}
 								placement="toolbar"
 								onIntent={preloadPage}
 								onNavigate={go}
+								onOpenChange={setToolbarAccountMenuOpen}
 							/>
 						)}
 					</div>
@@ -4252,16 +4293,9 @@ export function Workspace({
 					<SuspenseBoundary fallback={null}>
 						<WorkspaceHotkeys
 							canAddDevice={canAddDevice}
-							// A key never replaces an open dialog: it may hold a half-filled form.
-							onSearch={() => {
-								setPanel((open) => open ?? "search");
-								setQuery("");
-							}}
-							onAddDevice={() => setPanel((open) => open ?? "add")}
-							onHelp={() => {
-								setPanel((open) => open ?? "search");
-								setQuery("");
-							}}
+							onSearch={() => openHotkeyPanel("search")}
+							onAddDevice={() => openHotkeyPanel("add")}
+							onHelp={() => openHotkeyPanel("search")}
 						/>
 					</SuspenseBoundary>
 				)}
@@ -4338,8 +4372,9 @@ export function Workspace({
 			>
 				<Dialog.Portal>
 					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
-					<Dialog.Content
-						ref={dialogContent}
+					<HubDialogContent
+						scrollRef={dialogContent}
+						closeRef={dialogClose}
 						onOpenAutoFocus={() => {
 							dialogInteracted.current = false;
 							const { activeElement } = document;
@@ -4348,13 +4383,20 @@ export function Workspace({
 								activeElement !== document.body &&
 								activeElement !== main.current
 									? activeElement
-									: lastPressed.current;
+									: hotkeyDialog.current
+										? null // The button pressed last has nothing to do with it.
+										: lastPressed.current;
 						}}
 						onCloseAutoFocus={(event) => {
 							event.preventDefault();
-							dialogFocusTarget(dialogOpener.current, main.current)?.focus({
+							dialogFocusTarget(
+								dialogOpener.current,
+								main.current,
+								hotkeyDialog.current,
+							)?.focus({
 								preventScroll: true,
 							});
+							hotkeyDialog.current = false;
 						}}
 						onPointerDownCapture={() => {
 							dialogInteracted.current = true;
@@ -4364,10 +4406,10 @@ export function Workspace({
 						}}
 						className={
 							panel === "notifications"
-								? "hub-dialog notification-dialog"
+								? "notification-dialog"
 								: widePanel
-									? "hub-dialog wide"
-									: "hub-dialog"
+									? "wide"
+									: undefined
 						}
 					>
 						<ScreenStatus label={panel ? pendingLabel : undefined} />
@@ -4645,18 +4687,7 @@ export function Workspace({
 							) : null}
 							<span ref={focusLoadedDialogControl} hidden />
 						</SuspenseBoundary>
-						<Dialog.Close asChild>
-							<Button
-								ref={dialogClose}
-								aria-label="Close"
-								variant="ghost"
-								size="icon"
-								className="absolute top-3 right-3 size-11"
-							>
-								<X aria-hidden />
-							</Button>
-						</Dialog.Close>
-					</Dialog.Content>
+					</HubDialogContent>
 				</Dialog.Portal>
 			</Dialog.Root>
 		</div>

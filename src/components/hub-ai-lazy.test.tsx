@@ -278,17 +278,15 @@ it("resets the hub body boundary when the workspace or destination changes", () 
 it("keys the dialog boundary by panel and keeps Close outside the failed view", () => {
 	const dialog = outerBoundary(
 		"</Dialog.Description>",
-		"</Dialog.Content>",
+		"</HubDialogContent>",
 		'typeof panel === "object" ? panel.title : panel',
 	);
 	expect(dialog).toContain(
 		'> {panel === "notifications" ? ( <NotificationCenter',
 	);
-	expect(dialog).toContain(
-		"<span ref={focusLoadedDialogControl} hidden /> </SuspenseBoundary> <Dialog.Close asChild>",
-	);
+	// HubDialogContent adds Close itself, after everything passed to it.
 	expect(dialog).toMatch(
-		/<Dialog\.Close asChild> <Button [^>]*aria-label="Close"[^>]*>.*<\/Button> <\/Dialog\.Close>$/,
+		/<span ref=\{focusLoadedDialogControl\} hidden \/> <\/SuspenseBoundary>$/,
 	);
 });
 
@@ -349,6 +347,7 @@ const hubJson = (value: unknown) =>
 const hubOwner = (userId: string, sessionId: string) => ({
 	userId,
 	sessionId,
+	organizationId: "home",
 	ownerName: userId,
 	sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
 });

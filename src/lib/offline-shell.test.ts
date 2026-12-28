@@ -122,7 +122,7 @@ it("precaches only the explicit public offline-shell allowlist", async () => {
 it("evicts older shell caches on activate without touching unrelated caches", async () => {
 	const worker = createWorker([
 		"ancharr-shell-v1",
-		"ancharr-shell-v2",
+		"ancharr-shell-v3",
 		"other-cache",
 	]);
 	await worker.dispatch("activate");

@@ -47,6 +47,9 @@
 			!parsed.userId.trim() ||
 			typeof parsed.sessionId !== "string" ||
 			!parsed.sessionId.trim() ||
+			// Copies from before organizations were named in them could be any organization's.
+			typeof parsed.organizationId !== "string" ||
+			!parsed.organizationId.trim() ||
 			typeof parsed.ownerName !== "string" ||
 			typeof parsed.capturedAt !== "string" ||
 			typeof parsed.sessionExpiresAt !== "string" ||
@@ -341,7 +344,8 @@
 			if (
 				!latest.ok ||
 				latest.snapshot.userId !== snapshot.userId ||
-				latest.snapshot.sessionId !== snapshot.sessionId
+				latest.snapshot.sessionId !== snapshot.sessionId ||
+				latest.snapshot.organizationId !== snapshot.organizationId
 			) {
 				disposed = true;
 				onExpired(latest.ok ? "missing" : latest.reason);

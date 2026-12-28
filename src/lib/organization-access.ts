@@ -82,6 +82,9 @@ export interface OrganizationSnapshot {
 	};
 }
 
+/** On an answer with private records: the organization they are from. */
+export const ANSWERED_ORGANIZATION_HEADER = "X-Ancharr-Organization";
+
 /** The parts of the browser's session that say what its person may do. */
 interface SessionRights {
 	user: { role?: string | null; isAnonymous?: boolean | null };

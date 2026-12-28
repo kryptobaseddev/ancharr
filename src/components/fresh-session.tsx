@@ -7,7 +7,7 @@ import {
 	beginReauth,
 	endReauth,
 	isReauthenticating,
-	refuseReauth,
+	releaseReauth,
 	useWorkspaceSession,
 } from "#/lib/session-reauth";
 import { Button } from "./ui/button";
@@ -100,11 +100,11 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 		if (busy) return;
 		setBusy(true);
 		setError("");
-		if (session) beginReauth(session);
+		const hold = session ? beginReauth(session) : undefined;
 		try {
 			const result = await authClient.signIn.email({ email, password });
 			if (result.error) {
-				refuseReauth();
+				releaseReauth(hold);
 				setError(
 					result.error.message ||
 						"Sign in again to confirm this security change.",
@@ -122,6 +122,7 @@ export function FreshSessionDialog({ email, onCancel, onVerified }: Props) {
 			}
 			await finish();
 		} catch {
+			releaseReauth(hold);
 			setError(
 				"Could not verify your identity. Check the connection and retry.",
 			);

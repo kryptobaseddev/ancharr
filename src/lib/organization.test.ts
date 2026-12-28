@@ -1128,6 +1128,30 @@ it("shows no organization another's hosts, services, facts, providers, keys, act
 	}
 });
 
+it("names the organization in each knowledge answer, also after another tab opened another one", async () => {
+	const { hub, ada, cabin } = await twoOrganizations();
+	const { handleKbRequest } = await import("./kb/http.server");
+	const answered = async (format: string) => {
+		const response = await handleKbRequest(
+			hub.request(`/api/kb?format=${format}`, ada),
+		);
+		expect(response.status).toBe(200);
+		return response.headers.get("X-Ancharr-Organization");
+	};
+	for (const format of ["workspace", "devices", "export"])
+		expect(await answered(format)).toBe("home");
+	await ok(
+		await hub.call("/organization/set-active", ada, { organizationId: cabin }),
+	);
+	for (const format of ["workspace", "devices", "export"])
+		expect(await answered(format)).toBe(cabin);
+	expect(
+		(await handleKbRequest(hub.request("/api/kb", ""))).headers.has(
+			"X-Ancharr-Organization",
+		),
+	).toBe(false);
+});
+
 it("lets no organization act on another's providers, keys, proposals or subscriptions", async () => {
 	const { hub, ada, cam } = await twoOrganizations();
 	const home = await furnish(hub, ada, "homeplace");

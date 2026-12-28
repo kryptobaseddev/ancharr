@@ -65,6 +65,8 @@ function syntheticHub() {
 					fresh: boolean;
 					/** Somebody else than the owner. */
 					by?: typeof user;
+					/** Their role no longer manages the organization. */
+					viewer?: true;
 			  }
 			| undefined,
 		memberOf: ["home", "cabin"],
@@ -102,7 +104,7 @@ function syntheticHub() {
 								organization: {
 									id: session.organization,
 									name: session.organization,
-									canManage: true,
+									canManage: !session.viewer,
 								},
 							},
 						}
@@ -110,6 +112,7 @@ function syntheticHub() {
 			);
 		}
 		if (path === "/api/auth/sign-in/email") {
+			if (body.password === "unsent-password") throw new TypeError("offline");
 			if (body.password !== "synthetic-password")
 				return Response.json({ message: "Wrong password" }, { status: 401 });
 			hub.session = undefined;
@@ -137,7 +140,10 @@ function syntheticHub() {
 		if (method !== "GET" && pin !== session.organization)
 			return Response.json({}, { status: 409 });
 		if (path === "/api/kb")
-			return Response.json({ version: 1, inventory: {}, facts: [] });
+			return Response.json(
+				{ version: 1, inventory: { owner: session.organization }, facts: [] },
+				{ headers: { "X-Ancharr-Organization": session.organization } },
+			);
 		if (path === "/api/auth/list-sessions")
 			return session.fresh
 				? Response.json([
@@ -484,6 +490,92 @@ it("a refused password does not keep the page open after the session ends", asyn
 	expect(page()).not.toContain("Issue MCP key");
 });
 
+it("a password that could not be sent does not keep the page open after the session ends", async () => {
+	const hub = await open("admin", false);
+	await shows("Issue MCP key");
+	await submit({ name: "name" }, "first");
+	await shows("Confirm it’s you");
+	await submit({ id: "fresh-password" }, "unsent-password");
+	await shows("Check the connection and retry");
+	expect(page()).toContain("Issue MCP key");
+	hub.session = undefined;
+	await readSessionAgain();
+	expect(page()).not.toContain("Issue MCP key");
+});
+
+it.each([
+	["wrong", "Wrong password"],
+	["unsent-password", "Check the connection and retry"],
+])("going back from the challenge, %s keeps the page the earlier password held", async (password, problem) => {
+	const hub = await revocationAtChallenge();
+	await press("Back to password");
+	await submit({ id: "fresh-password" }, password);
+	await shows(problem);
+	await readSessionAgain();
+	expect(page()).toContain(secret);
+	expect(pin()).toBe("cabin");
+	await submit({ id: "fresh-password" }, "synthetic-password");
+	await shows("6-digit authenticator code");
+	await submit({ id: "fresh-second-factor" }, "123456");
+	await shows('Revoked \\"first\\".');
+	expect(hub.writes).toEqual(["DELETE /api/agent-keys cabin fresh"]);
+});
+
+it("only the submission that began a hold can release it", async () => {
+	const reauth = await import("#/lib/session-reauth");
+	const session = { session: { id: "s1" }, user } as unknown as Parameters<
+		typeof reauth.beginReauth
+	>[0];
+	const first = reauth.beginReauth(session);
+	const second = reauth.beginReauth(session);
+	expect(first).toBeDefined();
+	expect(second).toBeUndefined();
+	reauth.releaseReauth(second);
+	expect(reauth.isReauthenticating()).toBe(true);
+	reauth.releaseReauth(first);
+	expect(reauth.isReauthenticating()).toBe(false);
+	// A late refusal says nothing about a hold that began since.
+	const next = reauth.beginReauth(session);
+	reauth.releaseReauth(first);
+	expect(reauth.isReauthenticating()).toBe(true);
+	reauth.releaseReauth(next);
+	expect(reauth.isReauthenticating()).toBe(false);
+});
+
+const cachedWorkspace = () =>
+	client.getQueryData(["workspace-archive", user.id]);
+
+it("never takes in records of an organization another tab opened, and moves there", async () => {
+	const hub = await open("admin", true);
+	await shows("Issue MCP key");
+	const cabin = {
+		userId: user.id,
+		organizationId: "cabin",
+		archive: { version: 1, inventory: { owner: "cabin" }, facts: [] },
+	};
+	expect(cachedWorkspace()).toEqual(cabin);
+	hub.session = { id: "s1", organization: "home", fresh: true };
+	const seen: unknown[] = [];
+	const stop = client
+		.getQueryCache()
+		.subscribe(() => seen.push(cachedWorkspace()));
+	await act(async () => client.invalidateQueries());
+	await settle();
+	stop();
+	expect(JSON.stringify(seen)).not.toContain('"owner":"home"');
+	expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it("starts over when the person no longer manages the organization", async () => {
+	const hub = await open("admin", true);
+	await shows("Issue MCP key");
+	await readSessionAgain();
+	expect(reload).not.toHaveBeenCalled();
+	if (hub.session) hub.session.viewer = true;
+	await readSessionAgain();
+	expect(reload).toHaveBeenCalledTimes(1);
+});
+
 it("another person who signs in from another tab gets their own page and organization", async () => {
 	const hub = await revocationAtChallenge();
 	hub.session = {
@@ -495,5 +587,22 @@ it("another person who signs in from another tab gets their own page and organiz
 	await readSessionAgain();
 	expect(page()).not.toContain(secret);
 	expect(pin()).toBe("home");
+	expect(hub.writes).toEqual([]);
+});
+
+it("another person who signs in from another tab opens their own workspace when nothing was held", async () => {
+	const hub = await open("admin", true);
+	await settle(300);
+	expect(pin()).toBe("cabin");
+	hub.session = {
+		id: "s3",
+		organization: "home",
+		fresh: true,
+		by: { ...user, id: "other", email: "other@example.test" },
+	};
+	await readSessionAgain();
+	await settle(300);
+	expect(pin()).toBe("home");
+	expect(page()).not.toContain("Could not load your private knowledge base");
 	expect(hub.writes).toEqual([]);
 });

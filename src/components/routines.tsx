@@ -81,12 +81,12 @@ export function sampleRoutines(
 	const state = {
 		now,
 		archive,
-		providers: sampleProviders(now),
+		providers: sampleProviders(archive, now),
 		approvals: [
 			{
 				id: "sample-approval",
 				action: "restart_container",
-				target: "Example media server",
+				target: "plex",
 				expiresAt: new Date(now.getTime() + 12 * 60_000).toISOString(),
 			},
 		],

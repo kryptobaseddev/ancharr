@@ -532,6 +532,62 @@ it("joins a selected transfer only by its download ID, from either app", () => {
 	expect(collectQueueHistory([radarrFailedProvider], NOW)).toEqual([]);
 });
 
+it("keeps the manager's own error and attention beside its downloader, whose status decides pause and resume", () => {
+	const blocked = "No files found are eligible for import";
+	const manager: Provider = {
+		...sonarrLineageProvider,
+		reading: {
+			ok: true,
+			checkedAt: FRESH_AT,
+			detail: "",
+			items: [
+				{
+					id: "sonarr:queue:77",
+					name: "Synthetic blocked episode",
+					kind: "transfer",
+					status: "Import blocked",
+					detail: blocked,
+					labels: { downloadId: "NZO-1" },
+				},
+			],
+		},
+	};
+	const providers = [manager, sabProvider];
+	const { transfers, counts } = collectDownloads(providers, NOW);
+	// Both apps report nzo-1. Neither entry hides the other.
+	const reported = transfers.find(({ provider }) => provider.id === manager.id);
+	expect(reported).toMatchObject({
+		transferState: "warning",
+		item: { status: "Import blocked", detail: blocked },
+	});
+	expect(counts).toMatchObject({ active: 1, paused: 1, warning: 1 });
+	const page = renderToStaticMarkup(
+		<DownloadsView
+			model={makeModel({ isAdmin: false, providers })}
+			inspect={() => undefined}
+			onOpenRequests={() => undefined}
+			now={NOW}
+		/>,
+	);
+	expect(page).toContain("Import blocked");
+	expect(page).toContain(blocked);
+
+	const client = transfers.find(({ item }) => item.id.endsWith(":nzo-1"));
+	if (!client) throw new Error("synthetic client transfer missing");
+	for (const [status, operation] of [
+		[client.item.status, "pause"],
+		["Paused", "resume"],
+	]) {
+		expect(
+			transferControlCapability(client.provider, true, {
+				controlsEnabled: true,
+				status,
+				transferId: "nzo-1",
+			}),
+		).toMatchObject({ supported: true, operation });
+	}
+});
+
 it("enforces admin opt-in, supported-driver, and driver-specific status boundaries in transferControlCapability", () => {
 	const memberCap = transferControlCapability(sabProvider, false, {
 		controlsEnabled: true,

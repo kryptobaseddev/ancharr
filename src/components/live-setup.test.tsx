@@ -1881,6 +1881,7 @@ const jsonResponse = (value: unknown) =>
 const snapshotOwner = (userId: string, sessionId: string) => ({
 	userId,
 	sessionId,
+	organizationId: "home",
 	ownerName: userId,
 	sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
 });

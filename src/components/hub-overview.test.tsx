@@ -5,7 +5,7 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import type { ReactElement } from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import {
 	act,
 	create,
@@ -16,6 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Provider, Reading } from "#/lib/adapters/providers";
 import { Workspace } from "./hub";
 import { sampleArchive } from "./hub-data";
+import { WorkspaceHotkeys } from "./workspace-hotkeys";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const mounted: ReactTestRenderer[] = [];
@@ -786,6 +787,20 @@ it("shows the whole briefing without ever asking for an AI key, in the hub and i
 	expect(sample.text).toContain("Example records only");
 });
 
+it("tells one story on the sample overview and asks no server for it", async () => {
+	const { pageText, words, fetched } = await overview([], { sample: true });
+	expect(words("briefing-title")).toContain("All clear");
+	const text = pageText().replace(/\s+/g, " ");
+	expect(text).toContain("12 containers");
+	expect(text).toContain("18.4 TB of 32 TB");
+	expect(text).toMatch(/58 ?%/);
+	expect(text).toContain("Planet Earth III");
+	expect(text).not.toMatch(
+		/Example\.Show|91 ?%|exited|stalled|not reported by Docker/i,
+	);
+	expect(fetched).not.toHaveBeenCalled();
+});
+
 it("shows the storage device the briefing means, never another device with a problem", async () => {
 	type Hosts = NonNullable<
 		NonNullable<Props["privateArchive"]>["inventory"]["hosts"]
@@ -919,6 +934,54 @@ const named = (root: ReactTestInstance, name: string) => {
 	if (!button) throw new Error(`no button ${name}`);
 	return button;
 };
+type DialogContentProps = {
+	children?: ReactNode;
+	onOpenAutoFocus?: () => void;
+	onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+};
+const dialogContent = (view: View) => {
+	let found: DialogContentProps | undefined;
+	const visit = (node: ReactNode): void => {
+		if (found) return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if (!isValidElement<DialogContentProps>(node)) return;
+		if (node.props.onOpenAutoFocus) found = node.props;
+		else visit(node.props.children);
+	};
+	visit(dialogRoot(view).props.children);
+	if (!found) throw new Error("dialog content not found");
+	return found;
+};
+type SearchInputProps = {
+	children?: ReactNode;
+	type?: string;
+	value?: string;
+	"aria-label"?: string;
+	onChange?: (event: { target: { value: string } }) => void;
+};
+const searchInput = (view: View) => {
+	let found: SearchInputProps | undefined;
+	const visit = (node: ReactNode): void => {
+		if (found) return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		if (!isValidElement<SearchInputProps>(node)) return;
+		if (
+			node.props.type === "search" &&
+			node.props["aria-label"] === "Search dashboard"
+		)
+			found = node.props;
+		else visit(node.props.children);
+	};
+	visit(dialogContent(view).children);
+	if (!found) throw new Error("search input not found");
+	return found;
+};
 
 it("closes only the open dialog on browser Back, and opens it again on Forward", async () => {
 	for (const [sample, at, opener, title] of [
@@ -1040,4 +1103,89 @@ it("takes one wizard step back per browser Back, keeps what was typed, and never
 	await travel(view, "forward");
 	expect(nameField().props.value).not.toBe("Proof NAS");
 	expect(view.fetched).not.toHaveBeenCalled();
+});
+
+it("keeps hotkey dialogs focused on main instead of stale navigation or portal controls", async () => {
+	class TestElement {
+		isConnected = true;
+		closest(_selector: string): TestElement | null {
+			return null;
+		}
+	}
+	class TestHTMLElement extends TestElement {
+		focus = vi.fn();
+	}
+	const main = new TestHTMLElement();
+	const navigation = new TestHTMLElement();
+	navigation.closest = (selector) =>
+		selector === "button" ? navigation : null;
+	vi.stubGlobal("Element", TestElement);
+	vi.stubGlobal("HTMLElement", TestHTMLElement);
+	const view = await overview([], {
+		sample: true,
+		at: "#devices",
+		createNodeMock: ({ type }) => (type === "main" ? main : null),
+	});
+	const capture = (target: TestElement) =>
+		view.root
+			.findByProps({ className: "anchor-hub" })
+			.props.onClickCapture({ target });
+	const hotkey = async () => {
+		Object.assign(document, { activeElement: main });
+		await act(async () =>
+			view.root.findByType(WorkspaceHotkeys).props.onSearch(),
+		);
+		await settled();
+		dialogContent(view).onOpenAutoFocus?.();
+	};
+	const close = async () => {
+		const closeFocus = dialogContent(view).onCloseAutoFocus;
+		await act(async () => dialogRoot(view).props.onOpenChange(false));
+		closeFocus?.({ preventDefault() {} });
+		await settled();
+	};
+
+	const clicked = new TestElement();
+	clicked.closest = () => navigation;
+	capture(clicked);
+	await act(async () => named(view.root, "Media").props.onClick());
+	expect(main.focus).toHaveBeenCalledTimes(1);
+	await hotkey();
+	await close();
+	expect(navigation.focus).not.toHaveBeenCalled();
+	expect(main.focus).toHaveBeenCalledTimes(2);
+
+	const portalButton = new TestHTMLElement();
+	portalButton.closest = (selector) =>
+		selector === "button" || selector === ".hub-dialog" ? portalButton : null;
+	capture(portalButton);
+	await hotkey();
+	await close();
+	expect(portalButton.focus).not.toHaveBeenCalled();
+	expect(main.focus).toHaveBeenCalledTimes(3);
+});
+
+it("keeps an open Search query across repeated hotkeys and resets only a new opening", async () => {
+	const view = await overview([], { sample: true, at: "#devices" });
+	const hotkeys = () => view.root.findByType(WorkspaceHotkeys).props;
+	await act(async () => hotkeys().onSearch());
+	await settled();
+	expect(searchInput(view).value).toBe("");
+	await act(async () =>
+		searchInput(view).onChange?.({ target: { value: "nas" } }),
+	);
+	expect(searchInput(view).value).toBe("nas");
+
+	await act(async () => hotkeys().onSearch());
+	await settled();
+	expect(searchInput(view).value).toBe("nas");
+	await act(async () => hotkeys().onHelp());
+	await settled();
+	expect(searchInput(view).value).toBe("nas");
+
+	await act(async () => dialogRoot(view).props.onOpenChange(false));
+	await settled();
+	await act(async () => hotkeys().onSearch());
+	await settled();
+	expect(searchInput(view).value).toBe("");
 });

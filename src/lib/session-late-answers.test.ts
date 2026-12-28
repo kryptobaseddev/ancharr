@@ -14,6 +14,7 @@ const signIn = (userId: string) =>
 	setActiveSnapshotOwner({
 		userId,
 		sessionId: `session-${userId}`,
+		organizationId: "home",
 		ownerName: userId,
 		sessionExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
 	});

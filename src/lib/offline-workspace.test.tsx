@@ -33,6 +33,7 @@ import { NetworkProfileSetup } from "#/components/network-profile-form";
 import { ProviderSettings } from "#/components/provider-settings";
 import { PushSettings } from "#/components/push-settings";
 import {
+	ownerPrivateQueryKeys,
 	PwaManager,
 	purgeExpiredOwnerWorkspace,
 } from "#/components/pwa-manager";
@@ -76,7 +77,7 @@ import {
 	OfflineWriteBlockedError,
 	setOnlineStatusForTests,
 } from "#/lib/offline-status";
-import { sessionRequest } from "#/lib/owner-request";
+import { OrganizationChangedError, sessionRequest } from "#/lib/owner-request";
 import {
 	clearBrowserPush,
 	savePushEvents,
@@ -94,7 +95,10 @@ const pwaAuth = vi.hoisted(() => ({
 			role: string;
 		};
 		session: { id: string; expiresAt: string };
-		access: { canManageUsers: boolean };
+		access: {
+			canManageUsers: boolean;
+			organization?: { id: string; canManage: boolean } | null;
+		};
 	},
 	refetch: vi.fn(async () => undefined),
 }));
@@ -247,6 +251,12 @@ const syntheticProviders: Provider[] = [
 		updatedAt: "2026-01-01T00:00:00Z",
 	},
 ];
+
+/** The hub names the organization whose records it answers with. */
+const workspaceAnswer = (archive: KnowledgeArchive, organization = "home") =>
+	Response.json(archive, {
+		headers: { "X-Ancharr-Organization": organization },
+	});
 
 function createMemoryStorage(): Storage {
 	const store = new Map<string, string>();
@@ -461,15 +471,12 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a-1",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: sessionExpiry,
 		});
-		globalThis.fetch = vi.fn(
-			async () =>
-				new Response(JSON.stringify(syntheticArchiveA), {
-					status: 200,
-					headers: { "Content-Type": "application/json" },
-				}),
+		globalThis.fetch = vi.fn(async () =>
+			workspaceAnswer(syntheticArchiveA),
 		) as typeof fetch;
 
 		const client = new QueryClient();
@@ -506,6 +513,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			role: "owner",
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			capturedAt: new Date(now).toISOString(),
 			sessionExpiresAt: futureSessionExpiry(),
@@ -547,6 +555,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			{
 				userId: "owner-a",
 				sessionId: "sess-short",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: shortSessionExpiry,
 			},
@@ -581,6 +590,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			{
 				userId: "owner-a",
 				sessionId: "sess-long",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: sevenDayExpiry,
 			},
@@ -610,6 +620,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			{
 				userId: "owner-a",
 				sessionId: "sess-expired",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: new Date(baseNow - 1000).toISOString(),
 			},
@@ -629,6 +640,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: futureSessionExpiry(),
 		});
@@ -650,6 +662,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: futureSessionExpiry(),
 		});
@@ -687,6 +700,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 			mediaRequestsQueryKey("owner-a"),
 			downloadsControlQueryKey("owner-a"),
 			tailscaleTaggingCapabilityQueryKey("owner-a"),
+			["scene-control", "owner-a"] as const,
 		];
 		const otherOwnerKeys = [
 			deviceCollectionQueryKey("owner-b"),
@@ -736,9 +750,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 
 		// Even when the underlying fetches still resolve after expiry cleanup,
 		// neither TanStack Query cache nor localStorage snapshot may be repopulated.
-		resolveSlowFetch(
-			new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
-		);
+		resolveSlowFetch(workspaceAnswer(syntheticArchiveA));
 		resolveTagCapability({ supported: true });
 		resolveDeviceCollection(syntheticArchiveA.inventory.hosts ?? []);
 		await Promise.all([pending, pendingTagCapability, pendingDeviceCollection]);
@@ -762,6 +774,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a-signout",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: futureSessionExpiry(),
 		});
@@ -782,9 +795,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		globalThis.fetch = vi.fn(
 			async () => new Response(null, { status: 401 }),
 		) as typeof fetch;
-		lateAnswer(
-			new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
-		);
+		lateAnswer(workspaceAnswer(syntheticArchiveA));
 		await signOutPending;
 		expect(
 			signOutClient.getQueryData(workspaceSnapshotQuery("owner-a").queryKey),
@@ -795,6 +806,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: futureSessionExpiry(),
 		});
@@ -809,6 +821,7 @@ describe("T240 private offline snapshot lifecycle & isolation", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-b",
 			sessionId: "sess-b",
+			organizationId: "home",
 			ownerName: "Owner B",
 			sessionExpiresAt: futureSessionExpiry(),
 		});
@@ -945,7 +958,10 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				role: "admin",
 			},
 			session: { id: "sess-a", expiresAt: futureSessionExpiry() },
-			access: { canManageUsers: true },
+			access: {
+				canManageUsers: true,
+				organization: { id: "home", canManage: true },
+			},
 		};
 		const tree = await mountManager(new QueryClient());
 		try {
@@ -984,7 +1000,10 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				role: "admin",
 			},
 			session: { id: "sess-a", expiresAt: futureSessionExpiry() },
-			access: { canManageUsers: true },
+			access: {
+				canManageUsers: true,
+				organization: { id: "home", canManage: true },
+			},
 		};
 		const client = new QueryClient();
 		const queryKey = ["providers", "owner-a"] as const;
@@ -1021,6 +1040,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: futureSessionExpiry(),
 		});
@@ -1061,6 +1081,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 		admin: boolean,
 		session: string,
 		ms: number,
+		organization = "home",
 	) => ({
 		user: {
 			id,
@@ -1072,7 +1093,10 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 			id: session,
 			expiresAt: new Date(Date.now() + ms).toISOString(),
 		},
-		access: { canManageUsers: admin },
+		access: {
+			canManageUsers: admin,
+			organization: { id: organization, canManage: admin },
+		},
 	});
 
 	describe.each([
@@ -1095,9 +1119,8 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				});
 		}
 		beforeEach(async () => {
-			globalThis.fetch = vi.fn(
-				async () =>
-					new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
+			globalThis.fetch = vi.fn(async () =>
+				workspaceAnswer(syntheticArchiveA),
 			) as typeof fetch;
 			client = new QueryClient();
 		});
@@ -1186,12 +1209,16 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				id: "sess-a",
 				expiresAt: new Date(now + 7 * 24 * 60 * 60_000).toISOString(),
 			},
-			access: { canManageUsers: true },
+			access: {
+				canManageUsers: true,
+				organization: { id: "home", canManage: true },
+			},
 		};
 		const client = new QueryClient();
 		const query = workspaceSnapshotQuery("owner-a");
 		client.setQueryData(query.queryKey, {
 			userId: "owner-a",
+			organizationId: "home",
 			archive: syntheticArchiveA,
 		});
 		let tree: ReactTestRenderer | undefined;
@@ -1205,6 +1232,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 			expect(readPrivateOfflineSnapshot()).toBeNull();
 			expect(client.getQueryData(query.queryKey)).toEqual({
 				userId: "owner-a",
+				organizationId: "home",
 				archive: syntheticArchiveA,
 			});
 			expect(getActiveSnapshotOwner()?.sessionId).toBe("sess-a");
@@ -1244,12 +1272,16 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				id: "sess-member-a",
 				expiresAt: new Date(now + 1_000).toISOString(),
 			},
-			access: { canManageUsers: false },
+			access: {
+				canManageUsers: false,
+				organization: { id: "home", canManage: false },
+			},
 		};
 		const client = new QueryClient();
 		const query = workspaceSnapshotQuery("member-a");
 		client.setQueryData(query.queryKey, {
 			userId: "member-a",
+			organizationId: "home",
 			archive: syntheticArchiveA,
 		});
 		let tree: ReactTestRenderer | undefined;
@@ -1275,7 +1307,10 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				role: "admin",
 			},
 			session: { id: "sess-a", expiresAt: futureSessionExpiry() },
-			access: { canManageUsers: true },
+			access: {
+				canManageUsers: true,
+				organization: { id: "home", canManage: true },
+			},
 		};
 		const client = new QueryClient();
 		const tree = await mountManager(client);
@@ -1299,9 +1334,7 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				globalThis.fetch = vi.fn(
 					async () => new Response(null, { status: 401 }),
 				) as typeof fetch;
-				resolveRead(
-					new Response(JSON.stringify(syntheticArchiveA), { status: 200 }),
-				);
+				resolveRead(workspaceAnswer(syntheticArchiveA));
 				await pending;
 			});
 
@@ -1312,11 +1345,172 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 		}
 	});
 
+	describe("the same person in the same session", () => {
+		const week = 7 * 24 * 60 * 60_000;
+		const mine = (organization: string, manages = true) =>
+			account("owner-a", manages, "sess-a", week, organization);
+		const query = workspaceSnapshotQuery("owner-a");
+		let client: QueryClient;
+		let tree: ReactTestRenderer;
+		const stored = () =>
+			window.localStorage.getItem(PRIVATE_OFFLINE_SNAPSHOT_KEY);
+		async function become(next: typeof pwaAuth.current) {
+			pwaAuth.current = next;
+			await act(async () => {
+				tree.update(app(client));
+			});
+		}
+		const privateKeys = ownerPrivateQueryKeys("owner-a");
+
+		beforeEach(async () => {
+			client = new QueryClient();
+			for (const key of privateKeys)
+				client.setQueryData(key, { scopedTo: "home" });
+			client.setQueryData(query.queryKey, {
+				userId: "owner-a",
+				organizationId: "home",
+				archive: syntheticArchiveA,
+			});
+			client.setQueryData(["scene-control", "owner-b"], "kept");
+			pwaAuth.current = mine("home");
+			tree = await mountManager(client);
+			expect(readPrivateOfflineSnapshot()?.organizationId).toBe("home");
+		});
+		afterEach(async () => {
+			await act(async () => tree.unmount());
+			client.clear();
+		});
+
+		it.each([
+			["switches organization", () => mine("cabin")],
+			[
+				"is removed from the organization",
+				() => ({
+					...mine("home"),
+					access: { canManageUsers: false, organization: null },
+				}),
+			],
+			["no longer manages the organization", () => mine("home", false)],
+		])("%s: every private query and the offline copy go", async (_, next) => {
+			const saves = vi.spyOn(window.localStorage, "setItem");
+			await become(next());
+			for (const key of privateKeys)
+				expect(client.getQueryData(key), key.join()).toBeUndefined();
+			expect(client.getQueryData(["scene-control", "owner-b"])).toBe("kept");
+			expect(stored()).toBeNull();
+			expect(saves).not.toHaveBeenCalled();
+		});
+
+		it("saves the new organization's records only after the old ones are gone", async () => {
+			let answerLate!: (response: Response) => void;
+			globalThis.fetch = vi.fn(
+				() =>
+					new Promise<Response>((resolve) => {
+						answerLate = resolve;
+					}),
+			) as typeof fetch;
+			const late = client
+				.query({ ...query, staleTime: 0 })
+				.catch(() => undefined);
+			await become(mine("cabin"));
+			answerLate(workspaceAnswer(syntheticArchiveA));
+			await late;
+			expect(client.getQueryData(query.queryKey)).toBeUndefined();
+			expect(stored()).toBeNull();
+
+			globalThis.fetch = vi.fn(async () =>
+				workspaceAnswer(syntheticArchiveB, "cabin"),
+			) as typeof fetch;
+			await act(async () => {
+				await client.query(query);
+			});
+			expect(readPrivateOfflineSnapshot()).toMatchObject({
+				organizationId: "cabin",
+				inventory: { hosts: [{ name: "Beta NAS" }] },
+			});
+			expect(stored()).not.toContain("Alpha NAS");
+		});
+
+		it("keeps everything when only the session's end moves", async () => {
+			await become(account("owner-a", true, "sess-a", 2 * week));
+			expect(client.getQueryData(["scene-control", "owner-a"])).toEqual({
+				scopedTo: "home",
+			});
+			expect(readPrivateOfflineSnapshot()?.organizationId).toBe("home");
+		});
+
+		it("refuses an answer from an organization this page does not show yet", async () => {
+			globalThis.fetch = vi.fn(async () =>
+				workspaceAnswer(syntheticArchiveB, "cabin"),
+			) as typeof fetch;
+			await expect(
+				client.query({ ...query, staleTime: 0 }),
+			).rejects.toBeInstanceOf(OrganizationChangedError);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			await expect(requestKnowledge("?format=export")).rejects.toBeInstanceOf(
+				OrganizationChangedError,
+			);
+			expect(client.getQueryData(query.queryKey)).toMatchObject({
+				organizationId: "home",
+				archive: syntheticArchiveA,
+			});
+			expect(stored()).not.toContain("Beta NAS");
+		});
+
+		it.each([
+			["cabin"],
+			[undefined],
+		])("never saves cached records labelled %s", async (organizationId) => {
+			await act(async () => {
+				client.setQueryData(query.queryKey, {
+					userId: "owner-a",
+					organizationId,
+					archive: syntheticArchiveB,
+				});
+			});
+			expect(stored()).not.toContain("Beta NAS");
+		});
+
+		it("does not take over a copy another tab saved for another organization", async () => {
+			const other = JSON.stringify({
+				...JSON.parse(stored() ?? "{}"),
+				organizationId: "cabin",
+			});
+			await act(async () => {
+				window.localStorage.setItem(PRIVATE_OFFLINE_SNAPSHOT_KEY, other);
+				fireWindow("storage", {
+					key: PRIVATE_OFFLINE_SNAPSHOT_KEY,
+					newValue: other,
+				});
+			});
+			expect(readPrivateOfflineSnapshot()).toBeNull();
+			expect(stored()).toBe(other);
+			// A page that opens in another organization than the stored copy's removes it.
+			resetOwnerOnly();
+			expect(stored()).toBeNull();
+		});
+
+		/** What a new page load does with the copy it finds. */
+		function resetOwnerOnly() {
+			const found = stored() ?? "";
+			resetOfflineSnapshotStateForTests();
+			window.localStorage.setItem(PRIVATE_OFFLINE_SNAPSHOT_KEY, found);
+			setActiveSnapshotOwner({
+				userId: "owner-a",
+				sessionId: "sess-a",
+				organizationId: "home",
+				ownerName: "Owner A",
+				sessionExpiresAt: futureSessionExpiry(),
+			});
+		}
+	});
+
 	it("completes owner B pending read after owner A archive removal", async () => {
 		const client = new QueryClient();
 		const archiveA = workspaceSnapshotQuery("owner-a");
 		client.setQueryData(archiveA.queryKey, {
 			userId: "owner-a",
+			organizationId: "home",
 			archive: syntheticArchiveA,
 		});
 		pwaAuth.current = {
@@ -1327,7 +1521,10 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				role: "admin",
 			},
 			session: { id: "sess-b", expiresAt: futureSessionExpiry() },
-			access: { canManageUsers: true },
+			access: {
+				canManageUsers: true,
+				organization: { id: "home", canManage: true },
+			},
 		};
 		const tree = await mountManager(client);
 		let resolveRead!: (response: Response) => void;
@@ -1345,14 +1542,13 @@ describe("T240 cross-tab sign-out and account-switch races", () => {
 				client.removeQueries({ queryKey: archiveA.queryKey });
 			});
 			await act(async () => {
-				resolveRead(
-					new Response(JSON.stringify(syntheticArchiveB), { status: 200 }),
-				);
+				resolveRead(workspaceAnswer(syntheticArchiveB));
 				await pending;
 			});
 
 			expect(client.getQueryData(archiveB.queryKey)).toEqual({
 				userId: "owner-b",
+				organizationId: "home",
 				archive: syntheticArchiveB,
 			});
 			expect(readPrivateOfflineSnapshot()?.userId).toBe("owner-b");
@@ -1398,6 +1594,7 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			{
 				userId: "owner-a",
 				sessionId: "sess-a",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: sessionExpiry,
 			},
@@ -1444,6 +1641,7 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			{
 				userId: "owner-a",
 				sessionId: "sess-a",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: new Date(now + 7 * 24 * 60 * 60_000).toISOString(),
 			},
@@ -1481,6 +1679,7 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			role: "owner",
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			capturedAt: new Date(now).toISOString(),
 			sessionExpiresAt: futureSessionExpiry(),
@@ -1529,6 +1728,7 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			{
 				userId: "owner-a",
 				sessionId: "sess-a",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: new Date(t0 + 30_000).toISOString(),
 			},
@@ -1568,6 +1768,7 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			role: "owner",
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			capturedAt: new Date(now - 10_000).toISOString(),
 			sessionExpiresAt: new Date(now + 60_000).toISOString(),
@@ -1583,6 +1784,9 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			{ ...validBase, role: "member" },
 			// Missing sessionId
 			{ ...validBase, sessionId: "" },
+			// Saved before snapshots named their organization, or without a usable one
+			{ ...validBase, organizationId: undefined },
+			{ ...validBase, organizationId: " " },
 			// Tampered expiresAt extending past Better Auth sessionExpiresAt
 			{
 				...validBase,
@@ -1616,12 +1820,46 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 		}
 	});
 
+	it("closes the static offline page when another organization's snapshot replaces its own", () => {
+		const now = Date.parse("2026-12-27T10:00:00.000Z");
+		const save = (organizationId: string, archive: KnowledgeArchive) => {
+			setActiveSnapshotOwner(
+				{
+					userId: "owner-a",
+					sessionId: "sess-a",
+					organizationId,
+					ownerName: "Owner A",
+					sessionExpiresAt: new Date(now + 60 * 60_000).toISOString(),
+				},
+				now,
+			);
+			expect(
+				savePrivateOfflineSnapshot(
+					beginPrivateSnapshotRead("owner-a"),
+					archive,
+					new Date(now).toISOString(),
+					now,
+				),
+			).toBe(true);
+		};
+		save("home", syntheticArchiveA);
+		const fallback = runStaticOfflineFallback({
+			storage: window.localStorage,
+			now: () => now,
+		});
+		expect(fallback.root.textContent).toContain("Alpha NAS");
+		save("cabin", syntheticArchiveB);
+		fallback.fireWindow("focus");
+		expect(fallback.root.textContent).not.toContain("Alpha NAS");
+	});
+
 	it("clears static offline fallback immediately on sign-out and isolates cross-account switches", () => {
 		const now = Date.parse("2026-12-27T10:00:00.000Z");
 		setActiveSnapshotOwner(
 			{
 				userId: "owner-a",
 				sessionId: "sess-a",
+				organizationId: "home",
 				ownerName: "Owner A",
 				sessionExpiresAt: new Date(now + 60 * 60_000).toISOString(),
 			},
@@ -1653,6 +1891,7 @@ describe("T240 static offline fallback page (public/offline-workspace.js) auth, 
 			{
 				userId: "owner-b",
 				sessionId: "sess-b",
+				organizationId: "home",
 				ownerName: "Owner B",
 				sessionExpiresAt: new Date(now + 60 * 60_000).toISOString(),
 			},
@@ -1736,6 +1975,7 @@ describe("T240 offline write suppression (transport + UI)", () => {
 		setActiveSnapshotOwner({
 			userId: "owner-a",
 			sessionId: "sess-a",
+			organizationId: "home",
 			ownerName: "Owner A",
 			sessionExpiresAt: futureSessionExpiry(),
 		});

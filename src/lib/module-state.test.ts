@@ -104,6 +104,8 @@ const allowed: Record<string, string> = {
 		"browser-only; the session this page keeps during a second-factor challenge, ten minutes at most",
 	"lib/session-reauth.ts ended":
 		"browser-only; whether the hub said the held session is over",
+	"lib/session-reauth.ts lastUser":
+		"browser-only; whose session this page last saw, so another person does not get their pin",
 	"lib/session-reauth.ts stopWatching":
 		"browser-only; removes the listeners of the held page",
 	"lib/session-reauth.ts listeners":
