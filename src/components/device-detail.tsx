@@ -11,7 +11,6 @@ import {
 	X,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { matchDeviceProviders, matchNasProviders } from "#/lib/adapters/match";
 import type { Driver, Provider, Vitals } from "#/lib/adapters/providers";
 import {
 	type DeviceAt,
@@ -22,6 +21,7 @@ import {
 import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { matchDeviceProviders, matchNasProviders } from "#/lib/match-providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { saysTrouble } from "#/lib/routines/catalog";
 import { connectionHealth } from "./connection-health";

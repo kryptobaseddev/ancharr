@@ -1,4 +1,4 @@
-import type { Driver, Provider } from "./providers";
+import type { Driver, Provider } from "#/lib/adapters/providers";
 
 /** Where a device is recorded. */
 interface At {

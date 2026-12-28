@@ -1,6 +1,6 @@
-import { matchNasProviders } from "#/lib/adapters/match";
 import type { Provider } from "#/lib/adapters/providers";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { matchNasProviders } from "#/lib/match-providers";
 import { saysTrouble } from "#/lib/routines/catalog";
 import type { HubHost, HubService } from "./hub-data";
 import { freshnessText, groupNasItems, nasFreshness } from "./nas-readings";

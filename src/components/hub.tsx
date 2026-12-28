@@ -46,7 +46,6 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { matchNasProviders } from "#/lib/adapters/match";
 import { type AuthSession, authClient } from "#/lib/auth-client";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isUnconfirmed, unconfirmedLabel } from "#/lib/kb/unconfirmed";
@@ -56,6 +55,7 @@ import {
 	WorkspaceUnauthorizedError,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
+import { matchNasProviders } from "#/lib/match-providers";
 import { dropOAuthRequest, readOAuthRequest } from "#/lib/oauth-request";
 import {
 	clearPrivateOfflineSnapshot,

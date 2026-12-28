@@ -1,4 +1,3 @@
-import { matchNasProviders } from "#/lib/adapters/match";
 import {
 	type Driver,
 	driverLabels,
@@ -11,6 +10,7 @@ import { type CuratorJob, curatorJobs } from "#/lib/curator/types";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isBehindProxy } from "#/lib/kb/named-service";
 import { isUnconfirmed } from "#/lib/kb/unconfirmed";
+import { matchNasProviders } from "#/lib/match-providers";
 
 /**
  * Built-in routines: deterministic checks over state Ancharr already holds.

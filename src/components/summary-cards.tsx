@@ -1,5 +1,5 @@
-import { matchDeviceProviders, matchNasProviders } from "#/lib/adapters/match";
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
+import { matchDeviceProviders, matchNasProviders } from "#/lib/match-providers";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import { DriverIcon } from "./connections";

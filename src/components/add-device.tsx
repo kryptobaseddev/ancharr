@@ -8,11 +8,11 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { matchNasProviders } from "#/lib/adapters/match";
 import type { Provider } from "#/lib/adapters/providers";
 import { type Infer, ipv4Pattern, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import { matchNasProviders } from "#/lib/match-providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import {
