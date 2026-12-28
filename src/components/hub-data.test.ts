@@ -18,6 +18,10 @@ it("keeps the statically typed sample archive valid", () => {
 it("flags an exact warning status on the host, a volume or a drive, in any case", () => {
 	expect(needsAttention(host({ status: "warning" }))).toBe(true);
 	expect(needsAttention(host({ status: " WARNING " }))).toBe(true);
+	for (const status of ["Missing", "SMART: failing", "Predictive failure"])
+		expect(needsAttention(host({ drives: [{ bay: "Bay 1", status }] }))).toBe(
+			true,
+		);
 	expect(
 		needsAttention(host({ volumes: [{ name: "Pool 1", state: "Warning" }] })),
 	).toBe(true);

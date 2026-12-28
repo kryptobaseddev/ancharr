@@ -38,6 +38,7 @@ it("authorizes KB routes from real Better Auth cookies by role, origin and ban s
 					"Content-Type": "application/json",
 					Origin: origin,
 					Cookie: cookie,
+					"X-Ancharr-Expected-Organization": "home",
 				},
 				body: JSON.stringify(body),
 			}),
@@ -46,6 +47,7 @@ it("authorizes KB routes from real Better Auth cookies by role, origin and ban s
 		const headers = new Headers({
 			"Content-Type": "application/json",
 			Cookie: cookie,
+			"X-Ancharr-Expected-Organization": "home",
 		});
 		if (from) headers.set("Origin", from);
 		return handleKbRequest(

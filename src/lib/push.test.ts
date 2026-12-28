@@ -103,7 +103,10 @@ async function setup() {
 		} = {},
 	) {
 		const headers = new Headers();
-		if (options.cookie) headers.set("Cookie", options.cookie);
+		if (options.cookie) {
+			headers.set("Cookie", options.cookie);
+			headers.set("X-Ancharr-Expected-Organization", "home");
+		}
 		if (options.body !== undefined || options.rawBody !== undefined) {
 			headers.set("Content-Type", "application/json");
 		}

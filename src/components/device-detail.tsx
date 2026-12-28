@@ -50,7 +50,7 @@ type Inventory = KnowledgeArchive["inventory"];
 type Fact = KnowledgeArchive["facts"][number];
 
 const WARNING_TEXT =
-	/degraded|removed|failed|offline|fault|critical|unhealthy|^\s*warning\s*$/i;
+	/degraded|removed|missing|failed|\bfailing\b|predictive failure|offline|fault|critical|unhealthy|^\s*warning\s*$/i;
 
 export {
 	type DeviceDetailSource,
