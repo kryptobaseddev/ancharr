@@ -86,7 +86,12 @@ const transfer = {
 
 async function overview(
 	providers: Provider[] | "error",
-	{ role = "admin" as "admin" | "user", sample = false, at = "#overview" } = {},
+	{
+		role = "admin" as "admin" | "user",
+		sample = false,
+		at = "#overview",
+		archive = sampleArchive as Props["privateArchive"],
+	} = {},
 ) {
 	let hash = at;
 	const location = {
@@ -138,7 +143,7 @@ async function overview(
 			<QueryClientProvider client={client}>
 				<Workspace
 					session={session(role)}
-					privateArchive={sampleArchive}
+					privateArchive={archive}
 					sample={sample}
 					onSample={vi.fn()}
 					onArchive={vi.fn()}
@@ -198,12 +203,21 @@ async function overview(
 					.map(textOf)
 					.join(" ");
 	const storageText = () => {
+		const wrapped = shown.root.findAll(
+			({ type, props }) =>
+				type === "div" &&
+				String(props.className ?? "").includes("storage-panel-with-free"),
+		)[0];
 		const panel = shown.root.findAll(
 			({ type, props }) =>
 				type === "section" &&
 				String(props.className ?? "").includes("storage-panel"),
 		)[0];
-		return panel ? textOf(panel).replace(/\s+/g, " ").trim() : "";
+		return wrapped || panel
+			? textOf(wrapped ?? panel)
+					.replace(/\s+/g, " ")
+					.trim()
+			: "";
 	};
 	const back = () =>
 		shown.root.findAll(
@@ -217,6 +231,16 @@ async function overview(
 				typeof type === "string" &&
 				String(props["aria-label"] ?? "").startsWith("Transfer details for"),
 		)[0]?.props["aria-label"];
+	const networkSubtitle = () => {
+		const node = shown.root.findAll(
+			({ props }) => props["data-network-subtitle"] !== undefined,
+		)[0];
+		return node ? textOf(node).replace(/\s+/g, " ").trim() : undefined;
+	};
+	const buttonTexts = () =>
+		shown.root
+			.findAllByType("button")
+			.map((button) => textOf(button).replace(/\s+/g, " ").trim());
 	return {
 		words,
 		press,
@@ -226,6 +250,8 @@ async function overview(
 		storageText,
 		back,
 		selectedTransfer,
+		networkSubtitle,
+		buttonTexts,
 	};
 }
 const playing = "overview-playing";
@@ -378,13 +404,67 @@ it("shows matched NAS capacity and bay temperatures on the signed-in overview, o
 	const view = await overview([nasExport]);
 	const text = view.storageText();
 	expect(text).toContain("18.4 TB of 32 TB");
+	expect(text).toContain("13.6 TB free");
 	expect(text).toContain("58 %");
 	expect(text).toContain("36 °");
 
 	const empty = await overview([]);
 	const emptyText = empty.storageText();
 	expect(emptyText).not.toContain(" of ");
+	expect(emptyText).not.toContain("free");
 	expect(emptyText).not.toContain("°");
+});
+
+it("shows the recorded network zone and adds services from signed-in Devices only", async () => {
+	const network = await overview([], { at: "#network" });
+	expect(network.networkSubtitle()).toBe("Home network · home.example");
+
+	const inventory = { ...sampleArchive.inventory };
+	delete inventory.domain;
+	const noZone = await overview([], {
+		at: "#network",
+		archive: { ...sampleArchive, inventory },
+	});
+	expect(noZone.networkSubtitle()).toBe("Home network");
+
+	const devices = await overview([], { at: "#devices" });
+	expect(devices.buttonTexts()).toContain("Add service");
+	const member = await overview([], { at: "#devices", role: "user" });
+	expect(member.buttonTexts()).not.toContain("Add service");
+
+	const sampleDevices = await overview([], { at: "#devices", sample: true });
+	expect(sampleDevices.buttonTexts()).not.toContain("Add service");
+	const sampleNetwork = await overview([], { at: "#network", sample: true });
+	expect(sampleNetwork.networkSubtitle()).toBeUndefined();
+});
+
+it("shows the saved connection-check interval on Overview, including when checks are off", async () => {
+	const archive: Props["privateArchive"] = {
+		version: 1,
+		inventory: { domain: "lab.example" },
+		facts: [],
+	};
+	const provider = connection("technitium", "Private DNS", { items: [] });
+	const scheduled = await overview(
+		[
+			{
+				...provider,
+				schedule: {
+					intervalMinutes: 15,
+					nextAt: new Date().toISOString(),
+					failures: 0,
+				},
+			},
+		],
+		{ archive },
+	);
+	expect(scheduled.words("network-adapters")).toContain(
+		"Connection checks · Every 15 minutes",
+	);
+	const unscheduled = await overview([provider], { archive });
+	expect(unscheduled.words("network-adapters")).toContain(
+		"Automatic connection checks off",
+	);
 });
 
 it("offers one way back on phone subpages, and leaves device details its own", async () => {

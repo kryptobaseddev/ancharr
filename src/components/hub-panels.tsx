@@ -395,6 +395,13 @@ export function StoragePanel({
 											}
 										>
 											{pct}%
+											{cap && (
+												<span className="hidden font-normal text-(--ancharr-secondary) md:inline">
+													{" · "}
+													{formatStorageBytes(cap.totalBytes - cap.usedBytes)}{" "}
+													free
+												</span>
+											)}
 										</span>
 									)}
 								</div>
@@ -457,6 +464,7 @@ function currentTraffic(providers: Provider[], now: number) {
 							download: current.reduce((sum, rate) => sum + rate.download, 0),
 							at,
 							source: provider.name,
+							history: providerTrafficHistory(provider),
 							systems: current.length,
 							old:
 								connectionHealth(provider, now).state !== "ok" ||
@@ -468,6 +476,156 @@ function currentTraffic(providers: Provider[], now: number) {
 		.sort((a, b) => b.at - a.at)[0];
 }
 
+interface TrafficHistory {
+	at: number;
+	points: { upload: number | null; download: number | null }[];
+}
+
+const decodeNetworkHistory = (raw?: string): (number | null)[] | undefined => {
+	if (!raw || !/^(?:[0-9a-f]{2}){60}$/.test(raw)) return undefined;
+	return Array.from({ length: 60 }, (_, index) => {
+		const value = Number.parseInt(raw.slice(index * 2, index * 2 + 2), 16);
+		if (value === 255) return null;
+		return value === 0 ? 0 : 2 ** (value / 7) - 1;
+	});
+};
+
+function providerTrafficHistory(
+	provider: Provider,
+): TrafficHistory | undefined {
+	if (provider.driver !== "beszel" || !provider.reading?.ok) return undefined;
+	const histories = provider.reading.items.flatMap(({ labels }) => {
+		const at = Date.parse(labels?.networkHistoryAt ?? "");
+		const upload = decodeNetworkHistory(labels?.networkUploadHistory);
+		const download = decodeNetworkHistory(labels?.networkDownloadHistory);
+		return Number.isFinite(at) && upload && download
+			? [{ at, upload, download }]
+			: [];
+	});
+	const latest = histories.sort((a, b) => b.at - a.at)[0];
+	if (!latest) return undefined;
+	const points: TrafficHistory["points"] = Array.from({ length: 60 }, () => ({
+		upload: null,
+		download: null,
+	}));
+	const systems = histories
+		.filter(({ at }) => at === latest.at)
+		.map((history) => {
+			const last =
+				59 - [...history.upload].reverse().findIndex((value) => value !== null);
+			// Up to five minutes behind it still counts as running, as in the speed above.
+			return { ...history, last: last >= 54 ? 59 : last };
+		});
+	points.forEach((point, index) => {
+		// A computer that went off leaves the sum; one that only missed a minute makes it a gap.
+		const running = systems.filter(({ last }) => last >= index);
+		if (
+			!running.length ||
+			running.some(({ upload }) => typeof upload[index] !== "number")
+		)
+			return;
+		point.upload = running.reduce((sum, s) => sum + (s.upload[index] ?? 0), 0);
+		point.download = running.reduce(
+			(sum, s) => sum + (s.download[index] ?? 0),
+			0,
+		);
+	});
+	return points.some(({ upload }) => upload !== null)
+		? { at: latest.at, points }
+		: undefined;
+}
+
+function historyPaths(
+	points: TrafficHistory["points"],
+	key: "upload" | "download",
+	max: number,
+) {
+	const paths: string[] = [];
+	let path = "";
+	let last = "";
+	const finish = () => {
+		if (!path) return;
+		paths.push(path.includes("L") ? path : `${path}L${last}`);
+		path = "";
+	};
+	points.forEach((point, index) => {
+		const value = point[key];
+		if (value === null) {
+			finish();
+			return;
+		}
+		const x = ((index * 528) / 59).toFixed(2);
+		const y = (94 - (value / max) * 84).toFixed(2);
+		last = `${x} ${y}`;
+		path += `${path ? "L" : "M"}${last}`;
+	});
+	finish();
+	return paths;
+}
+
+const trafficTime = (at: number) =>
+	new Date(at).toLocaleTimeString([], {
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	});
+
+function TrafficChart({ history }: { history: TrafficHistory }) {
+	const max = Math.max(
+		1,
+		...history.points.flatMap(({ upload, download }) => [
+			upload ?? 0,
+			download ?? 0,
+		]),
+	);
+	return (
+		<>
+			<svg
+				aria-label="Download and upload during the last hour"
+				role="img"
+				className="my-2 hidden h-[98px] w-full md:block"
+				viewBox="0 0 528 98"
+				preserveAspectRatio="none"
+			>
+				{[20, 40, 60, 80].map((y) => (
+					<path
+						key={y}
+						d={`M0 ${y}H528`}
+						stroke="#333D47"
+						strokeDasharray="4 4"
+					/>
+				))}
+				{(["download", "upload"] as const).map((key) => (
+					<g
+						key={key}
+						color={
+							key === "download" ? "var(--primary)" : "var(--ancharr-blue)"
+						}
+					>
+						{historyPaths(history.points, key, max).map((d) => (
+							<path
+								key={d}
+								data-series={key}
+								d={d}
+								fill="none"
+								stroke="currentColor"
+								strokeWidth="2"
+								strokeLinecap="round"
+								strokeLinejoin="round"
+								vectorEffect="non-scaling-stroke"
+							/>
+						))}
+					</g>
+				))}
+			</svg>
+			<div className="hidden justify-between text-xs text-muted-foreground md:flex">
+				<span>{trafficTime(history.at - 59 * 60_000)}</span>
+				<span>{trafficTime(history.at)}</span>
+			</div>
+		</>
+	);
+}
+
 export function Traffic({
 	providers,
 	now = Date.now(),
@@ -476,11 +634,26 @@ export function Traffic({
 	now?: number;
 }) {
 	const traffic = currentTraffic(providers, now);
+	// The chart belongs to the speed above it, and is no "last hour" once it is older than that.
+	const history =
+		traffic?.history && now - traffic.history.at <= 60 * 60_000
+			? traffic.history
+			: undefined;
+	const since = history?.points.findIndex(({ upload }) => upload !== null) ?? 0;
 	return (
 		<section className="hub-card" aria-labelledby="traffic-heading">
-			<h2 id="traffic-heading" className="hub-heading">
-				Network traffic
-			</h2>
+			<div className="flex items-center justify-between gap-2">
+				<h2 id="traffic-heading" className="hub-heading">
+					Network traffic
+				</h2>
+				{history && (
+					<span className="hub-caption hidden md:inline">
+						{since > 2
+							? `Since ${trafficTime(history.at - (59 - since) * 60_000)}`
+							: "Last hour"}
+					</span>
+				)}
+			</div>
 			{traffic ? (
 				<>
 					<dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-lg font-semibold tracking-tight">
@@ -515,6 +688,7 @@ export function Traffic({
 						: "Connect Beszel to see download and upload speed."}
 				</p>
 			)}
+			{history && <TrafficChart history={history} />}
 		</section>
 	);
 }

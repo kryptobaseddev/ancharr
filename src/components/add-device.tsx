@@ -17,12 +17,14 @@ import { sessionRequest } from "#/lib/owner-request";
 import {
 	type ConnectionEvidence,
 	type DeviceProfile,
+	hostnameSuggestions,
 	type OnboardingPreview,
 	type OnboardingValues,
 	previewOnboarding,
 	profileDefaults,
 	type SavedScanDevice,
 	savedScanDevices,
+	savedScanSummary,
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
@@ -301,6 +303,7 @@ export function AddDevice({
 	const [planned, setPlanned] = useState(resume?.planned);
 	const [selectedScan, setSelectedScan] = useState<SavedScanDevice>();
 	const scanDevices = savedScanDevices(scan, inventory);
+	const scanSummary = savedScanSummary(scan, inventory);
 	const [profile, setProfile] = useState(resume?.profile ?? initialProfile);
 	const [formStep, setStep] = useState<Exclude<Step, "done">>(
 		resume?.step ?? "device",
@@ -346,6 +349,13 @@ export function AddDevice({
 		...(!sample && { dns: { providers } }),
 	});
 	const { hostname } = preview;
+	const nameSuggestions =
+		!sample && step === "hostname"
+			? hostnameSuggestions(inventory, values, {
+					planned: planned?.id,
+					dns: { providers },
+				})
+			: [];
 	const listed = saved && hosts.find(({ id }) => id === saved.host.id);
 	const savedHost = listed ?? saved?.host;
 	const lines =
@@ -706,6 +716,13 @@ export function AddDevice({
 							Only saved results are shown. Opening Add Device never starts a
 							scan.
 						</p>
+						{!sample && scanSummary && (
+							<p className="text-sm font-medium" data-saved-scan-summary>
+								{scanSummary.count}{" "}
+								{scanSummary.count === 1 ? "device" : "devices"} found
+								{scanSummary.network ? ` · ${scanSummary.network}` : ""}
+							</p>
+						)}
 						{scanPending ? (
 							<output className="block hub-caption" aria-busy="true">
 								Loading saved scan results…
@@ -994,6 +1011,53 @@ export function AddDevice({
 						against the KB and saved DNS readings; nothing is created or
 						contacted.
 					</p>
+					{nameSuggestions.length > 0 && (
+						<section
+							aria-labelledby="suggested-hostnames"
+							className="space-y-2"
+						>
+							<h4 id="suggested-hostnames" className="font-medium">
+								Suggested names
+							</h4>
+							<div className="divide-y rounded-md border px-3">
+								{nameSuggestions.map(({ label, check }) => (
+									<button
+										key={label}
+										type="button"
+										className="hub-row min-h-11 w-full gap-3 py-2"
+										aria-pressed={values.label.trim().toLowerCase() === label}
+										data-hostname-suggestion={label}
+										data-hostname-state={check.state}
+										onClick={() => form.setFieldValue("label", label)}
+									>
+										{check.state === "available" ? (
+											<CheckCircle2
+												aria-hidden
+												className="size-5 shrink-0 text-primary"
+											/>
+										) : (
+											<AlertCircle
+												aria-hidden
+												className="size-5 shrink-0 text-(--ancharr-warning)"
+											/>
+										)}
+										<span className="min-w-0 flex-1">
+											<strong className="block wrap-anywhere">
+												{label}.{domain}
+											</strong>
+											<span className="hub-caption block">
+												{check.state === "available"
+													? "Available"
+													: check.state === "taken"
+														? "Already in use"
+														: "Availability unknown"}
+											</span>
+										</span>
+									</button>
+								))}
+							</div>
+						</section>
+					)}
 					<form.Field name="label">
 						{(field) => (
 							<>

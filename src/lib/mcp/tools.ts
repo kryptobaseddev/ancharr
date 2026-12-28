@@ -35,7 +35,7 @@ import {
 	overseerrReviewInputSchema,
 	prepareOverseerrReview,
 } from "#/lib/adapters/overseerr-review.server";
-import type { Driver } from "#/lib/adapters/providers";
+import type { Driver, ReadingItem } from "#/lib/adapters/providers";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
 import {
 	approveSceneControl,
@@ -335,6 +335,18 @@ const findingsInput = z.strictObject({
 	routine: z.string().max(64).optional().describe("Routine ID, or custom"),
 	limit: z.number().int().min(1).max(200).default(50),
 });
+/** The encoded hour behind the traffic chart says nothing to a reader. */
+function withoutTrafficHistory(item: ReadingItem): ReadingItem {
+	if (!item.labels?.networkHistoryAt) return item;
+	const {
+		networkUploadHistory: _upload,
+		networkDownloadHistory: _download,
+		networkHistoryAt: _at,
+		...labels
+	} = item.labels;
+	return { ...item, labels };
+}
+
 const readingsInput = z.strictObject({
 	providerId: z.string().max(128).optional(),
 	kind: z.enum(readingKinds).optional(),
@@ -663,7 +675,9 @@ const routineActions: Action[] = [
 						totalItems: matching.length,
 						nextOffset:
 							offset + limit < matching.length ? offset + limit : null,
-						items: matching.slice(offset, offset + limit),
+						items: matching
+							.slice(offset, offset + limit)
+							.map(withoutTrafficHistory),
 					};
 				}),
 		"providers.read",

@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import {
 	containerInventory,
+	containerStacks,
+	dockerHostVitals,
 	matchesFilter,
 	matchesSearch,
 	parsePorts,
@@ -156,6 +158,16 @@ it("groups Compose projects from Docker labels and keeps invalid metrics unknown
 		now,
 	);
 	expect(rows.map((row) => row.name)).toEqual(["alpha", "zeta", "unstacked"]);
+	expect(
+		containerStacks(rows).map((group) => [
+			group.name,
+			group.rows.map((row) => row.name),
+		]),
+	).toEqual([
+		["Media stack", ["alpha", "zeta"]],
+		["No Compose stack reported", ["unstacked"]],
+	]);
+	expect(containerStacks([])).toEqual([]);
 	expect(rows[1]).toMatchObject({
 		stack: "media",
 		cpu: 12.5,
@@ -165,6 +177,32 @@ it("groups Compose projects from Docker labels and keeps invalid metrics unknown
 	expect(rows[2].cpu).toBeUndefined();
 	expect(rows[2].memory).toBeUndefined();
 	expect(matchesSearch(rows[1], "media")).toBe(true);
+});
+
+it("uses only CPU and memory actually reported by that Docker reading", () => {
+	const provider = docker("a", "2030-01-02T11:00:00Z", []);
+	const reading = provider.reading;
+	if (!reading) throw new Error("Expected a synthetic reading");
+	expect(dockerHostVitals(provider)).toEqual([]);
+	const partial = {
+		...provider,
+		reading: { ...reading, vitals: { cpu: 21.4 } },
+	};
+	expect(dockerHostVitals(partial)).toEqual([["CPU", "21%"]]);
+	const full = {
+		...provider,
+		reading: { ...reading, vitals: { cpu: 0, memory: 42 } },
+	};
+	expect(dockerHostVitals(full)).toEqual([
+		["CPU", "0%"],
+		["Memory", "42%"],
+	]);
+	const failed = {
+		...full,
+		reading: { ...full.reading, ok: false },
+	};
+	expect(dockerHostVitals(failed)).toEqual([]);
+	expect(dockerHostVitals({ ...full, driver: "synology" })).toEqual([]);
 });
 
 it("flags capped sources and filters by state and search", () => {

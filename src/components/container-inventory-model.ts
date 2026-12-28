@@ -1,5 +1,5 @@
 import { extractContainerId } from "#/lib/adapters/docker-logs";
-import type { Provider } from "#/lib/adapters/providers";
+import type { Provider, Vitals } from "#/lib/adapters/providers";
 import type { HubService } from "./hub-data";
 
 /** The connector and the reading store both keep at most this many items per check. */
@@ -81,6 +81,49 @@ export interface ContainerSource {
 	count: number;
 	/** The check hit the item cap, so more containers may exist. */
 	truncated: boolean;
+}
+
+/** Only processor and memory percentages present on a successful Docker reading. */
+export function dockerHostVitals(provider: Provider): [string, string][] {
+	if (provider.driver !== "docker" || !provider.reading?.ok) return [];
+	const vitals: Vitals = provider.reading.vitals ?? {};
+	return (
+		[
+			["CPU", vitals.cpu],
+			["Memory", vitals.memory],
+		] as const
+	).flatMap(([label, value]): [string, string][] =>
+		typeof value === "number" &&
+		Number.isFinite(value) &&
+		value >= 0 &&
+		value <= 100
+			? [[label, `${Math.round(value)}%`]]
+			: [],
+	);
+}
+
+export interface ContainerStack {
+	key: string;
+	name: string;
+	rows: ContainerRow[];
+}
+
+/** Visible Compose project groups, including one honest group for missing labels. */
+export function containerStacks(rows: ContainerRow[]): ContainerStack[] {
+	const groups = new Map<string, ContainerRow[]>();
+	for (const row of rows) {
+		const key = row.stack?.trim() ?? "";
+		const group = groups.get(key);
+		if (group) group.push(row);
+		else groups.set(key, [row]);
+	}
+	return [...groups].map(([key, grouped]) => ({
+		key,
+		name: key
+			? `${key[0]?.toUpperCase()}${key.slice(1)} stack`
+			: "No Compose stack reported",
+		rows: grouped,
+	}));
 }
 
 const isPort = (value: number) =>

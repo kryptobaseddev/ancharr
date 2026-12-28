@@ -2857,6 +2857,7 @@ export function Workspace({
 									title="Hub connections"
 									model={connections}
 									manage={manageConnections}
+									showSchedule
 									link={{ label: "View network", open: () => go("network") }}
 								/>
 							</SuspenseBoundary>
@@ -3760,6 +3761,14 @@ export function Workspace({
 										{subtitle}
 									</p>
 								)}
+								{page === "network" && !sample && (
+									<p
+										data-network-subtitle
+										className="mt-1 wrap-anywhere text-[14px] text-(--ancharr-secondary)"
+									>
+										Home network{domain ? ` · ${domain}` : ""}
+									</p>
+								)}
 								{page === "media" && !sample && (
 									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
 										{mediaHeaderSummary(
@@ -3799,10 +3808,11 @@ export function Workspace({
 									View media
 								</Button>
 							)}
-							{(page === "services" ||
+							{(((page === "services" ||
 								page === "containers" ||
 								page === "network") &&
-								(sample || isAdmin) &&
+								(sample || isAdmin)) ||
+								(page === "devices" && !sample && isAdmin)) &&
 								!knowledgeProblem && (
 									<Button
 										className="hub-add"

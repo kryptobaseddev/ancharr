@@ -1203,6 +1203,34 @@ interface BeszelNetworkRate {
 	at: string;
 }
 
+interface BeszelNetworkHistory {
+	upload: string;
+	download: string;
+	at: string;
+}
+
+const networkHistoryMinutes = 60;
+const networkHistoryGap = 255;
+const encodeNetworkRate = (value: number) =>
+	value === 0
+		? 0
+		: Math.min(254, Math.max(1, Math.round(Math.log2(value + 1) * 7)));
+const encodeNetworkHistory = (values: Uint8Array) =>
+	Array.from(values, (value) => value.toString(16).padStart(2, "0")).join("");
+
+function beszelBandwidth(entry: Record<string, unknown>) {
+	const stats = record(entry.stats);
+	const bandwidth = list(stats.b);
+	// Older agents report MiB, often as a fraction.
+	const legacy = (value: unknown) => networkRate(value, 10_000, 1024 * 1024);
+	const upload = networkRate(bandwidth[0], 10_000_000_000) ?? legacy(stats.ns);
+	const download =
+		networkRate(bandwidth[1], 10_000_000_000) ?? legacy(stats.nr);
+	return upload === undefined || download === undefined
+		? undefined
+		: { upload, download };
+}
+
 const networkRate = (
 	value: unknown,
 	max: number,
@@ -1220,13 +1248,25 @@ async function beszelNetworkRates(
 	systems: Record<string, unknown>[],
 	request: ProviderRequest,
 	token: string,
-): Promise<Map<string, BeszelNetworkRate>> {
+): Promise<{
+	latest: Map<string, BeszelNetworkRate>;
+	history: Map<string, BeszelNetworkHistory>;
+}> {
+	const empty = () => ({
+		latest: new Map<string, BeszelNetworkRate>(),
+		history: new Map<string, BeszelNetworkHistory>(),
+	});
 	const ids = systems
 		.map((system) => text(system.id))
 		.filter((id) => /^[\w-]{1,64}$/.test(id));
-	if (!ids.length) return new Map();
+	if (!ids.length) return empty();
+	// An hour of every computer, up to the most PocketBase gives in one answer.
+	const perPage = Math.min(
+		500,
+		Math.max(maxItems, ids.length * (networkHistoryMinutes + 1)),
+	);
 	const query = new URLSearchParams({
-		perPage: String(maxItems),
+		perPage: String(perPage),
 		sort: "-created",
 		fields: "system,stats.b,stats.ns,stats.nr,created,type",
 		filter: 'type="1m"',
@@ -1239,9 +1279,10 @@ async function beszelNetworkRates(
 			),
 		);
 		if (!Array.isArray(body.items)) throw new Error("Invalid Beszel response");
+		const entries = body.items.slice(0, perPage).map(record);
 		const latest = new Map<string, BeszelNetworkRate>();
 		const newest = new Map<string, number>();
-		for (const entry of body.items.map(record)) {
+		for (const entry of entries) {
 			const id = text(entry.system);
 			if (!ids.includes(id) || text(entry.type) !== "1m") continue;
 			const created = Date.parse(text(entry.created).replace(" ", "T"));
@@ -1250,25 +1291,65 @@ async function beszelNetworkRates(
 			if (newestAt !== undefined && newestAt >= created) continue;
 			newest.set(id, created);
 			latest.delete(id);
-			const stats = record(entry.stats);
-			const bandwidth = list(stats.b);
-			// Older agents report MiB, often as a fraction.
-			const legacy = (value: unknown) =>
-				networkRate(value, 10_000, 1024 * 1024);
-			const upload =
-				networkRate(bandwidth[0], 10_000_000_000) ?? legacy(stats.ns);
-			const download =
-				networkRate(bandwidth[1], 10_000_000_000) ?? legacy(stats.nr);
-			if (upload === undefined || download === undefined) continue;
+			const bandwidth = beszelBandwidth(entry);
+			if (!bandwidth) continue;
 			latest.set(id, {
-				upload,
-				download,
+				...bandwidth,
 				at: new Date(created).toISOString(),
 			});
 		}
-		return latest;
+
+		const history = new Map<string, BeszelNetworkHistory>();
+		const end = Math.max(...newest.values());
+		if (!Number.isFinite(end)) return { latest, history };
+		const endMinute = Math.floor(end / 60_000);
+		const startMinute = endMinute - networkHistoryMinutes + 1;
+		const series = new Map<
+			string,
+			{ upload: Uint8Array; download: Uint8Array; next: number }
+		>();
+		// Newest first, so each record knows the one that followed it.
+		for (const entry of entries) {
+			const id = text(entry.system);
+			const created = Date.parse(text(entry.created).replace(" ", "T"));
+			if (
+				!ids.includes(id) ||
+				text(entry.type) !== "1m" ||
+				!Number.isFinite(created)
+			)
+				continue;
+			const bandwidth = beszelBandwidth(entry);
+			if (!bandwidth) continue;
+			const values = series.get(id) ?? {
+				upload: new Uint8Array(networkHistoryMinutes).fill(networkHistoryGap),
+				download: new Uint8Array(networkHistoryMinutes).fill(networkHistoryGap),
+				next: end,
+			};
+			const minute = Math.floor(created / 60_000);
+			// Records drift over a minute's edge: one holds until the next, never over a real gap.
+			const last =
+				values.next - created <= 90_000
+					? Math.floor(values.next / 60_000)
+					: minute;
+			for (let at = Math.max(minute, startMinute); at <= last; at++) {
+				const index = at - startMinute;
+				if (values.upload[index] !== networkHistoryGap) continue;
+				values.upload[index] = encodeNetworkRate(bandwidth.upload);
+				values.download[index] = encodeNetworkRate(bandwidth.download);
+			}
+			values.next = created;
+			series.set(id, values);
+		}
+		const at = new Date(endMinute * 60_000).toISOString();
+		for (const [id, values] of series)
+			history.set(id, {
+				upload: encodeNetworkHistory(values.upload),
+				download: encodeNetworkHistory(values.download),
+				at,
+			});
+		return { latest, history };
 	} catch {
-		return new Map();
+		return empty();
 	}
 }
 
@@ -1361,7 +1442,8 @@ async function beszel(
 			.filter(Boolean)
 			.join(" · ")
 			.slice(0, 240);
-		const network = networkRates.get(id);
+		const network = networkRates.latest.get(id);
+		const history = networkRates.history.get(id);
 		const labels: Record<string, string> = {
 			...(host && { host: host.slice(0, labelMax) }),
 			...(cpu !== undefined && { cpu: `${cpu}%` }),
@@ -1375,6 +1457,11 @@ async function beszel(
 				networkUploadBytesPerSecond: String(network.upload),
 				networkDownloadBytesPerSecond: String(network.download),
 				networkAt: network.at,
+			}),
+			...(history && {
+				networkUploadHistory: history.upload,
+				networkDownloadHistory: history.download,
+				networkHistoryAt: history.at,
 			}),
 		};
 		return {

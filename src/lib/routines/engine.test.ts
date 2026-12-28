@@ -276,6 +276,32 @@ it("exposes briefing tools to agents and turns custom-check proposals into owner
 		await tools.invokeAction("connections_readings", { kind: "drive" }, "mcp")
 	).result as { items: unknown[] }[];
 	expect(readings[0].items).toHaveLength(1);
+	saveReading("nas", "beszel", {
+		...volume(96),
+		items: [
+			{
+				id: "system:nas",
+				name: "nas",
+				kind: "device",
+				status: "online",
+				labels: {
+					cpu: "4%",
+					networkUploadHistory: "ff".repeat(60),
+					networkDownloadHistory: "ff".repeat(60),
+					networkHistoryAt: "2026-01-10T12:00:00.000Z",
+				},
+			},
+		],
+	});
+	expect(
+		(await tools.invokeAction("connections_readings", {}, "mcp")).result,
+	).toMatchObject([{ items: [{ labels: { cpu: "4%" } }] }]);
+	expect(
+		JSON.stringify(
+			(await tools.invokeAction("connections_readings", {}, "hub-ai")).result,
+		),
+	).not.toContain("History");
+	saveReading("nas", "ugreen", volume(96));
 
 	const proposal = await tools.invokeAction(
 		"custom_check_propose",

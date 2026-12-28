@@ -14,6 +14,8 @@ import {
 	type ContainerLogTarget,
 	type ContainerRow,
 	containerInventory,
+	containerStacks,
+	dockerHostVitals,
 	matchesFilter,
 	matchesSearch,
 	portSummary,
@@ -162,6 +164,12 @@ export function ContainerInventory({
 		data: visible,
 		getRowId: (row) => row.key,
 	});
+	const hostMetrics = model.providers.flatMap((provider) => {
+		const values = dockerHostVitals(provider);
+		return values.length
+			? [{ id: provider.id, name: provider.name, values }]
+			: [];
+	});
 	if (model.sample) return null;
 	const running = rows.filter((row) => row.state === "running").length;
 	const truncated = sources.some((s) => s.truncated);
@@ -239,6 +247,30 @@ export function ContainerInventory({
 					</button>
 				)}
 			</header>
+			<p className="hub-caption" data-container-access>
+				This page only reads from Docker · Inventory, details and logs
+			</p>
+			{!model.failed && hostMetrics.length > 0 && (
+				<div className="grid gap-3 sm:grid-cols-2">
+					{hostMetrics.map((host) => (
+						<section
+							key={host.id}
+							className="rounded-md border p-3"
+							data-docker-host-vitals={host.id}
+						>
+							<h3 className="font-medium">{host.name} · Docker host</h3>
+							<dl className="mt-2 flex flex-wrap gap-x-8 gap-y-2">
+								{host.values.map(([label, value]) => (
+									<div key={label}>
+										<dt className="hub-caption">{label}</dt>
+										<dd className="text-xl font-semibold">{value}</dd>
+									</div>
+								))}
+							</dl>
+						</section>
+					))}
+				</div>
+			)}
 			{model.failed ? (
 				<p className="hub-caption">{model.notice}</p>
 			) : (
@@ -349,108 +381,146 @@ export function ContainerInventory({
 											</tr>
 										))}
 									</thead>
-									<tbody>
-										{table.getRowModel().rows.map(({ original: row }) => (
-											<tr
-												key={row.key}
-												data-container-row={row.key}
-												className="border-b last:border-0"
-											>
-												<td className="px-3 py-2">
+									{containerStacks(
+										table.getRowModel().rows.map(({ original }) => original),
+									).map((group) => (
+										<tbody
+											key={group.key ? `stack:${group.key}` : "unstacked"}
+											data-container-stack={group.name}
+										>
+											<tr>
+												<th
+													colSpan={9}
+													scope="colgroup"
+													className="bg-secondary/40 px-3 py-3"
+												>
+													<div className="flex flex-wrap items-center justify-between gap-2">
+														<span>{group.name}</span>
+														<span className="hub-caption">
+															{group.rows.length}{" "}
+															{group.rows.length === 1
+																? "container"
+																: "containers"}
+														</span>
+													</div>
+												</th>
+											</tr>
+											{group.rows.map((row) => (
+												<tr
+													key={row.key}
+													data-container-row={row.key}
+													className="border-b last:border-0"
+												>
+													<td className="px-3 py-2">
+														<button
+															type="button"
+															data-container-inspect={row.key}
+															className="flex items-center gap-2 text-left font-medium hover:text-primary"
+															onClick={() => open(row)}
+														>
+															<Box
+																aria-hidden
+																className="size-4 shrink-0 text-primary"
+															/>
+															<span className="min-w-0">
+																<span className="block break-words [overflow-wrap:anywhere]">
+																	{row.name}
+																</span>
+																{row.image && (
+																	<span className="hub-caption block break-words [overflow-wrap:anywhere] font-normal">
+																		{row.image}
+																	</span>
+																)}
+															</span>
+														</button>
+													</td>
+													<td className="whitespace-nowrap px-3 py-2">
+														{stateText(row)}
+													</td>
+													<td className="whitespace-nowrap px-3 py-2">
+														{healthText(row)}
+													</td>
+													<td className="px-3 py-2">
+														{row.stack ?? "Not reported"}
+													</td>
+													<td className="whitespace-nowrap px-3 py-2">
+														{percentText(row.cpu)}
+													</td>
+													<td className="whitespace-nowrap px-3 py-2">
+														{memoryText(row)}
+													</td>
+													<td className="px-3 py-2">
+														{portSummary(row.ports, row.portsKnown)}
+													</td>
+													<td className="px-3 py-2">
+														{row.source}
+														{row.stale && (
+															<span className="block text-(--ancharr-warning)">
+																Stale
+															</span>
+														)}
+													</td>
+													<td className="px-3 py-2">{link(row)}</td>
+												</tr>
+											))}
+										</tbody>
+									))}
+								</table>
+							</div>
+							<ul data-container-list className="space-y-4 md:hidden">
+								{containerStacks(visible).map((group) => (
+									<li
+										key={group.key ? `stack:${group.key}` : "unstacked"}
+										data-container-stack={group.name}
+									>
+										<header className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+											<h3 className="font-semibold">{group.name}</h3>
+											<span className="hub-caption">
+												{group.rows.length}{" "}
+												{group.rows.length === 1 ? "container" : "containers"}
+											</span>
+										</header>
+										<ul className="divide-y rounded-md border">
+											{group.rows.map((row) => (
+												<li
+													key={row.key}
+													data-container-row={row.key}
+													className="space-y-1 p-3"
+												>
 													<button
 														type="button"
 														data-container-inspect={row.key}
-														className="flex items-center gap-2 text-left font-medium hover:text-primary"
+														className="flex w-full min-h-11 items-center gap-2 text-left font-medium"
 														onClick={() => open(row)}
 													>
 														<Box
 															aria-hidden
 															className="size-4 shrink-0 text-primary"
 														/>
-														<span className="min-w-0">
-															<span className="block break-words [overflow-wrap:anywhere]">
-																{row.name}
-															</span>
-															{row.image && (
-																<span className="hub-caption block break-words [overflow-wrap:anywhere] font-normal">
-																	{row.image}
-																</span>
-															)}
+														<span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+															{row.name}
 														</span>
 													</button>
-												</td>
-												<td className="whitespace-nowrap px-3 py-2">
-													{stateText(row)}
-												</td>
-												<td className="whitespace-nowrap px-3 py-2">
-													{healthText(row)}
-												</td>
-												<td className="px-3 py-2">
-													{row.stack ?? "Not reported"}
-												</td>
-												<td className="whitespace-nowrap px-3 py-2">
-													{percentText(row.cpu)}
-												</td>
-												<td className="whitespace-nowrap px-3 py-2">
-													{memoryText(row)}
-												</td>
-												<td className="px-3 py-2">
-													{portSummary(row.ports, row.portsKnown)}
-												</td>
-												<td className="px-3 py-2">
-													{row.source}
-													{row.stale && (
-														<span className="block text-(--ancharr-warning)">
-															Stale
-														</span>
-													)}
-												</td>
-												<td className="px-3 py-2">{link(row)}</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
-							<ul
-								data-container-list
-								className="divide-y rounded-md border md:hidden"
-							>
-								{visible.map((row) => (
-									<li
-										key={row.key}
-										data-container-row={row.key}
-										className="space-y-1 p-3"
-									>
-										<button
-											type="button"
-											data-container-inspect={row.key}
-											className="flex w-full min-h-11 items-center gap-2 text-left font-medium"
-											onClick={() => open(row)}
-										>
-											<Box
-												aria-hidden
-												className="size-4 shrink-0 text-primary"
-											/>
-											<span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-												{row.name}
-											</span>
-										</button>
-										<p className="hub-caption">
-											{stateText(row)} · Healthcheck{" "}
-											{healthText(row).toLowerCase()}
-											{` · ${portSummary(row.ports, row.portsKnown)}`}
-										</p>
-										<p className="hub-caption">
-											{row.stack ?? "No Compose stack reported"}
-										</p>
-										<p className="hub-caption">
-											CPU {percentText(row.cpu)} · Memory {memoryText(row)}
-										</p>
-										<p className="hub-caption">
-											{row.source}
-											{row.stale && " · Stale"}
-										</p>
-										<div className="text-sm">{link(row)}</div>
+													<p className="hub-caption">
+														{stateText(row)} · Healthcheck{" "}
+														{healthText(row).toLowerCase()}
+														{` · ${portSummary(row.ports, row.portsKnown)}`}
+													</p>
+													<p className="hub-caption">
+														{row.stack ?? "No Compose stack reported"}
+													</p>
+													<p className="hub-caption">
+														CPU {percentText(row.cpu)} · Memory{" "}
+														{memoryText(row)}
+													</p>
+													<p className="hub-caption">
+														{row.source}
+														{row.stale && " · Stale"}
+													</p>
+													<div className="text-sm">{link(row)}</div>
+												</li>
+											))}
+										</ul>
 									</li>
 								))}
 							</ul>

@@ -15,6 +15,28 @@ const beszelNetworkQuery = new URLSearchParams({
 	fields: "system,stats.b,stats.ns,stats.nr,created,type",
 	filter: 'type="1m"',
 });
+const beszelHistoryLabels = (
+	at: string,
+	entries: [minute: number, upload: number, download: number][],
+) => {
+	const upload = Array<number>(60).fill(255);
+	const download = Array<number>(60).fill(255);
+	const encode = (value: number) =>
+		value === 0
+			? 0
+			: Math.min(254, Math.max(1, Math.round(Math.log2(value + 1) * 7)));
+	for (const [minute, up, down] of entries) {
+		upload[minute] = encode(up);
+		download[minute] = encode(down);
+	}
+	const hex = (values: number[]) =>
+		values.map((value) => value.toString(16).padStart(2, "0")).join("");
+	return {
+		networkUploadHistory: hex(upload),
+		networkDownloadHistory: hex(download),
+		networkHistoryAt: at,
+	};
+};
 type Call = {
 	method: string;
 	path: string;
@@ -1549,6 +1571,10 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 				networkUploadBytesPerSecond: "1000000",
 				networkDownloadBytesPerSecond: "2000000",
 				networkAt: "2026-01-10T11:59:00.000Z",
+				...beszelHistoryLabels("2026-01-10T11:59:00.000Z", [
+					[59, 1_000_000, 2_000_000],
+					[58, 1_000, 2_000],
+				]),
 			},
 		},
 		{
@@ -1566,6 +1592,9 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 				networkUploadBytesPerSecond: "524288",
 				networkDownloadBytesPerSecond: "2097152",
 				networkAt: "2026-01-10T11:59:30.000Z",
+				...beszelHistoryLabels("2026-01-10T11:59:00.000Z", [
+					[59, 524_288, 2_097_152],
+				]),
 			},
 		},
 		{
@@ -1574,7 +1603,13 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 			kind: "device",
 			status: "offline",
 			detail: "192.168.1.11",
-			labels: { host: "192.168.1.11" },
+			labels: {
+				host: "192.168.1.11",
+				...beszelHistoryLabels("2026-01-10T11:59:00.000Z", [
+					[58, 5_000_000, 5_000_000],
+					[59, 5_000_000, 5_000_000],
+				]),
+			},
 		},
 	]);
 	expect(calls[0]).toMatchObject({
@@ -1595,6 +1630,102 @@ it("reads Beszel monitored systems with a read-only user token", async () => {
 	});
 	expect(JSON.stringify(await result)).not.toContain(secret);
 	expect(JSON.stringify(await result)).not.toContain("pb-jwt-token");
+});
+
+it("stores a full Beszel hour in bounded labels with one request below the answer limit", async () => {
+	const records = Array.from({ length: 60 }, (_, index) => ({
+		system: "sys1",
+		type: "1m",
+		created: new Date(
+			Date.parse("2026-01-10T12:00:00Z") - index * 60_000,
+		).toISOString(),
+		stats: { b: [index + 1, (index + 1) * 2] },
+	}));
+	const routes = {
+		"POST /api/collections/users/auth-with-password": {
+			token: "pb-jwt-token",
+		},
+		"GET /api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info":
+			{
+				items: [{ id: "sys1", name: "nas", host: "192.0.2.10", status: "up" }],
+			},
+		[`GET /api/collections/system_stats/records?${beszelNetworkQuery}`]: {
+			items: records,
+		},
+	};
+	const { calls, result } = read(
+		{ driver: "beszel", identity: "readonly@home.example", token: secret },
+		routes,
+	);
+	const [system] = await result;
+	expect(system.labels).toMatchObject({
+		networkHistoryAt: "2026-01-10T12:00:00.000Z",
+		networkUploadBytesPerSecond: "1",
+		networkDownloadBytesPerSecond: "2",
+	});
+	expect(system.labels?.networkUploadHistory).toHaveLength(120);
+	expect(system.labels?.networkDownloadHistory).toHaveLength(120);
+	expect(system.labels?.networkUploadHistory).not.toContain("ff");
+	expect(system.labels?.networkDownloadHistory).not.toContain("ff");
+	for (const value of Object.values(system.labels ?? {}))
+		expect(value.length).toBeLessThanOrEqual(120);
+	const statsCalls = calls.filter((call) => call.path.includes("system_stats"));
+	expect(statsCalls).toHaveLength(1);
+	const query = new URLSearchParams(statsCalls[0].path.split("?")[1]);
+	expect(Number(query.get("perPage"))).toBeLessThanOrEqual(500);
+
+	const missing = read(
+		{ driver: "beszel", identity: "readonly@home.example", token: secret },
+		{
+			...routes,
+			[`GET /api/collections/system_stats/records?${beszelNetworkQuery}`]: {
+				items: [],
+			},
+		},
+	);
+	const [withoutRecords] = await missing.result;
+	expect(withoutRecords.labels).toEqual({ host: "192.0.2.10" });
+});
+
+it("covers the hour of many computers, holds a record until the next and keeps real gaps", async () => {
+	const end = Date.parse("2026-01-10T12:00:30Z");
+	const systems = ["a", "b", "c", "d", "e"];
+	const every = (system: string, seconds: number, skip: number[] = []) =>
+		Array.from({ length: 61 }, (_, index) => ({
+			system,
+			type: "1m",
+			created: new Date(end - index * seconds * 1000).toISOString(),
+			stats: { b: [1000, 1000] },
+		})).filter((_, index) => !skip.includes(index));
+	const query = new URLSearchParams(beszelNetworkQuery);
+	query.set("perPage", "305");
+	const { result } = read(
+		{ driver: "beszel", identity: "readonly@home.example", token: secret },
+		{
+			"POST /api/collections/users/auth-with-password": {
+				token: "pb-jwt-token",
+			},
+			"GET /api/collections/systems/records?perPage=200&fields=id,name,host,port,status,info":
+				{ items: systems.map((id) => ({ id, name: id, status: "up" })) },
+			[`GET /api/collections/system_stats/records?${query}`]: {
+				items: [
+					// Drifts over the minute's edge.
+					...every("a", 61),
+					// Silent for three records.
+					...every("b", 60, [10, 11, 12]),
+					...["c", "d"].flatMap((id) => every(id, 60)),
+					// Has not reported in the newest minute yet.
+					...every("e", 60, [0]),
+				].sort((one, two) => two.created.localeCompare(one.created)),
+			},
+		},
+	);
+	const gaps = (await result).map(({ labels }) =>
+		(labels?.networkUploadHistory?.match(/../g) ?? []).flatMap((code, index) =>
+			code === "ff" ? [index] : [],
+		),
+	);
+	expect(gaps).toEqual([[], [47, 48, 49], [], [], []]);
 });
 
 it("accepts an empty Beszel inventory when PocketBase reports zero pages", async () => {

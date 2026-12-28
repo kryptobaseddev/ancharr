@@ -107,6 +107,36 @@ const networkItem = (
 	});
 const trafficText = (providers: Provider[]) =>
 	words(<Traffic providers={providers} now={now} />);
+const historyNetworkItem = (
+	upload: (number | null)[],
+	download: (number | null)[],
+) => {
+	const hex = (values: (number | null)[]) =>
+		values
+			.map((value) =>
+				value === null ? "ff" : value.toString(16).padStart(2, "0"),
+			)
+			.join("");
+	return item("device", "nas", {
+		labels: {
+			networkUploadBytesPerSecond: "1000000",
+			networkDownloadBytesPerSecond: "2000000",
+			networkAt: new Date(now - 60_000).toISOString(),
+			networkUploadHistory: hex(upload),
+			networkDownloadHistory: hex(download),
+			networkHistoryAt: new Date(now - 60_000).toISOString(),
+		},
+	});
+};
+const trafficMarkup = (history: ReadingItem, at = now) =>
+	renderToStaticMarkup(
+		<Traffic
+			providers={[connection("beszel", "Home Beszel", "192.0.2.20", [history])]}
+			now={at}
+		/>,
+	);
+const seriesCount = (markup: string, series: string) =>
+	(markup.match(new RegExp(`data-series="${series}"`, "g")) ?? []).length;
 
 it("shows summed per-system Beszel byte rates with source and age, never sample values", () => {
 	const text = trafficText([
@@ -155,6 +185,85 @@ it("explains missing traffic and marks an old 1m reading without inventing value
 			),
 		]),
 	).toContain("Reported 30 min ago · Out of date");
+});
+
+it("draws full and partial desktop history with gaps, and no line without records", () => {
+	const full = trafficMarkup(
+		historyNetworkItem(Array<number>(60).fill(100), Array<number>(60).fill(50)),
+	);
+	expect(seriesCount(full, "download")).toBe(1);
+	expect(seriesCount(full, "upload")).toBe(1);
+	expect(full).toContain("Last hour");
+	expect(full).toContain("hidden h-[98px] w-full md:block");
+	expect(full).toContain(
+		new Date(now - 60 * 60_000).toLocaleTimeString([], {
+			hour: "2-digit",
+			minute: "2-digit",
+			hourCycle: "h23",
+		}),
+	);
+	expect(full).toContain(
+		new Date(now - 60_000).toLocaleTimeString([], {
+			hour: "2-digit",
+			minute: "2-digit",
+			hourCycle: "h23",
+		}),
+	);
+
+	// The same hour read much later is no longer the last one.
+	const late = trafficMarkup(
+		historyNetworkItem(Array<number>(60).fill(100), Array<number>(60).fill(50)),
+		now + 2 * 60 * 60_000,
+	);
+	expect(late).toContain("Reported 2 h ago");
+	expect(late).not.toContain("<svg");
+	expect(late).not.toContain("Last hour");
+
+	const upload = Array<number | null>(60).fill(null);
+	const download = Array<number | null>(60).fill(null);
+	upload[0] = 100;
+	upload[1] = 100;
+	upload[30] = 100;
+	download[0] = 50;
+	download[1] = 50;
+	download[30] = 50;
+	const partial = trafficMarkup(historyNetworkItem(upload, download));
+	expect(seriesCount(partial, "download")).toBe(2);
+	expect(seriesCount(partial, "upload")).toBe(2);
+
+	expect(partial).toContain("Last hour");
+	const started = Array<number | null>(60).fill(100).fill(null, 0, 40);
+	expect(trafficMarkup(historyNetworkItem(started, started))).toContain(
+		`Since ${new Date(now - 20 * 60_000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`,
+	);
+
+	// Two computers: a missed minute is a gap, one that went off leaves the sum.
+	const steady = Array<number | null>(60).fill(100);
+	const two = (second: (number | null)[]) =>
+		renderToStaticMarkup(
+			<Traffic
+				providers={[
+					connection("beszel", "Home Beszel", "192.0.2.20", [
+						historyNetworkItem(steady, steady),
+						{ ...historyNetworkItem(second, second), id: "device:other" },
+					]),
+				]}
+				now={now}
+			/>,
+		);
+	expect(seriesCount(two(steady), "upload")).toBe(1);
+	expect(seriesCount(two([...steady].fill(null, 30, 31)), "upload")).toBe(2);
+	expect(seriesCount(two([...steady].fill(null, 30)), "upload")).toBe(1);
+
+	const missing = trafficMarkup(
+		historyNetworkItem(
+			Array<number | null>(60).fill(null),
+			Array<number | null>(60).fill(null),
+		),
+	);
+	expect(seriesCount(missing, "download")).toBe(0);
+	expect(seriesCount(missing, "upload")).toBe(0);
+	expect(missing).not.toContain("<svg");
 });
 
 const route = (providers: Provider[], rest = {}, recorded = hosts) =>
@@ -207,6 +316,34 @@ it("tells a missing, unchecked, failed and unreadable route apart", () => {
 		"Route to Media NAS Unavailable.",
 	);
 	expect(route([proxy], {}, [hosts[0]])).toBe("");
+});
+
+it("omits connection cadence where it was not requested or no connection exists", () => {
+	const scheduled = {
+		...proxy,
+		schedule: {
+			intervalMinutes: 60 as const,
+			nextAt: new Date(now).toISOString(),
+			failures: 0,
+		},
+	};
+	const shown = words(
+		<NetworkAdapters
+			title="Hub connections"
+			model={model([scheduled])}
+			showSchedule
+		/>,
+	);
+	expect(shown).toContain("Connection checks · Every hour");
+	const hidden = words(
+		<NetworkAdapters title="Adapters" model={model([scheduled])} />,
+	);
+	expect(hidden).not.toContain("Connection checks");
+	const empty = words(
+		<NetworkAdapters title="Hub connections" model={model([])} showSchedule />,
+	);
+	expect(empty).toContain("Connect your DNS server");
+	expect(empty).not.toMatch(/Every |Automatic connection checks/);
 });
 
 it("counts what each network connection reported, and only that", () => {

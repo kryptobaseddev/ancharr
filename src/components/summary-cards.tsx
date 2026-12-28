@@ -1,4 +1,4 @@
-import type { Provider } from "#/lib/adapters/providers";
+import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import { DriverIcon } from "./connections";
@@ -77,9 +77,11 @@ export function NetworkAdapters({
 	link,
 	manage,
 	now,
+	showSchedule = false,
 }: CardProps & {
 	title: string;
 	link?: { label: string; open: () => void };
+	showSchedule?: boolean;
 }) {
 	const sources = summarizeMediaSources(
 		model.failed ? [] : model.providers,
@@ -122,6 +124,13 @@ export function NetworkAdapters({
 								{health.state === "ok" && provider.reading
 									? `Checked ${relativeTime(provider.reading.checkedAt)}`
 									: health.label}
+								{showSchedule && (
+									<span className="hub-caption block" data-connection-schedule>
+										{provider.schedule
+											? `Connection checks · ${scheduleLabels[provider.schedule.intervalMinutes]}`
+											: "Automatic connection checks off"}
+									</span>
+								)}
 							</span>
 						</span>
 					</li>

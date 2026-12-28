@@ -17,6 +17,7 @@ const providers: Provider[] = [
 			ok: true,
 			checkedAt: "2030-01-02T11:00:00Z",
 			detail: "",
+			vitals: { cpu: 21.4, memory: 42 },
 			items: [
 				{
 					id: "container:abc",
@@ -70,8 +71,37 @@ it("offers Link service to admins only and hides the section in the sample", () 
 	expect(admin).toContain("media");
 	expect(admin).toContain("12.5%");
 	expect(admin).toContain("800.0 MB");
+	expect(admin).toContain("This page only reads from Docker");
+	expect(admin).toContain('data-docker-host-vitals="dock"');
+	expect(admin).toContain("21%");
+	expect(admin).toContain("42%");
+	expect(admin.match(/data-container-stack="Media stack"/g)).toHaveLength(2);
 	expect(render(false, false)).not.toContain("data-container-link");
 	expect(render(true, true, true)).toBe("");
+});
+
+it("keeps read-only access visible without inventing host metrics or stack groups", () => {
+	const reading = providers[0].reading;
+	if (!reading) throw new Error("Expected a reading");
+	const emptyProviders = [
+		{
+			...providers[0],
+			reading: { ...reading, vitals: undefined, items: [] },
+		},
+	];
+	const html = renderToStaticMarkup(
+		<ContainerInventory
+			model={{ ...base, providers: emptyProviders, isAdmin: true }}
+			services={[]}
+			inspect={() => {}}
+			now={now}
+		/>,
+	);
+	expect(html).toContain("This page only reads from Docker");
+	expect(html).toContain("No containers in the latest confirmed checks");
+	expect(html).not.toContain("data-docker-host-vitals");
+	expect(html).not.toContain("data-container-stack");
+	expect(html).not.toContain("21%");
 });
 
 it("keeps container state and Docker healthcheck apart without claiming app health", () => {

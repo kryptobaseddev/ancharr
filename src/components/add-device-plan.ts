@@ -383,6 +383,54 @@ export function checkHostname(
 	};
 }
 
+export interface HostnameSuggestion {
+	label: string;
+	check: HostnameCheck;
+}
+
+/** Candidate names checked against exactly the same saved records as the typed name. */
+export function hostnameSuggestions(
+	inventory: Inventory,
+	values: OnboardingValues,
+	options: { planned?: string; dns?: HostnameOptions["dns"] } = {},
+): HostnameSuggestion[] {
+	if (!inventory.domain) return [];
+	const base =
+		(slug(values.name) || "device").slice(0, 59).replace(/-+$/, "") || "device";
+	const current = values.label.trim().toLowerCase();
+	return [...new Set([current, base, `${base}-2`, `${base}-3`])]
+		.filter(
+			(label) =>
+				/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label) && label.length <= 63,
+		)
+		.map((label) => ({
+			label,
+			check: checkHostname(inventory, label, values.name, options.planned, {
+				dns: options.dns,
+			}),
+		}));
+}
+
+export interface SavedScanSummary {
+	count: number;
+	network?: string;
+}
+
+/** Count and network recorded in the saved scan; no new discovery or inferred label. */
+export function savedScanSummary(
+	view: Pick<SetupRunView, "run" | "devices"> | null | undefined,
+	inventory: Inventory,
+): SavedScanSummary | undefined {
+	if (!view) return;
+	return {
+		count: view.devices?.length ?? 0,
+		network:
+			view.run.scope.ranges.join(", ") ||
+			inventory.network?.subnet ||
+			undefined,
+	};
+}
+
 /** One unrecorded saved-scan result with display-ready provenance. */
 export interface SavedScanDevice extends SetupDevice {
 	seenAt: string;

@@ -13,8 +13,10 @@ import {
 	syntheticDnsProvider,
 } from "./add-device.fixture";
 import {
+	hostnameSuggestions,
 	previewOnboarding,
 	savedScanDevices,
+	savedScanSummary,
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
@@ -470,6 +472,74 @@ it("lists only unrecorded saved-scan devices with type and observation time", ()
 	).toBe(scanView.run.finishedAt);
 });
 
+it("reports the saved scan count and recorded network without inventing missing data", () => {
+	expect(savedScanSummary(scanView, inventory)).toEqual({
+		count: 6,
+		network: "192.0.2.0/24",
+	});
+	expect(
+		savedScanSummary(scanView, {
+			...inventory,
+			network: { subnet: "198.51.100.0/24" },
+		}),
+	).toEqual({ count: 6, network: "192.0.2.0/24" });
+	expect(savedScanSummary(null, inventory)).toBeUndefined();
+	expect(
+		savedScanSummary(
+			{
+				...scanView,
+				devices: [],
+				run: { ...scanView.run, scope: { ranges: [] } },
+			},
+			{ ...inventory, network: { subnet: "198.51.100.0/24" } },
+		),
+	).toEqual({ count: 0, network: "198.51.100.0/24" });
+	expect(
+		savedScanSummary(
+			{
+				...scanView,
+				devices: [],
+				run: { ...scanView.run, scope: { ranges: [] } },
+			},
+			inventory,
+		),
+	).toEqual({ count: 0, network: undefined });
+});
+
+it("checks suggested names as available or already used, and unknown without saved DNS data", () => {
+	const checkedAt = "2026-01-02T03:04:05.000Z";
+	const providers = [syntheticDnsProvider({ checkedAt })];
+	const values = { ...device, label: "nas" };
+	const checked = hostnameSuggestions(inventory, values, {
+		dns: { providers, now: Date.parse(checkedAt) },
+	});
+	expect(checked.map(({ label }) => label)).toEqual([
+		"nas",
+		"ugreen-dxp8800-plus",
+		"ugreen-dxp8800-plus-2",
+		"ugreen-dxp8800-plus-3",
+	]);
+	expect(checked.map(({ check }) => check.state)).toEqual([
+		"taken",
+		"available",
+		"available",
+		"available",
+	]);
+
+	const unknown = hostnameSuggestions(
+		inventory,
+		{ ...values, label: "" },
+		{
+			dns: { providers: undefined, now: Date.parse(checkedAt) },
+		},
+	);
+	expect(unknown.length).toBeGreaterThan(0);
+	expect(unknown.every(({ check }) => check.state === "unknown")).toBe(true);
+	expect(
+		hostnameSuggestions({ ...inventory, domain: undefined }, values),
+	).toEqual([]);
+});
+
 it("shows saved results, manual entry, empty states, and the desktop two-column layout", () => {
 	const props = {
 		inventory,
@@ -481,6 +551,7 @@ it("shows saved results, manual entry, empty states, and the desktop two-column 
 	const html = renderToStaticMarkup(<AddDevice {...props} scan={scanView} />);
 	expect(html).toContain("Saved scan results");
 	expect(html).toContain("Opening Add Device never starts a scan");
+	expect(html).toContain("6 devices found · 192.0.2.0/24");
 	expect(html).toContain("Backup server");
 	expect(html).toContain("192.0.2.60 · NAS");
 	expect(html).toContain("Seen ");
@@ -491,6 +562,7 @@ it("shows saved results, manual entry, empty states, and the desktop two-column 
 
 	const empty = renderToStaticMarkup(<AddDevice {...props} />);
 	expect(empty).toContain("No saved scan results yet");
+	expect(empty).not.toContain("data-saved-scan-summary");
 	expect(empty).toContain("complete a scan in Live setup first");
 	expect(empty).toContain('id="device-ip"');
 	const loading = renderToStaticMarkup(<AddDevice {...props} scanPending />);
@@ -622,6 +694,68 @@ it("links field errors only while they exist, including hostname status", async 
 	);
 	expect(element("device-label-error").props.role).toBe("alert");
 	expect(element("device-label-status").props["aria-live"]).toBe("polite");
+});
+
+it("selects an available suggested name with a 44px target and leaves sample markup untouched", () => {
+	const providers = [syntheticDnsProvider()];
+	const props = {
+		inventory,
+		sample: false,
+		providers,
+		scan: scanView,
+		resume: {
+			key: "synthetic-name-list",
+			values: { ...device, label: "nas" },
+			profile: "generic" as const,
+			step: "hostname" as const,
+		},
+		onSaved: async () => {},
+		onView: () => {},
+		onUnauthorized: () => {},
+	};
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(<AddDevice {...props} />);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const suggestions = mounted.root.findAll(
+		(node) => node.props["data-hostname-suggestion"] !== undefined,
+	);
+	expect(
+		suggestions.map((node) => [
+			node.props["data-hostname-suggestion"],
+			node.props["data-hostname-state"],
+		]),
+	).toEqual([
+		["nas", "taken"],
+		["ugreen-dxp8800-plus", "available"],
+		["ugreen-dxp8800-plus-2", "available"],
+		["ugreen-dxp8800-plus-3", "available"],
+	]);
+	expect(nodeText(mounted.root)).toContain("Already in use");
+	expect(nodeText(mounted.root)).toContain("Available");
+	for (const suggestion of suggestions)
+		expect(suggestion.props.className).toContain("min-h-11");
+	act(() => suggestions[1]?.props.onClick());
+	expect(
+		mounted.root.findAll(
+			(node) => node.type === "input" && node.props.id === "device-label",
+		)[0]?.props.value,
+	).toBe("ugreen-dxp8800-plus");
+	act(() => mounted.unmount());
+
+	const sample = renderToStaticMarkup(
+		<AddDevice
+			{...props}
+			sample
+			resume={{ ...props.resume, step: "device" }}
+		/>,
+	);
+	expect(sample).not.toContain("data-saved-scan-summary");
+	expect(sample).not.toContain("data-hostname-suggestion");
+	const sampleHostname = renderToStaticMarkup(<AddDevice {...props} sample />);
+	expect(sampleHostname).not.toContain("data-hostname-suggestion");
 });
 
 it("applies a DNS-free alternative with one tap in Add Device", async () => {
