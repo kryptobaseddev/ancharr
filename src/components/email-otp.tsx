@@ -7,7 +7,7 @@ import { Label } from "./ui/label";
 type AccessProps = {
 	mode: "sign-in" | "reset";
 	onCancel: () => void;
-	onComplete: (message: string) => void;
+	onComplete: (message: string, data: unknown) => void;
 };
 
 export function EmailOtpAccess({ mode, onCancel, onComplete }: AccessProps) {
@@ -72,6 +72,7 @@ export function EmailOtpAccess({ mode, onCancel, onComplete }: AccessProps) {
 				mode === "sign-in"
 					? "Signed in with your email code."
 					: "Password updated. Sign in with your new password.",
+				result.data,
 			);
 		setBusy(false);
 	}

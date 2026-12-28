@@ -20,12 +20,15 @@ import { Route as ApiProvidersRouteImport } from './routes/api.providers'
 import { Route as ApiPushRouteImport } from './routes/api.push'
 import { Route as ApiRoutinesRouteImport } from './routes/api.routines'
 import { Route as ApiSetupRouteImport } from './routes/api.setup'
+import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
 import { Route as HubDevicesDeviceIdRouteImport } from './routes/_hub.devices.$deviceId'
 import { Route as ApiAdminOauthRouteImport } from './routes/api.admin.oauth'
+import { Route as ApiAdminOauthClientsRouteImport } from './routes/api.admin.oauth-clients'
 import { Route as ApiAiChatRouteImport } from './routes/api.ai.chat'
 import { Route as ApiAiSettingsRouteImport } from './routes/api.ai.settings'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 import { Route as ApiDockerLogsRouteImport } from './routes/api.docker.logs'
+import { Route as DotwellKnownOauthAuthorizationServerApiAuthRouteImport } from './routes/[.]well-known.oauth-authorization-server.api.auth'
 
 const HubRoute = HubRouteImport.update({
   id: '/_hub',
@@ -81,6 +84,11 @@ const ApiSetupRoute = ApiSetupRouteImport.update({
   path: '/api/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthConsentRoute = OauthConsentRouteImport.update({
+  id: '/oauth/consent',
+  path: '/oauth/consent',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const HubDevicesDeviceIdRoute = HubDevicesDeviceIdRouteImport.update({
   id: '/devices/$deviceId',
   path: '/devices/$deviceId',
@@ -89,6 +97,11 @@ const HubDevicesDeviceIdRoute = HubDevicesDeviceIdRouteImport.update({
 const ApiAdminOauthRoute = ApiAdminOauthRouteImport.update({
   id: '/api/admin/oauth',
   path: '/api/admin/oauth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAdminOauthClientsRoute = ApiAdminOauthClientsRouteImport.update({
+  id: '/api/admin/oauth-clients',
+  path: '/api/admin/oauth-clients',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAiChatRoute = ApiAiChatRouteImport.update({
@@ -111,6 +124,12 @@ const ApiDockerLogsRoute = ApiDockerLogsRouteImport.update({
   path: '/api/docker/logs',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DotwellKnownOauthAuthorizationServerApiAuthRoute =
+  DotwellKnownOauthAuthorizationServerApiAuthRouteImport.update({
+    id: '/.well-known/oauth-authorization-server/api/auth',
+    path: '/.well-known/oauth-authorization-server/api/auth',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof HubIndexRoute
@@ -123,12 +142,15 @@ export interface FileRoutesByFullPath {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/oauth/consent': typeof OauthConsentRoute
   '/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
+  '/api/admin/oauth-clients': typeof ApiAdminOauthClientsRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/docker/logs': typeof ApiDockerLogsRoute
+  '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
 }
 export interface FileRoutesByTo {
   '/mcp': typeof McpRoute
@@ -140,13 +162,16 @@ export interface FileRoutesByTo {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/oauth/consent': typeof OauthConsentRoute
   '/': typeof HubIndexRoute
   '/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
+  '/api/admin/oauth-clients': typeof ApiAdminOauthClientsRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/docker/logs': typeof ApiDockerLogsRoute
+  '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -160,13 +185,16 @@ export interface FileRoutesById {
   '/api/push': typeof ApiPushRoute
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
+  '/oauth/consent': typeof OauthConsentRoute
   '/_hub/': typeof HubIndexRoute
   '/_hub/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
+  '/api/admin/oauth-clients': typeof ApiAdminOauthClientsRoute
   '/api/ai/chat': typeof ApiAiChatRoute
   '/api/ai/settings': typeof ApiAiSettingsRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/docker/logs': typeof ApiDockerLogsRoute
+  '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -181,12 +209,15 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/oauth/consent'
     | '/devices/$deviceId'
     | '/api/admin/oauth'
+    | '/api/admin/oauth-clients'
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
     | '/api/docker/logs'
+    | '/.well-known/oauth-authorization-server/api/auth'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/mcp'
@@ -198,13 +229,16 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/oauth/consent'
     | '/'
     | '/devices/$deviceId'
     | '/api/admin/oauth'
+    | '/api/admin/oauth-clients'
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
     | '/api/docker/logs'
+    | '/.well-known/oauth-authorization-server/api/auth'
   id:
     | '__root__'
     | '/_hub'
@@ -217,13 +251,16 @@ export interface FileRouteTypes {
     | '/api/push'
     | '/api/routines'
     | '/api/setup'
+    | '/oauth/consent'
     | '/_hub/'
     | '/_hub/devices/$deviceId'
     | '/api/admin/oauth'
+    | '/api/admin/oauth-clients'
     | '/api/ai/chat'
     | '/api/ai/settings'
     | '/api/auth/$'
     | '/api/docker/logs'
+    | '/.well-known/oauth-authorization-server/api/auth'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -237,11 +274,14 @@ export interface RootRouteChildren {
   ApiPushRoute: typeof ApiPushRoute
   ApiRoutinesRoute: typeof ApiRoutinesRoute
   ApiSetupRoute: typeof ApiSetupRoute
+  OauthConsentRoute: typeof OauthConsentRoute
   ApiAdminOauthRoute: typeof ApiAdminOauthRoute
+  ApiAdminOauthClientsRoute: typeof ApiAdminOauthClientsRoute
   ApiAiChatRoute: typeof ApiAiChatRoute
   ApiAiSettingsRoute: typeof ApiAiSettingsRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiDockerLogsRoute: typeof ApiDockerLogsRoute
+  DotwellKnownOauthAuthorizationServerApiAuthRoute: typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -323,6 +363,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/consent': {
+      id: '/oauth/consent'
+      path: '/oauth/consent'
+      fullPath: '/oauth/consent'
+      preLoaderRoute: typeof OauthConsentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_hub/devices/$deviceId': {
       id: '/_hub/devices/$deviceId'
       path: '/devices/$deviceId'
@@ -335,6 +382,13 @@ declare module '@tanstack/react-router' {
       path: '/api/admin/oauth'
       fullPath: '/api/admin/oauth'
       preLoaderRoute: typeof ApiAdminOauthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/oauth-clients': {
+      id: '/api/admin/oauth-clients'
+      path: '/api/admin/oauth-clients'
+      fullPath: '/api/admin/oauth-clients'
+      preLoaderRoute: typeof ApiAdminOauthClientsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/ai/chat': {
@@ -365,6 +419,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiDockerLogsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/.well-known/oauth-authorization-server/api/auth': {
+      id: '/.well-known/oauth-authorization-server/api/auth'
+      path: '/.well-known/oauth-authorization-server/api/auth'
+      fullPath: '/.well-known/oauth-authorization-server/api/auth'
+      preLoaderRoute: typeof DotwellKnownOauthAuthorizationServerApiAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -391,11 +452,15 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPushRoute: ApiPushRoute,
   ApiRoutinesRoute: ApiRoutinesRoute,
   ApiSetupRoute: ApiSetupRoute,
+  OauthConsentRoute: OauthConsentRoute,
   ApiAdminOauthRoute: ApiAdminOauthRoute,
+  ApiAdminOauthClientsRoute: ApiAdminOauthClientsRoute,
   ApiAiChatRoute: ApiAiChatRoute,
   ApiAiSettingsRoute: ApiAiSettingsRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiDockerLogsRoute: ApiDockerLogsRoute,
+  DotwellKnownOauthAuthorizationServerApiAuthRoute:
+    DotwellKnownOauthAuthorizationServerApiAuthRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

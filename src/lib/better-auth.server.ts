@@ -8,6 +8,7 @@ import fs from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import { apiKey } from "@better-auth/api-key";
+import { oauthProvider } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import {
@@ -36,6 +37,7 @@ import {
 import { oneTimeToken } from "better-auth/plugins/one-time-token";
 import { z } from "zod";
 import { dbPath, reconcileUpgradedUserTable, sqlite } from "#/db";
+import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { readCaptchaConfig } from "#/lib/auth-captcha.server";
 import { authEmailConfigured, deliverAuthEmail } from "#/lib/auth-email.server";
 import {
@@ -69,6 +71,23 @@ import {
 import { authSmsConfigured, deliverAuthSms } from "#/lib/auth-sms.server";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
+import {
+	installOAuthGrantGuards,
+	revokeUserOAuthGrants,
+} from "#/lib/oauth-grants.server";
+import {
+	allowOAuthClientAction,
+	enforceDynamicRegistrationPolicy,
+	enforceOAuthRequestPolicy,
+	oauthAuthorizationHeaderPaths,
+	oauthConsentPaths,
+	oauthCrossSitePostPaths,
+	oauthDelegatedScopes,
+	oauthMetadataOverrides,
+	oauthProviderScopes,
+	readOAuthProviderConfig,
+	unauditedOAuthClientPaths,
+} from "#/lib/oauth-provider-policy.server";
 import { checkBreachedPassword } from "#/lib/password-breach.server";
 import {
 	clientAddressHeader,
@@ -98,6 +117,7 @@ export const authOrigin = url.origin;
 // A remote BETTER_AUTH_URL means requests arrive through a proxy, so the peer address proves nothing.
 const localOrigin = url.hostname === "localhost";
 const jwtEnabled = process.env.ANCHARR_JWT_AUTH === "true";
+export const oauthProviderConfig = readOAuthProviderConfig(process.env);
 const bearerEnabled = process.env.ANCHARR_BEARER_AUTH === "true";
 const oneTimeTokenEnabled = process.env.ANCHARR_ONE_TIME_TOKEN_AUTH === "true";
 const configuredCaptcha = readCaptchaConfig();
@@ -158,6 +178,58 @@ const configuredMultiSession = {
 		})),
 	},
 };
+
+const configuredOAuthProvider = oauthProvider({
+	loginPage: "/",
+	consentPage: "/oauth/consent",
+	scopes: oauthProviderScopes,
+	clientRegistrationDefaultScopes: [...oauthDelegatedScopes],
+	clientRegistrationAllowedScopes: [...oauthDelegatedScopes],
+	clientRegistrationRequirePKCE: true,
+	allowDynamicClientRegistration: oauthProviderConfig.dynamicRegistration,
+	allowUnauthenticatedClientRegistration:
+		oauthProviderConfig.publicRegistration,
+	storeClientSecret: "hashed",
+	storeTokens: "hashed",
+	refreshTokenReuseInterval: 0,
+	advertisedMetadata: {
+		// No Ancharr API accepts ancharr:read yet, so clients are not told about it.
+		scopes_supported: [...oauthDelegatedScopes],
+		token_endpoint_auth_methods_supported: [
+			"none",
+			"client_secret_basic",
+			"client_secret_post",
+			"private_key_jwt",
+		],
+	},
+	clientPrivileges: (input) =>
+		allowOAuthClientAction(input, OWNER_ROLE, sessionPolicy.freshAge),
+	// The plugin lets every signed-in user manage resources unless told otherwise.
+	resourcePrivileges: () => false,
+});
+
+/** Only a person's own account may hand access to an application: no guest, ban or impersonation. */
+function mayAuthorizeClients(userId: unknown, sessionId: unknown): boolean {
+	return !!sqlite
+		.prepare(
+			'SELECT 1 FROM session s JOIN "user" u ON u.id = s.userId WHERE s.id = ? AND u.id = ? AND s.impersonatedBy IS NULL AND u.isAnonymous IS NOT 1 AND u.banned IS NOT 1',
+		)
+		.get(sessionId, userId);
+}
+
+/** Every way to an authorization code stores it as a verification, so this check covers them all. */
+function refusedAuthorizationCode(value: string): boolean {
+	if (!value.startsWith("{")) return false;
+	try {
+		const code = JSON.parse(value) as Record<string, unknown>;
+		return (
+			code.type === "authorization_code" &&
+			!mayAuthorizeClients(code.userId, code.sessionId)
+		);
+	} catch {
+		return false;
+	}
+}
 
 type PasswordlessAccount = {
 	emailVerified: number;
@@ -362,6 +434,7 @@ const baseOptions = {
 						)
 					)
 						return false;
+					if (refusedAuthorizationCode(verification.value)) return false;
 				},
 			},
 		},
@@ -378,7 +451,9 @@ const baseOptions = {
 	},
 	disabledPaths: [
 		"/is-username-available",
-		...(!jwtEnabled ? ["/token", "/jwks"] : []),
+		...(!jwtEnabled ? ["/token"] : []),
+		...(!jwtEnabled && !oauthProviderConfig.enabled ? ["/jwks"] : []),
+		...unauditedOAuthClientPaths,
 		...(!oneTimeTokenEnabled
 			? ["/one-time-token/generate", "/one-time-token/verify"]
 			: []),
@@ -430,6 +505,7 @@ const baseOptions = {
 		revokeSessionsOnPasswordReset: true,
 		onPasswordReset: async ({ user }) => {
 			revokeTrustedDevices(user.id);
+			revokeUserOAuthGrants(sqlite, user.id);
 		},
 		requireEmailVerification:
 			process.env.ANCHARR_REQUIRE_EMAIL_VERIFICATION === "true",
@@ -463,14 +539,18 @@ const baseOptions = {
 				ctx.request.method !== "GET" &&
 				ctx.request.method !== "HEAD" &&
 				!ctx.path.startsWith("/callback/") &&
-				!ctx.path.startsWith("/oauth2/callback/")
+				!ctx.path.startsWith("/oauth2/callback/") &&
+				!oauthCrossSitePostPaths.includes(ctx.path)
 			) {
 				const reqOrigin = ctx.request.headers.get("origin");
 				const fetchSite = ctx.request.headers.get("sec-fetch-site");
 				const allowedOrigins = new Set(baseOptions.trustedOrigins);
 				if (
 					(reqOrigin && !allowedOrigins.has(reqOrigin)) ||
-					(fetchSite && fetchSite !== "same-origin")
+					(fetchSite && fetchSite !== "same-origin") ||
+					(ctx.path === "/oauth2/end-session/confirm" &&
+						!reqOrigin &&
+						!fetchSite)
 				) {
 					throw new APIError("FORBIDDEN", {
 						message: "Cross-origin auth request rejected",
@@ -479,12 +559,29 @@ const baseOptions = {
 			}
 			if (
 				!bearerEnabled &&
+				!oauthAuthorizationHeaderPaths.has(ctx.path) &&
 				(ctx.request?.headers.has("authorization") ||
 					ctx.headers?.has("authorization"))
 			)
 				throw new APIError("FORBIDDEN", {
 					message: "Bearer sessions are not enabled",
 				});
+
+			if (ctx.path === "/oauth2/register")
+				enforceDynamicRegistrationPolicy(ctx.body);
+			if (ctx.path === "/oauth2/authorize" || ctx.path === "/oauth2/token")
+				enforceOAuthRequestPolicy(ctx.query, ctx.body);
+			if (oauthConsentPaths.has(ctx.path)) {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				if (
+					session &&
+					!mayAuthorizeClients(session.user.id, session.session.id)
+				)
+					throw new APIError("FORBIDDEN", {
+						error: "access_denied",
+						error_description: "This session cannot authorize applications",
+					});
+			}
 
 			// T088: Enforce One Tap same-origin request checks and closed sign-up.
 			if (ctx.path === "/one-tap/callback") {
@@ -720,6 +817,23 @@ const baseOptions = {
 				if (typeof userId === "string" && userId) {
 					await ctx.context.internalAdapter.deleteUserSessions(userId);
 					revokeTrustedDevices(userId);
+					revokeUserOAuthGrants(sqlite, userId);
+				}
+			}
+			if (ctx.path === "/oauth2/register") {
+				const returned = ctx.context.returned;
+				const clientId =
+					returned && typeof returned === "object" && "client_id" in returned
+						? returned.client_id
+						: undefined;
+				if (typeof clientId === "string") {
+					// Loaded here because the journal itself needs this module.
+					const { auditAction } = await import("#/lib/actions/journal.server");
+					const record = () =>
+						auditAction("ui", "oauth_client.register", "ok", clientId);
+					const session = await getSessionFromCtx(ctx);
+					if (session) runAsSignedInUser(session, record);
+					else record();
 				}
 			}
 			if (
@@ -860,6 +974,18 @@ const options = {
 	...baseOptions,
 	plugins: [
 		...baseOptions.plugins,
+		...(oauthProviderConfig.enabled
+			? [
+					configuredOAuthProvider,
+					{
+						// A client on a sibling host posts with cookies, which the origin check refuses.
+						id: "ancharr-oauth-posts",
+						init: () => ({
+							context: { skipOriginCheck: oauthCrossSitePostPaths },
+						}),
+					},
+				]
+			: []),
 		customSession(
 			async ({ user, session }) => ({
 				user,
@@ -890,13 +1016,34 @@ const options = {
 	],
 } satisfies BetterAuthOptions;
 
+/** The plugin answers its metadata before any hook runs, so what it overstates is corrected here. */
+async function withAccurateMetadata(
+	request: Request,
+	response: Response,
+): Promise<Response> {
+	if (
+		!oauthProviderConfig.enabled ||
+		request.method !== "GET" ||
+		!response.ok ||
+		!new URL(request.url).pathname.includes("/.well-known/")
+	)
+		return response;
+	return Response.json(
+		{
+			...((await response.json()) as Record<string, unknown>),
+			...oauthMetadataOverrides,
+		},
+		{ headers: response.headers },
+	);
+}
+
 function createFreshAuth() {
 	const instance = betterAuth(options);
 	const baseHandler = instance.handler.bind(instance);
 	return Object.assign(instance, {
 		handler: async (request: Request): Promise<Response> => {
 			await ensureAuthConfigFresh();
-			return baseHandler(request);
+			return withAccurateMetadata(request, await baseHandler(request));
 		},
 	});
 }
@@ -1279,6 +1426,7 @@ export const authReady: Promise<void> = getMigrations(options)
 	.then(() => {
 		reconcileUpgradedUserTable(sqlite);
 		ensureGenericOAuthTable(sqlite);
+		installOAuthGrantGuards(sqlite);
 		pruneExpiredSessions(sqlite);
 		keepActiveAdminInvariant();
 		releaseStrandedClaim();

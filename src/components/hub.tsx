@@ -54,6 +54,7 @@ import {
 	WorkspaceUnauthorizedError,
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
+import { dropOAuthRequest, readOAuthRequest } from "#/lib/oauth-request";
 import { useSessionExpired } from "#/lib/offline-snapshot";
 import { clearBrowserPush, sessionConfirmedSignedOut } from "#/lib/push-client";
 import type { DeviceFormState } from "./add-device";
@@ -1071,6 +1072,9 @@ export async function removeWorkspaceQueries(
 export function Hub() {
 	const sessionState = authClient.useSession();
 	const { data: knownSession, isPending, refetch } = sessionState;
+	// Every sign-in step refetches the session, which reports pending again while signed out.
+	const [sessionLoaded, setSessionLoaded] = useState(false);
+	if (!isPending && !sessionLoaded) setSessionLoaded(true);
 	const expired = useSessionExpired(knownSession?.session?.expiresAt);
 	const session = expired ? null : knownSession;
 	const signedOutConfirmed = sessionConfirmedSignedOut(sessionState);
@@ -1080,6 +1084,12 @@ export function Hub() {
 	const [setupError, setSetupError] = useState("");
 	const [showSample, setShowSample] = useState(false);
 	const [addingAccount, setAddingAccount] = useState(false);
+	const [oauthRequest, setOAuthRequest] = useState(() =>
+		typeof window === "undefined"
+			? null
+			: readOAuthRequest(window.location.search),
+	);
+	const [oauthExpired, setOAuthExpired] = useState(false);
 	const userId = session?.user.isAnonymous ? undefined : session?.user.id;
 	const archiveQuery = useQuery({
 		...workspaceSnapshotQuery(userId ?? "signed-out"),
@@ -1103,6 +1113,22 @@ export function Hub() {
 	const activeUserId = useRef(userId);
 	const previousWorkspace = useRef({ userId, sample: showSample });
 	activeUserId.current = userId;
+
+	const leaveOAuthRequest = useCallback(() => {
+		dropOAuthRequest();
+		setOAuthRequest(null);
+	}, []);
+	useEffect(() => {
+		if (!oauthRequest) return;
+		const timer = setTimeout(
+			() => {
+				leaveOAuthRequest();
+				setOAuthExpired(true);
+			},
+			Math.max(0, oauthRequest.expiresAt - Date.now()),
+		);
+		return () => clearTimeout(timer);
+	}, [oauthRequest, leaveOAuthRequest]);
 
 	const loadSetup = useCallback(async () => {
 		setSetupError("");
@@ -1206,7 +1232,8 @@ export function Hub() {
 		await refetch();
 	}
 
-	if (isPending || (needsSetup === undefined && !setupError))
+	// Only the first load replaces the screen; a later one would lose the second-factor step.
+	if (!sessionLoaded || (needsSetup === undefined && !setupError))
 		return <AuthLoading />;
 	if (setupError && needsSetup === undefined)
 		return <AuthLoading error={setupError} onRetry={() => void loadSetup()} />;
@@ -1223,15 +1250,29 @@ export function Hub() {
 				onCancel={() => setAddingAccount(false)}
 			/>
 		);
+	// The application may ask a signed-in person to sign in again, so a session does not skip this.
+	if (oauthRequest && !needsSetup)
+		return (
+			<AuthScreen
+				key="application"
+				forApplication
+				needsSetup={false}
+				onSample={() => undefined}
+				onSetupComplete={() => undefined}
+				onCancel={leaveOAuthRequest}
+			/>
+		);
 	if ((!session || session.user.isAnonymous) && !showSample)
 		return (
 			<AuthScreen
 				needsSetup={needsSetup ?? false}
 				localSetup={localSetup}
 				initialNotice={
-					expired
-						? "Your session expired. Sign in again to open your workspace."
-						: undefined
+					oauthExpired
+						? "The application’s sign-in request expired. Go back to it and start again."
+						: expired
+							? "Your session expired. Sign in again to open your workspace."
+							: undefined
 				}
 				onSample={() => setShowSample(true)}
 				onSetupComplete={() => {

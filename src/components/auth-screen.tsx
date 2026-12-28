@@ -29,6 +29,8 @@ type Props = {
 	onComplete?: () => void;
 	onCancel?: () => void;
 	initialNotice?: string;
+	/** An application waits for this sign-in; a finished one leaves for that application. */
+	forApplication?: boolean;
 };
 
 async function setupError(response: Response) {
@@ -303,6 +305,7 @@ export function AuthScreen({
 	onComplete,
 	onCancel,
 	initialNotice,
+	forApplication = false,
 }: Props) {
 	const methods = useAuthMethods();
 	const addingAccount = !!onComplete;
@@ -349,6 +352,7 @@ export function AuthScreen({
 			recovery ||
 			challenge ||
 			addingAccount ||
+			forApplication ||
 			!methods.oneTapClientId
 		)
 			return;
@@ -423,7 +427,14 @@ export function AuthScreen({
 				window as unknown as { google?: GoogleGsi }
 			).google?.accounts?.id?.cancel();
 		};
-	}, [needsSetup, recovery, challenge, addingAccount, methods.oneTapClientId]);
+	}, [
+		needsSetup,
+		recovery,
+		challenge,
+		addingAccount,
+		forApplication,
+		methods.oneTapClientId,
+	]);
 
 	useEffect(() => {
 		if (
@@ -444,6 +455,15 @@ export function AuthScreen({
 			active = false;
 		};
 	}, [needsSetup, recovery, challenge]);
+
+	/** Better Auth's client follows a resumed request itself; without one, open the workspace. */
+	function finish(data: unknown) {
+		if (!forApplication) onComplete?.();
+		else if (
+			!(data && typeof data === "object" && "redirect" in data && data.redirect)
+		)
+			onCancel?.();
+	}
 
 	async function setup(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -539,10 +559,10 @@ export function AuthScreen({
 			) {
 				setCode("");
 				setChallenge(true);
-			} else onComplete?.();
+			} else finish(result.data);
 		} catch (cause) {
 			setError(
-				cause instanceof Error
+				cause instanceof Error && cause.message
 					? cause.message
 					: "Sign in failed. Check your details and try again.",
 			);
@@ -561,7 +581,7 @@ export function AuthScreen({
 				result.error.message ||
 					"Passkey sign in was not completed. Try again or use your password.",
 			);
-		} else onComplete?.();
+		} else finish(result.data);
 		setBusy(false);
 	}
 
@@ -630,7 +650,7 @@ export function AuthScreen({
 						? "That authenticator code was not accepted. Check the time on your device and try again."
 						: "That recovery code was not accepted. Each code can be used once."),
 			);
-		} else onComplete?.();
+		} else finish(result.data);
 		setBusy(false);
 	}
 
@@ -664,6 +684,8 @@ export function AuthScreen({
 						"Account recovery"
 					) : addingAccount ? (
 						"Account switching"
+					) : forApplication ? (
+						"Sign in with Ancharr"
 					) : (
 						"Owner access"
 					)}
@@ -689,7 +711,9 @@ export function AuthScreen({
 													: "Choose a new password"
 								: addingAccount
 									? "Add an account"
-									: "Welcome home"}
+									: forApplication
+										? "Sign in to continue"
+										: "Welcome home"}
 				</h1>
 				<p className="auth-intro" id="auth-intro">
 					{challenge ? (
@@ -709,6 +733,8 @@ export function AuthScreen({
 						"Choose a new 12–128 character password. Other sessions will be signed out."
 					) : addingAccount ? (
 						"Sign in to another account. Your current account stays available in account switching."
+					) : forApplication ? (
+						"An application asked Ancharr to confirm who you are. You return to it after signing in."
 					) : (
 						"Sign in to open your private home lab workspace."
 					)}
@@ -864,9 +890,9 @@ export function AuthScreen({
 						<EmailOtpAccess
 							mode={recovery.mode === "email-otp" ? "sign-in" : "reset"}
 							onCancel={cancelRecovery}
-							onComplete={(message) => {
+							onComplete={(message, data) => {
 								completeRecovery(message);
-								if (recovery.mode === "email-otp") onComplete?.();
+								if (recovery.mode === "email-otp") finish(data);
 							}}
 						/>
 					) : (
@@ -1013,21 +1039,23 @@ export function AuthScreen({
 								Reset password by SMS
 							</Button>
 						)}
-						{methods.magicLink && signInMethod === "email" && (
-							<Button
-								type="button"
-								variant="ghost"
-								className="h-11 w-full"
-								disabled={busy}
-								onClick={() => {
-									setRecovery({ mode: "magic-link", token: "" });
-									setError("");
-									setNotice("");
-								}}
-							>
-								Email me a sign-in link
-							</Button>
-						)}
+						{methods.magicLink &&
+							!forApplication &&
+							signInMethod === "email" && (
+								<Button
+									type="button"
+									variant="ghost"
+									className="h-11 w-full"
+									disabled={busy}
+									onClick={() => {
+										setRecovery({ mode: "magic-link", token: "" });
+										setError("");
+										setNotice("");
+									}}
+								>
+									Email me a sign-in link
+								</Button>
+							)}
 						{methods.emailOtp && signInMethod === "email" && (
 							<Button
 								type="button"
@@ -1068,7 +1096,7 @@ export function AuthScreen({
 									Continue with {provider.name}
 								</Button>
 							))}
-							{methods.anonymous && !addingAccount && (
+							{methods.anonymous && !addingAccount && !forApplication && (
 								<>
 									<Button
 										type="button"
@@ -1098,7 +1126,19 @@ export function AuthScreen({
 					</p>
 				)}
 			</section>
-			{addingAccount ? (
+			{forApplication ? (
+				<section className="auth-sample" aria-label="Cancel sign-in request">
+					<Button
+						type="button"
+						variant="ghost"
+						className="h-11"
+						disabled={busy}
+						onClick={onCancel}
+					>
+						<ArrowLeft aria-hidden /> Cancel and open Ancharr
+					</Button>
+				</section>
+			) : addingAccount ? (
 				<section className="auth-sample" aria-label="Cancel account addition">
 					<Button
 						type="button"

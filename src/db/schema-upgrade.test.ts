@@ -82,13 +82,14 @@ it("compares every module of src that creates a table", () => {
 });
 
 /** Open ancharr.db at file and load every module that creates tables in it. */
-async function openWithModules(file: string, dir: string) {
+async function openWithModules(file: string, dir: string, oauth = false) {
 	vi.resetModules();
 	vi.stubEnv("DATABASE_URL", file);
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
 	vi.stubEnv("BETTER_AUTH_URL", "http://127.0.0.1:3000");
 	vi.stubEnv("BETTER_AUTH_SECRET", "");
+	vi.stubEnv("ANCHARR_OAUTH_PROVIDER_AUTH", String(oauth));
 	const { sqlite } = await import("#/db");
 	onTestFinished(() => {
 		sqlite.close();
@@ -174,9 +175,9 @@ function tempDir(): string {
 	return dir;
 }
 
-async function freshShape(): Promise<Record<string, Shape>> {
+async function freshShape(oauth = false): Promise<Record<string, Shape>> {
 	const dir = tempDir();
-	return shape(await openWithModules(join(dir, "test.db"), dir));
+	return shape(await openWithModules(join(dir, "test.db"), dir, oauth));
 }
 
 const dump = process.env.SCHEMA_DUMP;
@@ -196,27 +197,62 @@ it.runIf(dump)("dumps the schema this revision creates", async () => {
 });
 
 for (const fixture of fixtures)
-	it.skipIf(dump)(
-		`upgrades a database made by ${fixture} to exactly a fresh one`,
-		async () => {
-			const fresh = await freshShape();
-			const dir = tempDir();
-			const file = join(dir, "test.db");
-			const old = new Database(file);
-			old.exec(
-				readFileSync(join(import.meta.dirname, "fixtures", fixture), "utf8"),
-			);
-			old.close();
-			const upgraded = shape(await openWithModules(file, dir));
-			const extra = Object.keys(upgraded).filter((t) => !(t in fresh));
-			expect(extra.filter((t) => !(t in leftovers))).toEqual([]);
-			for (const table of Object.keys(fresh))
-				expect({ table, ...upgraded[table] }).toEqual({
-					table,
-					...fresh[table],
-				});
-		},
-	);
+	for (const oauth of [false, true])
+		it.skipIf(dump)(
+			`upgrades a database made by ${fixture} to exactly a fresh one with the OAuth provider ${oauth ? "on" : "off"}`,
+			async () => {
+				const fresh = await freshShape(oauth);
+				expect("oauthClient" in fresh).toBe(oauth);
+				const dir = tempDir();
+				const file = join(dir, "test.db");
+				const old = new Database(file);
+				old.exec(
+					readFileSync(join(import.meta.dirname, "fixtures", fixture), "utf8"),
+				);
+				old.close();
+				const upgraded = shape(await openWithModules(file, dir, oauth));
+				const extra = Object.keys(upgraded).filter((t) => !(t in fresh));
+				expect(extra.filter((t) => !(t in leftovers))).toEqual([]);
+				for (const table of Object.keys(fresh))
+					expect({ table, ...upgraded[table] }).toEqual({
+						table,
+						...fresh[table],
+					});
+			},
+		);
+
+it.skipIf(dump)(
+	"keeps OAuth rows through off, on and off again, and a ban still ends them",
+	async () => {
+		const dir = tempDir();
+		const file = join(dir, "test.db");
+		await openWithModules(file, dir);
+		const on = await openWithModules(file, dir, true);
+		on.exec(`
+			INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, role) VALUES
+				('u-owner', 'Owner', 'owner@example.test', 1, '2026-01-01', '2026-01-01', 'admin'),
+				('u-member', 'Member', 'member@example.test', 1, '2026-01-01', '2026-01-01', 'user');
+			INSERT INTO oauthClient (id, clientId, redirectUris) VALUES ('c1', 'client-1', '[]');
+			INSERT INTO oauthRefreshToken (id, token, clientId, userId, scopes, expiresAt, createdAt) VALUES
+				('r1', 'refresh-1', 'client-1', 'u-member', '[]', '2030-01-01', '2026-01-01'),
+				('r2', 'refresh-2', 'client-1', 'u-owner', '[]', '2030-01-01', '2026-01-01');
+			INSERT INTO oauthAccessToken (id, token, clientId, userId, refreshId, scopes, expiresAt, createdAt) VALUES
+				('a1', 'access-1', 'client-1', 'u-member', 'r1', '[]', '2030-01-01', '2026-01-01');
+		`);
+		const withProvider = shape(on);
+
+		const off = await openWithModules(file, dir);
+		expect(shape(off)).toEqual(withProvider);
+		off.prepare("UPDATE \"user\" SET banned = 1 WHERE id = 'u-member'").run();
+
+		const again = await openWithModules(file, dir, true);
+		const count = (table: string) =>
+			again.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
+		expect(count("oauthClient")).toEqual({ n: 1 });
+		expect(count("oauthRefreshToken")).toEqual({ n: 1 });
+		expect(count("oauthAccessToken")).toEqual({ n: 0 });
+	},
+);
 
 it.skipIf(dump)(
 	"preserves saved proxy_answers rows when upgrading to the current schema",

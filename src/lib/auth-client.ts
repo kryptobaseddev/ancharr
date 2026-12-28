@@ -1,3 +1,4 @@
+import { oauthProviderClient } from "@better-auth/oauth-provider/client";
 import { passkeyClient } from "@better-auth/passkey/client";
 import {
 	adminClient,
@@ -59,6 +60,8 @@ export const authClient = createAuthClient({
 		passkeyClient(),
 		multiSessionClient(),
 		lastLoginMethodClient(),
+		// Sends the signed request on the page with each sign-in step, which resumes it.
+		oauthProviderClient(),
 		customSessionClient<typeof auth>(),
 	],
 	fetchOptions: {
