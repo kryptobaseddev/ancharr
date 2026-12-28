@@ -15,7 +15,8 @@ const pendingCodes = (path: string, value: string) =>
 /**
  * A ban ends every OAuth grant of that user, whichever code path sets it, also while the provider
  * is switched off. SQLite serializes writers, so an exchange already under way cannot add a token
- * after the ban or after its client was disabled.
+ * after the ban or after its client was disabled. Apps other people use outlive the owner who
+ * added them: deleting that account leaves them to the remaining owners.
  */
 export function installOAuthGrantGuards(db: Database.Database): void {
 	if (!hasOAuthTables(db)) return;
@@ -32,6 +33,8 @@ export function installOAuthGrantGuards(db: Database.Database): void {
 			DELETE FROM oauthRefreshToken WHERE userId = NEW.id;
 			${pendingCodes("$.userId", "NEW.id")};
 		END;
+		CREATE TRIGGER IF NOT EXISTS ancharr_keep_owner_oauth_clients BEFORE DELETE ON "user"
+		BEGIN UPDATE oauthClient SET userId = NULL WHERE userId = OLD.id; END;
 		${guard("oauthAccessToken")}
 		${guard("oauthRefreshToken")}
 	`);

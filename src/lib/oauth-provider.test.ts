@@ -1399,6 +1399,74 @@ it("ends OAuth grants when an administrator sets a new password", async () => {
 	expect((await h.refresh(client, tokens.refresh_token)).status).toBe(400);
 });
 
+it.each([
+	[
+		"changing your own password",
+		"/change-password",
+		{
+			currentPassword: "synthetic-member-passphrase-7",
+			newPassword: "another-synthetic-passphrase-9",
+		},
+	],
+	["signing out other sessions", "/revoke-other-sessions", {}],
+	["signing out everywhere", "/revoke-sessions", {}],
+])("ends your OAuth grants after %s, and nobody else's", async (_, path, body) => {
+	const h = await openProvider();
+	const member = await h.addUser("member");
+	const { client, tokens } = await h.connect(member.cookie);
+	const other = await h.connect();
+	if (path === "/change-password") {
+		const refused = await h.post(
+			path,
+			{ ...body, currentPassword: "not-the-synthetic-password" },
+			member.cookie,
+		);
+		expect(refused.status).toBe(400);
+		expect((await h.userInfo(tokens.access_token)).status).toBe(200);
+	}
+	expect((await h.post(path, body, member.cookie)).status).toBe(200);
+	expect((await h.userInfo(tokens.access_token)).status).toBe(401);
+	expect((await h.refresh(client, tokens.refresh_token)).status).toBe(400);
+	expect((await h.userInfo(other.tokens.access_token)).status).toBe(200);
+});
+
+it.each([
+	["deleted", undefined],
+	["demoted first and then deleted", "user"],
+	["deleted while holding several roles", ["admin", "user"]],
+])("keeps an app working when the owner who added it is %s", async (_, role) => {
+	const h = await openProvider();
+	const second = await h.addUser("second", "admin");
+	const { client, tokens } = await h.connect();
+	h.sqlite
+		.prepare("UPDATE oauthClient SET userId = ? WHERE clientId = ?")
+		.run(second.id, client.client_id);
+	if (role) {
+		const changed = await h.post(
+			"/admin/set-role",
+			{ userId: second.id, role },
+			h.ownerCookie,
+		);
+		expect(changed.status).toBe(200);
+	}
+	const removed = await h.post(
+		"/admin/remove-user",
+		{ userId: second.id },
+		h.ownerCookie,
+	);
+	expect(removed.status).toBe(200);
+	expect((await h.userInfo(tokens.access_token)).status).toBe(200);
+	expect((await h.refresh(client, tokens.refresh_token)).status).toBe(200);
+	const listed = await (await h.manage("GET")).json();
+	expect(listed.clients).toEqual([
+		expect.objectContaining({
+			client_id: client.client_id,
+			owner_user_id: null,
+		}),
+	]);
+	expect((await h.manage("DELETE", client.client_id)).status).toBe(200);
+});
+
 it("gives guests and impersonated sessions no code on any consent route", async () => {
 	vi.stubEnv("ANCHARR_ANONYMOUS_AUTH", "true");
 	vi.stubEnv("ANCHARR_ADMIN_IMPERSONATION", "true");

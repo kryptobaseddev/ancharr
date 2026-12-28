@@ -820,6 +820,19 @@ const baseOptions = {
 					revokeUserOAuthGrants(sqlite, userId);
 				}
 			}
+			if (
+				[
+					"/change-password",
+					"/revoke-other-sessions",
+					"/revoke-sessions",
+				].includes(ctx.path)
+			) {
+				const { returned, session } = ctx.context;
+				const refused =
+					returned instanceof APIError ||
+					(returned instanceof Response && !returned.ok);
+				if (!refused && session) revokeUserOAuthGrants(sqlite, session.user.id);
+			}
 			if (ctx.path === "/oauth2/register") {
 				const returned = ctx.context.returned;
 				const clientId =
