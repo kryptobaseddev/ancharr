@@ -50,7 +50,7 @@ const sessionOrganization = (id: string) =>
 	authClient.$fetch("http://localhost/api/auth/get-session", {
 		method: "GET",
 		customFetchImpl: async () =>
-			Response.json({ access: { organization: { id } } }),
+			Response.json({ user: { id: "ada" }, access: { organization: { id } } }),
 	});
 
 const switchOrganization = (id: string, status = 200) =>
