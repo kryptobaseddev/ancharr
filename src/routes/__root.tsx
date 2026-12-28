@@ -8,7 +8,7 @@ import {
 
 import { PwaManager } from "../components/pwa-manager";
 import { AncharrDevtools } from "../integrations/tanstack-devtools";
-import { getHotkeysPlatform } from "../lib/hotkeys-platform";
+import { hotkeysPlatform } from "../lib/hotkeys-platform";
 import "../styles.css";
 
 interface MyRouterContext {
@@ -16,7 +16,7 @@ interface MyRouterContext {
 }
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
-	loader: () => getHotkeysPlatform(),
+	loader: () => hotkeysPlatform(),
 	head: () => ({
 		meta: [
 			{ charSet: "utf-8" },

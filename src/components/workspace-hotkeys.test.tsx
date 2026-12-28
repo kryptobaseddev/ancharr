@@ -1,9 +1,33 @@
 import { HotkeyManager, HotkeysProvider } from "@tanstack/react-hotkeys";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+} from "@tanstack/react-router";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
-import { hotkeysPlatformForRequest } from "#/lib/hotkeys-platform";
+import { hotkeysPlatform } from "#/lib/hotkeys-platform";
 import { ShortcutHelp, WorkspaceHotkeys } from "./workspace-hotkeys";
+
+const runtime = vi.hoisted(() => ({
+	side: "server" as "server" | "client",
+	agent: undefined as string | undefined,
+}));
+// Start's build picks one side per bundle; here a test picks it.
+vi.mock("@tanstack/react-start", () => ({
+	createIsomorphicFn: () => ({
+		server: (server: () => unknown) => ({
+			client: (client: () => unknown) => () =>
+				runtime.side === "server" ? server() : client(),
+		}),
+	}),
+}));
+vi.mock("@tanstack/react-start/server", () => ({
+	getRequestHeader: (name: string) =>
+		name === "user-agent" ? runtime.agent : undefined,
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -93,19 +117,61 @@ it.each([
 		() => undefined,
 		{ meta: { name: "Search dashboard" } },
 	);
-	const request = new Request("http://localhost", {
-		headers: { "user-agent": agent },
-	});
+	runtime.side = "server";
+	runtime.agent = agent;
 	const html = renderToStaticMarkup(
-		<HotkeysProvider
-			defaultOptions={{ platform: hotkeysPlatformForRequest(request) }}
-		>
+		<HotkeysProvider defaultOptions={{ platform: hotkeysPlatform() }}>
 			<ShortcutHelp />
 		</HotkeysProvider>,
 	);
 	expect(html).toContain("Search dashboard");
 	expect(html).toContain(label);
 	registration.unregister();
+});
+
+it("keeps the platform through navigation, a reload of the root and a failed page, without a request", async () => {
+	const fetched = vi.fn(() => Promise.reject(new Error("offline")));
+	vi.stubGlobal("fetch", fetched);
+	vi.stubGlobal("window", new EventTarget());
+	vi.stubGlobal("self", globalThis);
+	runtime.side = "client";
+	runtime.agent = "Windows NT 10.0";
+	const root = createRootRoute({ loader: () => hotkeysPlatform() });
+	let broken = true;
+	const router = createRouter({
+		routeTree: root.addChildren([
+			createRoute({ getParentRoute: () => root, path: "/" }),
+			createRoute({
+				getParentRoute: () => root,
+				path: "/page",
+				loader: () => {
+					if (broken) throw new Error("page failed");
+				},
+			}),
+		]),
+		history: createMemoryHistory({ initialEntries: ["/"] }),
+		isServer: false,
+		origin: "http://localhost",
+	});
+	const go = async (path: string) => {
+		router.history.push(path);
+		await router.load();
+	};
+	const platform = () => router.state.matches[0]?.loaderData;
+	await router.load();
+	expect(platform()).toBe("mac");
+	await go("/");
+	await router.invalidate();
+	expect(platform()).toBe("mac");
+	await go("/page");
+	expect(router.state.matches.at(-1)?.status).toBe("error");
+	expect(platform()).toBe("mac");
+	broken = false;
+	await router.invalidate();
+	expect(router.state.matches.at(-1)?.status).toBe("success");
+	expect(platform()).toBe("mac");
+	expect(fetched).not.toHaveBeenCalled();
+	vi.unstubAllGlobals();
 });
 
 it("runs search, add, and help on macOS Option chords", () => {
