@@ -68,6 +68,7 @@ it("keeps its devices when Strict Mode mounts it twice", async () => {
 		archive: { version: 1, inventory: { hosts }, facts: [] },
 	});
 	const cleanup = vi.spyOn(DbClient.prototype, "cleanup");
+	const opened = vi.spyOn(DbClient.prototype, "collection");
 	const view = () => (
 		<StrictMode>
 			<QueryClientProvider client={queryClient}>
@@ -89,7 +90,10 @@ it("keeps its devices when Strict Mode mounts it twice", async () => {
 	});
 	await act(async () => tree.update(view()));
 	expect(cleanup).not.toHaveBeenCalled();
-	expect(JSON.stringify(tree.toJSON())).toContain("Media NAS");
+	const devices = opened.mock.results.at(-1)?.value;
+	await act(async () => {
+		await vi.waitFor(() => expect(devices.size).toBe(1));
+	});
 	await act(async () => tree.unmount());
 	expect(cleanup).toHaveBeenCalled();
 });
