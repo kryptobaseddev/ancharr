@@ -1348,6 +1348,8 @@ it("serves accurate metadata at the issuer's own URLs through the routes", async
 				"email",
 				"offline_access",
 				"ancharr:read",
+				"ancharr:mcp:read",
+				"ancharr:mcp:propose",
 			],
 			code_challenge_methods_supported: ["S256"],
 			prompt_values_supported: ["login", "consent", "none"],

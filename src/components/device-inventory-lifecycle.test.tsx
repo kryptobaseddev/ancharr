@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/query-core";
 import { DbClient } from "@tanstack/react-db";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { StrictMode } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
@@ -55,4 +56,40 @@ it("cleans the old account client on switch and unmount", async () => {
 	expect(owners.status).toBe("cleaned-up");
 	await act(async () => tree.unmount());
 	expect(cleanup).toHaveBeenCalledTimes(2);
+});
+
+it("keeps its devices when Strict Mode mounts it twice", async () => {
+	const queryClient = new QueryClient();
+	const hosts: HubHost[] = [
+		{ id: "nas", name: "Media NAS", role: "NAS", ip: "192.0.2.42" },
+	];
+	queryClient.setQueryData(workspaceSnapshotQuery("owner").queryKey, {
+		userId: "owner",
+		archive: { version: 1, inventory: { hosts }, facts: [] },
+	});
+	const cleanup = vi.spyOn(DbClient.prototype, "cleanup");
+	const view = () => (
+		<StrictMode>
+			<QueryClientProvider client={queryClient}>
+				<DeviceInventoryDb
+					userId="owner"
+					hosts={hosts}
+					canEdit
+					services={[]}
+					selectDevice={() => undefined}
+					selectService={() => undefined}
+					onSaved={async () => undefined}
+				/>
+			</QueryClientProvider>
+		</StrictMode>
+	);
+	let tree: ReactTestRenderer;
+	await act(async () => {
+		tree = create(view());
+	});
+	await act(async () => tree.update(view()));
+	expect(cleanup).not.toHaveBeenCalled();
+	expect(JSON.stringify(tree.toJSON())).toContain("Media NAS");
+	await act(async () => tree.unmount());
+	expect(cleanup).toHaveBeenCalled();
 });

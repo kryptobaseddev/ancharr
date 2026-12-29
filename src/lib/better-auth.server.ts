@@ -8,12 +8,19 @@ import fs from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import { apiKey } from "@better-auth/api-key";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import {
 	type OAuthClaimExtensionInput,
 	oauthProvider,
 } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
-import { type BetterAuthOptions, betterAuth } from "better-auth";
+import {
+	type AuthContext,
+	type BetterAuthOptions,
+	betterAuth,
+	type GenericEndpointContext,
+} from "better-auth";
 import {
 	APIError,
 	createAuthMiddleware,
@@ -89,15 +96,20 @@ import {
 } from "#/lib/oauth-grants.server";
 import {
 	allowOAuthClientAction,
+	ancharrMcpResource,
 	ancharrReadResource,
 	enforceDynamicRegistrationPolicy,
+	enforceMcpAuthorizationPolicy,
 	enforceOAuthRequestPolicy,
 	oauthAuthorizationHeaderPaths,
 	oauthConsentPaths,
 	oauthCrossSitePostPaths,
 	oauthDelegatedScopes,
+	oauthMcpScopes,
 	oauthMetadataOverrides,
 	oauthProviderScopes,
+	oauthStatusScopes,
+	readClientMetadataOrigins,
 	readOAuthProviderConfig,
 	unauditedOAuthClientPaths,
 } from "#/lib/oauth-provider-policy.server";
@@ -151,6 +163,8 @@ export const authOrigin = url.origin;
 const localOrigin = url.hostname === "localhost";
 const jwtEnabled = process.env.ANCHARR_JWT_AUTH === "true";
 export const oauthProviderConfig = readOAuthProviderConfig(process.env);
+const clientMetadataOrigins = readClientMetadataOrigins(process.env);
+const mcpResource = ancharrMcpResource(authOrigin);
 const bearerEnabled = process.env.ANCHARR_BEARER_AUTH === "true";
 const oneTimeTokenEnabled = process.env.ANCHARR_ONE_TIME_TOKEN_AUTH === "true";
 const configuredCaptcha = readCaptchaConfig();
@@ -217,7 +231,10 @@ const configuredOAuthProvider = oauthProvider({
 	consentPage: "/oauth/consent",
 	scopes: oauthProviderScopes,
 	clientRegistrationDefaultScopes: [...oauthDelegatedScopes],
-	clientRegistrationAllowedScopes: [...oauthDelegatedScopes],
+	// Metadata document clients share this ceiling; only they are ever linked to the MCP server.
+	clientRegistrationAllowedScopes: clientMetadataOrigins.length
+		? oauthMcpScopes
+		: [...oauthDelegatedScopes],
 	clientRegistrationRequirePKCE: true,
 	allowDynamicClientRegistration: oauthProviderConfig.dynamicRegistration,
 	allowUnauthenticatedClientRegistration:
@@ -252,7 +269,14 @@ const configuredOAuthProvider = oauthProvider({
 		{
 			identifier: ancharrReadResource(authOrigin),
 			name: "Ancharr Read-Only Status",
-			allowedScopes: [...oauthProviderScopes],
+			allowedScopes: oauthStatusScopes,
+			accessTokenTtl: 300,
+			refreshTokenTtl: 7 * 86_400,
+		},
+		{
+			identifier: mcpResource,
+			name: "Ancharr MCP server",
+			allowedScopes: oauthMcpScopes,
 			accessTokenTtl: 300,
 			refreshTokenTtl: 7 * 86_400,
 		},
@@ -281,6 +305,42 @@ const configuredOAuthProvider = oauthProvider({
 			OWNER_ROLE,
 			sessionPolicy.freshAge,
 		),
+});
+
+async function linkMcpResource({
+	client: { clientId },
+	context,
+}: {
+	client: { clientId: string };
+	context: GenericEndpointContext;
+}): Promise<void> {
+	const { adapter } = context.context;
+	const linked = await adapter.findOne({
+		model: "oauthClientResource",
+		where: [
+			{ field: "clientId", value: clientId },
+			{ field: "resourceId", value: mcpResource },
+		],
+	});
+	if (!linked)
+		await adapter.create({
+			model: "oauthClientResource",
+			data: { clientId, resourceId: mcpResource, createdAt: new Date() },
+		});
+}
+
+/**
+ * Lets an MCP client introduce itself with the HTTPS address of its own description. The transport
+ * resolves a name once, connects only to public addresses and follows no redirect; the plugin caps
+ * time, size and rate. Before all that, the owner must have named the origin.
+ */
+const clientMetadataDocuments = cimd({
+	fetchClientMetadataResource,
+	metadataProfile: "mcp-2026-07-28",
+	isMetadataDocumentUrlAllowed: (clientId) =>
+		clientMetadataOrigins.includes(new URL(clientId).origin),
+	onClientCreated: linkMcpResource,
+	onClientRefreshed: linkMcpResource,
 });
 
 function oauthTokenDigest(token: string): string {
@@ -758,6 +818,9 @@ const baseOptions = {
 				delete (ctx.body as { token_type_hint?: unknown }).token_type_hint;
 			if (ctx.path === "/oauth2/authorize" || ctx.path === "/oauth2/token")
 				enforceOAuthRequestPolicy(ctx.query, ctx.body);
+			// The plugin sets authorizeSettings when it resumes a signed request that passed here before.
+			if (ctx.path === "/oauth2/authorize" && !("authorizeSettings" in ctx))
+				enforceMcpAuthorizationPolicy(mcpResource, ctx.query, ctx.body);
 			if (oauthConsentPaths.has(ctx.path)) {
 				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
 				if (
@@ -1320,6 +1383,7 @@ const options = {
 		...(oauthProviderConfig.enabled
 			? [
 					configuredOAuthProvider,
+					...(clientMetadataOrigins.length ? [clientMetadataDocuments] : []),
 					{
 						// A client on a sibling host posts with cookies, which the origin check refuses.
 						id: "ancharr-oauth-posts",
@@ -1764,7 +1828,12 @@ export function getOAuthStatusSnapshot(): {
 /** Resolves once Better Auth's tables exist; additive and safe to repeat on every boot. */
 export const authReady: Promise<void> = getMigrations(options)
 	.then((m) => m.runMigrations())
-	.then(() => {
+	.then(async () => {
+		// On a new database the tables come after the plugin's own start, which then stores no resources.
+		if (oauthProviderConfig.enabled)
+			await configuredOAuthProvider.init(
+				(await auth.$context) as unknown as AuthContext,
+			);
 		reconcileUpgradedUserTable(sqlite);
 		ensureGenericOAuthTable(sqlite);
 		installOAuthGrantGuards(sqlite);

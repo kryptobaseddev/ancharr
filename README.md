@@ -13,7 +13,7 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.29.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.30.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -155,7 +155,16 @@ Admins issue agent credentials in the app under **Avatar menu → Admin settings
 
 No key can approve proposals, change settings, sign in or reach the owner endpoints above. Revoke a key under **Active keys**. A key stops working immediately when it is revoked or expires, or when the admin who issued it is disabled, demoted or removed. Agents send the key to `POST /mcp` as `Authorization: Bearer <key>` or `x-api-key: <key>`. Only give a key to a client you trust to read the entire KB.
 
-`/mcp` accepts only these keys. The former shared `ANCHARR_MCP_TOKEN` and `ANCHARR_MCP_LEGACY_SCOPE` environment variables are ignored: issue a scoped key for each agent instead.
+Unless you turn on [sign-in for agents](#sign-in-for-agents-oauth), `/mcp` accepts only these keys. The former shared `ANCHARR_MCP_TOKEN` and `ANCHARR_MCP_LEGACY_SCOPE` environment variables are ignored: issue a scoped key for each agent instead.
+
+### Sign-in for agents (OAuth)
+
+An MCP client that supports OAuth can sign in instead of holding a key. This is off by default, and machine keys work the same either way. Set `ANCHARR_OAUTH_PROVIDER_AUTH=true` and restart; a client then finds everything else from `<BETTER_AUTH_URL>/mcp`. There are two ways to let a client in:
+
+- An owner adds it under **Admin settings → OAuth clients and resources** and chooses its MCP server access.
+- An owner lists the HTTPS origins whose clients may introduce themselves, such as `ANCHARR_OAUTH_CLIENT_METADATA_ORIGINS=https://client.example.com`. Ancharr then fetches the client's own description (a Client ID Metadata Document) from that origin, and from nowhere else.
+
+Each connection is allowed on a consent page by someone who manages the open organization, and reaches only that organization. It can hold `ancharr:mcp:read` and `ancharr:mcp:propose`, which match the **read** and **propose** scopes of a key: no connection can approve a proposal. Access tokens last 5 minutes and work only at `/mcp`. A client that also asks for `offline_access` renews them by itself; one that does not has to ask the person again. A connection ends at once when the person ends it under **Connected applications**, when an owner revokes the application, or when the person no longer manages the organization. Clients can bind their tokens to a key of their own (DPoP), and an owner can require that for an application they add.
 
 ### Command line for humans and agents
 
@@ -342,7 +351,7 @@ Every optional sign-in method and external provider is **plug-and-play in Admin 
 - **36 built-in social OAuth providers**: Configure any of the 36 built-in providers (GitHub, Google, Apple, Microsoft, Discord, GitLab, Cognito, TikTok, etc.) live in **Admin settings → Sign-in methods & identity providers**, or via `ANCHARR_OAUTH_<PROVIDER>_CLIENT_ID` and `_CLIENT_SECRET` on non-Docker installs (`compose.yaml` does not pass per-provider `ANCHARR_OAUTH_*` variables; Docker installs configure OAuth providers directly in **Admin settings**). Callback URL: `<BETTER_AUTH_URL>/api/auth/callback/<id>`. OAuth tokens are encrypted at rest, external role claims are ignored, and implicit account linking is disabled (explicit linking from a fresh signed-in session only).
 - **Generic OAuth & OIDC**: Configure any custom OIDC/OAuth2 provider or official helper (Auth0, Gumroad, HubSpot, Keycloak, LINE, Microsoft Entra ID, Okta, Patreon, Slack, Yandex) live in **Admin settings → Sign-in methods & identity providers** (requires discovery validation before enabling, secrets stored encrypted) or via `ANCHARR_GENERIC_OAUTH_PROVIDERS`.
 - **One Tap & OAuth Proxy**: Opt-in Google One Tap and dedicated-secret OAuth Proxy (`ANCHARR_OAUTH_PROXY_SECRET`, strictly distinct from `BETTER_AUTH_SECRET`). Standard redirect OAuth sign-in is used for all providers without loosening COOP/CSP headers.
-- **Sign in with Ancharr**: Ancharr can be the OAuth 2.1 and OpenID Connect provider for your own applications. Set `ANCHARR_OAUTH_PROVIDER_AUTH=true` (off by default) and restart; the issuer is `<BETTER_AUTH_URL>/api/auth`. Owners add, revoke and delete applications in **Admin settings → OAuth clients and resources**, and each person sees and ends those they allowed under **Connected applications** in the account settings. A new application asks each person for consent; only a confidential web application used for sign-in alone may skip that. One that skips it is not in the person's list, and only an owner can end it. Its tokens open nothing in Ancharr's own API or MCP server except `/api/oauth/resource`, a read-only status for applications an owner allows it to.
+- **Sign in with Ancharr**: Ancharr can be the OAuth 2.1 and OpenID Connect provider for your own applications. Set `ANCHARR_OAUTH_PROVIDER_AUTH=true` (off by default) and restart; the issuer is `<BETTER_AUTH_URL>/api/auth`. Owners add, revoke and delete applications in **Admin settings → OAuth clients and resources**, and each person sees and ends those they allowed under **Connected applications** in the account settings. A new application asks each person for consent; only a confidential web application used for sign-in alone may skip that. One that skips it is not in the person's list, and only an owner can end it. Its tokens open nothing in Ancharr's own API except `/api/oauth/resource`, a read-only status for applications an owner allows it to, and [the MCP server](#sign-in-for-agents-oauth) for applications linked to it.
 - **MFA note for external OAuth providers**: Like passkeys, external OAuth sign-in delegates primary authentication to the linked identity provider and does not prompt for Ancharr's local password TOTP step. Enable MFA directly on any external OAuth/OIDC provider you link to your Ancharr account.
 
 #### Activating and rolling back live external providers

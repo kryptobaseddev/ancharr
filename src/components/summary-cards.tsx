@@ -16,6 +16,7 @@ import {
 	type MediaConnectionsModel,
 	SummaryState,
 } from "./hub-media";
+import { connectionHash } from "./hub-navigation";
 import { Details } from "./hub-panels";
 import { summarizeMediaSources } from "./media-model";
 import { appPages, privateRoutes } from "./network-tables";
@@ -111,7 +112,16 @@ export function NetworkAdapters({
 					>
 						<DriverIcon driver={provider.driver} />
 						<span className="min-w-0 flex-1">
-							<strong className="block">{provider.name}</strong>
+							{manage ? (
+								<a
+									className="hub-link"
+									href={`#${connectionHash(provider.id)}`}
+								>
+									{provider.name}
+								</a>
+							) : (
+								<strong className="block">{provider.name}</strong>
+							)}
 							<span className="hub-caption block">
 								{[appPages[provider.driver].job, heldBy(provider)]
 									.filter(Boolean)
@@ -294,6 +304,12 @@ export function NasSummary({
 	const containers = docker?.reading?.items.filter(
 		(item) => item.kind === "container",
 	).length;
+	const dockerLine =
+		containers !== undefined
+			? `${containers}${containers >= containerCap ? "+" : ""} ${containers === 1 ? "container" : "containers"}`
+			: connector?.kind === "docker"
+				? connector.subtitle
+				: undefined;
 	return (
 		<section className="hub-card" aria-labelledby="nas-summary">
 			<header className="flex items-center justify-between gap-2">
@@ -306,15 +322,25 @@ export function NasSummary({
 			</header>
 			<Details
 				fields={[
-					["Management address", access?.title],
+					[
+						"Management address",
+						access && (
+							<>
+								{access.title}{" "}
+								<a className="hub-link" href="#network">
+									View network
+								</a>
+							</>
+						),
+					],
 					["Local address", nas.ip],
 					[
 						"Docker",
-						containers !== undefined
-							? `${containers}${containers >= containerCap ? "+" : ""} ${containers === 1 ? "container" : "containers"}`
-							: connector?.kind === "docker"
-								? connector.subtitle
-								: undefined,
+						dockerLine && (
+							<a className="hub-link" href="#containers">
+								{dockerLine}
+							</a>
+						),
 					],
 					...sources.map(({ provider, health }): [string, string] => [
 						`${provider.name} check`,

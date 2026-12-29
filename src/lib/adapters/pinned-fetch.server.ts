@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { Readable } from "node:stream";
 import tls from "node:tls";
@@ -228,6 +229,100 @@ export function pinnedFetch(
 }
 
 /**
+ * A direct node:http/node:https fetch for one validated origin, without Undici's
+ * Fetch Metadata headers (such as Sec-Fetch-Mode: cors, which Caddy 2.11+ admin
+ * API rejects with 403). Redirects are returned unfollowed and
+ * createProviderRequest refuses them.
+ */
+export function directHttpFetch(origin: string): typeof fetch {
+	return async (input, init) => {
+		const target = new URL(input instanceof Request ? input.url : input);
+		if (target.origin !== origin)
+			throw new ProviderError(
+				400,
+				"Provider request escaped configured origin",
+			);
+		const body = init?.body ?? undefined;
+		if (body !== undefined && typeof body !== "string")
+			throw new ProviderError(400, "Unsupported provider request body");
+		const signal = init?.signal;
+		if (signal?.aborted) throw signal.reason;
+		const headers = new Headers(init?.headers);
+		headers.set("host", target.host);
+		headers.set("connection", "close");
+		headers.set("accept-encoding", "identity");
+		if (body !== undefined)
+			headers.set("content-length", String(Buffer.byteLength(body)));
+		const secure = target.protocol === "https:";
+		const client = secure ? https : http;
+		return new Promise<Response>((resolve, reject) => {
+			let settled = false;
+			let activeReply: http.IncomingMessage | undefined;
+			const finish = (fn: () => void, detachAbort: boolean) => {
+				if (settled) return;
+				settled = true;
+				if (detachAbort) signal?.removeEventListener("abort", abort);
+				fn();
+			};
+			const request = client.request({
+				protocol: target.protocol,
+				hostname: target.hostname,
+				port: target.port || (secure ? 443 : 80),
+				method: init?.method ?? "GET",
+				path: `${target.pathname}${target.search}`,
+				headers: Object.fromEntries(headers),
+				family: 4,
+				agent: false,
+				...(secure && { rejectUnauthorized: true }),
+			});
+			const abort = () => {
+				activeReply?.destroy(signal?.reason);
+				request.destroy(signal?.reason);
+				finish(() => reject(signal?.reason), true);
+			};
+			signal?.addEventListener("abort", abort, { once: true });
+			// Closing without a reply or an error, as after an unasked upgrade, ends the wait too.
+			request.once("close", () =>
+				finish(
+					() =>
+						reject(
+							new ProviderError(502, "Provider closed the connection early"),
+						),
+					true,
+				),
+			);
+			request.once("error", (error) => finish(() => reject(error), true));
+			request.once("response", (reply) => {
+				const status = reply.statusCode ?? 502;
+				const empty = status === 204 || status === 205 || status === 304;
+				if (empty) {
+					reply.resume();
+				} else {
+					activeReply = reply;
+					reply.once("close", () =>
+						signal?.removeEventListener("abort", abort),
+					);
+				}
+				const replyHeaders = new Headers();
+				for (const [name, value] of Object.entries(reply.headersDistinct))
+					for (const one of value ?? []) replyHeaders.append(name, one);
+				finish(
+					() =>
+						resolve(
+							new Response(
+								empty ? null : (Readable.toWeb(reply) as ReadableStream),
+								{ status, headers: replyHeaders },
+							),
+						),
+					empty,
+				);
+			});
+			request.end(body);
+		});
+	};
+}
+
+/**
  * The transport for one connection. A caller that says how to reach a pinned address always gets
  * the certificate check; an injected fetch replaces it only without that.
  */
@@ -253,8 +348,11 @@ export function connectionRequest(
 		remember?: RememberPin;
 	} = {},
 ): ProviderRequest {
+	const direct = !pin && !options.fetchImpl && driver === "caddy";
 	return createProviderRequest(origin, {
-		fetchImpl: transportFor(origin, pin, options),
+		fetchImpl:
+			transportFor(origin, pin, options) ??
+			(direct ? directHttpFetch(origin) : undefined),
 		allowedMethods: options.allowedMethods ?? allowedMethodsForDriver(driver),
 		...(pin &&
 			!options.fetchImpl && {
@@ -268,5 +366,14 @@ export function connectionRequest(
 					);
 				},
 			}),
+		...(direct && {
+			reachable: () => {
+				const { hostname, port, protocol } = new URL(origin);
+				return isReachable(
+					hostname,
+					Number(port) || (protocol === "https:" ? 443 : 80),
+				);
+			},
+		}),
 	});
 }

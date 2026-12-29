@@ -24,6 +24,9 @@ const scopeLabels: Record<string, string> = {
 	email: "Read your email address",
 	offline_access: "Keep access while you are away",
 	"ancharr:read": "Read that Ancharr is there and what this access allows",
+	"ancharr:mcp:read":
+		"Read the organization's knowledge base and agent readings",
+	"ancharr:mcp:propose": "Propose changes for an owner to approve",
 };
 
 async function request(method: "GET" | "DELETE", body?: unknown) {
@@ -103,8 +106,8 @@ export function OAuthConsents() {
 						Connected applications
 					</h2>
 					<p className="hub-caption">
-						OAuth apps can read only the scopes shown here. They can never
-						approve changes, run owner actions, or manage Ancharr settings.
+						OAuth apps can do only what is shown here. They can never approve
+						changes, run owner actions, or manage Ancharr settings.
 					</p>
 					<p className="hub-caption">
 						Applications an owner trusts sign you in without asking and are not

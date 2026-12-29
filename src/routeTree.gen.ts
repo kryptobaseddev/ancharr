@@ -22,6 +22,7 @@ import { Route as ApiPushRouteImport } from './routes/api.push'
 import { Route as ApiRoutinesRouteImport } from './routes/api.routines'
 import { Route as ApiSetupRouteImport } from './routes/api.setup'
 import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
+import { Route as DotwellKnownOauthProtectedResourceMcpRouteImport } from './routes/[.]well-known.oauth-protected-resource.mcp'
 import { Route as HubDevicesDeviceIdRouteImport } from './routes/_hub.devices.$deviceId'
 import { Route as ApiAccountOauthConsentsRouteImport } from './routes/api.account.oauth-consents'
 import { Route as ApiAdminOauthRouteImport } from './routes/api.admin.oauth'
@@ -98,6 +99,12 @@ const OauthConsentRoute = OauthConsentRouteImport.update({
   path: '/oauth/consent',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DotwellKnownOauthProtectedResourceMcpRoute =
+  DotwellKnownOauthProtectedResourceMcpRouteImport.update({
+    id: '/.well-known/oauth-protected-resource/mcp',
+    path: '/.well-known/oauth-protected-resource/mcp',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const HubDevicesDeviceIdRoute = HubDevicesDeviceIdRouteImport.update({
   id: '/devices/$deviceId',
   path: '/devices/$deviceId',
@@ -169,6 +176,7 @@ export interface FileRoutesByFullPath {
   '/api/routines': typeof ApiRoutinesRoute
   '/api/setup': typeof ApiSetupRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/account/oauth-consents': typeof ApiAccountOauthConsentsRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
@@ -194,6 +202,7 @@ export interface FileRoutesByTo {
   '/api/setup': typeof ApiSetupRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/': typeof HubIndexRoute
+  '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/account/oauth-consents': typeof ApiAccountOauthConsentsRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
@@ -221,6 +230,7 @@ export interface FileRoutesById {
   '/api/setup': typeof ApiSetupRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/_hub/': typeof HubIndexRoute
+  '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/_hub/devices/$deviceId': typeof HubDevicesDeviceIdRoute
   '/api/account/oauth-consents': typeof ApiAccountOauthConsentsRoute
   '/api/admin/oauth': typeof ApiAdminOauthRoute
@@ -248,6 +258,7 @@ export interface FileRouteTypes {
     | '/api/routines'
     | '/api/setup'
     | '/oauth/consent'
+    | '/.well-known/oauth-protected-resource/mcp'
     | '/devices/$deviceId'
     | '/api/account/oauth-consents'
     | '/api/admin/oauth'
@@ -273,6 +284,7 @@ export interface FileRouteTypes {
     | '/api/setup'
     | '/oauth/consent'
     | '/'
+    | '/.well-known/oauth-protected-resource/mcp'
     | '/devices/$deviceId'
     | '/api/account/oauth-consents'
     | '/api/admin/oauth'
@@ -299,6 +311,7 @@ export interface FileRouteTypes {
     | '/api/setup'
     | '/oauth/consent'
     | '/_hub/'
+    | '/.well-known/oauth-protected-resource/mcp'
     | '/_hub/devices/$deviceId'
     | '/api/account/oauth-consents'
     | '/api/admin/oauth'
@@ -325,6 +338,7 @@ export interface RootRouteChildren {
   ApiRoutinesRoute: typeof ApiRoutinesRoute
   ApiSetupRoute: typeof ApiSetupRoute
   OauthConsentRoute: typeof OauthConsentRoute
+  DotwellKnownOauthProtectedResourceMcpRoute: typeof DotwellKnownOauthProtectedResourceMcpRoute
   ApiAccountOauthConsentsRoute: typeof ApiAccountOauthConsentsRoute
   ApiAdminOauthRoute: typeof ApiAdminOauthRoute
   ApiAdminOauthClientsRoute: typeof ApiAdminOauthClientsRoute
@@ -428,6 +442,13 @@ declare module '@tanstack/react-router' {
       path: '/oauth/consent'
       fullPath: '/oauth/consent'
       preLoaderRoute: typeof OauthConsentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-protected-resource/mcp': {
+      id: '/.well-known/oauth-protected-resource/mcp'
+      path: '/.well-known/oauth-protected-resource/mcp'
+      fullPath: '/.well-known/oauth-protected-resource/mcp'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceMcpRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_hub/devices/$deviceId': {
@@ -535,6 +556,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiRoutinesRoute: ApiRoutinesRoute,
   ApiSetupRoute: ApiSetupRoute,
   OauthConsentRoute: OauthConsentRoute,
+  DotwellKnownOauthProtectedResourceMcpRoute:
+    DotwellKnownOauthProtectedResourceMcpRoute,
   ApiAccountOauthConsentsRoute: ApiAccountOauthConsentsRoute,
   ApiAdminOauthRoute: ApiAdminOauthRoute,
   ApiAdminOauthClientsRoute: ApiAdminOauthClientsRoute,

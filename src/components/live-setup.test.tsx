@@ -22,7 +22,7 @@ import {
 } from "./live-setup.fixture";
 import { CredentialCard, ExternalPlan, QuestionCard } from "./live-setup-cards";
 import { namesToConfirm } from "./live-setup-model";
-import { undoSummary } from "./live-setup-report";
+import { Confirmed, undoSummary } from "./live-setup-report";
 import { RunScreen } from "./live-setup-run";
 import {
 	ModelChoice,
@@ -454,6 +454,16 @@ it("allows blank Traefik credentials on CredentialCard while refusing partial us
 		expect(JSON.stringify(tree.toJSON())).toContain(
 			"Enter both username and password, or leave both blank.",
 		);
+		const alert = tree.root.findByProps({ role: "alert" });
+		for (const name of ["identity", "token"]) {
+			const input = tree.root.find(
+				(node) => node.type === "input" && node.props.name === name,
+			);
+			expect(input.props["aria-invalid"]).toBe(true);
+			expect(input.props["aria-describedby"].split(" ")).toContain(
+				alert.props.id,
+			);
+		}
 	} finally {
 		globalThis.FormData = originalFormData;
 		act(() => tree?.unmount());
@@ -2205,4 +2215,244 @@ it.each([
 	expect(setup.onUnauthorized).toHaveBeenCalledTimes(1);
 	expect(getActiveSnapshotOwner()).toBeNull();
 	await setup.end();
+});
+
+/** Mounts one screen and names what has focus: an id, else a label. */
+function mountFocus(element: ReactElement) {
+	const page = { body: "body", activeElement: "body" };
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(element, {
+			createNodeMock: ({ props, type }) => ({
+				ownerDocument: page,
+				focus() {
+					const { id, children } = props as {
+						id?: string;
+						children?: unknown;
+					};
+					page.activeElement =
+						id ??
+						([children].flat(3).find((part) => typeof part === "string") as
+							| string
+							| undefined) ??
+						String(type);
+				},
+			}),
+		});
+	});
+	if (!tree) throw new Error("The screen did not mount");
+	const mounted = tree;
+	const button = (label: string) => {
+		const found = mounted.root.findAll(
+			(node) =>
+				node.type === "button" && [node.props.children].flat(3).includes(label),
+		)[0];
+		if (!found) throw new Error(`No button ${label}`);
+		return found;
+	};
+	return {
+		page,
+		button,
+		root: mounted.root,
+		press: (label: string) =>
+			act(async () => {
+				await button(label).props.onClick();
+			}),
+		update: (next: ReactElement) => act(() => mounted.update(next)),
+		end: () => act(() => mounted.unmount()),
+	};
+}
+
+it("moves focus to the headline when pausing or stopping replaced the button, and at no other time", async () => {
+	const at = (
+		run: Parameters<typeof view>[0],
+		command: Parameters<typeof RunScreen>[0]["send"] = send,
+	) => (
+		<RunScreen
+			view={view(run)}
+			send={command}
+			undo={async () => ""}
+			onRetry={none}
+			actions={null}
+		/>
+	);
+	const paused = { run: { status: "paused", pauseReason: "owner" } } as const;
+	const setup = mountFocus(at({}));
+	expect(setup.page.activeElement).toBe("setup-status");
+
+	// The hub pausing by itself leaves focus alone.
+	setup.page.activeElement = "elsewhere";
+	setup.update(at(paused));
+	expect(setup.page.activeElement).toBe("elsewhere");
+
+	await setup.press("Resume");
+	expect(setup.page.activeElement).toBe("elsewhere");
+	setup.update(at({}));
+	expect(setup.page.activeElement).toBe("setup-status");
+
+	// A refusal keeps the button, and a later change is not the owner's.
+	setup.update(at({}, async () => "Refused"));
+	setup.page.activeElement = "elsewhere";
+	await setup.press("Pause");
+	setup.update(at(paused));
+	expect(setup.page.activeElement).toBe("elsewhere");
+
+	setup.update(at(paused));
+	await setup.press("Stop");
+	expect(setup.page.activeElement).toBe("Go back");
+	setup.page.activeElement = "body";
+	await setup.press("Stop setup");
+	setup.update(at({ run: { status: "cancelled" } }));
+	expect(setup.page.activeElement).toBe("setup-status");
+	setup.end();
+});
+
+it("keeps a pressed run button focusable while the hub answers", async () => {
+	let answer!: (value: null) => void;
+	const setup = mountFocus(
+		<RunScreen
+			view={view()}
+			send={() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				})
+			}
+			undo={async () => ""}
+			onRetry={none}
+			actions={null}
+		/>,
+	);
+	act(() => setup.button("Pause").props.onClick());
+	expect(setup.button("Pause").props).toMatchObject({
+		disabled: false,
+		"aria-disabled": true,
+	});
+	await act(async () => answer(null));
+	setup.end();
+});
+
+it("returns focus to a button asked about, unless its result already has it", async () => {
+	let confirm = async () => undefined as undefined;
+	const setup = mountFocus(
+		<Confirmed
+			label="Undo"
+			icon={null}
+			question="Undo this change?"
+			confirm="Yes, undo"
+			onConfirm={() => confirm()}
+		/>,
+	);
+	await setup.press("Undo");
+	setup.page.activeElement = "body";
+	await setup.press("Go back");
+	expect(setup.page.activeElement).toBe("Undo");
+
+	confirm = async () => {
+		setup.page.activeElement = "setup-report";
+	};
+	await setup.press("Undo");
+	await setup.press("Yes, undo");
+	expect(setup.page.activeElement).toBe("setup-report");
+	setup.end();
+});
+
+it("moves focus on and says the result once an interrupted undo is finished", async () => {
+	const change = {
+		id: "c1",
+		kind: "host" as const,
+		target: "host-1",
+		jobId: null,
+		after: { name: "NAS" },
+	};
+	const at = (status: "applied" | "undone") => (
+		<RunScreen
+			view={view({
+				run: { status: "completed" },
+				changes: [{ ...change, status }],
+				events: [
+					{
+						seq: 1,
+						at: "2030-01-01T00:00:00.000Z",
+						type: "undo",
+						phase: "report",
+						text: "The undo stopped halfway.",
+						data: { undoInterrupted: true, changeId: "c1" },
+					},
+				],
+			})}
+			send={send}
+			undo={async () => "1 change undone."}
+			onRetry={none}
+			actions={null}
+		/>
+	);
+	const setup = mountFocus(at("applied"));
+	setup.page.activeElement = "body";
+	setup.page.activeElement = "Finish undoing “NAS”";
+	await setup.press("Finish undoing “NAS”");
+	// Until the run shows it as undone, the button is there and keeps focus.
+	expect(setup.page.activeElement).toBe("Finish undoing “NAS”");
+	setup.page.activeElement = "body";
+	setup.update(at("undone"));
+	expect(setup.page.activeElement).toBe("setup-status");
+	expect(
+		setup.root
+			.findAllByType("output")
+			.some((output) => output.props.children === "1 change undone."),
+	).toBe(true);
+	setup.end();
+});
+
+it("keeps focus on Start when it is refused or the confirmation is left", async () => {
+	vi.stubGlobal("window", {
+		addEventListener: none,
+		removeEventListener: none,
+	});
+	let answer: { error: string; problem?: string } = { error: "Busy" };
+	const setup = mountFocus(
+		<StartForm
+			suggestedRange="192.168.50.0/24"
+			excludedRanges={[]}
+			takeFocus
+			start={async () => answer}
+		/>,
+	);
+	expect(setup.page.activeElement).toBe("setup-start");
+	const submit = () =>
+		act(async () => {
+			await setup.root
+				.findByType("form")
+				.props.onSubmit({ preventDefault: none });
+		});
+	setup.page.activeElement = "Start setup";
+	await submit();
+	expect(setup.button("Start setup").props.disabled).toBe(false);
+	expect(setup.page.activeElement).toBe("Start setup");
+
+	answer = { error: "Confirm", problem: "wide" };
+	await submit();
+	expect(setup.page.activeElement).toMatch(/-confirm$/);
+	setup.page.activeElement = "body";
+	await setup.press("Go back");
+	expect(setup.page.activeElement).toBe("Start setup");
+	setup.end();
+});
+
+it("hands focus to the Start screen only when setup is run again", async () => {
+	setActiveSnapshotOwner(snapshotOwner("owner-a", "session-a"));
+	const client = new QueryClient();
+	client.setQueryData(setupQueryKey("owner-a"), {
+		...privateSnapshot,
+		view: view({ run: { status: "completed" } }),
+	});
+	vi.stubGlobal("fetch", () => new Promise(() => undefined));
+	const tree = await mountSetup(client);
+	const again = tree.root.findAll(
+		(node) =>
+			node.type === "button" && node.props.children === "Run setup again",
+	)[0];
+	await act(async () => again.props.onClick());
+	expect(tree.root.findByType(StartForm).props.takeFocus).toBe(true);
+	await act(async () => tree.unmount());
+	client.clear();
 });

@@ -21,7 +21,10 @@ import {
 	slowBudget,
 	unsupportedServices,
 } from "#/lib/discovery/types";
-import { EvidenceMismatch } from "#/lib/kb/akb/agent-lane.server";
+import {
+	type AgentWriteResult,
+	EvidenceMismatch,
+} from "#/lib/kb/akb/agent-lane.server";
 import { recallMemory } from "#/lib/kb/akb/memory.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import { KnowledgeValidationError } from "#/lib/kb/archive";
@@ -392,6 +395,7 @@ export async function discover(
 	let unanswered = 0;
 	let gatewayIps = false;
 	let lost: unknown = null;
+	let streamedCandidates = 0;
 	// The engine applies the hub's own container exclusions itself (T172).
 	const result = await engine({
 		scope: engineScope(ctx.run, ranges),
@@ -440,12 +444,16 @@ export async function discover(
 			recordObservations(ctx.run.id, [{ id: o.id, ip: o.ip }]);
 		}
 		// Candidates appear while the scan runs, so the map can draw as it goes.
-		if (e.type === "candidate")
-			recordCandidate(ctx.run.id, e.candidate as Candidate, discoveryRun);
+		if (
+			e.type === "candidate" &&
+			recordCandidate(ctx.run.id, e.candidate as Candidate, discoveryRun)
+		)
+			streamedCandidates++;
 		if (e.type === "host" && e.state === "unanswered") unanswered++;
 		if (e.type === "gateway-ips") gatewayIps = true;
 	}
 	const counts = recordResult(ctx, result, discoveryRun);
+	const candidates = streamedCandidates + counts.candidates;
 	if (unanswered)
 		appendEvent(
 			ctx.run.id,
@@ -462,7 +470,7 @@ export async function discover(
 		!ctx.signal.aborted
 	)
 		throw new NotApproved(result.run.error);
-	return { ...counts, status: result.run.status };
+	return { candidates, leads: counts.leads, status: result.run.status };
 }
 
 function candidate(ctx: ToolContext, id: string): WorkItem {
@@ -509,12 +517,19 @@ const observationsOf = (work: WorkItem): string[] =>
 		? (work.detail.observations as string[])
 		: [];
 
+const persisted = (result: AgentWriteResult, ref: string): boolean =>
+	result.entries.some(
+		(entry) =>
+			entry.ref === ref &&
+			(entry.outcome === "published" || entry.outcome === "unchanged"),
+	);
+
 /** Host for a candidate: the recorded one at that address, or one this run records now. */
 async function hostFor(
 	ctx: ToolContext,
 	work: WorkItem,
 	name?: string,
-): Promise<string> {
+): Promise<string | null> {
 	const ip = work.ip as string;
 	const recorded = readKnowledgeSnapshotFromDb().hosts.find(
 		(h) => h.ip === ip || h.aliasIps.includes(ip),
@@ -523,7 +538,7 @@ async function hostFor(
 	const service = String(work.detail.service ?? "");
 	const hostId = `host-${dash(ip)}`;
 	const scheme = work.detail.scheme === "https" ? "https" : "http";
-	await applyHost(
+	const result = await applyHost(
 		ctx.run.id,
 		{
 			hostId,
@@ -535,7 +550,7 @@ async function hostFor(
 		},
 		observationsOf(work),
 	);
-	return hostId;
+	return persisted(result, `host:${hostId}`) ? hostId : null;
 }
 
 /** The end keeps names apart that read the same without their dots. */
@@ -549,7 +564,7 @@ export async function applyCandidate(
 	ctx: ToolContext,
 	work: WorkItem,
 	names: { host?: string; service?: string; asDevice?: boolean } = {},
-): Promise<{ hostId: string; serviceId: string | null }> {
+): Promise<{ hostId: string | null; serviceId: string | null }> {
 	// An owner's name never travels through the agent lane; the owner's own request records it.
 	const hostId = await hostFor(
 		ctx,
@@ -563,6 +578,7 @@ export async function applyCandidate(
 		? null
 		: String(work.detail.service ?? "") || null;
 	if (!service) {
+		if (!hostId) return { hostId: null, serviceId: null };
 		updateWork(work.id, { status: "done", detail: { hostId } });
 		return { hostId, serviceId: null };
 	}
@@ -604,7 +620,7 @@ export async function applyCandidate(
 	if (recorded) {
 		updateWork(work.id, {
 			status: "done",
-			detail: { hostId, serviceId: recorded.id },
+			detail: { ...(hostId && { hostId }), serviceId: recorded.id },
 		});
 		return { hostId, serviceId: recorded.id };
 	}
@@ -619,8 +635,9 @@ export async function applyCandidate(
 				return at?.ip === work.ip && at?.port === work.port;
 			});
 	if (known) {
+		if (!hostId) return { hostId: null, serviceId: null };
 		// The same service, known by its name so far: its record gets the device.
-		await applyService(
+		const result = await applyService(
 			ctx.run.id,
 			{
 				serviceId: known.id,
@@ -635,16 +652,21 @@ export async function applyCandidate(
 			},
 			observationsOf(work),
 		);
+		if (!persisted(result, `service:${known.id}`)) {
+			updateWork(work.id, { detail: { hostId } });
+			return { hostId, serviceId: null };
+		}
 		updateWork(work.id, {
 			status: "done",
 			detail: { hostId, serviceId: known.id },
 		});
 		return { hostId, serviceId: known.id };
 	}
+	if (!name && !hostId) return { hostId: null, serviceId: null };
 	const serviceId = name
 		? namedId(service, name)
 		: `${slug(service)}-${dash(work.ip as string)}-${work.port}`;
-	await applyService(
+	const result = await applyService(
 		ctx.run.id,
 		{
 			serviceId,
@@ -652,14 +674,21 @@ export async function applyCandidate(
 				names.service ??
 				(isDriver(service) ? driverLabels[service] : work.label),
 			category: categories[service] ?? "Other",
-			...(name ? { domain: name } : { hostId }),
+			...(name ? { domain: name } : { hostId: hostId as string }),
 			ip: work.ip as string,
 			port: work.port as number,
 			scheme: work.detail.scheme === "https" ? "https" : "http",
 		},
 		observationsOf(work),
 	);
-	updateWork(work.id, { status: "done", detail: { hostId, serviceId } });
+	if (!persisted(result, `service:${serviceId}`)) {
+		if (hostId) updateWork(work.id, { detail: { hostId } });
+		return { hostId, serviceId: null };
+	}
+	updateWork(work.id, {
+		status: "done",
+		detail: { ...(hostId && { hostId }), serviceId },
+	});
 	return { hostId, serviceId };
 }
 

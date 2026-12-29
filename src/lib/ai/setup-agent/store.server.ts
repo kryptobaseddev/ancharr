@@ -483,8 +483,12 @@ export function transition(
 					extra.event.data ?? {},
 				);
 			if (to === "running") progressed(runId);
-			// A key nobody used is not kept once the run ends.
-			if (terminal)
+			// A key nobody used is not kept once the run ends; whole-run undo removes all credential rows of the run.
+			if (to === "undone")
+				sqlite
+					.prepare("DELETE FROM setup_credentials WHERE run_id = ?")
+					.run(runId);
+			else if (terminal)
 				sqlite
 					.prepare(
 						"UPDATE setup_credentials SET sealed = NULL WHERE run_id = ? AND used_at IS NULL",
@@ -797,9 +801,7 @@ export function finishUndo(
 			if (moved.changes !== 1) return false;
 			if (whole)
 				sqlite
-					.prepare(
-						"UPDATE setup_credentials SET sealed = NULL WHERE run_id = ? AND used_at IS NULL",
-					)
+					.prepare("DELETE FROM setup_credentials WHERE run_id = ?")
 					.run(runId);
 			if (event) insertEvent(runId, "status", event.phase, event.text, {});
 			return true;
@@ -1934,9 +1936,7 @@ export function settleInterruptedUndo(
 			if (done) {
 				closeProposals(runId);
 				sqlite
-					.prepare(
-						"UPDATE setup_credentials SET sealed = NULL WHERE run_id = ? AND used_at IS NULL",
-					)
+					.prepare("DELETE FROM setup_credentials WHERE run_id = ?")
 					.run(runId);
 				insertEvent(runId, "status", phase, RUN_UNDONE, {});
 				return;

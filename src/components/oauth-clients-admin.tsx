@@ -34,7 +34,9 @@ export type OAuthClient = {
 
 type CreatedClient = { client_id: string; client_secret?: string };
 const endpoint = "/api/admin/oauth-clients";
-const resource = `${typeof window === "undefined" ? "" : window.location.origin}/api/oauth/resource`;
+const origin = typeof window === "undefined" ? "" : window.location.origin;
+const resource = `${origin}/api/oauth/resource`;
+const mcpResource = `${origin}/mcp`;
 
 async function request(
 	method: "GET" | "POST" | "PATCH" | "DELETE",
@@ -120,6 +122,7 @@ export function OAuthClientsAdmin() {
 		const formElement = event.currentTarget;
 		const form = new FormData(formElement);
 		const linked = form.get("linked") === "on";
+		const mcp = String(form.get("mcp") ?? "");
 		const body = {
 			client_name: String(form.get("client_name") ?? "").trim(),
 			redirect_uris: String(form.get("redirect_uris") ?? "")
@@ -127,13 +130,15 @@ export function OAuthClientsAdmin() {
 				.filter(Boolean),
 			token_endpoint_auth_method: String(form.get("auth_method")),
 			grant_types: ["authorization_code", "refresh_token"],
-			resources: linked ? [resource] : [],
+			resources: [...(linked ? [resource] : []), ...(mcp ? [mcpResource] : [])],
 			scope: [
 				"openid",
 				"profile",
 				"email",
 				"offline_access",
 				...(linked ? ["ancharr:read"] : []),
+				...(mcp ? ["ancharr:mcp:read"] : []),
+				...(mcp === "propose" ? ["ancharr:mcp:propose"] : []),
 			].join(" "),
 			dpop_bound_access_tokens: form.get("dpop") === "on",
 			skip_consent: form.get("skip_consent") === "on",
@@ -281,6 +286,23 @@ export function OAuthClientsAdmin() {
 						<input type="checkbox" name="linked" /> Link Ancharr Read-Only
 						Status ({resource})
 					</label>
+					<div>
+						<Label htmlFor="oauth-client-mcp">
+							MCP server access ({mcpResource})
+						</Label>
+						<select
+							id="oauth-client-mcp"
+							name="mcp"
+							className="h-11 w-full rounded-md border bg-transparent px-3"
+							defaultValue=""
+						>
+							<option value="">None</option>
+							<option value="read">Read</option>
+							<option value="propose">
+								Read and propose; an owner approves each change
+							</option>
+						</select>
+					</div>
 					<label className="flex min-h-11 items-center gap-3 text-sm">
 						<input type="checkbox" name="dpop" /> Require DPoP-bound access
 						tokens
@@ -299,6 +321,10 @@ export function OAuthClientsAdmin() {
 				aria-label="Registered OAuth clients"
 			>
 				<h2 className="hub-heading">Registered clients</h2>
+				<p className="hub-caption">
+					Revoke access to keep a client out. A deleted client that may
+					introduce itself can ask for access again.
+				</p>
 				{loading && <p className="hub-caption">Loading OAuth clients…</p>}
 				{!loading && clients.length === 0 && (
 					<p className="hub-caption">No OAuth clients are registered.</p>

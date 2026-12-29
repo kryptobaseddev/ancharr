@@ -11,7 +11,14 @@ import {
 	oauthProviderConfig,
 	serverAuthSecretForSealing,
 } from "#/lib/better-auth.server";
-import { redirectSource } from "#/lib/oauth-provider-policy.server";
+import { bindMcpGrant } from "#/lib/oauth-grants.server";
+import {
+	ancharrMcpResource,
+	mcpProposeScope,
+	mcpReadScope,
+	redirectSource,
+} from "#/lib/oauth-provider-policy.server";
+import { sessionOrganization } from "#/lib/organization.server";
 
 const style = `
 :root { color-scheme: dark; }
@@ -82,6 +89,10 @@ const scopeText: Record<string, string> = {
 	offline_access: "Keep this access while you are away, until it is revoked",
 	"ancharr:read":
 		"Read that Ancharr is there and what this access allows. Never approves actions or accesses owner settings.",
+	[mcpReadScope]:
+		"Read this organization's whole knowledge base and every reading an agent can see",
+	[mcpProposeScope]:
+		"Propose changes. Nothing happens until an owner approves each one in Ancharr.",
 };
 
 const supportedUserinfoClaims = new Set([
@@ -164,6 +175,22 @@ async function consentingUser(
 	return session;
 }
 
+const asksForMcp = (parameters: URLSearchParams): boolean =>
+	parameters.getAll("resource").includes(ancharrMcpResource(authOrigin));
+
+/** The open organization, when this person may give an application MCP access to it. */
+function mcpOrganization({ user, session }: AuthSession) {
+	const open = sessionOrganization(user, session.activeOrganizationId);
+	return open?.canManage ? open : undefined;
+}
+
+const mcpRefused = () =>
+	problem(
+		"Authorization refused",
+		403,
+		"Only someone who manages the open organization can connect an application to its MCP server.",
+	);
+
 /** Display the signed authorization request to its signed-in user. */
 export async function handleOAuthConsentPage(
 	request: Request,
@@ -183,6 +210,10 @@ export async function handleOAuthConsentPage(
 		return problem("Invalid or expired authorization request", 400);
 	const session = await consentingUser(request);
 	if (session instanceof Response) return session;
+	const organization = asksForMcp(parameters)
+		? mcpOrganization(session)
+		: undefined;
+	if (asksForMcp(parameters) && !organization) return mcpRefused();
 	try {
 		const client = await auth.api.getOAuthClientPublic({
 			headers: request.headers,
@@ -193,8 +224,15 @@ export async function handleOAuthConsentPage(
 		const destination = /^https?:$/.test(url.protocol) ? url.host : redirectUri;
 		const scopes = (parameters.get("scope") ?? "").split(" ").filter(Boolean);
 		const claims = requestedClaims(parameters.get("claims"));
+		const boundary = scopes.includes(mcpProposeScope)
+			? "<strong>Approval boundary.</strong> Connected applications can never approve changes, run owner actions, or manage Ancharr settings. What this one proposes waits for an owner."
+			: "<strong>Read-only boundary.</strong> Connected applications can never approve changes, run owner actions, or manage Ancharr settings.";
+		// Only this kind of name is proven: the application is described at that address.
+		const publisher = /^https:/.test(clientId)
+			? `<section aria-labelledby="publisher-heading"><h2 id="publisher-heading">Described by</h2><p><strong>${escapeHtml(new URL(clientId).host)}</strong><br><code>${escapeHtml(clientId)}</code></p></section>`
+			: "";
 		return html(
-			`<h1>Allow “${escapeHtml(client.client_name || clientId)}” to use your Ancharr account?</h1><p class="note">The application chose this name itself. Check the address below.</p><section aria-labelledby="destination-heading"><h2 id="destination-heading">You will be sent to</h2><p><strong>${escapeHtml(destination)}</strong></p></section>${resourceItems(parameters, clientId)}${claims.length ? `<section aria-labelledby="claims-heading"><h2 id="claims-heading">It also asks for these details</h2>${items(claims)}</section>` : ""}<p class="boundary"><strong>Read-only boundary.</strong> Connected applications can never approve changes, run owner actions, or manage Ancharr settings.</p><p class="note">Signed in as ${escapeHtml(session.user.email)}</p><form method="post" action="/oauth/consent"><input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}"><input type="hidden" name="scope_form" value="1"><section aria-labelledby="scopes-heading"><h2 id="scopes-heading">It asks to</h2>${scopeChoices(scopes)}<p class="note">You may clear optional permissions before allowing access.</p></section><button type="submit" name="accept" value="false">Deny</button><button type="submit" name="accept" value="true">Allow</button></form>`,
+			`<h1>Allow “${escapeHtml(client.client_name || clientId)}” to use your Ancharr account?</h1><p class="note">The application chose this name itself. Check the address below.</p>${publisher}<section aria-labelledby="destination-heading"><h2 id="destination-heading">You will be sent to</h2><p><strong>${escapeHtml(destination)}</strong></p></section>${resourceItems(parameters, clientId)}${claims.length ? `<section aria-labelledby="claims-heading"><h2 id="claims-heading">It also asks for these details</h2>${items(claims)}</section>` : ""}${organization ? `<p>Organization: <strong>${escapeHtml(organization.name)}</strong></p>` : ""}<p class="boundary">${boundary}</p><p class="note">Signed in as ${escapeHtml(session.user.email)}</p><form method="post" action="/oauth/consent"><input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}"><input type="hidden" name="scope_form" value="1">${organization ? `<input type="hidden" name="organization" value="${escapeHtml(organization.id)}">` : ""}<section aria-labelledby="scopes-heading"><h2 id="scopes-heading">It asks to</h2>${scopeChoices(scopes)}<p class="note">You may clear optional permissions before allowing access.</p></section><button type="submit" name="accept" value="false">Deny</button><button type="submit" name="accept" value="true">Allow</button></form>`,
 			200,
 			target,
 		);
@@ -223,6 +261,15 @@ export async function handleOAuthConsentSubmit(
 		!(await verifyOAuthQueryParams(oauthQuery, serverAuthSecretForSealing()))
 	)
 		return problem("Invalid or expired authorization request", 400);
+	const mcp = accept === "true" && asksForMcp(new URLSearchParams(oauthQuery));
+	const organization = mcp ? mcpOrganization(session) : undefined;
+	if (mcp && !organization) return mcpRefused();
+	if (organization && form.get("organization") !== organization.id)
+		return problem(
+			"Authorization refused",
+			409,
+			"Another organization is open now.",
+		);
 	let selectedScopes: string | undefined;
 	if (accept === "true" && form.get("scope_form") === "1") {
 		const requested = new URLSearchParams(oauthQuery)
@@ -253,10 +300,13 @@ export async function handleOAuthConsentSubmit(
 				scope: selectedScopes,
 			},
 		});
+		const target = new URL(result.url, authOrigin);
+		const code = target.searchParams.get("code");
+		if (organization && code) bindMcpGrant(sqlite, code, organization.id);
 		return new Response(null, {
 			status: 303,
 			headers: {
-				Location: new URL(result.url, authOrigin).href,
+				Location: target.href,
 				"Cache-Control": "no-store",
 			},
 		});

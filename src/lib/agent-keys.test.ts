@@ -632,7 +632,7 @@ it("maps every agent-key and MCP method to the session role with isolated synthe
 			await import("#/routes/api.agent-keys"),
 			"GET POST DELETE",
 		],
-		["/mcp", await import("#/routes/mcp"), "POST"],
+		["/mcp", await import("#/routes/mcp"), "POST GET DELETE"],
 	] as const) {
 		const handlers = Route.options.server?.handlers as unknown as Record<
 			string,

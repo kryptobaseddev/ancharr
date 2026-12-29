@@ -1393,3 +1393,322 @@ it("retires imported records that the index lists, and stays readable after a re
 	);
 	expect((await next.kb.exportKnowledgeBase()).inventory.hosts).toHaveLength(2);
 });
+
+it("allows a fresh setup run to recreate records retired by an earlier setup undo while keeping owner removals held", async () => {
+	const t = await fixture();
+	const { removeEntry } = await import("./removal.server");
+	// Run 1 records host + service, then owner undoes Run 1.
+	expect(
+		await t.outcomes(
+			t.write("one", { hosts: [router], services: [web] }, { runId: "run-1" }),
+		),
+	).toEqual(["host:router published", "service:web published"]);
+	await t.owner(async () =>
+		t.undo.undoAgentKnowledge({ runId: "run-1" }, await testProof("undo")),
+	);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+	expect((await t.kb.exportKnowledgeBase()).inventory.services ?? []).toEqual(
+		[],
+	);
+
+	// Same undone run retrying still hits removed; non-setup agent also stays held.
+	expect(
+		await t.outcomes(t.write("retry", { hosts: [router] }, { runId: "run-1" })),
+	).toEqual(["host:router held removed"]);
+	expect(
+		await t.outcomes(
+			t.write(
+				"chat-recreate",
+				{ hosts: [router] },
+				{ agent: "chat", runId: "chat-2" },
+			),
+		),
+	).toEqual(["host:router held removed"]);
+
+	// A fresh setup run recreates the undone records cleanly, and its own undo retires them again.
+	expect(
+		await t.outcomes(
+			t.write("one", { hosts: [router], services: [web] }, { runId: "run-2" }),
+		),
+	).toEqual(["host:router published", "service:web published"]);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas", "router"]);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.services?.map((s) => s.id),
+	).toEqual(["web"]);
+	expect(
+		await t.owner(async () =>
+			t.undo.undoAgentKnowledge({ runId: "run-2" }, await testProof("undo")),
+		),
+	).toEqual(
+		expect.arrayContaining([
+			{ ref: "host:router", action: "remove", status: "undone" },
+			{ ref: "service:web", action: "remove", status: "undone" },
+		]),
+	);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+
+	// Recreate in run-3, then owner explicitly deletes service:web: run-4 must keep it held removed.
+	expect(
+		await t.outcomes(
+			t.write("one", { hosts: [router], services: [web] }, { runId: "run-3" }),
+		),
+	).toEqual(["host:router published", "service:web published"]);
+	await t.owner(async () =>
+		removeEntry("service:web", await testProof("remove")),
+	);
+	expect(
+		await t.outcomes(t.write("one", { services: [web] }, { runId: "run-4" })),
+	).toEqual(["service:web held removed"]);
+	expect((await t.inspect()).problems).toEqual([]);
+});
+
+it("keeps a fresh setup attempt held when curator undo retires a curator-authored record", async () => {
+	const t = await fixture();
+	const { asCurator, claimRun, finishRun } = await import(
+		"#/lib/curator/store.server"
+	);
+	const { undoCurator } = await import("#/lib/curator/owner.server");
+	const { authorize } = await import("#/lib/auth.server");
+	const { sessionHeaders, testOrigin } = await import("#/lib/test-auth");
+	const pass = claimRun("device-check", "manual", new Date(), () => true);
+	if (!pass) throw new Error("No pass");
+	expect(
+		await asCurator(pass.id, () =>
+			t.outcomes(
+				t.write(
+					"record",
+					{ hosts: [router] },
+					{
+						agent: "curator",
+						runId: pass.id,
+						evidence: { "host:router": ["obs-1"] },
+					},
+				),
+			),
+		),
+	).toEqual(["host:router published"]);
+	finishRun(pass.id, "done", new Date());
+	t.sqlite.exec(`INSERT OR IGNORE INTO "user" VALUES ('u-admin','admin',0)`);
+	const admin = await authorize(
+		new Request(testOrigin, { headers: sessionHeaders("admin") }),
+		"admin",
+	);
+	if (admin instanceof Response) throw new Error("Refused");
+	const undone = await t.as("u-admin", () => undoCurator(pass.id, admin));
+	expect(undone.entries).toEqual([
+		{ ref: "host:router", action: "remove", status: "undone" },
+	]);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+
+	// Curator undo wrote undo:<curatorRunId> over a curator-authored revision with provenance;
+	// a fresh setup run must still be held as removed.
+	expect(
+		await t.outcomes(
+			t.write("fresh", { hosts: [router] }, { runId: "run-after-curator" }),
+		),
+	).toEqual(["host:router held removed"]);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+
+	// Undoing a chat-authored record also keeps fresh setup attempts held.
+	const lamp = { ...router, id: "lamp", ip: "192.0.2.7" };
+	expect(
+		await t.outcomes(
+			t.write("save", { hosts: [lamp] }, { agent: "chat", runId: "chat.1" }),
+		),
+	).toEqual(["host:lamp published"]);
+	await t.owner(async () =>
+		t.undo.undoAgentKnowledge({ runId: "chat.1" }, await testProof("undo")),
+	);
+	expect(
+		await t.outcomes(
+			t.write("fresh-lamp", { hosts: [lamp] }, { runId: "run-after-chat" }),
+		),
+	).toEqual(["host:lamp held removed"]);
+
+	// Whole-run setup undo that first reverts an owner name confirmation still allows a fresh
+	// setup run to recreate the setup-authored host, while the undone run itself stays held.
+	const hub = { ...router, id: "hub", ip: "192.0.2.8" };
+	const { confirmPrimary } = await import("./changes.server");
+	const { entryKey } = await import("./primary-mapping.server");
+	const { owner } = await import("./review.server");
+	const { takeProof } = await import("#/lib/owner-proof.server");
+	expect(
+		await t.outcomes(t.write("seed", { hosts: [hub] }, { runId: "run-named" })),
+	).toEqual(["host:hub published"]);
+	await t.owner(async () => {
+		const principal = owner(takeProof(await testProof("confirm"), "confirm"));
+		await t.runtime.withPrimary(async ({ kb, archive }) => {
+			await confirmPrimary(kb, principal, {
+				run: "names-1",
+				archive: {
+					...archive,
+					inventory: {
+						...archive.inventory,
+						hosts: archive.inventory.hosts?.map((h) =>
+							h.id === "hub" ? { ...h, name: "Hall Hub" } : h,
+						),
+					},
+				},
+				keys: new Set([entryKey("host", ["hub"])]),
+			});
+		});
+	});
+	await t.owner(async () =>
+		t.undo.undoAgentKnowledge(
+			{ runId: "run-named", first: ["names-1"] },
+			await testProof("undo"),
+		),
+	);
+	expect(
+		await t.outcomes(
+			t.write("retry", { hosts: [hub] }, { runId: "run-named" }),
+		),
+	).toEqual(["host:hub held removed"]);
+	expect(
+		await t.outcomes(
+			t.write("recreate", { hosts: [hub] }, { runId: "run-after-named-undo" }),
+		),
+	).toEqual(["host:hub published"]);
+	expect((await t.inspect()).problems).toEqual([]);
+});
+
+it("keeps an owner-named chat-authored record held after undo restores and retires it", async () => {
+	const t = await fixture();
+	const dock = { ...router, id: "dock", ip: "192.0.2.9" };
+	expect(
+		await t.outcomes(
+			t.write(
+				"save",
+				{ hosts: [dock] },
+				{ agent: "chat", runId: "chat-named" },
+			),
+		),
+	).toEqual(["host:dock published"]);
+	expect(
+		await t.owner(async () =>
+			t.kb.confirmNames(
+				new Map([["host:dock", { name: "Office Dock" }]]),
+				"names-chat",
+				await testProof("confirm"),
+			),
+		),
+	).toMatchObject({ saved: ["host:dock"] });
+	expect(
+		await t.owner(async () =>
+			t.undo.undoAgentKnowledge(
+				{ runId: "chat-named", first: ["names-chat"] },
+				await testProof("undo"),
+			),
+		),
+	).toEqual([{ ref: "host:dock", action: "remove", status: "undone" }]);
+	const { entryKey } = await import("./primary-mapping.server");
+	const history = await t.runtime.withPrimary(({ kb }) =>
+		kb.history(t.viewer, entryKey("host", ["dock"])),
+	);
+	expect(history[0]).toMatchObject({
+		rev: 3,
+		author: "user:owner",
+		run: "undo:names-chat",
+		live: false,
+	});
+	expect(
+		await t.outcomes(
+			t.write("fresh", { hosts: [dock] }, { runId: "run-after-chat-named" }),
+		),
+	).toEqual(["host:dock held removed"]);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+	expect((await t.inspect()).problems).toEqual([]);
+});
+
+it("keeps an owner-named curator-authored record held after naming and curator undos", async () => {
+	const t = await fixture();
+	const { asCurator, claimRun, finishRun } = await import(
+		"#/lib/curator/store.server"
+	);
+	const { undoCurator } = await import("#/lib/curator/owner.server");
+	const { authorize } = await import("#/lib/auth.server");
+	const { sessionHeaders, testOrigin } = await import("#/lib/test-auth");
+	const { entryKey } = await import("./primary-mapping.server");
+	const pass = claimRun("device-check", "manual", new Date(), () => true);
+	if (!pass) throw new Error("No pass");
+	expect(
+		await asCurator(pass.id, () =>
+			t.outcomes(
+				t.write(
+					"record",
+					{ hosts: [router] },
+					{
+						agent: "curator",
+						runId: pass.id,
+						evidence: { "host:router": ["obs-1"] },
+					},
+				),
+			),
+		),
+	).toEqual(["host:router published"]);
+	finishRun(pass.id, "done", new Date());
+	expect(
+		await t.owner(async () =>
+			t.kb.confirmNames(
+				new Map([["host:router", { name: "Hall Router" }]]),
+				"names-curator",
+				await testProof("confirm"),
+			),
+		),
+	).toMatchObject({ saved: ["host:router"] });
+	expect(
+		await t.owner(async () =>
+			t.undo.undoAgentKnowledge(
+				{ runId: "names-curator" },
+				await testProof("undo"),
+			),
+		),
+	).toEqual([{ ref: "host:router", action: "restore", status: "undone" }]);
+	t.sqlite.exec(`INSERT OR IGNORE INTO "user" VALUES ('u-admin','admin',0)`);
+	const admin = await authorize(
+		new Request(testOrigin, { headers: sessionHeaders("admin") }),
+		"admin",
+	);
+	if (admin instanceof Response) throw new Error("Refused");
+	const undone = await t.as("u-admin", () => undoCurator(pass.id, admin));
+	expect(undone.entries).toEqual([
+		{ ref: "host:router", action: "remove", status: "undone" },
+	]);
+	const history = await t.runtime.withPrimary(({ kb }) =>
+		kb.history(t.viewer, entryKey("host", ["router"])),
+	);
+	expect(history[0]).toMatchObject({
+		rev: 3,
+		author: "user:owner",
+		run: "undo:names-curator",
+		live: false,
+	});
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+	expect(
+		await t.outcomes(
+			t.write(
+				"fresh",
+				{ hosts: [router] },
+				{ runId: "run-after-curator-named" },
+			),
+		),
+	).toEqual(["host:router held removed"]);
+	expect(
+		(await t.kb.exportKnowledgeBase()).inventory.hosts?.map((h) => h.id),
+	).toEqual(["nas"]);
+	expect((await t.inspect()).problems).toEqual([]);
+});

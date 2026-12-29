@@ -14,6 +14,7 @@ import {
 } from "#/lib/actions/journal.server";
 import { keyOrganization, parseAgentKeyScope } from "#/lib/agent-keys.server";
 import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
+import { isOAuthMcpIssuer, mcpProposer } from "#/lib/oauth-grants.server";
 import { canManageHub } from "#/lib/organization.server";
 import type { ActingOwner } from "#/lib/owner-proof.server";
 import { agentKeyActor, hubAiActor, sessionActor } from "./actors.server";
@@ -79,6 +80,12 @@ function author(
 		return hubAiActor(userId);
 	}
 	if (!keyId) denied();
+	if (isOAuthMcpIssuer(keyId)) {
+		activeOwner(
+			mcpProposer(controlSqlite, keyId, currentOrganization()) ?? null,
+		);
+		return agentKeyActor({ ok: true, keyId, scope: "propose", name: null });
+	}
 	const key = controlSqlite
 		.prepare<
 			[string],

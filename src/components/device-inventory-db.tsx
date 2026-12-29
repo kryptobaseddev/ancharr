@@ -9,7 +9,7 @@ import {
 	useLiveQuery,
 } from "@tanstack/react-db";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { workspaceSnapshotQuery } from "#/lib/kb/workspace-query";
 import { useOnlineStatus } from "#/lib/offline-status";
 import type { HubHost, HubService } from "./hub-data";
@@ -186,9 +186,16 @@ export function DeviceInventoryDb(props: Props) {
 		if (!props.userId) throw new Error("Device collection requires an account");
 		return new DbClient({ queryClient });
 	}, [queryClient, props.userId]);
+	const used = useRef<DbClient>(null);
 	useEffect(() => {
+		used.current = client;
 		return () => {
-			void client.cleanup().catch(() => undefined);
+			used.current = null;
+			// Strict Mode mounts again at once with the same client, which must keep its devices.
+			queueMicrotask(() => {
+				if (used.current !== client)
+					void client.cleanup().catch(() => undefined);
+			});
 		};
 	}, [client]);
 	return (

@@ -501,6 +501,70 @@ const identifyKey = (work: WorkItem): string =>
 		...(work.detail.hostHeader ? [work.detail.hostHeader] : []),
 	].join(":");
 
+const npmCompanionPorts = new Set([80, 443, 3000]);
+
+/**
+ * Companion ports of an already-identified service on the same host:
+ * - When Caddy's admin API is reachable (driver === "caddy"), its header-only HTTP/HTTPS
+ *   listener notices on the same IP are duplicates of the same Caddy instance.
+ * - When NGINX Proxy Manager is identified on an IP, its own bare listener/backend ports
+ *   (80, 443, 3000) without a matched or suspected service are part of NPM, not an
+ *   unidentified device.
+ */
+function collapseHostCompanionCandidates(runId: string): void {
+	const candidates = listWork(runId, "candidate");
+	const directAccepted = candidates.filter(
+		(w) => !w.detail.hostHeader && accepted(w),
+	);
+	const caddyAdminByIp = new Map<string, WorkItem>();
+	const npmByIp = new Map<string, WorkItem>();
+	for (const w of directAccepted) {
+		if (!w.ip) continue;
+		if (w.driver === "caddy" && !caddyAdminByIp.has(w.ip))
+			caddyAdminByIp.set(w.ip, w);
+		if (w.detail.service === "npm" && !npmByIp.has(w.ip)) npmByIp.set(w.ip, w);
+	}
+	for (const work of candidates) {
+		if (work.status === "skipped" || !work.ip || work.detail.hostHeader)
+			continue;
+		const caddyAdmin = caddyAdminByIp.get(work.ip);
+		if (
+			caddyAdmin &&
+			work.id !== caddyAdmin.id &&
+			work.detail.service === "caddy" &&
+			work.driver === null
+		) {
+			updateWork(work.id, {
+				status: "skipped",
+				detail: {
+					sameAs: caddyAdmin.id,
+					...(work.detail.asDevice === true && { asDevice: false }),
+				},
+			});
+			continue;
+		}
+		const npm = npmByIp.get(work.ip);
+		if (
+			npm &&
+			work.id !== npm.id &&
+			work.port !== null &&
+			npmCompanionPorts.has(work.port) &&
+			work.driver === null &&
+			work.detail.service == null &&
+			work.detail.ownerConfirmed !== true &&
+			!(work.detail.possible as unknown[] | null)?.length
+		) {
+			updateWork(work.id, {
+				status: "skipped",
+				detail: {
+					sameAs: npm.id,
+					...(work.detail.asDevice === true && { asDevice: false }),
+				},
+			});
+		}
+	}
+}
+
 /**
  * Weak matches. One Ancharr could connect to is a question, because the answer decides whether
  * it asks for a key. Anything else is recorded as an unidentified device, inferred, and listed in
@@ -508,11 +572,13 @@ const identifyKey = (work: WorkItem): string =>
  */
 async function identifyQuestions(ctx: ToolContext): Promise<void> {
 	recognizeConnected(ctx.run.id);
+	collapseHostCompanionCandidates(ctx.run.id);
 	const unsure = () =>
 		listWork(ctx.run.id, "candidate").filter(
 			(w) => ambiguous(w) && w.status !== "skipped" && !w.detail.asDevice,
 		);
 	for (const work of unsure()) await lookCloser(ctx, work);
+	collapseHostCompanionCandidates(ctx.run.id);
 	const weak = unsure();
 	// One question per host, for at most IDENTIFY_HOSTS hosts with the strongest hint; every
 	// other weak match is recorded as an unidentified device and listed in the report. A name
@@ -1134,8 +1200,12 @@ function report(ctx: ToolContext): void {
 		(q) => q.status === "open",
 	).length;
 	const candidates = listWork(ctx.run.id, "candidate");
-	const found = candidates.filter(accepted).length;
-	const unknown = candidates.filter(unidentified);
+	const found = candidates.filter(
+		(w) => accepted(w) && Boolean(w.detail.serviceId),
+	).length;
+	const unknown = candidates.filter(
+		(w) => unidentified(w) && Boolean(w.detail.hostId),
+	);
 	// As on the screen: several unknown services of one device are one device.
 	const devices = new Set(
 		unknown.map(({ ip, detail }) => detail.hostHeader ?? ip),

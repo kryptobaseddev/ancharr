@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { drivers } from "#/lib/adapters/providers";
+import { focusIfLost } from "./dialog-focus";
 import { Reported, type Send, systems } from "./live-setup-cards";
 import { Assessment, Folded } from "./live-setup-findings";
 import {
@@ -76,7 +77,8 @@ export function Confirmed({
 	const asked = useRef(false);
 	useEffect(() => {
 		if (asking) cancel.current?.focus();
-		else if (asked.current) trigger.current?.focus();
+		// What was confirmed may already have moved focus to its result.
+		else if (asked.current) focusIfLost(trigger.current);
 		asked.current = asking;
 	}, [asking]);
 	if (!asking)

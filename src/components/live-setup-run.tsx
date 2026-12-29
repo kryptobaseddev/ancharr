@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { useOnlineStatus } from "#/lib/offline-status";
+import { focusIfLost } from "./dialog-focus";
 import { ExternalPlan, NeedsYou, type Send } from "./live-setup-cards";
 import { Activity, Conclusions, SetupMap } from "./live-setup-findings";
 import {
@@ -89,19 +90,23 @@ function Steer({ runId, send }: { runId: string; send: Send }): ReactElement {
 function RunControls({
 	view,
 	send,
+	control,
 }: {
 	view: SetupRunView;
 	send: Send;
+	/** For commands that replace the button that was pressed. */
+	control: Send;
 }): ReactElement | null {
 	const [busy, setBusy] = useState(false);
 	const online = useOnlineStatus();
+	// A busy button is not disabled for real: that would drop the focus it has.
 	const writesDisabled = busy || !online;
 	const { run } = view;
 	if (isOver(run)) return null;
 	const act = async (command: SetupCommand) => {
 		if (writesDisabled) return;
 		setBusy(true);
-		await send(command);
+		await control(command);
 		setBusy(false);
 	};
 	const more = run.pauseReason === "budget" ? moreBudget(run) : null;
@@ -120,7 +125,7 @@ function RunControls({
 						type="button"
 						variant="outline"
 						className="min-h-11"
-						disabled={writesDisabled}
+						disabled={!online}
 						aria-disabled={writesDisabled}
 						onClick={() => void act({ op: "pause", runId: run.id })}
 					>
@@ -132,7 +137,7 @@ function RunControls({
 					<Button
 						type="button"
 						className="min-h-11"
-						disabled={writesDisabled}
+						disabled={!online}
 						aria-disabled={writesDisabled}
 						onClick={() =>
 							void act({ op: "resume", runId: run.id, pace: "slow" })
@@ -148,7 +153,7 @@ function RunControls({
 							<Button
 								type="button"
 								className="min-h-11"
-								disabled={writesDisabled}
+								disabled={!online}
 								aria-disabled={writesDisabled}
 								onClick={() =>
 									void act({
@@ -167,7 +172,7 @@ function RunControls({
 							type="button"
 							variant={run.pauseReason === "ips" ? "outline" : "default"}
 							className="h-auto min-h-11 max-w-full whitespace-normal"
-							disabled={writesDisabled}
+							disabled={!online}
 							aria-disabled={writesDisabled}
 							onClick={() =>
 								void act({
@@ -209,41 +214,55 @@ function RunControls({
 function InterruptedUndo({
 	view,
 	undo,
+	onDone,
 }: {
 	view: SetupRunView;
 	undo: (changeId?: string) => Promise<string>;
-}): ReactElement | null {
+	/** Takes the focus a finished undo leaves behind, as it removes the button. */
+	onDone: () => void;
+}): ReactElement {
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
 	const open = interruptedUndo(view);
-	if (!open)
-		return notice ? <output className="block text-sm">{notice}</output> : null;
+	const pressed = useRef(false);
+	const over = !open;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only the button going away counts
+	useEffect(() => {
+		if (over && pressed.current) onDone();
+		pressed.current = false;
+	}, [over]);
 	return (
-		<div role="alert" className="setup-card space-y-2">
-			<p className="text-sm font-medium text-(--ancharr-warning)">
-				{open.text}
-			</p>
-			<Button
-				type="button"
-				className="h-auto min-h-11 max-w-full whitespace-normal wrap-anywhere"
-				aria-disabled={busy}
-				onClick={async () => {
-					if (busy) return;
-					setBusy(true);
-					// Without an id this would undo the whole run, which the owner did not ask for.
-					setNotice(await undo(open.changeId));
-					setBusy(false);
-				}}
-			>
-				<Undo2 aria-hidden />
-				{busy
-					? "Undoing…"
-					: open.changeId
-						? `Finish undoing ${open.name ? `“${open.name}”` : "this change"}`
-						: "Undo"}
-			</Button>
-			{notice && <p className="text-sm">{notice}</p>}
-		</div>
+		<>
+			{open && (
+				<div role="alert" className="setup-card space-y-2">
+					<p className="text-sm font-medium text-(--ancharr-warning)">
+						{open.text}
+					</p>
+					<Button
+						type="button"
+						className="h-auto min-h-11 max-w-full whitespace-normal wrap-anywhere"
+						aria-disabled={busy}
+						onClick={async () => {
+							if (busy) return;
+							setBusy(true);
+							pressed.current = true;
+							// Without an id this would undo the whole run, which the owner did not ask for.
+							setNotice(await undo(open.changeId));
+							setBusy(false);
+						}}
+					>
+						<Undo2 aria-hidden />
+						{busy
+							? "Undoing…"
+							: open.changeId
+								? `Finish undoing ${open.name ? `“${open.name}”` : "this change"}`
+								: "Undo"}
+					</Button>
+				</div>
+			)}
+			{/* On the page before it has words, so a screen reader announces them. */}
+			<output className="block text-sm empty:sr-only">{notice}</output>
+		</>
 	);
 }
 
@@ -308,6 +327,20 @@ export function RunScreen({
 	const status = runStatus(view);
 	const over = isOver(run);
 	const waiting = whatWaits(view) !== null;
+	const controlled = useRef(false);
+	/** Pause, resume and stop replace their own button, so focus follows to the new headline. */
+	const control: Send = async (command) => {
+		controlled.current = true;
+		const failed = await send(command);
+		if (failed) controlled.current = false;
+		return failed;
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only another state moves focus
+	useEffect(() => {
+		if (!controlled.current) return;
+		controlled.current = false;
+		heading.current?.focus();
+	}, [run.status, run.pauseReason]);
 	// A new run moves focus here from the Start button that was just removed.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only a different run moves focus
 	useEffect(() => {
@@ -385,9 +418,13 @@ export function RunScreen({
 					</p>
 				)}
 				<output className="block text-sm empty:hidden">{notice}</output>
-				<InterruptedUndo view={view} undo={undo} />
+				<InterruptedUndo
+					view={view}
+					undo={undo}
+					onDone={() => focusIfLost(heading.current)}
+				/>
 				<StallNotice key={run.id} view={view} />
-				<RunControls view={view} send={send} />
+				<RunControls view={view} send={send} control={control} />
 				{(run.status === "cancelled" || run.status === "failed") && (
 					<p className="text-sm">
 						This run has stopped, so it takes no more answers or keys. Run setup

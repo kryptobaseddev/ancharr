@@ -14,9 +14,12 @@ import {
 import { readJson } from "#/lib/json.server";
 import { endOAuthClient, listOAuthClients } from "#/lib/oauth-grants.server";
 import {
+	ancharrMcpResource,
 	ancharrReadResource,
+	mcpReadScope,
 	oauthDelegatedScopes,
-	oauthProviderScopes,
+	oauthMcpScopes,
+	oauthStatusScopes,
 	redirectSource,
 	unusableRedirect,
 } from "#/lib/oauth-provider-policy.server";
@@ -27,9 +30,18 @@ function json(body: unknown, status = 200): Response {
 	return Response.json(body, { status, headers: noStore });
 }
 
-const delegatedScopes: ReadonlySet<string> = new Set(oauthDelegatedScopes);
-const allScopes: ReadonlySet<string> = new Set(oauthProviderScopes);
-const readResource = ancharrReadResource(authOrigin);
+const resourceScopes = new Map([
+	[ancharrReadResource(authOrigin), oauthStatusScopes],
+	[ancharrMcpResource(authOrigin), oauthMcpScopes],
+]);
+
+/** The scopes a client linked to these resources may hold. */
+const scopesFor = (resources: string[]): string[] => [
+	...new Set([
+		...oauthDelegatedScopes,
+		...resources.flatMap((resource) => resourceScopes.get(resource) ?? []),
+	]),
+];
 
 const provisionClientSchema = z
 	.strictObject({
@@ -71,33 +83,26 @@ const provisionClientSchema = z
 		if (
 			input.resources.some(
 				(resource, index) =>
-					resource !== readResource ||
+					!resourceScopes.has(resource) ||
 					input.resources.indexOf(resource) !== index,
 			)
 		) {
 			ctx.addIssue({
 				code: "custom",
 				path: ["resources"],
-				message: `OAuth resources are limited to ${readResource}`,
+				message: `OAuth resources are limited to ${[...resourceScopes.keys()].join(" ")}`,
 			});
 		}
+		const allowed = scopesFor(input.resources);
 		if (
 			input.scope !== undefined &&
 			(!input.scope ||
-				input.scope
-					.split(/\s+/)
-					.some(
-						(scope) =>
-							!(input.resources.length ? allScopes : delegatedScopes).has(
-								scope,
-							) ||
-							(scope === "ancharr:read" && !input.resources.length),
-					))
+				input.scope.split(/\s+/).some((scope) => !allowed.includes(scope)))
 		) {
 			ctx.addIssue({
 				code: "custom",
 				path: ["scope"],
-				message: `OAuth scopes are limited to ${(input.resources.length ? oauthProviderScopes : oauthDelegatedScopes).join(" ")}`,
+				message: `OAuth scopes are limited to ${allowed.join(" ")}`,
 			});
 		}
 		if (
@@ -155,7 +160,13 @@ async function createClient(request: Request): Promise<Response> {
 				(input.grant_types.includes("authorization_code")
 					? [
 							...oauthDelegatedScopes,
-							...(input.resources.length ? ["ancharr:read"] : []),
+							...(input.resources.includes(ancharrReadResource(authOrigin))
+								? ["ancharr:read"]
+								: []),
+							// Proposing is only ever granted by name.
+							...(input.resources.includes(ancharrMcpResource(authOrigin))
+								? [mcpReadScope]
+								: []),
 						].join(" ")
 					: undefined),
 			require_pkce: true,

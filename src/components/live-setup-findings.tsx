@@ -181,8 +181,9 @@ function ServiceRow({
 		<li className="setup-map-service" data-place={servicePlace(work)}>
 			<details>
 				<summary>
-					<span className="min-w-0 flex-1">
-						<span className="block wrap-anywhere">
+					{/* As wide as its longest word at least; the status moves below when that does not fit. */}
+					<span className="max-w-full flex-1 wrap-break-word">
+						<span className="block">
 							{through ? `${name} at ${place}` : name}
 						</span>
 						<span className="hub-caption">

@@ -21,6 +21,7 @@ import {
 	CERTIFICATE_CHANGED,
 	connectionOrigin,
 	connectionRequest,
+	directHttpFetch,
 	peerKeySha256,
 	pinnedFetch,
 	type Reach,
@@ -1058,4 +1059,84 @@ it("saves a name only with a pin and keeps that pin through checks, schedules an
 		.run();
 	await expect(registry.pollProvider(provider.id)).rejects.toThrow(/RFC 1918/);
 	expect(() => registry.openSavedConnection(provider.id)).toThrow(/RFC 1918/);
+});
+
+it("polls Caddy admin API without Undici Sec-Fetch-Mode headers that Caddy 2.11 rejects with 403", async () => {
+	const seenHeaders: http.IncomingHttpHeaders[] = [];
+	const server = http.createServer((req, res) => {
+		seenHeaders.push(req.headers);
+		const hasFetchMetadata = Object.keys(req.headers).some((key) =>
+			key.toLowerCase().startsWith("sec-fetch-"),
+		);
+		if (hasFetchMetadata) {
+			res.writeHead(403, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: "client is not allowed to access from origin ''",
+				}),
+			);
+			return;
+		}
+		if (req.url === "/redirect") {
+			res.writeHead(302, { location: "/config/apps/http/servers" });
+			res.end();
+			return;
+		}
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify({ srv0: { listen: [":80"], routes: [] } }));
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	onTestFinished(() => {
+		server.close();
+	});
+	const { port } = server.address() as AddressInfo;
+	const origin = `http://127.0.0.1:${port}`;
+
+	// Node built-in fetch attaches Sec-Fetch-Mode: cors, triggering Caddy 2.11's 403.
+	const undiciResponse = await fetch(`${origin}/config/apps/http/servers`);
+	expect(undiciResponse.status).toBe(403);
+	expect(seenHeaders.at(-1)?.["sec-fetch-mode"]).toBe("cors");
+
+	// directHttpFetch omits Fetch Metadata headers, enforces origin bounds, and leaves redirects unfollowed.
+	const direct = directHttpFetch(origin);
+	const request = connectionRequest("caddy", origin, undefined, {
+		fetchImpl: direct,
+	});
+	expect(await request("/config/apps/http/servers")).toEqual({
+		srv0: { listen: [":80"], routes: [] },
+	});
+	expect(
+		Object.keys(seenHeaders.at(-1) ?? {}).filter((k) =>
+			k.toLowerCase().startsWith("sec-fetch-"),
+		),
+	).toEqual([]);
+	await expect(request("/redirect")).rejects.toThrow("redirect rejected");
+	await expect(direct("http://127.0.0.1:9999/")).rejects.toThrow(/escaped/);
+
+	// Unpinned Caddy connectionRequest routes through directHttpFetch instead of globalThis.fetch.
+	const globalFetch = vi.fn(async () => new Response("{}"));
+	vi.stubGlobal("fetch", globalFetch);
+	onTestFinished(() => void vi.unstubAllGlobals());
+	const caddyReq = connectionRequest("caddy", origin, undefined);
+	expect(await caddyReq("/config/apps/http/servers")).toEqual({
+		srv0: { listen: [":80"], routes: [] },
+	});
+	expect(globalFetch).not.toHaveBeenCalled();
+});
+
+it("ends a direct request that a server closes without an answer", async () => {
+	const server = net.createServer((socket) => {
+		socket.once("data", () =>
+			socket.end(
+				"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n",
+			),
+		);
+		socket.on("error", () => undefined);
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	onTestFinished(() => void server.close());
+	const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	await expect(directHttpFetch(origin)(`${origin}/`)).rejects.toThrow(
+		"Provider closed the connection early",
+	);
 });

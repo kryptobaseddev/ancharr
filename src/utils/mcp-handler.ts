@@ -1,11 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+	createMcpHandler,
+	InMemoryTransport,
 	isJSONRPCNotification,
 	isJSONRPCRequest,
+	isLegacyRequest,
 	type JSONRPCMessage,
-} from "@modelcontextprotocol/sdk/types.js";
+	McpServer,
+} from "@modelcontextprotocol/server";
 import { runInOrganization } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import type { AgentKeyScope } from "#/lib/agent-keys.server";
@@ -22,9 +24,12 @@ const noStore = { "Cache-Control": "no-store" };
 
 /** Authenticated MCP caller identity and allowed capability boundary. */
 export interface McpPrincipal {
-	kind: "api-key";
+	kind: "api-key" | "oauth";
 	scope: AgentKeyScope;
+	/** The machine key's id, or the connection of an application that signed in with OAuth. */
 	keyId: string;
+	/** For OAuth: how to answer a call that needs more scope. */
+	stepUp?: string;
 	/** Everything the caller does happens in this organization. */
 	organizationId: string;
 }
@@ -36,10 +41,46 @@ function errorResponse(status: number, code: number, message: string) {
 	);
 }
 
-function unauthorizedResponse(): Response {
+const oauthEnabled = () => process.env.ANCHARR_OAUTH_PROVIDER_AUTH === "true";
+
+async function unauthorizedResponse(challenge?: string): Promise<Response> {
 	const denied = errorResponse(401, -32001, "MCP token required");
-	denied.headers.set("WWW-Authenticate", 'Bearer realm="ancharr-mcp"');
+	denied.headers.set(
+		"WWW-Authenticate",
+		challenge ??
+			(oauthEnabled()
+				? (await import("#/lib/oauth-resource.server")).mcpChallenge
+				: 'Bearer realm="ancharr-mcp"'),
+	);
 	return denied;
+}
+
+/** A DPoP or signed bearer token. Machine keys contain no dots, so the two never mix. */
+function presentsOAuthToken(request: Request): boolean {
+	return (
+		!request.headers.has("x-api-key") &&
+		/^(DPoP +\S+|Bearer +[\w-]+\.[\w-]+\.[\w-]+)$/i.test(
+			request.headers.get("Authorization")?.trim() ?? "",
+		)
+	);
+}
+
+async function authenticateOAuth(
+	request: Request,
+): Promise<{ principal: McpPrincipal } | { denied: Response }> {
+	const { authenticateMcpOAuth } = await import("#/lib/oauth-resource.server");
+	const result = await authenticateMcpOAuth(request);
+	if ("caller" in result) {
+		const { issuer, ...caller } = result.caller;
+		return { principal: { kind: "oauth", keyId: issuer, ...caller } };
+	}
+	if (result.status === 429)
+		return { denied: errorResponse(429, -32002, "MCP rate limit exceeded") };
+	if (result.status === 401)
+		return { denied: await unauthorizedResponse(result.challenge) };
+	const denied = errorResponse(403, -32003, "MCP read scope required");
+	denied.headers.set("WWW-Authenticate", result.challenge);
+	return { denied };
 }
 
 function digest(value: string): Buffer {
@@ -58,16 +99,21 @@ function extractMcpCredential(request: Request): string | null {
 	return bearer ?? apiKeyHeader ?? null;
 }
 
-/** Authenticate an MCP request only with a scoped, revocable Better Auth API key. */
+/**
+ * Authenticate an MCP request with a scoped, revocable Better Auth API key or, once the owner has
+ * turned the OAuth provider on, an access token issued for this MCP server.
+ */
 export async function authenticateMcpRequest(
 	request: Request,
 ): Promise<{ principal: McpPrincipal } | { denied: Response }> {
+	if (oauthEnabled() && presentsOAuthToken(request))
+		return authenticateOAuth(request);
 	const token = extractMcpCredential(request);
-	if (!token) return { denied: unauthorizedResponse() };
+	if (!token) return { denied: await unauthorizedResponse() };
 
 	const ownerToken = process.env.ANCHARR_OWNER_TOKEN?.trim();
 	if (ownerToken && timingSafeEqual(digest(token), digest(ownerToken))) {
-		return { denied: unauthorizedResponse() };
+		return { denied: await unauthorizedResponse() };
 	}
 
 	const { verifyAgentApiKey } = await import("#/lib/agent-keys.server");
@@ -78,13 +124,13 @@ export async function authenticateMcpRequest(
 				denied: errorResponse(429, -32002, "MCP rate limit exceeded"),
 			};
 		}
-		return { denied: unauthorizedResponse() };
+		return { denied: await unauthorizedResponse() };
 	}
 	if (
 		!verified.keyId?.trim() ||
 		(verified.scope !== "read" && verified.scope !== "propose")
 	)
-		return { denied: unauthorizedResponse() };
+		return { denied: await unauthorizedResponse() };
 	return {
 		principal: {
 			kind: "api-key",
@@ -167,25 +213,25 @@ function createAncharrMcpServer(principal: McpPrincipal) {
 }
 
 /** Stateless JSON-RPC. Resolve only the response matching this request's ID. */
-export async function handleMcpRequest(
-	request: Request,
-	server?: McpServer,
-): Promise<Response> {
+export async function handleMcpRequest(request: Request): Promise<Response> {
 	const authResult = await authenticateMcpRequest(request);
 	if ("denied" in authResult) return authResult.denied;
 	const { principal } = authResult;
 	return runInOrganization(principal.organizationId, () =>
-		respond(request, principal, server),
+		respond(request, principal),
 	);
 }
 
 async function respond(
 	request: Request,
 	principal: McpPrincipal,
-	server?: McpServer,
 ): Promise<Response> {
 	const [client, transport] = InMemoryTransport.createLinkedPair();
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error("MCP timeout")), 15_000);
+	});
+	timeout.catch(() => undefined);
 	try {
 		const rpc = await readJson(request, 256 * 1024);
 		if (!isJSONRPCRequest(rpc) && !isJSONRPCNotification(rpc))
@@ -207,17 +253,52 @@ async function respond(
 							message: "MCP key is read-only; proposal scope required",
 						},
 					},
-					{ status: 403, headers: noStore },
+					{
+						status: 403,
+						headers: {
+							...noStore,
+							...(principal.stepUp && {
+								"WWW-Authenticate": principal.stepUp,
+							}),
+						},
+					},
 				);
 			}
 		}
-		await (server ?? createAncharrMcpServer(principal)).connect(transport);
+		// Clients of the 2026-07-28 revision describe themselves in every request.
+		if (!(await isLegacyRequest(request, rpc))) {
+			const modern = createMcpHandler(() => createAncharrMcpServer(principal), {
+				legacy: "reject",
+				responseMode: "json",
+				// The handler lives for one request, so its start-up advice would fill the log.
+				logger: {},
+				// Nothing here announces changes, so no stream is ever held open.
+				maxSubscriptions: 0,
+			});
+			try {
+				const answer = await Promise.race([
+					modern.fetch(
+						new Request(request.url, {
+							method: "POST",
+							headers: request.headers,
+						}),
+						{ parsedBody: rpc },
+					),
+					timeout,
+				]);
+				answer.headers.set("Cache-Control", "no-store");
+				return answer;
+			} finally {
+				await modern.close();
+			}
+		}
+		await createAncharrMcpServer(principal).connect(transport);
 		await client.start();
 		if (!("id" in rpc)) {
 			await client.send(rpc);
 			return new Response(null, { status: 202, headers: noStore });
 		}
-		const response = new Promise<JSONRPCMessage>((resolve, reject) => {
+		const response = new Promise<JSONRPCMessage>((resolve) => {
 			client.onmessage = (message) => {
 				if (
 					"id" in message &&
@@ -226,10 +307,11 @@ async function respond(
 				)
 					resolve(message);
 			};
-			timer = setTimeout(() => reject(new Error("MCP timeout")), 15_000);
 		});
 		await client.send(rpc);
-		return Response.json(await response, { headers: noStore });
+		return Response.json(await Promise.race([response, timeout]), {
+			headers: noStore,
+		});
 	} catch (error) {
 		if (error instanceof Response)
 			return errorResponse(error.status, -32700, "Invalid request body");

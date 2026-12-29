@@ -1,4 +1,9 @@
+import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import {
+	mcpProposeScope,
+	mcpReadScope,
+} from "#/lib/oauth-provider-policy.server";
 
 function hasTable(db: Database.Database, name: string): boolean {
 	return !!db
@@ -71,13 +76,26 @@ export function installOAuthGrantGuards(db: Database.Database): void {
 		hasMemberTable && hasOrganizationTable
 			? `AND (NOT EXISTS (SELECT 1 FROM organization) OR EXISTS (SELECT 1 FROM member m WHERE m.userId = r.userId))`
 			: "";
+	// Grants from before MCP access have no organization and so never open the MCP server.
+	if (
+		hasTable(db, "ancharr_oauth_code_grants") &&
+		!db
+			.prepare(
+				"SELECT 1 FROM pragma_table_info('ancharr_oauth_code_grants') WHERE name = 'organizationId'",
+			)
+			.get()
+	)
+		db.exec(
+			"ALTER TABLE ancharr_oauth_code_grants ADD COLUMN organizationId TEXT",
+		);
 	db.exec(`
 		CREATE TABLE IF NOT EXISTS ancharr_oauth_code_grants (
 			authorizationCodeId TEXT PRIMARY KEY,
 			userId TEXT NOT NULL,
 			clientId TEXT NOT NULL,
 			sessionId TEXT,
-			expiresAt INTEGER
+			expiresAt INTEGER,
+			organizationId TEXT
 		);
 		INSERT OR IGNORE INTO ancharr_oauth_code_grants (authorizationCodeId, userId, clientId, sessionId, expiresAt)
 		SELECT r.authorizationCodeId, r.userId, r.clientId, r.sessionId, r.expiresAt
@@ -224,6 +242,7 @@ export function isOAuthTokenActive(
 	claims: OAuthAccessTokenClaims,
 	expectedResource?: string,
 	nowMs = Date.now(),
+	requiredScope = "ancharr:read",
 ): boolean {
 	const clientId =
 		typeof claims.azp === "string"
@@ -309,10 +328,8 @@ export function isOAuthTokenActive(
 	if (
 		expectedResource &&
 		!db
-			.prepare(
-				"SELECT 1 FROM json_each(?) WHERE value = 'ancharr:read' LIMIT 1",
-			)
-			.get(consent.scopes ?? "[]")
+			.prepare("SELECT 1 FROM json_each(?) WHERE value = ? LIMIT 1")
+			.get(consent.scopes ?? "[]", requiredScope)
 	)
 		return false;
 	if (claims.jti === undefined) return true;
@@ -340,6 +357,74 @@ export function isOAuthTokenActive(
 		live: number | null;
 	};
 	return family.total === 0 || !!family.live;
+}
+
+/** Tie the code a person just allowed to the organization they allowed it for. */
+export function bindMcpGrant(
+	db: Database.Database,
+	code: string,
+	organizationId: string,
+): void {
+	db.prepare(
+		"UPDATE ancharr_oauth_code_grants SET organizationId = ? WHERE authorizationCodeId = ?",
+	).run(organizationId, createHash("sha256").update(code).digest("base64url"));
+}
+
+/** Marks an MCP caller that signed in with OAuth; machine key ids never contain a hyphen. */
+const mcpIssuerPrefix = "oauth-";
+export const isOAuthMcpIssuer = (id: string): boolean =>
+	id.startsWith(mcpIssuerPrefix);
+
+/** Who an access token already checked by isOAuthTokenActive acts for at the MCP server. */
+export function readMcpGrant(
+	db: Database.Database,
+	claims: OAuthAccessTokenClaims,
+): { issuer: string; userId: string; organizationId: string } | undefined {
+	const row = db
+		.prepare(
+			`SELECT c.id, c.userId, g.organizationId FROM ancharr_oauth_code_grants g
+			 JOIN oauthConsent c ON c.userId = g.userId AND c.clientId = g.clientId
+			 WHERE g.authorizationCodeId = ? AND g.userId = ? AND g.clientId = ?
+			   AND g.organizationId IS NOT NULL`,
+		)
+		.get(claims.ancharr_grant ?? null, claims.sub, claims.azp) as
+		| { id: string; userId: string; organizationId: string }
+		| undefined;
+	return (
+		row && {
+			issuer: mcpIssuerPrefix + row.id,
+			userId: row.userId,
+			organizationId: row.organizationId,
+		}
+	);
+}
+
+/**
+ * The person behind an application's proposal, while the application may still propose for them in
+ * this organization. Like a machine key, an ended connection takes its open proposals with it.
+ */
+export function mcpProposer(
+	db: Database.Database,
+	issuer: string,
+	organizationId: string,
+): string | undefined {
+	if (!isOAuthMcpIssuer(issuer) || !hasOAuthTables(db)) return undefined;
+	const row = db
+		.prepare(
+			`SELECT c.userId, c.scopes FROM oauthConsent c
+			 JOIN oauthClient o ON o.clientId = c.clientId AND o.disabled IS NOT 1
+			 WHERE c.id = ? AND EXISTS (
+				SELECT 1 FROM ancharr_oauth_code_grants g
+				WHERE g.userId = c.userId AND g.clientId = c.clientId AND g.organizationId = ?
+			 )`,
+		)
+		.get(issuer.slice(mcpIssuerPrefix.length), organizationId) as
+		| { userId: string; scopes: string | null }
+		| undefined;
+	const scopes = list(row?.scopes ?? null);
+	return scopes.includes(mcpReadScope) && scopes.includes(mcpProposeScope)
+		? row?.userId
+		: undefined;
 }
 
 /** End a user's OAuth grants, for a password reset that already ends their sessions. */

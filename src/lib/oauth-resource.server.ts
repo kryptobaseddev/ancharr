@@ -12,13 +12,38 @@ import {
 	authReady,
 	oauthProviderConfig,
 } from "#/lib/better-auth.server";
-import { isOAuthTokenActive } from "#/lib/oauth-grants.server";
 import {
+	isOAuthTokenActive,
+	type OAuthAccessTokenClaims,
+	readMcpGrant,
+} from "#/lib/oauth-grants.server";
+import {
+	ancharrMcpResource,
+	ancharrMcpResourceMetadata,
 	ancharrReadResource,
 	ancharrReadResourceMetadata,
+	mcpProposeScope,
+	mcpReadScope,
 } from "#/lib/oauth-provider-policy.server";
+import { accountAccess } from "#/lib/organization.server";
+import { createLimiter } from "#/lib/rate-limit.server";
 
-const resource = ancharrReadResource(authOrigin);
+type ProtectedResource = {
+	identifier: string;
+	/** Without this scope a token opens nothing here. */
+	requiredScope: string;
+	scopes: string[];
+};
+const statusResource: ProtectedResource = {
+	identifier: ancharrReadResource(authOrigin),
+	requiredScope: "ancharr:read",
+	scopes: ["ancharr:read"],
+};
+const mcpResource: ProtectedResource = {
+	identifier: ancharrMcpResource(authOrigin),
+	requiredScope: mcpReadScope,
+	scopes: [mcpReadScope, mcpProposeScope],
+};
 const issuer = `${authOrigin}/api/auth`;
 const noStore = { "Cache-Control": "no-store" };
 
@@ -33,18 +58,26 @@ function errorResponse(
 	});
 }
 
-function invalidToken(request: Request): Response {
-	const error = createResourceServerChallenge(
+function challenge(
+	error: unknown,
+	request: Request,
+	{ identifier, requiredScope }: ProtectedResource,
+) {
+	return createResourceServerChallenge(error, identifier, {
+		request,
+		challengeScopes: [requiredScope],
+		dpopSigningAlgorithms: DPOP_SIGNING_ALGORITHMS,
+	});
+}
+
+function invalidToken(request: Request, resource: ProtectedResource): Response {
+	const error = challenge(
 		new APIError("UNAUTHORIZED", {
 			error: "invalid_token",
 			error_description: "Invalid access token",
 		}),
+		request,
 		resource,
-		{
-			request,
-			challengeScopes: ["ancharr:read"],
-			dpopSigningAlgorithms: DPOP_SIGNING_ALGORITHMS,
-		},
 	);
 	return error
 		? errorResponse(error)
@@ -54,9 +87,9 @@ function invalidToken(request: Request): Response {
 			);
 }
 
-/** RFC 9728 metadata for the one read-only resource exposed by Ancharr. */
-export async function handleOAuthResourceMetadata(
+async function metadataResponse(
 	request: Request,
+	{ identifier, scopes }: ProtectedResource,
 ): Promise<Response> {
 	if (!oauthProviderConfig.enabled)
 		return Response.json({ error: "Not found" }, { status: 404 });
@@ -69,9 +102,9 @@ export async function handleOAuthResourceMetadata(
 	const metadata = await oauthProviderResourceClient(auth)
 		.getActions()
 		.getProtectedResourceMetadata({
-			resource,
+			resource: identifier,
 			authorization_servers: [issuer],
-			scopes_supported: ["ancharr:read"],
+			scopes_supported: scopes,
 			bearer_methods_supported: ["header"],
 		});
 	if (request.method === "HEAD")
@@ -85,10 +118,19 @@ export async function handleOAuthResourceMetadata(
 	return Response.json(metadata, { headers: noStore });
 }
 
+/** RFC 9728 metadata for the read-only status resource. */
+export const handleOAuthResourceMetadata = (request: Request) =>
+	metadataResponse(request, statusResource);
+
+/** RFC 9728 metadata for the MCP server. */
+export const handleMcpResourceMetadata = (request: Request) =>
+	metadataResponse(request, mcpResource);
+
 /** Verify audience, scope and DPoP, then recheck every live revocation boundary. */
-export async function verifyOAuthResourceRequest(
+async function verifyOAuthResourceRequest(
 	request: Request,
-): Promise<Response | null> {
+	resource: ProtectedResource,
+): Promise<Response | (OAuthAccessTokenClaims & { scope?: unknown })> {
 	const context = await auth.$context;
 	const incoming = new URL(request.url);
 	const publicUrl = new URL(
@@ -105,19 +147,27 @@ export async function verifyOAuthResourceRequest(
 			.verifyAccessTokenRequest(verificationRequest, {
 				verifyOptions: {
 					issuer,
-					audience: resource,
+					audience: resource.identifier,
 					typ: "at+jwt",
 					requiredClaims: ["azp"],
 				},
-				requiredScopes: ["ancharr:read"],
+				requiredScopes: [resource.requiredScope],
 				dpop: {
 					proofMaxAgeSeconds: 60,
 					replayStore: createDpopReplayStore(context),
 				},
 			});
-		if (!isOAuthTokenActive(sqlite, claims, resource))
-			return invalidToken(request);
-		return null;
+		if (
+			!isOAuthTokenActive(
+				sqlite,
+				claims,
+				resource.identifier,
+				undefined,
+				resource.requiredScope,
+			)
+		)
+			return invalidToken(request, resource);
+		return claims;
 	} catch (error) {
 		if (
 			error &&
@@ -126,8 +176,10 @@ export async function verifyOAuthResourceRequest(
 			typeof error.statusCode === "number" &&
 			"headers" in error
 		)
+			// The plugin names no scope when it refuses a token; a client then asks for all of them.
 			return errorResponse(
-				error as Pick<APIError, "statusCode" | "headers" | "body">,
+				(error.statusCode === 401 && challenge(error, request, resource)) ||
+					(error as Pick<APIError, "statusCode" | "headers" | "body">),
 			);
 		throw error;
 	}
@@ -145,16 +197,72 @@ export async function handleOAuthReadOnlyResource(
 			{ status: 405, headers: noStore },
 		);
 	await authReady;
-	const refused = await verifyOAuthResourceRequest(request);
-	if (refused) return refused;
+	const verified = await verifyOAuthResourceRequest(request, statusResource);
+	if (verified instanceof Response) return verified;
 	return Response.json(
 		{
 			service: "Ancharr",
 			access: "read-only",
-			resource,
+			resource: statusResource.identifier,
 			resource_metadata: ancharrReadResourceMetadata(authOrigin),
 			owner_approval: false,
 		},
 		{ headers: noStore },
 	);
+}
+
+/** Tells an MCP client without a usable token where to get one, and the least it should ask for. */
+export const mcpChallenge = `Bearer realm="ancharr-mcp", resource_metadata="${ancharrMcpResourceMetadata(authOrigin)}", scope="${mcpReadScope}"`;
+
+// The same allowance as a machine key.
+const mcpLimiter = createLimiter(
+	{ max: 120, windowMs: 60_000 },
+	Date.now,
+	"mcp-oauth",
+);
+
+/** An application acting at the MCP server for a person who allowed it. */
+export type OAuthMcpCaller = {
+	issuer: string;
+	scope: "read" | "propose";
+	organizationId: string;
+	/** Answers a call that needs the propose scope this token lacks. */
+	stepUp: string;
+};
+
+/**
+ * Accept an access token issued for the MCP server alone. Like a machine key, it works only while
+ * the person who allowed it still manages the organization they allowed it for.
+ */
+export async function authenticateMcpOAuth(
+	request: Request,
+): Promise<
+	| { caller: OAuthMcpCaller }
+	| { status: 401 | 403; challenge: string }
+	| { status: 429 }
+> {
+	await authReady;
+	const verified = await verifyOAuthResourceRequest(request, mcpResource);
+	const refused = (response: Response) => ({
+		status: response.status === 403 ? (403 as const) : (401 as const),
+		challenge: response.headers.get("WWW-Authenticate") ?? mcpChallenge,
+	});
+	if (verified instanceof Response) return refused(verified);
+	const grant = readMcpGrant(sqlite, verified);
+	if (!grant || !accountAccess(grant.userId, grant.organizationId)?.canManage)
+		return refused(invalidToken(request, mcpResource));
+	if (mcpLimiter(grant.issuer)) return { status: 429 };
+	const scopes =
+		typeof verified.scope === "string" ? verified.scope.split(" ") : [];
+	const scheme = /^DPoP /i.test(request.headers.get("Authorization") ?? "")
+		? "DPoP"
+		: "Bearer";
+	return {
+		caller: {
+			issuer: grant.issuer,
+			scope: scopes.includes(mcpProposeScope) ? "propose" : "read",
+			organizationId: grant.organizationId,
+			stepUp: `${scheme} error="insufficient_scope", scope="${mcpReadScope} ${mcpProposeScope}", resource_metadata="${ancharrMcpResourceMetadata(authOrigin)}"`,
+		},
+	};
 }

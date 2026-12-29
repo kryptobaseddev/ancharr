@@ -76,6 +76,8 @@ const allowed: Record<string, string> = {
 		"browser-only store subscriptions; a server render never subscribes",
 	"lib/offline-snapshot.ts snapshotEpoch":
 		"browser-only counter that ends reads begun before a sign-out; holds no content",
+	"lib/oauth-resource.server.ts mcpLimiter":
+		"its limiter windows are shared through globalThis via the named `mcp-oauth` key",
 	"lib/offline-status.ts boundWindow":
 		"browser-only; set once the window listeners are on",
 	"lib/offline-status.ts forcedOnline": "set by tests only",

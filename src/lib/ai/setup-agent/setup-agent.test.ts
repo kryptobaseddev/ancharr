@@ -4814,3 +4814,257 @@ it("refuses sealing ANCHARR_DOCKER_RESTART_TOKEN into a Docker setup credential 
 		h.credentials.fillCredential(run.id, slotId, { token: distinctToken }),
 	).toEqual({ reference: slotId });
 });
+
+it("T207: reruns cleanly after whole-run undo, scrubs setup_credentials rows, and never reports unpersisted writes", async () => {
+	const h = await hub();
+	const services = [
+		candidate("192.168.1.10", 2019, "caddy", "caddy", 0.7, false),
+		candidate("192.168.1.11", 5380, "technitium", "technitium", 0.99, true),
+		candidate("192.168.1.13", 8989, "sonarr", "sonarr", 0.93, true),
+	];
+
+	// Run 1: discover, supply credentials for Technitium (used) and leave an extra slot unused.
+	const run1 = h.newRun();
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: fakeEngine(services, []).engine,
+			providers: h.providers,
+			model: null,
+		},
+	}).kick(run1.id);
+	const techCard = h.store
+		.listQuestions(run1.id)
+		.find(
+			(q) => q.kind === "credential" && q.credential?.driver === "technitium",
+		);
+	const sonarrCard = h.store
+		.listQuestions(run1.id)
+		.find((q) => q.kind === "credential" && q.credential?.driver === "sonarr");
+	if (!techCard?.workId || !sonarrCard?.workId)
+		throw new Error("missing credential cards");
+	const [techSlot] = h.store.credentialSlotsFor(run1.id, techCard.workId);
+	const [sonarrSlot] = h.store.credentialSlotsFor(run1.id, sonarrCard.workId);
+	const secret1 = "synthetic-t207-tech-token-0001";
+	const secret2 = "synthetic-t207-sonarr-key-0002";
+	h.credentials.fillCredential(run1.id, techSlot.id, { token: secret1 });
+	h.store.transition(run1.id, ["completed", "paused"], "running");
+	h.store.requestPhase(run1.id, "connect");
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: fakeEngine(services, []).engine,
+			providers: h.providers,
+			model: null,
+		},
+	}).kick(run1.id);
+	// Leave Sonarr credential sealed but unused before undo.
+	h.store.transition(run1.id, ["completed", "paused"], "running");
+	h.credentials.fillCredential(run1.id, sonarrSlot.id, { token: secret2 });
+	h.store.transition(run1.id, ["running"], "completed");
+
+	// Create an unrelated second run with its own sealed credential row; undo of run1 must not touch it.
+	const unrelated = h.newRun();
+	const { item: otherWork } = h.store.upsertWork(
+		unrelated.id,
+		"cand:192.168.1.99:8989",
+		{
+			kind: "candidate",
+			driver: "sonarr",
+			ip: "192.168.1.99",
+			port: 8989,
+			label: "Sonarr",
+			confidence: 0.93,
+			detail: { service: "sonarr" },
+		},
+	);
+	const otherSlot = h.credentials.requestCredentialSlot({
+		runId: unrelated.id,
+		workId: otherWork.id,
+		questionId: null,
+		driver: "sonarr",
+		baseUrl: "http://192.168.1.99:8989",
+		tlsKeySha256: null,
+	});
+	h.credentials.fillCredential(unrelated.id, otherSlot, {
+		token: "synthetic-t207-other-run-0003",
+	});
+
+	// Whole-run undo on run1 removes KB records, providers, and ALL setup_credentials rows of run1.
+	const api = await agentApi();
+	const undoRes = await api({ op: "undo", runId: run1.id });
+	expect(undoRes.status).toBe(200);
+	const run1CredRows = h.sqlite
+		.prepare("SELECT COUNT(*) AS count FROM setup_credentials WHERE run_id = ?")
+		.get(run1.id) as { count: number };
+	expect(run1CredRows.count).toBe(0);
+	expect(h.store.sealedCredential(techSlot.id)).toBeNull();
+	expect(h.store.sealedCredential(sonarrSlot.id)).toBeNull();
+	// Unrelated run's credential row stays intact.
+	expect(h.store.sealedCredential(otherSlot)).not.toBeNull();
+	expect(h.engine.readKnowledgeSnapshotFromDb().hosts).toEqual([]);
+	expect(h.engine.readKnowledgeSnapshotFromDb().services).toEqual([]);
+	h.store.transition(unrelated.id, ["running"], "cancelled");
+
+	// Run 2 on the same subnet recreates all hosts and services without hitting removed tombstones.
+	const run2 = h.newRun();
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: fakeEngine(services, []).engine,
+			providers: h.providers,
+			model: null,
+		},
+	}).kick(run2.id);
+	const snap2 = h.engine.readKnowledgeSnapshotFromDb();
+	expect(snap2.hosts.map((host) => host.id).sort()).toEqual([
+		"host-192-168-1-10",
+		"host-192-168-1-11",
+		"host-192-168-1-13",
+	]);
+	expect(snap2.services.map((s) => s.id).sort()).toEqual([
+		"caddy-192-168-1-10-2019",
+		"sonarr-192-168-1-13-8989",
+		"technitium-192-168-1-11-5380",
+	]);
+	const run2Report = h.store
+		.readEvents(run2.id, 0, 5000)
+		.find((e) => e.phase === "report" && "found" in e.data);
+	expect(run2Report?.text).toContain("Setup recorded 3 services");
+	expect(run2Report?.data.found).toBe(3);
+
+	// Now owner explicitly deletes Caddy service & host: Run 3 must respect owner removal AND report 0 recorded services.
+	const { removeEntry } = await import("#/lib/kb/akb/removal.server");
+	await h.asOwner(async () => {
+		await removeEntry(
+			"service:caddy-192-168-1-10-2019",
+			await testProof("remove"),
+		);
+		await removeEntry("host:host-192-168-1-10", await testProof("remove"));
+	});
+	const run3 = h.newRun();
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: fakeEngine([services[0]], []).engine,
+			providers: h.providers,
+			model: null,
+		},
+	}).kick(run3.id);
+	const run3Events = h.store.readEvents(run3.id, 0, 5000);
+	expect(
+		run3Events.some((e) =>
+			e.text.includes("Left host:host-192-168-1-10 as it is (removed)"),
+		),
+	).toBe(true);
+	expect(run3Events.some((e) => e.text.startsWith("Could not record "))).toBe(
+		false,
+	);
+	const run3Report = run3Events.find(
+		(e) => e.phase === "report" && "found" in e.data,
+	);
+	expect(run3Report?.text).toContain("Setup recorded 0 services");
+	expect(run3Report?.data.found).toBe(0);
+	expect(
+		h.engine
+			.readKnowledgeSnapshotFromDb()
+			.services.some((s) => s.id === "caddy-192-168-1-10-2019"),
+	).toBe(false);
+});
+
+it("T207: sweep reports exact non-zero candidate count when discovery streams candidates via onEvent", async () => {
+	const h = await hub();
+	const items = [
+		candidate("192.168.1.10", 80, null, "caddy", 0.85, false),
+		candidate("192.168.1.11", 5380, "technitium", "technitium", 0.99, true),
+		candidate("192.168.1.12", 81, "npm", "npm", 0.85, true),
+		candidate("192.168.1.13", 8989, "sonarr", "sonarr", 0.93, true),
+	];
+	const base = fakeEngine(items, []);
+	const streamingEngine: typeof base.engine = async (options) => {
+		const res = await base.engine(options);
+		for (const item of res.candidates)
+			options.onEvent?.({ type: "candidate", candidate: item });
+		return res;
+	};
+	const run = h.newRun();
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: streamingEngine,
+			providers: h.providers,
+			model: null,
+		},
+	}).kick(run.id);
+	const sweepFound = h.store
+		.readEvents(run.id, 0, 5000)
+		.find((e) => e.phase === "sweep" && e.type === "found");
+	expect(sweepFound?.text).toBe("Found 4 services and 0 leads.");
+	expect(sweepFound?.data).toMatchObject({ candidates: 4, leads: 0 });
+});
+
+it("T207: suppresses NPM companion ports 80/443/3000 from unidentified devices and collapses duplicate Caddy :80 when :2019 is reachable", async () => {
+	const h = await hub();
+	const discovered: Candidate[] = [
+		// Caddy with reachable admin API :2019 AND header-only :80/:443 notices
+		candidate("192.168.1.10", 2019, "caddy", "caddy", 0.7, false),
+		{
+			...candidate("192.168.1.10", 80, null, "caddy", 0.85, false),
+			name: "Caddy reverse proxy (admin API not reachable: by default it listens on localhost only)",
+		},
+		// NPM on :81 plus its own bare listener/backend ports :80, :443, :3000
+		candidate("192.168.1.12", 81, "npm", "npm", 0.85, true),
+		candidate("192.168.1.12", 80, null, null, 0, false),
+		candidate("192.168.1.12", 443, null, null, 0, false),
+		candidate("192.168.1.12", 3000, null, null, 0, false),
+		// Separate Caddy WITHOUT reachable admin API on another IP: must keep its :80 notice
+		{
+			...candidate("192.168.1.20", 80, null, "caddy", 0.85, false),
+			name: "Caddy reverse proxy (admin API not reachable: by default it listens on localhost only)",
+		},
+	];
+	const run = h.newRun();
+	await new h.runnerModule.SetupRunner({
+		deps: {
+			runDiscovery: fakeEngine(discovered, []).engine,
+			providers: h.providers,
+			model: null,
+		},
+	}).kick(run.id);
+
+	const work = h.store.listWork(run.id, "candidate");
+	const byTarget = (ip: string, port: number) =>
+		work.find((w) => w.ip === ip && w.port === port);
+
+	// Caddy :80 on .10 is collapsed into :2019, while Caddy :80 on .20 stays active.
+	expect(byTarget("192.168.1.10", 2019)?.status).not.toBe("skipped");
+	expect(byTarget("192.168.1.10", 80)).toMatchObject({
+		status: "skipped",
+		detail: { sameAs: byTarget("192.168.1.10", 2019)?.id },
+	});
+	expect(byTarget("192.168.1.20", 80)?.status).toBe("done");
+
+	// NPM companion ports 80/443/3000 on .12 are skipped and not marked asDevice.
+	const npmWork = byTarget("192.168.1.12", 81);
+	for (const port of [80, 443, 3000]) {
+		const companion = byTarget("192.168.1.12", port);
+		expect(companion).toMatchObject({
+			status: "skipped",
+			detail: { sameAs: npmWork?.id },
+		});
+		expect(companion?.detail.asDevice).not.toBe(true);
+	}
+
+	// Report lists 0 unidentified devices and exactly 3 recorded services (Caddy .10:2019, NPM .12:81, Caddy .20:80).
+	const report = h.store
+		.readEvents(run.id, 0, 5000)
+		.find((e) => e.phase === "report" && "found" in e.data);
+	expect(report?.data.devices).toEqual([]);
+	expect(report?.text).not.toContain("without knowing what it is");
+	expect(report?.data.found).toBe(3);
+	expect(
+		h.engine
+			.readKnowledgeSnapshotFromDb()
+			.services.map((s) => s.id)
+			.sort(),
+	).toEqual([
+		"caddy-192-168-1-10-2019",
+		"caddy-192-168-1-20-80",
+		"npm-192-168-1-12-81",
+	]);
+});

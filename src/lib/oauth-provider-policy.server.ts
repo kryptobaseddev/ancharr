@@ -8,15 +8,38 @@ export const oauthDelegatedScopes = [
 	"email",
 	"offline_access",
 ] as const;
-export const oauthProviderScopes = [...oauthDelegatedScopes, "ancharr:read"];
+/** What the read-only status resource may be asked for. */
+export const oauthStatusScopes = [...oauthDelegatedScopes, "ancharr:read"];
+export const mcpReadScope = "ancharr:mcp:read";
+export const mcpProposeScope = "ancharr:mcp:propose";
+/** What the MCP server may be asked for; the same two rights a machine key has. */
+export const oauthMcpScopes = [
+	...oauthDelegatedScopes,
+	mcpReadScope,
+	mcpProposeScope,
+];
+export const oauthProviderScopes = [
+	...oauthStatusScopes,
+	mcpReadScope,
+	mcpProposeScope,
+];
 
-/** The only protected API Ancharr exposes to delegated OAuth clients. */
+/** The read-only status API for delegated OAuth clients. */
 export function ancharrReadResource(origin: string): string {
 	return `${origin}/api/oauth/resource`;
 }
 
 export function ancharrReadResourceMetadata(origin: string): string {
 	return `${origin}/.well-known/oauth-protected-resource/api/oauth/resource`;
+}
+
+/** The MCP server as an OAuth resource; its tokens open nothing else, and no other token opens it. */
+export function ancharrMcpResource(origin: string): string {
+	return `${origin}/mcp`;
+}
+
+export function ancharrMcpResourceMetadata(origin: string): string {
+	return `${origin}/.well-known/oauth-protected-resource/mcp`;
 }
 
 export type OAuthProviderConfig = {
@@ -43,6 +66,34 @@ export function readOAuthProviderConfig(
 		);
 	}
 	return { enabled, dynamicRegistration, publicRegistration };
+}
+
+/**
+ * The origins whose Client ID Metadata Documents this server may fetch. None means the feature is
+ * off: a sign-in request can then never make the server contact an address.
+ */
+export function readClientMetadataOrigins(
+	env: NodeJS.ProcessEnv = process.env,
+): string[] {
+	const entries = (env.ANCHARR_OAUTH_CLIENT_METADATA_ORIGINS ?? "")
+		.split(",")
+		.map((entry) => entry.trim())
+		.filter(Boolean);
+	if (entries.length && env.ANCHARR_OAUTH_PROVIDER_AUTH !== "true")
+		throw new Error(
+			"ANCHARR_OAUTH_CLIENT_METADATA_ORIGINS requires ANCHARR_OAUTH_PROVIDER_AUTH=true",
+		);
+	return entries.map((entry) => {
+		const url = URL.canParse(entry) ? new URL(entry) : undefined;
+		if (
+			url?.protocol !== "https:" ||
+			(entry !== url.origin && entry !== `${url.origin}/`)
+		)
+			throw new Error(
+				"ANCHARR_OAUTH_CLIENT_METADATA_ORIGINS takes exact HTTPS origins, such as https://client.example.com",
+			);
+		return url.origin;
+	});
 }
 
 /** The only endpoints whose own protocol uses the Authorization header. */
@@ -181,6 +232,42 @@ export function enforceOAuthRequestPolicy(...sources: unknown[]): void {
 				"invalid_request",
 				"Supported prompt values are login, consent and none",
 			);
+	}
+}
+
+/**
+ * MCP access belongs to the organization open while the person says yes, so every MCP authorization
+ * shows the consent page, and MCP scopes are never granted without naming the MCP server.
+ */
+export function enforceMcpAuthorizationPolicy(
+	mcpResource: string,
+	...sources: unknown[]
+): void {
+	for (const source of sources) {
+		if (!isRecord(source)) continue;
+		if (![source.resource].flat().includes(mcpResource)) {
+			if (
+				typeof source.scope === "string" &&
+				source.scope
+					.split(" ")
+					.some((scope) => scope === mcpReadScope || scope === mcpProposeScope)
+			)
+				throw invalidMetadata(
+					"invalid_scope",
+					`MCP scopes need resource=${mcpResource}`,
+				);
+			continue;
+		}
+		const prompts =
+			typeof source.prompt === "string"
+				? source.prompt.split(" ").filter(Boolean)
+				: [];
+		if (prompts.includes("none"))
+			throw invalidMetadata(
+				"consent_required",
+				"MCP access always asks for consent",
+			);
+		source.prompt = [...new Set([...prompts, "consent"])].join(" ");
 	}
 }
 

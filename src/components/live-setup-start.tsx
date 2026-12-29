@@ -20,6 +20,7 @@ import {
 } from "#/lib/offline-snapshot";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { focusIfLost } from "./dialog-focus";
 import { rangesToConfirm } from "./live-setup-model";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import {
@@ -186,6 +187,7 @@ export function StartForm({
 	model,
 	exits,
 	neverContacted = [],
+	takeFocus = false,
 	start,
 }: {
 	suggestedRange: string | null;
@@ -198,6 +200,8 @@ export function StartForm({
 	exits?: ReactNode;
 	/** What Ancharr must not contact. The owner manages it under Connections. */
 	neverContacted?: readonly string[];
+	/** Whether this screen replaced the button that opened it, so focus has to move here. */
+	takeFocus?: boolean;
 	start: (command: StartCommand) => Promise<StartFailure | null>;
 }): ReactElement {
 	const id = useId();
@@ -212,6 +216,7 @@ export function StartForm({
 	const [failure, setFailure] = useState<StartFailure | null>(null);
 	const [busy, setBusy] = useState(false);
 	const online = useOnlineStatus();
+	// A busy button is not disabled for real: that would drop the focus it has.
 	const writesDisabled = busy || !online;
 	const [open, setOpen] = useState(false);
 	const excepted = neverContacted.length > 0;
@@ -220,7 +225,13 @@ export function StartForm({
 		if (excepted) setOpen(true);
 	}, [excepted]);
 	const firstRange = useRef<HTMLInputElement>(null);
+	const heading = useRef<HTMLHeadingElement>(null);
+	const startButton = useRef<HTMLButtonElement>(null);
 	const confirmation = useRef<HTMLParagraphElement>(null);
+	const confirmed = useRef(false);
+	useEffect(() => {
+		if (takeFocus) heading.current?.focus();
+	}, [takeFocus]);
 	const ranges = [
 		...new Set(rows.map((row) => row.value.trim()).filter(Boolean)),
 	];
@@ -229,8 +240,13 @@ export function StartForm({
 		failure?.problem === "wide" || failure?.problem === "extra";
 	useEffect(() => {
 		if (confirming) confirmation.current?.focus();
-		// What has to be corrected may be folded away.
-		else if (failure) setOpen(true);
+		else {
+			// What has to be corrected may be folded away.
+			if (failure) setOpen(true);
+			// Start is back in the place of the confirmation that had focus.
+			if (confirmed.current) focusIfLost(startButton.current);
+		}
+		confirmed.current = confirming;
 	}, [confirming, failure]);
 
 	/** Editing a range withdraws the request to confirm: it was for the ranges shown then. */
@@ -353,7 +369,12 @@ export function StartForm({
 			<section className="hub-card space-y-3" aria-labelledby="setup-start">
 				<header className="space-y-1">
 					<p className="auth-eyebrow">Setup</p>
-					<h1 id="setup-start" className="hub-title">
+					<h1
+						id="setup-start"
+						ref={heading}
+						tabIndex={-1}
+						className="hub-title"
+					>
 						Set up your network
 					</h1>
 					<p className="text-sm">
@@ -441,7 +462,7 @@ export function StartForm({
 								<Button
 									type="button"
 									className="h-auto min-h-11 max-w-full whitespace-normal"
-									disabled={writesDisabled}
+									disabled={!online}
 									aria-disabled={writesDisabled}
 									onClick={() => {
 										if (!writesDisabled) void begin(true);
@@ -461,8 +482,10 @@ export function StartForm({
 						</section>
 					) : (
 						<Button
+							ref={startButton}
 							type="submit"
-							disabled={writesDisabled}
+							disabled={!online}
+							aria-disabled={writesDisabled}
 							className="min-h-11 w-full sm:w-auto"
 						>
 							{busy ? "Starting…" : "Start setup"}

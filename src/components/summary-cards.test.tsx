@@ -501,6 +501,43 @@ it("sums up the NAS from its record and its connections", () => {
 	);
 });
 
+it("opens the connection, the network and the containers its rows are about", () => {
+	const names = [
+		connection("technitium", "Names", "192.168.1.2"),
+		connection("npm", "Proxy", "192.168.1.10"),
+		connection("tailscale", "Mesh", "100.64.0.1"),
+	];
+	const adapters = (manage?: () => void) =>
+		renderToStaticMarkup(
+			<NetworkAdapters title="Adapters" model={model(names)} manage={manage} />,
+		);
+	const links = adapters(vi.fn());
+	for (const name of ["Names", "Proxy", "Mesh"])
+		expect(links).toMatch(
+			new RegExp(`<a [^>]*href="#connections/${name}"[^>]*>${name}</a>`),
+		);
+	// Only administrators may open Connections.
+	expect(adapters()).not.toContain("<a ");
+
+	const nas = renderToStaticMarkup(
+		<NasSummary
+			model={model([
+				connection("docker", "Engine", "192.168.1.42", [
+					item("container", "sonarr"),
+				]),
+			])}
+			inventory={{
+				hosts: [{ ...hosts[1], url: "https://nas.home.example" }],
+				services,
+			}}
+			select={vi.fn()}
+			now={now}
+		/>,
+	);
+	expect(nas).toMatch(/<a [^>]*href="#network"[^>]*>View network<\/a>/);
+	expect(nas).toMatch(/<a [^>]*href="#containers"[^>]*>1 container<\/a>/);
+});
+
 it("offers running containers that no service is linked to", () => {
 	const onLink = vi.fn();
 	const running = (name: string, labels = {}) =>

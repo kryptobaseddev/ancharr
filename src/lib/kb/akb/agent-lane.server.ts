@@ -555,15 +555,122 @@ export function mayFollow(keys: readonly string[]): Promise<boolean> {
 	});
 }
 
+/** Canonical JSON of an entry's top-level fields so restored revisions match regardless of key order. */
+function canonicalData(raw: unknown): string {
+	return JSON.stringify(
+		Object.entries(JSON.parse(String(raw)) as Record<string, unknown>).sort(
+			([a], [b]) => (a < b ? -1 : 1),
+		),
+	);
+}
+
+/**
+ * Whether a retired entry was removed solely by undoing a different setup run's own unconfirmed
+ * write, rather than by an owner deletion, a curator/chat undo, or an undo of this same run. A
+ * fresh setup run may record it again; all other removals remain held.
+ */
+async function retiredOnlyByOtherSetupUndo(
+	kb: PrimaryRuntime["kb"],
+	key: string,
+	write: Pick<AgentWrite, "agent" | "runId">,
+): Promise<boolean> {
+	if (write.agent !== "setup") return false;
+	const [latest] = await readStore(
+		kb,
+		`SELECT
+			c.run AS retired_run,
+			r.rev AS retired_rev,
+			r.author_id AS retired_author,
+			r.data AS retired_data,
+			a.author_id AS authored_author,
+			a.run AS authored_run
+		FROM akb_entry e
+		JOIN akb_publication p ON p.entry_id = e.id
+		JOIN akb_changeset c ON c.published_seq = p.retired_seq
+		JOIN akb_revision r ON r.id = p.revision_id
+		JOIN akb_changeset a ON a.id = r.changeset_id
+		WHERE e.space = 'main'
+			AND e.key = ?
+			AND c.status = 'published'
+			AND a.status = 'published'
+			AND p.retired_seq IS NOT NULL
+			AND NOT EXISTS (
+				SELECT 1 FROM akb_revision nr
+				WHERE nr.entry_id = e.id AND nr.changeset_id = c.id
+			)
+		ORDER BY p.retired_seq DESC, r.rev DESC
+		LIMIT 1`,
+		[key],
+	);
+	if (!latest || typeof latest.retired_run !== "string") return false;
+	if (!latest.retired_run.startsWith("undo:")) return false;
+	const undoneRun = latest.retired_run.slice("undo:".length);
+	if (!undoneRun || undoneRun === write.runId) return false;
+	const data = JSON.parse(String(latest.retired_data)) as Record<
+		string,
+		unknown
+	>;
+	const provenance = data[PROVENANCE];
+	if (
+		!provenance ||
+		typeof provenance !== "object" ||
+		(provenance as { run?: unknown }).run !== undoneRun
+	)
+		return false;
+	const setupAuthor = publishingAgent("setup").id;
+	if (
+		latest.retired_author === setupAuthor &&
+		latest.authored_author === setupAuthor &&
+		latest.authored_run === undoneRun
+	)
+		return true;
+	// A whole-run setup undo that first reverted a later edit or name batch restores setup's
+	// revision as an owner-authored undo:* revision before retiring it under undo:<setupRunId>.
+	// Prove from stored changeset history that the restored revision came from setup in that run.
+	if (
+		typeof latest.authored_run !== "string" ||
+		!latest.authored_run.startsWith("undo:")
+	)
+		return false;
+	const authored = await readStore(
+		kb,
+		`SELECT r.author_id AS rev_author, c.author_id AS changeset_author, r.data AS rev_data
+		FROM akb_entry e
+		JOIN akb_revision r ON r.entry_id = e.id
+		JOIN akb_changeset c ON c.id = r.changeset_id
+		WHERE e.space = 'main'
+			AND e.key = ?
+			AND r.rev < ?
+			AND c.status = 'published'
+			AND c.run = ?
+		ORDER BY r.rev DESC`,
+		[key, latest.retired_rev, undoneRun],
+	);
+	return (
+		authored.length > 0 &&
+		authored.every(
+			(row) =>
+				row.rev_author === setupAuthor && row.changeset_author === setupAuthor,
+		) &&
+		canonicalData(authored[0].rev_data) === canonicalData(latest.retired_data)
+	);
+}
+
 async function heldReason(
 	{ kb, archive }: PrimaryRuntime,
 	actor: Actor,
 	row: Row,
-	agent: AgentWrite["agent"],
+	write: Pick<AgentWrite, "agent" | "runId">,
 	next: unknown,
 ): Promise<HeldReason | undefined> {
+	const { agent } = write;
 	const live = await kb.get(actor, row.key, { spaces: ["main"], raw: true });
-	if (!live && (await kb.history(actor, row.key)).length) return "removed";
+	if (
+		!live &&
+		(await kb.history(actor, row.key)).length &&
+		!(await retiredOnlyByOtherSetupUndo(kb, row.key, write))
+	)
+		return "removed";
 	const data = live?.data as Record<string, unknown> | undefined;
 	// Following a device changes only where it is. All a person said about it stays, and stays theirs.
 	if (
@@ -607,7 +714,7 @@ async function classify(
 	const moving = rows.filter(({ key }) => changed.has(key));
 	for (const row of moving) {
 		const reason =
-			(await heldReason(ctx, actor, row, write.agent, changed.get(row.key))) ??
+			(await heldReason(ctx, actor, row, write, changed.get(row.key))) ??
 			(staysHome(target, row, write.scope) ? undefined : "outside-address") ??
 			(moves(ctx.archive, target, row, write) &&
 			!isFollowed(ctx.archive, target, row, write) &&

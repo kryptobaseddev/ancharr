@@ -307,6 +307,7 @@ export default function LiveSetup({
 				neverContacted={(catalog.data?.exceptions ?? []).map(
 					({ cidr }) => cidr,
 				)}
+				takeFocus={again}
 				start={start}
 			/>
 			{others}

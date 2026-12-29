@@ -208,6 +208,8 @@ export function CredentialCard({
 	const id = useId();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	/** Whether the error is about what was entered, not about skipping. */
+	const [invalid, setInvalid] = useState(false);
 	const target = keyRequest(question);
 	const name = target ? driverLabels[target.driver] : "";
 	const [identity, password] = (target && signInLabels[target.driver]) ?? [];
@@ -221,10 +223,13 @@ export function CredentialCard({
 	async function run(command: SetupCommand, failure: string) {
 		setBusy(true);
 		setError("");
+		setInvalid(false);
 		const failed = await send(command);
 		setBusy(false);
-		if (failed) setError(`${failed}${failure}`);
-		else onDone();
+		if (failed) {
+			setError(`${failed}${failure}`);
+			setInvalid(command.op === "credential");
+		} else onDone();
 	}
 
 	function submit(event: FormEvent<HTMLFormElement>) {
@@ -238,6 +243,7 @@ export function CredentialCard({
 		const token = String(data.get("token") ?? "");
 		if (optional && Boolean(user) !== Boolean(token)) {
 			setError("Enter both username and password, or leave both blank.");
+			setInvalid(true);
 			return;
 		}
 		void run(
@@ -384,6 +390,8 @@ export function CredentialCard({
 						required={!optional}
 						maxLength={256}
 						className="h-11"
+						aria-invalid={invalid}
+						aria-describedby={invalid ? `${id}-error` : undefined}
 					/>
 				</div>
 			)}
@@ -396,7 +404,8 @@ export function CredentialCard({
 					name="token"
 					required={!optional}
 					maxLength={4096}
-					aria-describedby={`${id}-target ${id}-storage`}
+					aria-invalid={invalid}
+					aria-describedby={`${invalid ? `${id}-error ` : ""}${id}-target ${id}-storage`}
 				/>
 				<p id={`${id}-storage`} className="hub-caption">
 					{optional
