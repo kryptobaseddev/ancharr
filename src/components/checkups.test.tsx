@@ -79,6 +79,12 @@ it("offers the run to an administrator only and lists dated checkups", () => {
 	} as unknown as Parameters<typeof Checkups>[0]["model"];
 	const admin = renderToStaticMarkup(<Checkups model={model} manage />);
 	expect(admin).toContain("Run a checkup");
+	const working = renderToStaticMarkup(
+		<Checkups model={{ ...model, busy: true }} manage />,
+	);
+	// A disabled button would lose the keyboard focus while the checkup runs.
+	expect(working).toContain('aria-disabled="true"');
+	expect(working).not.toContain('disabled=""');
 	expect(admin).toContain(`dateTime="${at}"`);
 	expect(admin).toContain(headline);
 	expect(

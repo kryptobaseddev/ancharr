@@ -458,11 +458,14 @@ export function Routines({
 			{!sample && (
 				<OfflineReadOnlyNotice message="Routine schedules, custom checks, and manual runs are disabled while offline." />
 			)}
-			{model.notice && (
-				<output className="block text-sm text-(--ancharr-warning)">
-					{model.notice}
-				</output>
-			)}
+			{/* Always there, so that screen readers announce the text when it comes. */}
+			<output
+				className={
+					model.notice ? "block text-sm text-(--ancharr-warning)" : "sr-only"
+				}
+			>
+				{model.notice}
+			</output>
 			{!data ? (
 				<section className="hub-card" aria-busy={!model.failed}>
 					<p className="hub-caption">

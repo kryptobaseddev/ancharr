@@ -233,8 +233,9 @@ export function Checkups({
 			</p>
 			{manage && (
 				<Button
-					className="h-11"
-					disabled={model.busy}
+					className="h-11 aria-disabled:opacity-50"
+					// Not `disabled`, which would drop the keyboard focus. While busy, `send` does nothing.
+					aria-disabled={model.busy}
 					aria-busy={model.busy || undefined}
 					onClick={() =>
 						model.send(
