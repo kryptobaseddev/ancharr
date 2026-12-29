@@ -1590,7 +1590,10 @@ it("limits the Overview briefing to two findings, most severe first, and keeps a
 });
 
 it("keeps a half-typed Ask draft from Overview to Devices and back to Overview", async () => {
-	const view = await overview([]);
+	const { sampleRoutines } = await import("./routines");
+	const view = await overview([], {
+		answers: { "/api/routines": sampleRoutines(sampleArchive) },
+	});
 	const draft = () =>
 		view.root.find(
 			({ type, props }) =>
