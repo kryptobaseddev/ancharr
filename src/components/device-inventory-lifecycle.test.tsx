@@ -83,7 +83,7 @@ it("keeps its devices when Strict Mode mounts it twice", async () => {
 			</QueryClientProvider>
 		</StrictMode>
 	);
-	let tree: ReactTestRenderer;
+	let tree!: ReactTestRenderer;
 	await act(async () => {
 		tree = create(view());
 	});
