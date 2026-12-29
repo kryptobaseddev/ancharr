@@ -95,7 +95,14 @@ it("keeps the values only in the Docker list that holds Ancharr's own container"
 		const onVitals = vi.fn();
 		const items = await readInfra(
 			{ driver: "docker", baseUrl: "http://192.0.2.5:2377" },
-			async () => [{ Id, Names: ["/ancharr"], State: "running" }],
+			async () => [
+				{
+					Id,
+					Names: ["/ancharr"],
+					State: "running",
+					Status: "Up 2 minutes",
+				},
+			],
 			undefined,
 			onVitals,
 		);

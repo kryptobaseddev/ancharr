@@ -97,6 +97,7 @@ const allowed: Record<string, string> = {
 	"lib/rate-limit.server.ts failuresPerHour": "shared through globalThis",
 	"lib/rate-limit.server.ts allFailures": "shared through globalThis",
 	"lib/rate-limit.server.ts sensitiveLimiter": "shared through globalThis",
+	"lib/rate-limit.server.ts wrongDeviceCodes": "shared through globalThis",
 	"lib/rate-limit.server.ts setup": "used by routes only",
 	"lib/rate-limit.server.ts actions": "used by routes only",
 	"lib/routines/alive.ts shared": "shared through globalThis",
