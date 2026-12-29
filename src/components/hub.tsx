@@ -146,7 +146,7 @@ import {
 	mobileBackPage,
 	mobileMoreGroups,
 	type NavAccess,
-	opensConnection,
+	opensItem,
 	PAGE_LABELS,
 	type PrimaryGroup,
 	type PrimaryGroupId,
@@ -1355,7 +1355,23 @@ export function Hub() {
 							? "Your session expired. Sign in again to open your workspace."
 							: undefined
 				}
-				onSample={() => setShowSample(true)}
+				onSample={() => {
+					const { page } = resolveHashRoute(currentRoute(), {
+						sample: true,
+						isAdmin: false,
+					});
+					// The sample has nothing to show on a private page that was asked for.
+					if (
+						page !== "more" &&
+						!canAccessPage(page, {
+							sample: true,
+							signedIn: false,
+							isAdmin: false,
+						})
+					)
+						window.location.hash = "overview";
+					setShowSample(true);
+				}}
 				onSetupComplete={() => {
 					window.location.hash = "welcome";
 					setNeedsSetup(false);
@@ -1968,8 +1984,8 @@ export function Workspace({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when another page has replaced the last one
 	useEffect(() => {
 		// Whoever scrolled the last page while waiting starts the new one at its top, or at the
-		// card a link asked for, which came into view just before this runs.
-		if (keepsLast && !opensConnection(route)) window.scrollTo(0, 0);
+		// item a link asked for, which came into view just before this runs.
+		if (keepsLast && !opensItem(route)) window.scrollTo(0, 0);
 		if (
 			lastFocus.current?.isConnected === false &&
 			document.activeElement === document.body

@@ -28,6 +28,7 @@ import {
 	type AccountPage,
 	activeMobileTab,
 	canAccessPage,
+	checkupHash,
 	connectionHash,
 	DESKTOP_PAGES,
 	type DesktopPage,
@@ -500,6 +501,13 @@ describe("centralized navigation model and structured parity", () => {
 				sample: false,
 			}).page,
 		).toBe("connections");
+
+		expect(
+			resolveHashRoute(`#${checkupHash("c/1")}`, {
+				isAdmin: true,
+				sample: false,
+			}).page,
+		).toBe("routines");
 
 		expect(
 			resolveHashRoute("#infrastructure", { isAdmin: true, sample: false })

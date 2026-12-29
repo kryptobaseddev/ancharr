@@ -10,6 +10,7 @@ import { assertOnlineForWrite } from "#/lib/offline-status";
 import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
 
 type ApiPath =
+	| `/api/routines?checkup=${string}`
 	| "/api/setup?wizard"
 	| "/api/setup?proxy"
 	| "/api/agent-keys"

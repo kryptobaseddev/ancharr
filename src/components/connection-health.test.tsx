@@ -11,11 +11,11 @@ import {
 import {
 	Connections,
 	PairForm,
-	revealOnce,
 	ScheduleOffer,
 	SignInAddress,
 } from "./connection-manager";
 import { Health, ProviderReadings } from "./connections";
+import { revealOnce } from "./hub-navigation";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -311,13 +311,19 @@ it.each([
 it("brings the card a link asked for into view once per link", () => {
 	const location = { hash: "#connections/one" };
 	vi.stubGlobal("window", { location });
-	const card = { scrollIntoView: vi.fn(), focus: vi.fn() };
+	const details = { open: false };
+	const card = {
+		scrollIntoView: vi.fn(),
+		focus: vi.fn(),
+		querySelector: () => details,
+	};
 	const reveal = revealOnce();
 	const appear = () => reveal(card as Partial<HTMLElement> as HTMLElement);
 	reveal(null);
 	appear();
 	expect(card.scrollIntoView).toHaveBeenCalledOnce();
 	expect(card.focus).toHaveBeenCalledWith({ preventScroll: true });
+	expect(details.open).toBe(true);
 	// A form for another connection was open and is closed again.
 	reveal(null);
 	appear();

@@ -1,4 +1,8 @@
-import { connectionHash, deviceDetailHash } from "./hub-navigation";
+import {
+	checkupHash,
+	connectionHash,
+	deviceDetailHash,
+} from "./hub-navigation";
 import { Button } from "./ui/button";
 
 export interface AnswerSource {
@@ -199,6 +203,26 @@ function routineSources(name: string, output: unknown): AnswerSource[] {
 	});
 }
 
+/** Dated checkups the answer read. Each link opens that checkup again. */
+function checkupSources(name: string, output: unknown): AnswerSource[] {
+	if (name !== "checkups_list" && name !== "checkup_read") return [];
+	return (Array.isArray(output) ? output : [output])
+		.map(record)
+		.flatMap((row) => {
+			const id = text(row.id);
+			if (!id) return [];
+			const at = text(row.startedAt);
+			return [
+				{
+					key: `checkup:${id}`,
+					label: `Checkup: ${text(row.headline) || text(row.status)}`,
+					href: `#${checkupHash(id)}`,
+					...(at && { checkedAt: at }),
+				},
+			];
+		});
+}
+
 function toolSources(name: string, output: unknown): AnswerSource[] {
 	const inventory = [
 		"kb_search",
@@ -227,6 +251,7 @@ function toolSources(name: string, output: unknown): AnswerSource[] {
 		...findings,
 		...context,
 		...routineSources(name, output),
+		...checkupSources(name, output),
 		...readingSources(output),
 	];
 }

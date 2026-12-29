@@ -16,6 +16,7 @@ import {
 	severities,
 } from "#/lib/routines/catalog";
 import { relativeTime } from "./briefing";
+import { Checkups } from "./checkups";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import type { useRoutines } from "./routines";
 import { Button } from "./ui/button";
@@ -472,6 +473,7 @@ export function Routines({
 				</section>
 			) : (
 				<>
+					{!sample && <Checkups model={model} manage={manage} />}
 					<section className="hub-card" aria-labelledby="routine-list">
 						<h2 id="routine-list" className="hub-heading">
 							Built-in routines

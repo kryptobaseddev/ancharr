@@ -144,9 +144,32 @@ export function connectionHash(id: string): string {
 	return `connections/${encodeURIComponent(id)}`;
 }
 
+/** Hash route that opens Routines at one dated checkup. */
+export function checkupHash(id: string): string {
+	return `routines/${encodeURIComponent(id)}`;
+}
+
 /** Whether a hash route names one connection's card, which then scrolls itself into view. */
 export const opensConnection = (hash: string): boolean =>
 	hash.startsWith("connections/");
+
+/** Brings the card a link asked for into view: once per link, though a form hides and shows the cards. */
+export function revealOnce(): (card: HTMLElement | null) => void {
+	let shown: string | undefined;
+	return (card) => {
+		const { hash } = window.location;
+		if (!card || hash === shown) return;
+		shown = hash;
+		const details = card.querySelector("details");
+		if (details) details.open = true;
+		card.scrollIntoView({ block: "center" });
+		card.focus({ preventScroll: true });
+	};
+}
+
+/** Whether a hash route names one item that scrolls itself into view. */
+export const opensItem = (hash: string): boolean =>
+	opensConnection(hash) || hash.startsWith("routines/");
 
 /** Parsed result for `window.location.hash` navigation. */
 export interface ResolvedHashRoute {
@@ -406,7 +429,11 @@ export function resolveHashRoute(
 			deviceSource: "devices",
 		};
 	}
-	const name = opensConnection(hash) ? "connections" : hash;
+	const name = opensConnection(hash)
+		? "connections"
+		: hash.startsWith("routines/")
+			? "routines"
+			: hash;
 	const matched = Object.hasOwn(PAGE_LABELS, name)
 		? (name as HubPage)
 		: ("overview" as HubPage);

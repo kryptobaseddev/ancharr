@@ -177,6 +177,14 @@ function createTables(sqlite: Database.Database): void {
     ok INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS checkups (
+    id TEXT PRIMARY KEY,
+    started_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    report_json TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor TEXT NOT NULL,

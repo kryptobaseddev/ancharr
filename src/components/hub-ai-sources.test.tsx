@@ -246,3 +246,44 @@ it("does not leak sources or failed results into another answer", () => {
 	expect(answerSources(messages, 3)).toEqual([]);
 	expect(answerSources(messages, 4)).toEqual([]);
 });
+
+it("links a checkup the answer read to that dated checkup and its sources", () => {
+	const sources = answerSources(
+		[
+			{ role: "user", parts: [] },
+			{
+				role: "assistant",
+				parts: [
+					{
+						type: "tool-result",
+						name: "checkup_read",
+						content: JSON.stringify({
+							id: "c1",
+							startedAt: checkedAt,
+							headline: "1 warning",
+							coverage: [
+								{ name: "NAS", state: "current", providerId: "nas", checkedAt },
+							],
+							findings: [],
+						}),
+					},
+				],
+			},
+		],
+		1,
+	);
+	expect(sources).toEqual([
+		{
+			key: "checkup:c1",
+			label: "Checkup: 1 warning",
+			href: "#routines/c1",
+			checkedAt,
+		},
+		{
+			key: "reading:nas:NAS",
+			label: "NAS",
+			href: "#connections/nas",
+			checkedAt,
+		},
+	]);
+});

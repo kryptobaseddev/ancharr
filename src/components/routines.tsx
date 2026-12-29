@@ -11,6 +11,7 @@ import {
 	evaluateAll,
 	storageProblems,
 } from "#/lib/routines/catalog";
+import type { CheckupSummary } from "#/lib/routines/checkup";
 import { sampleProviders } from "#/lib/routines/sample";
 import type { BriefingView } from "./briefing";
 
@@ -44,6 +45,8 @@ export interface RoutinesData {
 	routines: RoutineRow[];
 	checks: CustomCheck[];
 	runs: RunRow[];
+	/** Dated whole-home checkups, newest first. */
+	checkups?: CheckupSummary[];
 	canManage: boolean;
 	/** For administrators: which devices are expected to be always on. */
 	devices?: WatchedDevice[];

@@ -219,6 +219,14 @@ export const capabilityMatrix: CapabilityRow[] = [
 	},
 	{
 		area: "Routines",
+		setting: "Run a whole-home checkup",
+		surface: "POST /api/routines action=checkup",
+		status: owner(
+			"The owner starts a checkup. The assistant reads its results.",
+		),
+	},
+	{
+		area: "Routines",
 		setting: "Turn a routine on or off, or change its interval",
 		surface: "POST /api/routines action=configure",
 		status: tool("routine_configure_propose"),
@@ -522,6 +530,8 @@ export const readOnlyTools = [
 	"findings_list",
 	"finding_evidence",
 	"routines_list",
+	"checkups_list",
+	"checkup_read",
 	"connections_readings",
 	"hub_domain_status",
 	"proposals_status",

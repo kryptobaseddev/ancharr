@@ -1,5 +1,13 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, expect, it, vi } from "vitest";
 import { AuthCaptcha } from "./auth-captcha";
 import {
 	AuthScreen,
@@ -10,6 +18,8 @@ import {
 import { SetupApproval } from "./setup-approval";
 
 const actions = { onSample: () => undefined, onSetupComplete: () => undefined };
+
+afterEach(() => vi.unstubAllGlobals());
 
 it("starts with owner details and explains which address signs in", () => {
 	const html = renderToStaticMarkup(<AuthScreen {...actions} needsSetup />);
@@ -112,3 +122,148 @@ it("keeps an accessible recovery alternative beside bot verification", () => {
 	expect(html).toContain("Cloudflare Turnstile verification");
 	expect(html).not.toContain("<script");
 });
+
+/** The real hub page for a signed-out visitor who opened `hash`. */
+async function openSignedOut(hash: string) {
+	vi.resetModules();
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const storage = {
+		getItem: () => null,
+		setItem: () => undefined,
+		removeItem: () => undefined,
+	};
+	const events = {
+		addEventListener: () => undefined,
+		removeEventListener: () => undefined,
+	};
+	const location = {
+		origin: "http://localhost",
+		href: "http://localhost/",
+		pathname: "/",
+		search: "",
+		hash,
+	};
+	vi.stubGlobal("window", {
+		...events,
+		dispatchEvent: () => true,
+		location,
+		localStorage: storage,
+		sessionStorage: storage,
+		scrollTo: () => undefined,
+		setTimeout: globalThis.setTimeout,
+		clearTimeout: globalThis.clearTimeout,
+	});
+	vi.stubGlobal("document", {
+		...events,
+		activeElement: null,
+		cookie: "",
+		body: null,
+		visibilityState: "visible",
+		querySelector: () => null,
+		getElementById: () => null,
+		getRootNode() {
+			return this;
+		},
+	});
+	vi.stubGlobal("self", {});
+	vi.stubGlobal("scrollTo", () => undefined);
+	const requests: string[] = [];
+	vi.stubGlobal(
+		"fetch",
+		async (input: RequestInfo | URL, init?: RequestInit) => {
+			const request = input instanceof Request ? input : undefined;
+			const { pathname } = new URL(
+				request?.url ?? String(input),
+				"http://localhost",
+			);
+			requests.push(`${init?.method ?? request?.method ?? "GET"} ${pathname}`);
+			if (pathname === "/api/setup")
+				return Response.json({ needsSetup: false });
+			if (pathname === "/api/auth/get-session") return Response.json(null);
+			return Response.json({}, { status: 401 });
+		},
+	);
+	const { Hub } = await import("./hub");
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	const history = createMemoryHistory({ initialEntries: [`/${hash}`] });
+	const router = createRouter({
+		routeTree: createRootRoute({
+			component: () => (
+				<QueryClientProvider client={client}>
+					<Hub />
+				</QueryClientProvider>
+			),
+		}),
+		history,
+	});
+	// A browser tells the router about a new hash; the memory history has to be told.
+	let current = hash;
+	Object.defineProperty(location, "hash", {
+		get: () => current,
+		set: (next: string) => {
+			current = `#${next.replace(/^#/, "")}`;
+			history.push(`/${current}`);
+		},
+	});
+	await router.load();
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(<RouterProvider router={router} />);
+	});
+	const page = () => JSON.stringify(tree.toJSON());
+	const settle = () =>
+		act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+	const button = () =>
+		tree.root
+			.findAllByType("button")
+			.find((item) => item.children.includes(" Explore sample dashboard"));
+	for (let tries = 0; !button() && tries < 150; tries++) await settle();
+	return {
+		location,
+		page,
+		requests,
+		explore: async () => {
+			await act(async () => button()?.props.onClick({}));
+			for (let tries = 0; tries < 10; tries++) await settle();
+		},
+		close: async () => {
+			await act(async () => tree.unmount());
+			client.clear();
+		},
+	};
+}
+
+it.each([
+	["#connections", "#overview"],
+	["#connections/dns-1", "#overview"],
+	["#admin", "#overview"],
+	["#settings", "#overview"],
+	["#devices", "#devices"],
+])(
+	"enters the sample from %s on %s",
+	async (from, to) => {
+		const hub = await openSignedOut(from);
+		// The private address shows sign-in only, until the sample is chosen.
+		expect(hub.page()).toContain("auth-shell");
+		expect(hub.location.hash).toBe(from);
+		const before = hub.requests.length;
+
+		await hub.explore();
+		expect(hub.location.hash).toBe(to);
+		expect(hub.page()).not.toContain("auth-shell");
+		expect(hub.page()).toContain("hub-main");
+		expect(hub.page()).not.toContain("Private workspace required");
+		// The sample reads nothing private and writes nothing.
+		expect(
+			hub.requests
+				.slice(before)
+				.filter((request) => request !== "GET /api/auth/get-session"),
+		).toEqual([]);
+		await hub.close();
+	},
+	20_000,
+);

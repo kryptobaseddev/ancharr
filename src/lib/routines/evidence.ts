@@ -49,8 +49,9 @@ export interface FindingRecord extends Finding {
 
 const maxLinks = 10;
 const maxUnknowns = 6;
-/** Findings that rest on the inventory or the journal, not on a connection's reading. */
-const localSource = /^(Knowledge base|Action journal|Network look)\b/;
+/** Findings that rest on the inventory, the journal or Ancharr itself, not on a connection's reading. */
+export const localSource =
+	/^(?:(?:Knowledge base|Action journal|Network look)\b|Ancharr$)/;
 
 function endpoint(url?: string): { address: string; path: string } | undefined {
 	if (!url) return undefined;

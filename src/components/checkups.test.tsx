@@ -1,0 +1,101 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it, onTestFinished, vi } from "vitest";
+import type { Checkup } from "#/lib/routines/checkup";
+import { CheckupReport, Checkups } from "./checkups";
+
+const at = "2026-12-20T12:00:00.000Z";
+const checkup: Checkup = {
+	id: "c1",
+	startedAt: at,
+	status: "attention",
+	headline: "1 warning · 1 of 2 sources not fully covered",
+	counts: { critical: 0, warning: 1, info: 0 },
+	coverage: [
+		{
+			area: "connection",
+			name: "NAS",
+			state: "stale",
+			checkedAt: at,
+			detail: "Reading is out of date.",
+			providerId: "nas",
+		},
+		{
+			area: "docker",
+			name: "Docker",
+			state: "not-covered",
+			checkedAt: null,
+			detail: "No Docker connection is set up.",
+		},
+	],
+	findings: [
+		{
+			fingerprint: "f",
+			routine: "storage-capacity",
+			severity: "warning",
+			title: "Media is 90% full",
+			detail: "Threshold 85%",
+			seenAt: at,
+			evidence: [
+				{
+					name: "NAS",
+					checkedAt: at,
+					freshness: "Reading is out of date",
+					providerId: "nas",
+				},
+			],
+			confidence: "low",
+			unknowns: ["NAS: reading is out of date."],
+			remediation: "Review what uses the space.",
+		},
+	],
+	omittedFindings: 0,
+};
+
+it("shows evidence, confidence, gaps and a next step for the owner to review", () => {
+	const html = renderToStaticMarkup(<CheckupReport checkup={checkup} />);
+	for (const text of [
+		'href="#connections/nas"',
+		"Severity: warning",
+		"Confidence: low",
+		"Not known: NAS: reading is out of date.",
+		"Suggested next step, for you to review: Review what uses the space.",
+		"Out of date",
+		"Not covered",
+		"No evidence.",
+	])
+		expect(html).toContain(text);
+	expect(
+		renderToStaticMarkup(
+			<CheckupReport checkup={{ ...checkup, findings: [] }} />,
+		),
+	).toContain("No findings in the sources that were covered.");
+});
+
+it("offers the run to an administrator only and lists dated checkups", () => {
+	const { id, startedAt, status, headline } = checkup;
+	const model = {
+		data: { checkups: [{ id, startedAt, status, headline }] },
+		busy: false,
+	} as unknown as Parameters<typeof Checkups>[0]["model"];
+	const admin = renderToStaticMarkup(<Checkups model={model} manage />);
+	expect(admin).toContain("Run a checkup");
+	expect(admin).toContain(`dateTime="${at}"`);
+	expect(admin).toContain(headline);
+	expect(
+		renderToStaticMarkup(<Checkups model={model} manage={false} />),
+	).not.toContain("Run a checkup");
+});
+
+it("opens an older linked checkup with a way to close it", () => {
+	vi.stubGlobal("window", { location: { hash: "#routines/old" } });
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+	});
+	const model = {
+		data: { checkups: [] },
+		busy: false,
+	} as unknown as Parameters<typeof Checkups>[0]["model"];
+	const html = renderToStaticMarkup(<Checkups model={model} manage={false} />);
+	expect(html).toContain('aria-label="Close the older checkup"');
+	expect(html).toContain("Loading checkup");
+});

@@ -1189,3 +1189,47 @@ it("keeps an open Search query across repeated hotkeys and resets only a new ope
 	await settled();
 	expect(searchInput(view).value).toBe("");
 });
+
+it("opens only the card that a direct Connections link names", async () => {
+	const cards = Object.fromEntries(
+		["Hallway", "Series"].map((name) => {
+			const details = { open: false };
+			return [
+				name,
+				{
+					details,
+					scrollIntoView: vi.fn(),
+					focus: vi.fn(),
+					querySelector: (selector: string) =>
+						selector === "details" ? details : null,
+				},
+			];
+		}),
+	);
+	const view = await overview(
+		[connection("pihole", "Hallway"), connection("sonarr", "Series")],
+		{
+			at: "#connections/series",
+			createNodeMock: ({ type, props }) =>
+				type === "section"
+					? (cards[(props as Record<string, string>)["aria-label"]] ?? null)
+					: null,
+		},
+	);
+	// The Connections screen is its own chunk, so it can land after the first paint.
+	await vi.waitFor(async () => {
+		await act(async () => {
+			await new Promise((done) => setTimeout(done, 5));
+		});
+		expect(cards.Series.focus).toHaveBeenCalledOnce();
+	});
+	expect(
+		view.root.findAll(
+			({ type, props }) => type === "section" && props["aria-label"] in cards,
+		),
+	).toHaveLength(2);
+	expect(cards.Series.details.open).toBe(true);
+	expect(cards.Series.scrollIntoView).toHaveBeenCalledOnce();
+	expect(cards.Hallway.details.open).toBe(false);
+	expect(cards.Hallway.focus).not.toHaveBeenCalled();
+});

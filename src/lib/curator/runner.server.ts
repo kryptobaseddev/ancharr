@@ -1181,6 +1181,7 @@ async function upkeep(pass: Pass): Promise<boolean> {
 		writeState("upkeep", done);
 	}
 	writeState("upkeep", []);
+	writeState("upkeep-done", now.toISOString());
 	return true;
 }
 

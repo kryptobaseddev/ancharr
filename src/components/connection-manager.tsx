@@ -1,4 +1,4 @@
-import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
 	type Driver,
@@ -28,7 +28,7 @@ import {
 	networkDrivers,
 	type useConnections,
 } from "./connections";
-import { connectionHash } from "./hub-navigation";
+import { connectionHash, revealOnce } from "./hub-navigation";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -495,24 +495,12 @@ export function SignInAddress({
 	);
 }
 
-/** Brings the card a link asked for into view: once per link, though a form hides and shows the cards. */
-export function revealOnce(): (card: HTMLElement | null) => void {
-	let shown: string | undefined;
-	return (card) => {
-		const { hash } = window.location;
-		if (!card || hash === shown) return;
-		shown = hash;
-		card.scrollIntoView({ block: "center" });
-		card.focus({ preventScroll: true });
-	};
-}
-
 /** Admin-only connection pairing, manual check and removal panel. */
 export function Connections({ model }: { model: Model }) {
 	const [form, setForm] = useState<{ driver: Driver; provider?: Provider }>();
 	const online = useOnlineStatus();
 	const [reveal] = useState(revealOnce);
-	const catalog = useRef<HTMLElement>(null);
+	const catalog = useRef<HTMLDetailsElement>(null);
 
 	if (model.sample || !model.isAdmin) {
 		return (
@@ -525,21 +513,11 @@ export function Connections({ model }: { model: Model }) {
 
 	return (
 		<>
-			{!form && model.signInOrigin && (
-				<SignInAddress
-					configured={model.signInOrigin}
-					current={
-						typeof window === "undefined"
-							? model.signInOrigin
-							: window.location.origin
-					}
-				/>
-			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption">
 					Read-only checks · New connections are checked by themselves where
-					that seldom notifies you; the others say why not and offer it in one
-					press · Credentials stay encrypted on your server
+					that seldom notifies you; the others, once opened, say why not and
+					offer it in one press · Credentials stay encrypted on your server
 				</p>
 				<div className="flex flex-wrap gap-2">
 					{!form && model.providers.length > 0 && (
@@ -548,8 +526,12 @@ export function Connections({ model }: { model: Model }) {
 							variant="outline"
 							className="h-11"
 							onClick={() => {
-								catalog.current?.scrollIntoView();
-								catalog.current?.focus({ preventScroll: true });
+								if (!catalog.current) return;
+								catalog.current.open = true;
+								catalog.current.scrollIntoView();
+								catalog.current
+									.querySelector("summary")
+									?.focus({ preventScroll: true });
 							}}
 						>
 							<Plus aria-hidden />
@@ -605,6 +587,95 @@ export function Connections({ model }: { model: Model }) {
 						</p>
 					</section>
 				)}
+			{form ? (
+				<PairForm
+					driver={form.driver}
+					provider={form.provider}
+					model={model}
+					close={() => setForm(undefined)}
+				/>
+			) : (
+				<details
+					ref={catalog}
+					className="hub-card group scroll-mt-20"
+					open={!model.busy && !model.failed && model.providers.length === 0}
+				>
+					<summary className="hub-row cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+						<span className="min-w-0 grow">
+							<strong className="hub-heading block">Adapter catalog</strong>
+							<span className="hub-caption block">
+								{drivers.length} services you can connect
+							</span>
+						</span>
+						<ChevronDown
+							className="size-5 shrink-0 text-primary group-open:rotate-180"
+							aria-hidden
+						/>
+					</summary>
+					<div className="mt-4 grid items-start gap-5 lg:grid-cols-2">
+						{groups.map((group) => (
+							<section key={group.title} className="space-y-3">
+								<h2 className="hub-heading">{group.title}</h2>
+								<div className="hub-list divide-y">
+									{group.items.map((driver) => {
+										const disabled =
+											model.busy ||
+											model.failed ||
+											(driver !== "caddy" &&
+												driver !== "traefik" &&
+												driver !== "docker" &&
+												!nasDrivers.includes(driver) &&
+												!model.canSave);
+										return (
+											<button
+												type="button"
+												key={driver}
+												className="hub-row min-h-16 w-full py-3 disabled:opacity-60"
+												disabled={disabled}
+												aria-describedby={
+													!disabled
+														? undefined
+														: model.failed
+															? "connections-failed"
+															: model.busy
+																? "connections-status"
+																: "connections-key-note"
+												}
+												onClick={() => {
+													setForm({ driver });
+													window.scrollTo(0, 0);
+												}}
+											>
+												<DriverIcon driver={driver} />
+												<span className="min-w-0 grow">
+													<strong>{driverLabels[driver]}</strong>
+													<span className="hub-caption block">
+														{capabilities[driver]}
+													</span>
+												</span>
+												<Plus
+													className="size-5 shrink-0 text-primary"
+													aria-hidden
+												/>
+											</button>
+										);
+									})}
+								</div>
+							</section>
+						))}
+					</div>
+				</details>
+			)}
+			{!form && model.signInOrigin && (
+				<SignInAddress
+					configured={model.signInOrigin}
+					current={
+						typeof window === "undefined"
+							? model.signInOrigin
+							: window.location.origin
+					}
+				/>
+			)}
 			{!form &&
 				!model.failed &&
 				model.providers.map((item) => {
@@ -622,34 +693,41 @@ export function Connections({ model }: { model: Model }) {
 									: undefined
 							}
 						>
-							<div className="flex flex-wrap items-center justify-between gap-3">
-								<div className="hub-row">
+							<details className="group">
+								<summary className="hub-row cursor-pointer list-none [&::-webkit-details-marker]:hidden">
 									<DriverIcon driver={item.driver} />
-									<span className="min-w-0">
+									<span className="min-w-0 grow">
 										<strong className="block">{item.name}</strong>
-										<span className="hub-caption">
-											{driverLabels[item.driver]} · {item.baseUrl}
+										<span className="hub-caption block">
+											{driverLabels[item.driver]}
 										</span>
 									</span>
+									<ChevronDown
+										className="size-5 shrink-0 text-primary group-open:rotate-180"
+										aria-hidden
+									/>
+								</summary>
+								<div className="mt-3 space-y-3">
+									<p className="hub-caption wrap-anywhere">{item.baseUrl}</p>
+									{item.reading && (
+										<p className="hub-caption wrap-anywhere">
+											{item.reading.detail}
+										</p>
+									)}
+									{health.state !== "ok" && (
+										<p className="hub-caption">{health.hint}</p>
+									)}
+									{!item.reading?.ok && pairingPreflight[item.driver] && (
+										<ul className="hub-caption list-disc space-y-1 pl-5">
+											{pairingPreflight[item.driver]?.map((line) => (
+												<li key={line}>{line}</li>
+											))}
+										</ul>
+									)}
+									<ScheduleControl provider={item} model={model} />
 								</div>
-								<Health provider={item} />
-							</div>
-							{item.reading && (
-								<p className="hub-caption wrap-anywhere">
-									{item.reading.detail}
-								</p>
-							)}
-							{health.state !== "ok" && (
-								<p className="hub-caption">{health.hint}</p>
-							)}
-							{!item.reading?.ok && pairingPreflight[item.driver] && (
-								<ul className="hub-caption list-disc space-y-1 pl-5">
-									{pairingPreflight[item.driver]?.map((line) => (
-										<li key={line}>{line}</li>
-									))}
-								</ul>
-							)}
-							<ScheduleControl provider={item} model={model} />
+							</details>
+							<Health provider={item} />
 							<div className="flex flex-wrap gap-2">
 								<Button
 									type="button"
@@ -737,72 +815,6 @@ export function Connections({ model }: { model: Model }) {
 						</Button>
 					</section>
 				</>
-			)}
-			{form ? (
-				<PairForm
-					driver={form.driver}
-					provider={form.provider}
-					model={model}
-					close={() => setForm(undefined)}
-				/>
-			) : (
-				<section
-					ref={catalog}
-					tabIndex={-1}
-					aria-label="Add connection"
-					className="grid scroll-mt-20 items-start gap-5 outline-none lg:grid-cols-2"
-				>
-					{groups.map((group) => (
-						<section key={group.title} className="space-y-3">
-							<h2 className="hub-heading">{group.title}</h2>
-							<div className="hub-list divide-y">
-								{group.items.map((driver) => {
-									const disabled =
-										model.busy ||
-										model.failed ||
-										(driver !== "caddy" &&
-											driver !== "traefik" &&
-											driver !== "docker" &&
-											!nasDrivers.includes(driver) &&
-											!model.canSave);
-									return (
-										<button
-											type="button"
-											key={driver}
-											className="hub-row min-h-16 w-full py-3 disabled:opacity-60"
-											disabled={disabled}
-											aria-describedby={
-												!disabled
-													? undefined
-													: model.failed
-														? "connections-failed"
-														: model.busy
-															? "connections-status"
-															: "connections-key-note"
-											}
-											onClick={() => {
-												setForm({ driver });
-												window.scrollTo(0, 0);
-											}}
-										>
-											<DriverIcon driver={driver} />
-											<span className="min-w-0 grow">
-												<strong>{driverLabels[driver]}</strong>
-												<span className="hub-caption block">
-													{capabilities[driver]}
-												</span>
-											</span>
-											<Plus
-												className="size-5 shrink-0 text-primary"
-												aria-hidden
-											/>
-										</button>
-									);
-								})}
-							</div>
-						</section>
-					))}
-				</section>
 			)}
 			{!form && (
 				<Button asChild variant="outline" className="min-h-11 w-full">

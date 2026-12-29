@@ -13,7 +13,7 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.30.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.31.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -98,7 +98,7 @@ Three of them can also change something, each off until an administrator allows 
 
 Two kinds of agent work with Ancharr, with different rights. Hub AI, in the chat of a signed-in administrator, applies small changes at once, each with an undo: Ancharr's own settings, and notes nobody has confirmed. What makes Ancharr watch less, and any change to another system, waits for an admin's approval. Outside agents (MCP and the CLI) can only read and propose. Both use one versioned action registry, whose tools fall into four groups:
 
-- **Read & status lookup (`read` or `propose` scope):** `hub_briefing`, `findings_list`, `finding_evidence`, `routines_list`, `hub_domain_status`, `connections_readings` (paged with `offset`, `limit`, `totalItems` and `nextOffset`), `kb_get_context_pack`, `kb_revision`, `kb_search`, `kb_list_hosts`, `kb_list_services`, `kb_list_facts`, `onboard_device_plan`, `dns_list_records`, `proxy_list_routes`, `arr_list_services`, `overseerr_list_requests`, and `proposals_status` (answers only the proposal IDs you pass, scoped to the issuing MCP key or Hub AI surface). Saved readings always report their age and are never treated as live probes.
+- **Read & status lookup (`read` or `propose` scope):** `hub_briefing`, `findings_list`, `finding_evidence`, `routines_list`, `checkups_list`, `checkup_read`, `hub_domain_status`, `connections_readings` (paged with `offset`, `limit`, `totalItems` and `nextOffset`), `kb_get_context_pack`, `kb_revision`, `kb_search`, `kb_list_hosts`, `kb_list_services`, `kb_list_facts`, `onboard_device_plan`, `dns_list_records`, `proxy_list_routes`, `arr_list_services`, `overseerr_list_requests`, and `proposals_status` (answers only the proposal IDs you pass, scoped to the issuing MCP key or Hub AI surface). Saved readings always report their age and are never treated as live probes.
 - **Proposal-only writes (`propose` scope):** `kb_record_fact`, `kb_add_device`, `kb_add_service`, `kb_set_network`, `custom_check_propose`, `routine_configure_propose`, `findings_acknowledge_propose`, `routines_run_propose`, and `overseerr_review_request`. Each returns a pending proposal ID that an admin must approve in **Hub AI** before any change takes effect.
 - **Hub AI only (never MCP or the CLI):** connections without their keys, connection checks and their schedule, notification choices, the setup guide, setup runs, its own notes and preferences, removals, knowledge imports, private routes and Tailscale tags. New connections that need no key, more frequent checks, routines turned on, new custom checks and unconfirmed notes apply at once. What makes Ancharr watch less, look elsewhere, remove or import records, or change another system waits for an admin's approval.
 - **Human-only in Ancharr (never exposed to Hub AI, MCP, or the CLI):** first-run setup, entering credentials, user and role management, issuing/revoking MCP keys, AI provider and BYOK key settings, and approving proposals.
@@ -132,6 +132,8 @@ Three routines keep the records true, only inside the networks you approved. You
 - **Knowledge upkeep** (daily) keeps an overview page and finds duplicates.
 
 For a service known only by a name behind a proxy, without a saved connection, Ancharr watches the proxy, not the app.
+
+**Whole-home checkup** (only when an administrator starts one, under **Routines**) runs the local checks over what is already saved and keeps the result under its date. It lists up to 200 findings, the most severe first, each with its evidence, how sure it is and a next step for you to review, and counts the rest. It also names each source that was out of date, unavailable or not covered. It contacts no device and changes nothing on your network. Hub AI can open earlier checkups again, but cannot start one.
 
 Entries you confirmed are not overwritten; Ancharr asks you. A model only explains what changed, within a daily token limit you set (20,000 by default).
 

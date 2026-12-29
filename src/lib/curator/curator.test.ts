@@ -2304,7 +2304,10 @@ it("settles a write whose pass died before it could say so", async () => {
 	t.store.addEvent({ ...event, step: "w-never", text: "Never made" });
 	t.sqlite.prepare("UPDATE curator_lease SET until = 0").run();
 	expect(t.summary().did).toEqual([]);
+	expect(t.store.readState("upkeep-done", "")).toBe("");
 	await t.run("knowledge-upkeep");
+	// A checkup reads from this when the upkeep last came to its end.
+	expect(t.store.readState("upkeep-done", "")).not.toBe("");
 	expect(
 		t.store.eventsOf(runId).map(({ level, text }) => [level, text]),
 	).toEqual([["did", "Made"]]);

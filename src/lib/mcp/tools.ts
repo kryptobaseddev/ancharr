@@ -85,6 +85,7 @@ import {
 	takeProof,
 } from "#/lib/owner-proof.server";
 import { readingKinds, severities } from "#/lib/routines/catalog";
+import { listCheckups, readCheckup } from "#/lib/routines/checkup.server";
 import {
 	acknowledgeFindings,
 	configureRoutine,
@@ -630,6 +631,58 @@ const routineActions: Action[] = [
 			checks: z.array(z.looseObject({ id: z.string() })),
 		}),
 		async () => ({ routines: listRoutines(), checks: listChecks() }),
+		"routines.read",
+	),
+	readAction(
+		"checkups_list",
+		"List dated whole-home checkups, newest first, with their status and headline. The owner starts a checkup in Ancharr under Routines; this only reads the history.",
+		z.strictObject({ limit: z.number().int().min(1).max(100).default(20) }),
+		z.array(
+			z.looseObject({
+				id: z.string(),
+				startedAt: z.string(),
+				status: z.string(),
+				headline: z.string(),
+			}),
+		),
+		async ({ limit }) => listCheckups(limit),
+		"routines.read",
+	),
+	readAction(
+		"checkup_read",
+		"Open one dated checkup again as it was then, or the latest without an id: the coverage and freshness of each source, and findings with severity, evidence, confidence, unknowns and a suggested next step. Say how old it is and what it did not cover; status incomplete is not healthy. Next steps are for the owner to review, so do not carry them out by yourself.",
+		z.strictObject({
+			id: z.string().min(1).max(64).optional().describe("From checkups_list"),
+			limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(200)
+				.default(50)
+				.describe(
+					"Most severe findings first; omittedFindings counts the rest",
+				),
+		}),
+		z.looseObject({
+			id: z.string(),
+			startedAt: z.string(),
+			status: z.string(),
+			headline: z.string(),
+			coverage: z.array(z.looseObject({ state: z.string() })),
+			findings: z.array(
+				z.looseObject({ severity: z.string(), confidence: z.string() }),
+			),
+		}),
+		async ({ id, limit }) => {
+			const checkup = readCheckup(id);
+			const findings = checkup.findings.slice(0, limit);
+			return {
+				...checkup,
+				findings,
+				omittedFindings:
+					checkup.omittedFindings + checkup.findings.length - findings.length,
+			};
+		},
 		"routines.read",
 	),
 	{

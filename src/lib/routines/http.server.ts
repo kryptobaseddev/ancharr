@@ -16,6 +16,7 @@ import { maxDailyTokens, watchModes } from "#/lib/curator/types";
 import { readJson } from "#/lib/json.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import { canManageHub } from "#/lib/organization.server";
+import { listCheckups, readCheckup, runCheckup } from "./checkup.server";
 import {
 	acknowledgeFindings,
 	configureRoutine,
@@ -38,6 +39,7 @@ const noStore = { "Cache-Control": "no-store" };
 const scheduleId = z.string().refine(isScheduleId);
 
 const commandSchema = z.discriminatedUnion("action", [
+	z.strictObject({ action: z.literal("checkup") }),
 	z.strictObject({
 		action: z.literal("run"),
 		ids: z.array(scheduleId).max(scheduleIds.length).optional(),
@@ -129,12 +131,22 @@ async function respond(
 				return json({ error: "Finding not found" }, 404);
 			}
 		}
+		const checkup = url.searchParams.get("checkup");
+		if (checkup !== null) {
+			try {
+				return json({ checkup: readCheckup(checkup) });
+			} catch (error) {
+				if (!(error instanceof ActionFailure)) throw error;
+				return json({ error: error.message }, error.status);
+			}
+		}
 		const history = url.searchParams.get("findings") === "resolved";
 		return json({
 			briefing: await currentBriefing(),
 			routines: listRoutines(),
 			checks: listChecks(),
 			runs: listRuns(30),
+			checkups: listCheckups(),
 			...(history && {
 				resolved: listFindings({ status: "resolved", limit: 50 }),
 			}),
@@ -163,6 +175,11 @@ async function perform(
 ): Promise<Response> {
 	try {
 		switch (command.action) {
+			case "checkup": {
+				const checkup = await runCheckup();
+				auditAction("ui", "routines.checkup", "ok", checkup.id);
+				return json({ checkup });
+			}
 			case "run": {
 				const summary = await runRoutines(
 					command.ids ?? "all",

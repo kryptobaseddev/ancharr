@@ -1,5 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, gte, inArray, like } from "drizzle-orm";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	gt,
+	gte,
+	inArray,
+	like,
+	sql,
+} from "drizzle-orm";
 import { currentOrganization, db, sqlite } from "#/db";
 import {
 	auditLog,
@@ -208,6 +219,49 @@ export function listFindings(
 				(row) => status !== "open" || enabled.has(row.routine as ScheduleId),
 			),
 	);
+}
+
+/** Every open finding counted, but only the most severe ones read, however many are stored. */
+export function openFindings(limit: number): {
+	counts: Record<Finding["severity"], number>;
+	findings: StoredFinding[];
+	/** All about one item of a saved reading. Its readings keep their number small. */
+	itemFindings: StoredFinding[];
+} {
+	const open = and(
+		eq(findingsTable.status, "open"),
+		inArray(findingsTable.routine, [...enabledIds()]),
+	);
+	const counts = { critical: 0, warning: 0, info: 0 };
+	for (const row of db
+		.select({ severity: findingsTable.severity, total: count() })
+		.from(findingsTable)
+		.where(open)
+		.groupBy(findingsTable.severity)
+		.all())
+		counts[row.severity] = row.total;
+	return {
+		counts,
+		findings: db
+			.select()
+			.from(findingsTable)
+			.where(open)
+			.orderBy(
+				sql`CASE ${findingsTable.severity} WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END`,
+				asc(findingsTable.title),
+			)
+			.limit(limit)
+			.all()
+			.map(toFinding),
+		itemFindings: db
+			.select()
+			.from(findingsTable)
+			.where(
+				and(open, like(findingsTable.fingerprint, "connection-health:item:%")),
+			)
+			.all()
+			.map(toFinding),
+	};
 }
 
 export function listRoutines(): RoutineStatus[] {
@@ -713,7 +767,7 @@ function runOne(
 const gatherLimitMs = 2 * 60_000;
 
 /** A pass that waits longer ends here, so the next one can run. */
-async function inTime<T>(work: Promise<T>): Promise<T> {
+export async function inTime<T>(work: Promise<T>): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
