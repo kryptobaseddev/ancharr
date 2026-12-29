@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import tls from "node:tls";
 import {
 	acceptCertificate,
+	acceptTrustedCertificate,
 	dockerDaemonPorts,
 	type OriginPin,
 	pinnedOrigin,
@@ -107,6 +108,7 @@ function openSocket(
 	reach: Reach,
 	remember: (next: OriginPin) => void,
 	signal: AbortSignal | null | undefined,
+	trustedKeyOnly = false,
 ): Promise<net.Socket> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) return reject(signal.reason);
@@ -127,8 +129,8 @@ function openSocket(
 					checkServerIdentity: (_host, cert) =>
 						tls.checkServerIdentity(target.hostname, cert),
 					ALPNProtocols: ["http/1.1"],
-					// Judged below by acceptCertificate, because self-signed ones are common at home.
-					rejectUnauthorized: false,
+					// Saved connections allow a recorded self-signed key; an admin token requires a trusted chain.
+					rejectUnauthorized: trustedKeyOnly,
 				})
 			: net.connect({ ...at, family: 4 });
 		const fail = (error: unknown) => {
@@ -143,12 +145,21 @@ function openSocket(
 			if (secure)
 				try {
 					const peer = socket as tls.TLSSocket;
-					const next = acceptCertificate(pin, {
-						...readPeer(peer),
-						problem: certificateProblem(peer),
-					});
-					if (!next) throw new ProviderError(502, CERTIFICATE_CHANGED);
-					if (next !== pin) remember(next);
+					if (trustedKeyOnly) {
+						const seen = {
+							...readPeer(peer),
+							problem: certificateProblem(peer),
+						};
+						if (!acceptTrustedCertificate(pin, seen))
+							throw new ProviderError(502, CERTIFICATE_CHANGED);
+					} else {
+						const next = acceptCertificate(pin, {
+							...readPeer(peer),
+							problem: certificateProblem(peer),
+						});
+						if (!next) throw new ProviderError(502, CERTIFICATE_CHANGED);
+						if (next !== pin) remember(next);
+					}
 				} catch (error) {
 					return fail(error);
 				}
@@ -168,6 +179,7 @@ export function pinnedFetch(
 	pin: OriginPin,
 	reach: Reach = (host, port) => ({ host, port }),
 	remember?: RememberPin,
+	trustedKeyOnly = false,
 ): typeof fetch {
 	let current = pin;
 	return async (input, init) => {
@@ -191,6 +203,7 @@ export function pinnedFetch(
 				current = next;
 			},
 			signal,
+			trustedKeyOnly,
 		);
 		const headers = new Headers(init?.headers);
 		headers.set("host", target.host);
@@ -199,33 +212,75 @@ export function pinnedFetch(
 		if (body !== undefined)
 			headers.set("content-length", String(Buffer.byteLength(body)));
 		return new Promise<Response>((resolve, reject) => {
-			const abort = () => socket.destroy(signal?.reason);
-			signal?.addEventListener("abort", abort, { once: true });
-			socket.once("close", () => signal?.removeEventListener("abort", abort));
+			let settled = false;
+			let activeReply: http.IncomingMessage | undefined;
+			const finish = (fn: () => void, detachAbort: boolean) => {
+				if (settled) return;
+				settled = true;
+				if (detachAbort) signal?.removeEventListener("abort", abort);
+				fn();
+			};
 			const request = http.request({
 				method: init?.method ?? "GET",
 				path: `${target.pathname}${target.search}`,
 				headers: Object.fromEntries(headers),
 				createConnection: () => socket,
 			});
-			request.once("error", reject);
+			const abort = () => {
+				activeReply?.destroy(signal?.reason);
+				request.destroy(signal?.reason);
+				finish(() => reject(signal?.reason), true);
+			};
+			signal?.addEventListener("abort", abort, { once: true });
+			socket.once("close", () => signal?.removeEventListener("abort", abort));
+			// Closing without a reply or an error, as after an unasked upgrade, ends the wait too.
+			request.once("close", () =>
+				finish(
+					() =>
+						reject(
+							new ProviderError(502, "Provider closed the connection early"),
+						),
+					true,
+				),
+			);
+			request.once("error", (error) => finish(() => reject(error), true));
 			request.once("response", (reply) => {
 				const status = reply.statusCode ?? 502;
 				const empty = status === 204 || status === 205 || status === 304;
-				if (empty) reply.resume();
+				if (empty) {
+					reply.resume();
+				} else {
+					activeReply = reply;
+					reply.once("close", () =>
+						signal?.removeEventListener("abort", abort),
+					);
+				}
 				const replyHeaders = new Headers();
 				for (const [name, value] of Object.entries(reply.headersDistinct))
 					for (const one of value ?? []) replyHeaders.append(name, one);
-				resolve(
-					new Response(
-						empty ? null : (Readable.toWeb(reply) as ReadableStream),
-						{ status, headers: replyHeaders },
-					),
+				finish(
+					() =>
+						resolve(
+							new Response(
+								empty ? null : (Readable.toWeb(reply) as ReadableStream),
+								{ status, headers: replyHeaders },
+							),
+						),
+					empty,
 				);
 			});
 			request.end(body);
 		});
 	};
+}
+
+/** A pinned fetch for a privileged admin token: Node must trust the certificate and its key must match. */
+export function trustedPinnedFetch(
+	origin: string,
+	pin: OriginPin,
+	reach: Reach = (host, port) => ({ host, port }),
+): typeof fetch {
+	return pinnedFetch(origin, pin, reach, undefined, true);
 }
 
 /**

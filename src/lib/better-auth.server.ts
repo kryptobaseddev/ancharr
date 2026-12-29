@@ -12,6 +12,7 @@ import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import {
 	type OAuthClaimExtensionInput,
+	oauthDeviceAuthorization,
 	oauthProvider,
 } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
@@ -45,6 +46,7 @@ import {
 	twoFactor,
 	username,
 } from "better-auth/plugins";
+import { deviceAuthorization } from "better-auth/plugins/device-authorization";
 import { oneTimeToken } from "better-auth/plugins/one-time-token";
 import { z } from "zod";
 import {
@@ -85,6 +87,23 @@ import {
 	toPublicAdminAuthSettings,
 } from "#/lib/auth-settings.server";
 import { authSmsConfigured, deliverAuthSms } from "#/lib/auth-sms.server";
+import {
+	assertDeviceApprovalStands,
+	assertDeviceClient,
+	deviceApprovalPaths,
+	deviceCodeExchange,
+	deviceCodeGrantType,
+	deviceGrantId,
+	enforceDeviceRequestPolicy,
+	hasDeviceGrant,
+	installDeviceCodeGuards,
+	pruneExpiredDeviceCodes,
+	readDeviceAuthorizationConfig,
+	readDeviceRequest,
+	settleDeviceSession,
+	settleDeviceTokens,
+	slowDeviceCodePolling,
+} from "#/lib/device-codes.server";
 import { readJson } from "#/lib/json.server";
 import { lastAdminGuard } from "#/lib/last-admin.server";
 import {
@@ -98,6 +117,7 @@ import {
 	allowOAuthClientAction,
 	ancharrMcpResource,
 	ancharrReadResource,
+	enforceCanonicalGrantType,
 	enforceDynamicRegistrationPolicy,
 	enforceMcpAuthorizationPolicy,
 	enforceOAuthRequestPolicy,
@@ -163,6 +183,9 @@ export const authOrigin = url.origin;
 const localOrigin = url.hostname === "localhost";
 const jwtEnabled = process.env.ANCHARR_JWT_AUTH === "true";
 export const oauthProviderConfig = readOAuthProviderConfig(process.env);
+export const deviceAuthorizationConfig = readDeviceAuthorizationConfig(
+	process.env,
+);
 const clientMetadataOrigins = readClientMetadataOrigins(process.env);
 const mcpResource = ancharrMcpResource(authOrigin);
 const bearerEnabled = process.env.ANCHARR_BEARER_AUTH === "true";
@@ -307,6 +330,41 @@ const configuredOAuthProvider = oauthProvider({
 		),
 });
 
+const deviceAuthorizationOptions = {
+	// Long enough to sign in and type eight characters without hurry, and the page says how long is
+	// left; short enough to leave little time to trick someone. A new code is one step on the device.
+	expiresIn: "15m",
+	interval: "5s",
+	verificationUri: `${authOrigin}/device`,
+	// Session sign-in is only for the device clients an owner listed by name.
+	validateClient: (clientId: string) =>
+		deviceAuthorizationConfig.sessionClients.includes(clientId),
+	// The plugin's last step before it stores a code, with the client it settled on.
+	onDeviceAuthRequest: (clientId: string, scope: string | undefined) =>
+		assertDeviceClient(sqlite, deviceAuthorizationConfig, clientId, scope),
+} as const;
+/**
+ * RFC 8628 for limited-input devices. With the OAuth switch a registered client's code becomes
+ * scoped tokens at /oauth2/token; a listed device client's code becomes a session at /device/token.
+ * Neither endpoint takes the other's codes. Both builds share one endpoint set, typed as the wider.
+ */
+const configuredDeviceAuthorization = deviceAuthorizationConfig.oauth
+	? oauthDeviceAuthorization(deviceAuthorizationOptions)
+	: (deviceAuthorization(deviceAuthorizationOptions) as unknown as ReturnType<
+			typeof oauthDeviceAuthorization
+		>);
+
+// RFC 8628 section 3.4 has the device post a form; the plugin's session endpoint reads only JSON.
+Object.assign(
+	configuredDeviceAuthorization.endpoints.deviceToken.options.metadata,
+	{
+		allowedMediaTypes: [
+			"application/json",
+			"application/x-www-form-urlencoded",
+		],
+	},
+);
+
 async function linkMcpResource({
 	client: { clientId },
 	context,
@@ -337,11 +395,16 @@ async function linkMcpResource({
 const clientMetadataDocuments = cimd({
 	fetchClientMetadataResource,
 	metadataProfile: "mcp-2026-07-28",
-	isMetadataDocumentUrlAllowed: (clientId) =>
+	// Never for a device: only clients an owner added by hand may ask for a device code.
+	isMetadataDocumentUrlAllowed: (clientId, ctx) =>
+		ctx.path !== "/device/code" &&
 		clientMetadataOrigins.includes(new URL(clientId).origin),
 	onClientCreated: linkMcpResource,
 	onClientRefreshed: linkMcpResource,
 });
+
+/** A signed (JWT) token in its compact form: three base64url parts. */
+const signedToken = /^[\w-]+\.[\w-]+\.[\w-]+$/;
 
 function oauthTokenDigest(token: string): string {
 	return createHash("sha256").update(token).digest("base64url");
@@ -353,10 +416,19 @@ function oauthGrantClaims({
 	user,
 	client,
 }: OAuthClaimExtensionInput): Record<string, unknown> {
-	if (
-		!user ||
-		(grantType !== "authorization_code" && grantType !== "refresh_token")
-	)
+	if (!user) return {};
+	if (grantType === deviceCodeGrantType) {
+		const { device_code: deviceCode } = ctx.body as { device_code?: unknown };
+		if (
+			typeof deviceCode !== "string" ||
+			!hasDeviceGrant(sqlite, deviceCode, user.id, client.clientId)
+		)
+			throw new APIError("INTERNAL_SERVER_ERROR", {
+				message: "OAuth grant binding is unavailable",
+			});
+		return { ancharr_grant: deviceGrantId(deviceCode) };
+	}
+	if (grantType !== "authorization_code" && grantType !== "refresh_token")
 		return {};
 	const body = ctx.body as { code?: unknown; refresh_token?: unknown };
 	const source =
@@ -674,6 +746,11 @@ const baseOptions = {
 		...(!jwtEnabled ? ["/token"] : []),
 		...(!jwtEnabled && !oauthProviderConfig.enabled ? ["/jwks"] : []),
 		...unauditedOAuthClientPaths,
+		...deviceApprovalPaths,
+		// Without a listed device client no code may ever become a session.
+		...(!deviceAuthorizationConfig.sessionClients.length
+			? ["/device/token"]
+			: []),
 		...(!oneTimeTokenEnabled
 			? ["/one-time-token/generate", "/one-time-token/verify"]
 			: []),
@@ -816,12 +893,32 @@ const baseOptions = {
 			// RFC 7009: a wrong hint must not leave the token alive behind a 200.
 			if (ctx.path === "/oauth2/revoke" && ctx.body)
 				delete (ctx.body as { token_type_hint?: unknown }).token_type_hint;
+			if (ctx.path === "/oauth2/token") enforceCanonicalGrantType(ctx.body);
 			if (ctx.path === "/oauth2/authorize" || ctx.path === "/oauth2/token")
 				enforceOAuthRequestPolicy(ctx.query, ctx.body);
 			// The plugin sets authorizeSettings when it resumes a signed request that passed here before.
 			if (ctx.path === "/oauth2/authorize" && !("authorizeSettings" in ctx))
 				enforceMcpAuthorizationPolicy(mcpResource, ctx.query, ctx.body);
-			if (oauthConsentPaths.has(ctx.path)) {
+			if (ctx.path === "/device/code") {
+				pruneExpiredDeviceCodes(sqlite);
+				const asked = await readDeviceRequest(ctx.request, ctx.body);
+				enforceDeviceRequestPolicy(sqlite, deviceAuthorizationConfig, asked);
+				enforceMcpAuthorizationPolicy(mcpResource, {
+					scope: asked.scopes.join(" "),
+					resource: asked.resources,
+				});
+			}
+			const collecting = deviceCodeExchange(ctx.path, ctx.body);
+			if (collecting !== undefined)
+				assertDeviceApprovalStands(
+					sqlite,
+					collecting,
+					ctx.path === "/device/token",
+				);
+			if (
+				oauthConsentPaths.has(ctx.path) ||
+				deviceApprovalPaths.includes(ctx.path)
+			) {
 				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
 				if (
 					session &&
@@ -1092,6 +1189,44 @@ const baseOptions = {
 					oauthErrorBody(ctx.context.returned)?.error === "invalid_grant"
 				)
 					deleteConsumedOAuthCodeGrant(sqlite, oauthTokenDigest(body.code));
+			}
+			const deviceCode = deviceCodeExchange(ctx.path, ctx.body);
+			if (deviceCode !== undefined) {
+				const returned = ctx.context.returned;
+				if (oauthErrorBody(returned)?.error === "slow_down")
+					slowDeviceCodePolling(sqlite, deviceCode);
+				else if (
+					typeof deviceCode === "string" &&
+					returned &&
+					typeof returned === "object" &&
+					"access_token" in returned
+				) {
+					const access = returned.access_token;
+					const refresh =
+						"refresh_token" in returned ? returned.refresh_token : undefined;
+					// Nothing is delivered unless the approval still stood once everything was made:
+					// the session a code became, or every token the provider stored. A signed access
+					// token is the one kind it does not store.
+					if (
+						ctx.path === "/device/token"
+							? typeof access !== "string" ||
+								!settleDeviceSession(sqlite, access)
+							: !settleDeviceTokens(sqlite, deviceCode, {
+									access:
+										typeof access === "string" && !signedToken.test(access)
+											? oauthTokenDigest(access)
+											: undefined,
+									refresh:
+										typeof refresh === "string"
+											? oauthTokenDigest(refresh)
+											: undefined,
+								})
+					)
+						throw new APIError("BAD_REQUEST", {
+							error: "access_denied",
+							error_description: "Access denied",
+						});
+				}
 			}
 			if (ctx.path === "/admin/remove-user") {
 				const { returned } = ctx.context;
@@ -1392,6 +1527,9 @@ const options = {
 						}),
 					},
 				]
+			: []),
+		...(deviceAuthorizationConfig.enabled
+			? [configuredDeviceAuthorization]
 			: []),
 		customSession(
 			async ({ user, session }) => ({
@@ -1837,6 +1975,7 @@ export const authReady: Promise<void> = getMigrations(options)
 		reconcileUpgradedUserTable(sqlite);
 		ensureGenericOAuthTable(sqlite);
 		installOAuthGrantGuards(sqlite);
+		installDeviceCodeGuards(sqlite);
 		pruneExpiredSessions(sqlite);
 		keepActiveAdminInvariant();
 		prepareOrganizations();

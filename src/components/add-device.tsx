@@ -25,6 +25,7 @@ import {
 	profileDefaults,
 	type SavedScanDevice,
 	savedScanDevices,
+	savedScanProfile,
 	savedScanSummary,
 	switchProfile,
 	synologyConnection,
@@ -97,7 +98,7 @@ export interface DeviceFormState {
 	step: "device" | "hostname";
 }
 
-type Step = "device" | "hostname" | "review" | "done";
+type Step = "device" | "hostname" | "synology" | "review" | "done";
 const stepTitles = { device: "Device", hostname: "Name", review: "Review" };
 
 function formatAt(at: string) {
@@ -258,6 +259,8 @@ export function AddDevice({
 	onSetupRoute,
 	onTagNas,
 	onView,
+	onOverview,
+	onCancel,
 	onEnableAlerts,
 	onUnauthorized,
 	providers,
@@ -294,7 +297,9 @@ export function AddDevice({
 	onSaved: (host: HubHost) => Promise<void>;
 	onSetupRoute?: (host: HubHost, label: string) => void;
 	onTagNas?: (host: HubHost) => void;
-	onView: (host?: HubHost) => void;
+	onView: (host: HubHost) => void;
+	onOverview: () => void;
+	onCancel: () => void;
 	onEnableAlerts?: () => void;
 	onUnauthorized: () => void;
 }) {
@@ -309,7 +314,13 @@ export function AddDevice({
 	const [formStep, setStep] = useState<Exclude<Step, "done">>(
 		resume?.step ?? "device",
 	);
-	const [job, setJob] = useState<Job>();
+	const [reviewedPlan, setReviewedPlan] = useState<{
+		job: Job;
+		values: OnboardingValues;
+		preview: OnboardingPreview;
+	}>();
+	const job = reviewedPlan?.job;
+	const [preparing, setPreparing] = useState(false);
 	const [ownReceipt, setOwnReceipt] = useState<DeviceReceipt>();
 	const saved = keptReceipt ?? ownReceipt;
 	const setSaved = onReceipt ?? setOwnReceipt;
@@ -319,6 +330,8 @@ export function AddDevice({
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
 	const moved = useRef(false);
+	const requestSequence = useRef(0);
+	const activeRequest = useRef<number | undefined>(undefined);
 	const form = useForm({
 		defaultValues: (resume?.values ??
 			(!sample && draft
@@ -343,13 +356,15 @@ export function AddDevice({
 	const submitting = useSelector(form.store, (state) => state.isSubmitting);
 	const online = useOnlineStatus();
 	const offlineBlocked = !sample && !online;
-	const busy = submitting || offlineBlocked;
+	const busy = submitting || preparing || offlineBlocked;
 	const preview = previewOnboarding(inventory, values, {
 		planned,
 		profile,
 		...(!sample && { dns: { providers } }),
 	});
-	const { hostname } = preview;
+	const reviewedValues = reviewedPlan?.values ?? values;
+	const reviewedPreview = reviewedPlan?.preview ?? preview;
+	const { hostname } = reviewedPreview;
 	const nameSuggestions =
 		!sample && step === "hostname"
 			? hostnameSuggestions(inventory, values, {
@@ -366,21 +381,26 @@ export function AddDevice({
 	const route =
 		named && step === "review"
 			? reviewedRoute(
-					{ targetType: "host", targetId: preview.hostId },
+					{ targetType: "host", targetId: reviewedPreview.hostId },
 					{
-						label: values.label,
+						label: reviewedValues.label,
 						fqdn: hostname.fqdn,
-						ip: values.ip,
-						upstream: preview.adminTarget,
+						ip: reviewedValues.ip,
+						upstream: reviewedPreview.adminTarget,
 					},
 					suggestion,
 					wish,
 				)
 			: undefined;
 	const nasConnections =
-		providers && onCheck ? matchNasProviders(preview.kb, providers) : [];
+		providers && onCheck
+			? matchNasProviders(reviewedPreview.kb, providers)
+			: [];
 	const checks = needsCheck(nasConnections);
 	const formKey = draft?.key ?? "blank";
+	const selectedProfile = selectedScan
+		? savedScanProfile(selectedScan)
+		: profile;
 	const openConnections =
 		onConnections &&
 		(() =>
@@ -413,15 +433,26 @@ export function AddDevice({
 	}
 
 	function chooseScan(device: SavedScanDevice) {
+		if (busy || activeRequest.current !== undefined) return;
+		const profile = savedScanProfile(device);
+		const values: DeviceForm = {
+			name: device.name,
+			ip: device.ip,
+			port: profileDefaults[profile].port,
+			scheme: profileDefaults[profile].scheme,
+			label: "",
+		};
 		setPlanned(undefined);
 		setSelectedScan(device);
-		setProfile("generic");
-		form.setFieldValue("name", device.name);
-		form.setFieldValue("ip", device.ip);
-		form.setFieldValue("port", profileDefaults.generic.port);
-		form.setFieldValue("scheme", profileDefaults.generic.scheme);
-		form.setFieldValue("label", "");
+		setProfile(profile);
+		form.setFieldValue("name", values.name);
+		form.setFieldValue("ip", values.ip);
+		form.setFieldValue("port", values.port);
+		form.setFieldValue("scheme", values.scheme);
+		form.setFieldValue("label", values.label);
 		setMessage("");
+		const parsed = deviceSchema.safeParse(values);
+		if (parsed.success) void advance(parsed.data, "hostname", { profile });
 	}
 
 	function enterManually() {
@@ -453,18 +484,28 @@ export function AddDevice({
 	}
 
 	function back(to: Exclude<Step, "done">) {
-		setJob(undefined);
+		activeRequest.current = undefined;
+		setPreparing(false);
+		setReviewedPlan(undefined);
 		setMessage("");
 		setStep(to);
 	}
 
-	async function send(command: unknown) {
+	function chooseHostname(label: string) {
+		if (busy || activeRequest.current !== undefined) return;
+		form.setFieldValue("label", label);
+		const parsed = deviceSchema.safeParse({ ...form.state.values, label });
+		if (parsed.success) void advance(parsed.data);
+	}
+
+	async function send(command: unknown, request: number) {
 		if (offlineBlocked) return;
 		try {
 			return receipt.parse(
 				await sessionRequest<unknown>("/api/actions", command),
 			).job;
 		} catch (error) {
+			if (activeRequest.current !== request) return;
 			if (error instanceof Response && error.status === 401) {
 				onUnauthorized();
 				return;
@@ -481,69 +522,110 @@ export function AddDevice({
 						? "That name or IP address is already in the inventory. Nothing was saved."
 						: "Unable to prepare this device. Check the details and your session.",
 			);
-			setJob(undefined);
+			setReviewedPlan(undefined);
 			setStep("device");
 		}
 	}
 
-	async function advance(values: OnboardingValues) {
+	async function advance(
+		values: OnboardingValues,
+		from: Exclude<Step, "done"> = formStep,
+		selection?: { profile: DeviceProfile; planned?: HubHost },
+	) {
 		setMessage("");
-		const current = previewOnboarding(inventory, values, {
-			planned,
-			profile,
-			...(!sample && { dns: { providers } }),
-		});
+		const current =
+			reviewedPlan && (from === "review" || from === "synology")
+				? reviewedPlan.preview
+				: previewOnboarding(inventory, values, {
+						planned: selection ? selection.planned : planned,
+						profile: selection?.profile ?? profile,
+						...(!sample && { dns: { providers } }),
+					});
 		if (current.addressConflict) {
 			setStep("device");
 			setMessage(current.addressConflict);
 			return;
 		}
-		if (step === "device" && domain) return setStep("hostname");
-		if (step === "hostname" && current.hostname.state === "taken") return;
-		if (step !== "review") {
+		if (from === "device" && domain) return setStep("hostname");
+		if (from === "hostname" && current.hostname.state === "taken") return;
+		if (from !== "review" && from !== "synology") {
 			if (!sample) {
-				const { kb } = current;
-				const [pending, offered] = await Promise.all([
-					send({
-						action: "kb_add_device",
-						input: {
-							deviceName: kb.name,
-							hostId: kb.id,
-							ip: kb.ip,
-							adminPort: Number(values.port),
-							adminScheme: values.scheme,
-							role: kb.role,
-						},
-					}),
-					current.hostname.state === "available"
-						? suggestRoute(values.label)
-						: undefined,
-				]);
-				if (!pending) return;
-				if (pending.status !== "pending") {
-					setMessage(
-						"This device is already saved. Check the action journal in Hub AI.",
-					);
-					return;
+				if (activeRequest.current !== undefined) return;
+				const request = ++requestSequence.current;
+				activeRequest.current = request;
+				setPreparing(true);
+				try {
+					const { kb } = current;
+					const [pending, offered] = await Promise.all([
+						send(
+							{
+								action: "kb_add_device",
+								input: {
+									deviceName: kb.name,
+									hostId: kb.id,
+									ip: kb.ip,
+									adminPort: Number(values.port),
+									adminScheme: values.scheme,
+									role: kb.role,
+								},
+							},
+							request,
+						),
+						current.hostname.state === "available"
+							? suggestRoute(values.label)
+							: undefined,
+					]);
+					if (activeRequest.current !== request || !pending) return;
+					if (pending.status !== "pending") {
+						setMessage(
+							"This device is already saved. Check the action journal in Hub AI.",
+						);
+						return;
+					}
+					setReviewedPlan({ job: pending, values, preview: current });
+					setSuggestion(offered);
+					setWish(firstWish(offered));
+				} finally {
+					if (activeRequest.current === request) {
+						activeRequest.current = undefined;
+						setPreparing(false);
+					}
 				}
-				setJob(pending);
-				setSuggestion(offered);
-				setWish(firstWish(offered));
 			}
-			return setStep("review");
+			return setStep(selection?.profile === "synology" ? "synology" : "review");
 		}
 		let done: Job | undefined;
+		const approvedValues = reviewedPlan?.values ?? values;
 		if (!sample) {
-			if (!job) return back("device");
-			const result = await send({ approve: job.id, planHash: job.planHash });
-			if (!result) return;
+			const approvedPlan = reviewedPlan;
+			if (!approvedPlan) return back("device");
+			if (activeRequest.current !== undefined) return;
+			const request = ++requestSequence.current;
+			activeRequest.current = request;
+			setPreparing(true);
+			let result: Job | undefined;
+			try {
+				result = await send(
+					{
+						approve: approvedPlan.job.id,
+						planHash: approvedPlan.job.planHash,
+					},
+					request,
+				);
+				if (activeRequest.current !== request || !result) return;
+			} finally {
+				if (activeRequest.current === request) {
+					activeRequest.current = undefined;
+					setPreparing(false);
+				}
+			}
 			if (
-				result.id !== job.id ||
-				result.planHash !== job.planHash ||
+				result.id !== approvedPlan.job.id ||
+				result.planHash !== approvedPlan.job.planHash ||
 				result.status !== "succeeded"
 			) {
 				// Keep the warning visible: back() would clear it.
-				setJob(undefined);
+				setReviewedPlan(undefined);
 				setStep("device");
 				setMessage(
 					"Could not confirm the result. Check the action journal in Hub AI before retrying.",
@@ -562,11 +644,11 @@ export function AddDevice({
 			job: done?.id,
 			label:
 				current.hostname.state === "available"
-					? values.label.toLowerCase()
+					? approvedValues.label.toLowerCase()
 					: "",
 			...(route && routeParts(Boolean(route.input.proxy))),
 		});
-		setJob(undefined);
+		setReviewedPlan(undefined);
 		await refreshed(host);
 		// Not awaited: the receipt shows each part, and the form is free for the next device.
 		if (!sample) void setUp(host, route);
@@ -667,7 +749,7 @@ export function AddDevice({
 		>
 			<StepBar
 				steps={visibleSteps.map((s) => [s, stepTitles[s]])}
-				current={step}
+				current={step === "synology" ? "review" : step}
 			/>
 			{!sample && draft && (step === "device" || step === "hostname") && (
 				<div
@@ -692,6 +774,7 @@ export function AddDevice({
 			>
 				{step === "device" && "Device details"}
 				{step === "hostname" && "Choose a hostname"}
+				{step === "synology" && "Synology setup"}
 				{step === "review" && (
 					<>
 						<CheckCircle2 aria-hidden className="size-5 text-primary" />
@@ -750,6 +833,7 @@ export function AddDevice({
 									type="button"
 									aria-pressed={selectedScan?.ip === device.ip}
 									className="hub-row w-full"
+									disabled={busy}
 									onClick={() => chooseScan(device)}
 								>
 									<span className="hub-icon text-primary">
@@ -775,6 +859,7 @@ export function AddDevice({
 									type="button"
 									aria-pressed={planned?.id === h.id}
 									className="hub-row w-full"
+									disabled={busy}
 									onClick={() => {
 										chooseProfile("generic");
 										setSelectedScan(undefined);
@@ -794,7 +879,12 @@ export function AddDevice({
 								</button>
 							))}
 						{planned && (
-							<Button type="button" variant="outline" onClick={enterManually}>
+							<Button
+								type="button"
+								variant="outline"
+								disabled={busy}
+								onClick={enterManually}
+							>
 								Enter another device
 							</Button>
 						)}
@@ -802,6 +892,7 @@ export function AddDevice({
 							type="button"
 							variant="ghost"
 							className="h-11 w-full"
+							disabled={busy}
 							onClick={enterManually}
 						>
 							Enter address manually
@@ -831,7 +922,7 @@ export function AddDevice({
 										["Seen", formatAt(selectedScan.seenAt)],
 										[
 											"Protocol and admin port",
-											`${profileDefaults.generic.scheme.toUpperCase()} ${profileDefaults.generic.port} · Generic defaults, not reported by the scan`,
+											`${profileDefaults[selectedProfile].scheme.toUpperCase()} ${profileDefaults[selectedProfile].port} · ${selectedProfile === "synology" ? "Synology DSM" : "Generic"} defaults, not reported by the scan`,
 										],
 									]}
 								/>
@@ -1000,6 +1091,14 @@ export function AddDevice({
 							<Button type="submit" className="mt-2 h-12 w-full">
 								Continue
 							</Button>
+							<Button
+								type="button"
+								variant="ghost"
+								className="h-11 w-full"
+								onClick={onCancel}
+							>
+								Cancel
+							</Button>
 						</fieldset>
 					</section>
 				</div>
@@ -1029,7 +1128,7 @@ export function AddDevice({
 										aria-pressed={values.label.trim().toLowerCase() === label}
 										data-hostname-suggestion={label}
 										data-hostname-state={check.state}
-										onClick={() => form.setFieldValue("label", label)}
+										onClick={() => chooseHostname(label)}
 									>
 										{check.state === "available" ? (
 											<CheckCircle2
@@ -1146,10 +1245,7 @@ export function AddDevice({
 									type="button"
 									className="h-12 w-full"
 									onClick={() =>
-										form.setFieldValue(
-											"label",
-											hostname.suggestion?.split(".")[0] ?? "",
-										)
+										chooseHostname(hostname.suggestion?.split(".")[0] ?? "")
 									}
 								>
 									Use {hostname.suggestion}
@@ -1159,7 +1255,7 @@ export function AddDevice({
 								type="button"
 								variant="ghost"
 								className="h-11 w-full"
-								onClick={() => form.setFieldValue("label", "")}
+								onClick={() => chooseHostname("")}
 							>
 								Connect by IP only
 							</Button>
@@ -1194,17 +1290,17 @@ export function AddDevice({
 				</fieldset>
 			)}
 
-			{step === "review" && (
+			{(step === "review" || step === "synology") && (
 				<>
 					{!sample && (
 						<OfflineReadOnlyNotice message="Saving devices is disabled while offline." />
 					)}
-					<OnboardingReview preview={preview} sample={sample}>
+					<OnboardingReview preview={reviewedPreview} sample={sample}>
 						{named || checks.length ? (
 							<RouteWishes
 								fqdn={named ? hostname.fqdn : ""}
-								ip={values.ip}
-								upstream={preview.adminTarget}
+								ip={reviewedValues.ip}
+								upstream={reviewedPreview.adminTarget}
 								suggestion={named ? suggestion : undefined}
 								wish={wish}
 								onChange={setWish}
@@ -1222,7 +1318,7 @@ export function AddDevice({
 					</OnboardingReview>
 					{profile === "synology" && (
 						<NasConnection
-							ip={values.ip}
+							ip={reviewedValues.ip}
 							sample={sample}
 							providers={providers}
 							onConnections={openConnections}
@@ -1233,16 +1329,20 @@ export function AddDevice({
 							? "Saving…"
 							: sample
 								? "Add to sample"
-								: route
-									? "Approve and set up"
-									: "Approve and save device"}
+								: step === "synology"
+									? "Add device"
+									: route
+										? "Approve and set up"
+										: "Approve and save device"}
 					</Button>
 					<Button
 						type="button"
 						disabled={busy}
 						variant="ghost"
 						className="h-11 w-full"
-						onClick={() => back(domain ? "hostname" : "device")}
+						onClick={() =>
+							back(step === "synology" || !domain ? "device" : "hostname")
+						}
 					>
 						Back
 					</Button>
@@ -1290,6 +1390,14 @@ export function AddDevice({
 							onClick={() => onView(saved.host)}
 						>
 							View device
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							className="h-12 w-full"
+							onClick={onOverview}
+						>
+							Return to overview
 						</Button>
 						{onEnableAlerts && (
 							<Button

@@ -11,6 +11,7 @@ import {
 	currentSessionPolicy,
 	oauthProviderConfig,
 } from "#/lib/better-auth.server";
+import { deviceCodeGrantType } from "#/lib/device-codes.server";
 import { readJson } from "#/lib/json.server";
 import { endOAuthClient, listOAuthClients } from "#/lib/oauth-grants.server";
 import {
@@ -59,7 +60,12 @@ const provisionClientSchema = z
 		application_type: z.enum(["web", "native"]).optional(),
 		grant_types: z
 			.array(
-				z.enum(["authorization_code", "client_credentials", "refresh_token"]),
+				z.enum([
+					"authorization_code",
+					"client_credentials",
+					"refresh_token",
+					deviceCodeGrantType,
+				]),
 			)
 			.min(1)
 			.default(["authorization_code", "refresh_token"]),
@@ -109,13 +115,14 @@ const provisionClientSchema = z
 			input.skip_consent &&
 			(input.resources.length > 0 ||
 				input.token_endpoint_auth_method === "none" ||
-				input.application_type === "native")
+				input.application_type === "native" ||
+				input.grant_types.includes(deviceCodeGrantType))
 		) {
 			ctx.addIssue({
 				code: "custom",
 				path: ["skip_consent"],
 				message:
-					"Resource, public and native clients always require user consent",
+					"Resource, public, native and device clients always require user consent",
 			});
 		}
 		if (input.redirect_uris?.some((uri) => !redirectSource(uri))) {
@@ -157,7 +164,8 @@ async function createClient(request: Request): Promise<Response> {
 			...input,
 			scope:
 				input.scope ??
-				(input.grant_types.includes("authorization_code")
+				(input.grant_types.includes("authorization_code") ||
+				input.grant_types.includes(deviceCodeGrantType)
 					? [
 							...oauthDelegatedScopes,
 							...(input.resources.includes(ancharrReadResource(authOrigin))

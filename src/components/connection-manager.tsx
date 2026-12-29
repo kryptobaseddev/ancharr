@@ -1,4 +1,11 @@
-import { ChevronDown, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import {
+	ChevronDown,
+	ChevronRight,
+	Pencil,
+	Plus,
+	RefreshCw,
+	Trash2,
+} from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
 	type Driver,
@@ -68,6 +75,11 @@ const capabilities: Record<Driver, string> = {
 	opnsense: "Names and addresses of the devices on your network",
 };
 
+const networkDestinationDrivers = new Set<Driver>([
+	"technitium",
+	"caddy",
+	"tailscale",
+]);
 const homeDrivers: Driver[] = [
 	"docker",
 	"beszel",
@@ -626,21 +638,64 @@ export function Connections({ model }: { model: Model }) {
 												driver !== "docker" &&
 												!nasDrivers.includes(driver) &&
 												!model.canSave);
+										const describedBy = !disabled
+											? undefined
+											: model.failed
+												? "connections-failed"
+												: model.busy
+													? "connections-status"
+													: "connections-key-note";
+										const connected =
+											!model.failed &&
+											networkDestinationDrivers.has(driver) &&
+											model.providers.some((item) => item.driver === driver);
+										if (connected) {
+											return (
+												<div
+													key={driver}
+													className="flex min-h-16 items-center gap-2 py-3"
+												>
+													<a
+														href="#network"
+														className="hub-row min-w-0 grow py-1"
+													>
+														<DriverIcon driver={driver} />
+														<span className="min-w-0 grow">
+															<strong>{driverLabels[driver]}</strong>
+															<span className="hub-caption block">
+																Connected · {capabilities[driver]}
+															</span>
+														</span>
+														<ChevronRight
+															className="size-5 shrink-0 text-primary"
+															aria-hidden
+														/>
+													</a>
+													<Button
+														type="button"
+														variant="outline"
+														className="h-11 shrink-0"
+														disabled={disabled}
+														aria-describedby={describedBy}
+														aria-label={`Add ${driverLabels[driver]} connection`}
+														onClick={() => {
+															setForm({ driver });
+															window.scrollTo(0, 0);
+														}}
+													>
+														<Plus aria-hidden />
+														Add
+													</Button>
+												</div>
+											);
+										}
 										return (
 											<button
 												type="button"
 												key={driver}
 												className="hub-row min-h-16 w-full py-3 disabled:opacity-60"
 												disabled={disabled}
-												aria-describedby={
-													!disabled
-														? undefined
-														: model.failed
-															? "connections-failed"
-															: model.busy
-																? "connections-status"
-																: "connections-key-note"
-												}
+												aria-describedby={describedBy}
 												onClick={() => {
 													setForm({ driver });
 													window.scrollTo(0, 0);
@@ -729,6 +784,16 @@ export function Connections({ model }: { model: Model }) {
 							</details>
 							<Health provider={item} />
 							<div className="flex flex-wrap gap-2">
+								{networkDestinationDrivers.has(item.driver) && (
+									<Button asChild variant="outline" className="h-11">
+										<a
+											href="#network"
+											aria-label={`Open Network for ${item.name}`}
+										>
+											Open Network
+										</a>
+									</Button>
+								)}
 								<Button
 									type="button"
 									className="h-11"

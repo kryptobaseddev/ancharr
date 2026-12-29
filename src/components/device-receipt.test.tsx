@@ -349,6 +349,8 @@ function mount(props: Partial<Parameters<typeof AddDevice>[0]>) {
 				providers={[]}
 				onSaved={async () => {}}
 				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
 				onUnauthorized={() => {}}
 				{...props}
 			/>,
@@ -402,6 +404,19 @@ it("says where alerts appear, and shows no such line in the sample", () => {
 		),
 	).not.toHaveLength(0);
 	expect(text(mount({ receipt: saved, sample: true }))).not.toContain(line);
+});
+
+it("returns to Overview alongside device details without changing receipt truth", () => {
+	const onView = vi.fn();
+	const onOverview = vi.fn();
+	const tree = mount({ receipt: saved, onView, onOverview });
+	expect(text(tree)).toContain('"saved:done"');
+	act(() => button(tree, "Return to overview").props.onClick());
+	expect(onOverview).toHaveBeenCalledOnce();
+	expect(onView).not.toHaveBeenCalled();
+	expect(text(tree)).toContain('"saved:done"');
+	act(() => button(tree, "View device").props.onClick());
+	expect(onView).toHaveBeenLastCalledWith(host);
 });
 
 it("brings the typed form back after Connections", async () => {

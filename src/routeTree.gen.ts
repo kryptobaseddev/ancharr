@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as HubRouteImport } from './routes/_hub'
+import { Route as DeviceRouteImport } from './routes/device'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as HubIndexRouteImport } from './routes/_hub.index'
 import { Route as ApiActionsRouteImport } from './routes/api.actions'
@@ -37,6 +38,11 @@ import { Route as DotwellKnownOauthProtectedResourceApiOauthResourceRouteImport 
 
 const HubRoute = HubRouteImport.update({
   id: '/_hub',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeviceRoute = DeviceRouteImport.update({
+  id: '/device',
+  path: '/device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const McpRoute = McpRouteImport.update({
@@ -165,6 +171,7 @@ const DotwellKnownOauthProtectedResourceApiOauthResourceRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof HubIndexRoute
+  '/device': typeof DeviceRoute
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
@@ -190,6 +197,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/oauth-protected-resource/api/oauth/resource': typeof DotwellKnownOauthProtectedResourceApiOauthResourceRoute
 }
 export interface FileRoutesByTo {
+  '/device': typeof DeviceRoute
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
@@ -218,6 +226,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_hub': typeof HubRouteWithChildren
+  '/device': typeof DeviceRoute
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
@@ -247,6 +256,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/device'
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
@@ -272,6 +282,7 @@ export interface FileRouteTypes {
     | '/.well-known/oauth-protected-resource/api/oauth/resource'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/device'
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
@@ -299,6 +310,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_hub'
+    | '/device'
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
@@ -327,6 +339,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   HubRoute: typeof HubRouteWithChildren
+  DeviceRoute: typeof DeviceRoute
   McpRoute: typeof McpRoute
   ApiActionsRoute: typeof ApiActionsRoute
   ApiAgentKeysRoute: typeof ApiAgentKeysRoute
@@ -358,6 +371,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof HubRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/device': {
+      id: '/device'
+      path: '/device'
+      fullPath: '/device'
+      preLoaderRoute: typeof DeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mcp': {
@@ -545,6 +565,7 @@ const HubRouteWithChildren = HubRoute._addFileChildren(HubRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   HubRoute: HubRouteWithChildren,
+  DeviceRoute: DeviceRoute,
   McpRoute: McpRoute,
   ApiActionsRoute: ApiActionsRoute,
   ApiAgentKeysRoute: ApiAgentKeysRoute,

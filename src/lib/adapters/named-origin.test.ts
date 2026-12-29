@@ -13,6 +13,7 @@ import type { Candidate, DiscoveryScope } from "#/lib/discovery/types";
 import { seedApprovedRanges, stubAuth } from "#/lib/test-auth";
 import {
 	acceptCertificate,
+	acceptTrustedCertificate,
 	connectionTarget,
 	namedOrigin,
 	type OriginPin,
@@ -25,6 +26,7 @@ import {
 	peerKeySha256,
 	pinnedFetch,
 	type Reach,
+	trustedPinnedFetch,
 } from "./pinned-fetch.server";
 import { isReachable, validateProviderOrigin } from "./provider-fetch.server";
 
@@ -283,7 +285,7 @@ function authority() {
 		execFileSync("openssl", args, { stdio: "ignore" });
 	writeFileSync(path("index.txt"), "");
 	writeFileSync(path("serial"), "1000\n");
-	const config = (name: string) => {
+	const config = (name: string, ip?: string) => {
 		writeFileSync(
 			path("ca.cnf"),
 			`[req]
@@ -312,7 +314,7 @@ unique_subject=no
 commonName=supplied
 [leaf]
 basicConstraints=CA:FALSE
-subjectAltName=DNS:${name}
+subjectAltName=${ip ? `IP:${ip}` : `DNS:${name}`}
 `,
 		);
 		return ["-config", path("ca.cnf")];
@@ -341,12 +343,13 @@ subjectAltName=DNS:${name}
 		issue(
 			options: {
 				name?: string;
+				ip?: string;
 				expired?: boolean;
 				later?: boolean;
 				reuse?: boolean;
 			} = {},
 		) {
-			const settings = config(options.name ?? "radarr.home.lan");
+			const settings = config(options.name ?? "radarr.home.lan", options.ip);
 			if (!options.reuse) count++;
 			const [leafKey, csr, cert] = ["key", "csr", "pem"].map((ext) =>
 				path(`leaf${count}.${ext}`),
@@ -519,11 +522,72 @@ it("applies the certificate rule to every combination of key, validity and histo
 	).toBeUndefined();
 });
 
+it("requires a trusted certificate with the pinned key for a privileged admin endpoint", () => {
+	const pin: OriginPin = {
+		address: "10.20.0.5",
+		tlsKeySha256: key,
+		exact: true,
+		pinnedAt: now.toISOString(),
+	};
+	const seen = (
+		keySha256: string | null,
+		problem: null | "authority" | "expired" | "name",
+	) => ({
+		keySha256,
+		problem,
+		expiresAt: null,
+	});
+	expect(acceptTrustedCertificate(pin, seen(key, null))).toBe(true);
+	for (const certificate of [
+		seen(key, "authority"),
+		seen(key, "expired"),
+		seen(key, "name"),
+		seen("cd".repeat(32), null),
+		seen(null, null),
+	])
+		expect(acceptTrustedCertificate(pin, certificate)).toBe(false);
+});
+
+it("sends an admin token only after strict CA and pinned-key checks", async () => {
+	const ca = authority();
+	const lab = await swappable(ca.issue(), ca.ca);
+	const request = trustedPinnedFetch(
+		"https://radarr.home.lan",
+		lab.pin,
+		lab.reach,
+	);
+	const call = () =>
+		request("https://radarr.home.lan/config/apps", {
+			headers: { authorization: "Bearer synthetic-admin-token" },
+		});
+	expect((await call()).ok).toBe(true);
+	expect(lab.received).toEqual(["Bearer synthetic-admin-token"]);
+
+	// The same key cannot make an expired certificate acceptable.
+	lab.server.setSecureContext(ca.issue({ expired: true, reuse: true }));
+	await expect(call()).rejects.toThrow();
+	// A valid certificate with another key is not the endpoint the owner pinned.
+	lab.server.setSecureContext(ca.issue({ later: true }));
+	await expect(call()).rejects.toThrow(/certificate at this address changed/);
+	expect(lab.received).toEqual(["Bearer synthetic-admin-token"]);
+});
+
+it("accepts a trusted pinned key with an IPv4 SAN for an admin request", async () => {
+	const ca = authority();
+	const lab = await swappable(ca.issue({ ip: "10.20.0.5" }), ca.ca);
+	const request = trustedPinnedFetch("https://10.20.0.5", lab.pin, lab.reach);
+	const response = await request("https://10.20.0.5/config/apps", {
+		headers: { authorization: "Bearer synthetic-admin-token" },
+	});
+	expect(response.ok).toBe(true);
+	expect(lab.received).toEqual(["Bearer synthetic-admin-token"]);
+});
+
 /** One server whose certificate can be swapped, and a hub that trusts the test authority. */
 async function swappable(first: { key: Buffer; cert: Buffer }, ca: Buffer) {
 	const received: (string | string[] | undefined)[] = [];
 	const server = https.createServer(first, (req, res) => {
-		received.push(req.headers["x-api-key"]);
+		received.push(req.headers["x-api-key"] ?? req.headers.authorization);
 		res.end("{}");
 	});
 	const port = await listen(server);
@@ -1137,6 +1201,27 @@ it("ends a direct request that a server closes without an answer", async () => {
 	onTestFinished(() => void server.close());
 	const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	await expect(directHttpFetch(origin)(`${origin}/`)).rejects.toThrow(
+		"Provider closed the connection early",
+	);
+});
+
+it("ends a pinned request that a server closes without an answer", async () => {
+	const server = net.createServer((socket) => {
+		socket.once("data", () =>
+			socket.end(
+				"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n",
+			),
+		);
+		socket.on("error", () => undefined);
+	});
+	const port = await listen(server);
+	const origin = "http://radarr.home.lan:8080";
+	const pin: OriginPin = {
+		address: "10.20.0.5",
+		pinnedAt: now.toISOString(),
+	};
+	const { reach } = localReach(port);
+	await expect(pinnedFetch(origin, pin, reach)(`${origin}/`)).rejects.toThrow(
 		"Provider closed the connection early",
 	);
 });

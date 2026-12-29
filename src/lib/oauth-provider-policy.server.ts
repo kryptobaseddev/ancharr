@@ -98,6 +98,7 @@ export function readClientMetadataOrigins(
 
 /** The only endpoints whose own protocol uses the Authorization header. */
 export const oauthAuthorizationHeaderPaths: ReadonlySet<string> = new Set([
+	"/device/code",
 	"/oauth2/token",
 	"/oauth2/introspect",
 	"/oauth2/revoke",
@@ -187,6 +188,17 @@ function invalidMetadata(error: string, error_description: string): APIError {
 	return new APIError("BAD_REQUEST", { error, error_description });
 }
 
+/** The only grants a client may give itself. */
+const dynamicGrantTypes: ReadonlySet<unknown> = new Set([
+	"authorization_code",
+	"refresh_token",
+]);
+
+/** Scopes as the provider reads them: separated by any whitespace. */
+export function splitScopes(scope: unknown): string[] {
+	return typeof scope === "string" ? scope.split(/\s+/).filter(Boolean) : [];
+}
+
 /** Server-owned policy for clients that register themselves. */
 export function enforceDynamicRegistrationPolicy(body: unknown): void {
 	if (!isRecord(body)) return;
@@ -198,13 +210,23 @@ export function enforceDynamicRegistrationPolicy(body: unknown): void {
 			"invalid_client_metadata",
 			"Backchannel logout is not supported",
 		);
-	if (
-		Array.isArray(body.grant_types) &&
-		body.grant_types.includes("client_credentials")
-	)
+	// Read as the provider will read them: it trims each entry after this check has run.
+	const grantTypes = Array.isArray(body.grant_types)
+		? body.grant_types.map((grant: unknown) =>
+				typeof grant === "string" ? grant.trim() : grant,
+			)
+		: [];
+	if (grantTypes.includes("client_credentials"))
 		throw invalidMetadata(
 			"invalid_client_metadata",
 			"Dynamic clients cannot use client_credentials; an owner must provision machine scopes",
+		);
+	// Everything else, device codes included, is for clients an owner adds: a client anyone can
+	// register could otherwise ask anyone to approve a code for it.
+	if (grantTypes.some((grant) => !dynamicGrantTypes.has(grant)))
+		throw invalidMetadata(
+			"invalid_client_metadata",
+			"Dynamic clients can use authorization_code and refresh_token; an owner must add any other client",
 		);
 	if (
 		Array.isArray(body.redirect_uris) &&
@@ -217,6 +239,19 @@ export function enforceDynamicRegistrationPolicy(body: unknown): void {
 
 export const unusableRedirect =
 	"Redirect URIs need a hostname or an IPv4 address; use http://127.0.0.1 for a loopback client";
+
+/**
+ * The provider trims grant_type before it acts on it; the checks around the token endpoint compare
+ * it exactly. A padded value would slip past them, so only the exact name is taken.
+ */
+export function enforceCanonicalGrantType(body: unknown): void {
+	if (!isRecord(body) || typeof body.grant_type !== "string") return;
+	if (body.grant_type !== body.grant_type.trim())
+		throw invalidMetadata(
+			"invalid_request",
+			"grant_type must be the exact grant name, without surrounding whitespace",
+		);
+}
 
 /** Refuse authorization features Ancharr does not offer. */
 export function enforceOAuthRequestPolicy(...sources: unknown[]): void {
@@ -247,10 +282,9 @@ export function enforceMcpAuthorizationPolicy(
 		if (!isRecord(source)) continue;
 		if (![source.resource].flat().includes(mcpResource)) {
 			if (
-				typeof source.scope === "string" &&
-				source.scope
-					.split(" ")
-					.some((scope) => scope === mcpReadScope || scope === mcpProposeScope)
+				splitScopes(source.scope).some(
+					(scope) => scope === mcpReadScope || scope === mcpProposeScope,
+				)
 			)
 				throw invalidMetadata(
 					"invalid_scope",

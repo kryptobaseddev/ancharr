@@ -2,18 +2,24 @@ import { createHash } from "node:crypto";
 import { and, eq, gte, ne, or } from "drizzle-orm";
 import { z } from "zod";
 
-import { db } from "#/db";
+import { currentOrganization, db } from "#/db";
 import { jobSteps, jobs, providers as providersTable } from "#/db/schema";
 import { validateProviderOrigin } from "#/lib/adapters/provider-fetch.server";
 import {
 	decodeCredentials,
 	parseStoredConfig,
 } from "#/lib/adapters/registry.server";
-import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
+import {
+	auditUserId,
+	signedInRequest,
+	signedInUserId,
+} from "#/lib/audit-context.server";
+import { isStillAdmin } from "#/lib/auth.server";
 import {
 	ensureKnowledgeBaseLoaded,
 	readKnowledgeSnapshotFromDb,
 } from "#/lib/kb/engine.server";
+import { accountAccess } from "#/lib/organization.server";
 import { hasMasterKey } from "#/lib/secrets.server";
 import {
 	type ActionActor,
@@ -37,14 +43,18 @@ const MAX_BYTES = 256 * 1024;
 /** Longest a claimed write may block another approval; one write and two reads take at most ~15 s. */
 const WRITE_LOCK_MS = 2 * 60_000;
 
-/** Off unless the server environment says exactly "true". */
+/** Off unless the server environment says exactly "true" and supplies a separate write key. */
 export function tailscaleTaggingEnabled(): boolean {
 	return process.env.ANCHARR_TAILSCALE_TAGGING === "true";
 }
 
-/** Whether the admin UI may offer tagging: flag on and saved credentials can be opened. */
+/** Whether the admin UI may offer tagging: flag, dedicated write key, and sealed read credentials. */
 export function tailscaleTaggingAvailable(): boolean {
-	return tailscaleTaggingEnabled() && hasMasterKey();
+	return (
+		tailscaleTaggingEnabled() &&
+		Boolean(process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim()) &&
+		hasMasterKey()
+	);
 }
 
 const ids = {
@@ -94,7 +104,7 @@ export interface TailscaleTagDeps {
 }
 
 function requireEnabled() {
-	if (!tailscaleTaggingEnabled())
+	if (!tailscaleTaggingAvailable())
 		throw new ActionFailure(404, "Unknown action");
 }
 
@@ -103,6 +113,19 @@ function requireSignedIn(actor: ActionActor = "ui"): string {
 	const userId = actor === "hub-ai" ? auditUserId() : signedInUserId();
 	if (!userId) throw new ActionFailure(403, "Admin role required");
 	return userId;
+}
+
+/** Revalidate the real request owner and current organization immediately before a write. */
+async function requireTagAdmin(): Promise<void> {
+	const request = signedInRequest();
+	if (
+		!request ||
+		!(await isStillAdmin(request.session)) ||
+		request.ended ||
+		request.organization !== currentOrganization() ||
+		!accountAccess(request.userId)?.canManage
+	)
+		throw new ActionFailure(403, "Admin role required");
 }
 
 function digest(value: unknown) {
@@ -176,6 +199,21 @@ function openToken(connection: Connection): string {
 		// fall through to a public message
 	}
 	throw new ActionFailure(409, "Saved connection credentials are unavailable");
+}
+
+/** A separately configured, server-only key keeps the saved inventory key read-only. */
+function openTagToken(readToken: string): string {
+	const token = process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim();
+	if (!token || token === readToken.trim())
+		throw new ActionFailure(
+			409,
+			"Tailscale tagging requires a dedicated write token distinct from the saved read token",
+		);
+	return token;
+}
+
+function tagTokenFingerprint(): string {
+	return digest(process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim() ?? "");
 }
 
 const text = (max: number) => z.string().max(max);
@@ -337,6 +375,7 @@ function material(l: Local, node: NodeState) {
 		actor: l.actor,
 		host: l.host,
 		provider: l.connection.fingerprint,
+		writeCredential: tagTokenFingerprint(),
 		node,
 		tag: NAS_TAG,
 	};
@@ -349,7 +388,9 @@ async function buildPreview(
 ) {
 	await ensureKnowledgeBaseLoaded();
 	const l = local(input, actor);
-	const device = await readDevice(input.nodeId, openToken(l.connection), deps);
+	const token = openToken(l.connection);
+	openTagToken(token);
+	const device = await readDevice(input.nodeId, token, deps);
 	const node = nodeState(device);
 	const reason = refusal(node);
 	const preview = {
@@ -550,8 +591,10 @@ export async function approveTailscaleTag(
 	await ensureKnowledgeBaseLoaded();
 	const l = local(input);
 	const token = openToken(l.connection);
+	const tagToken = openTagToken(token);
 	const readAt = new Date();
 	const before = nodeState(await readDevice(input.nodeId, token, deps));
+	await requireTagAdmin();
 
 	// 2. One-shot claim under the SQLite write lock, re-deriving local state.
 	const claim = claimAction(id, planHash, (name, storedInput, actor) => {
@@ -580,7 +623,7 @@ export async function approveTailscaleTag(
 		const res = await send(
 			"POST",
 			`/api/v2/device/${input.nodeId}/tags`,
-			token,
+			tagToken,
 			deps,
 			JSON.stringify({ tags: [NAS_TAG] }),
 		);

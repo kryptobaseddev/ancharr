@@ -107,6 +107,18 @@ export function acceptCertificate(
 	};
 }
 
+/** A privileged admin endpoint requires both a trusted certificate and the recorded key. */
+export function acceptTrustedCertificate(
+	pin: OriginPin,
+	seen: SeenCertificate,
+): boolean {
+	return (
+		seen.problem === null &&
+		seen.keySha256 !== null &&
+		seen.keySha256 === pin.tlsKeySha256
+	);
+}
+
 export type ConnectionTarget =
 	/** pin is present for HTTPS, where the credential must not go to another key. */
 	| { kind: "address"; baseUrl: string; candidateId: string; pin?: OriginPin }

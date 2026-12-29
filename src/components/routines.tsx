@@ -179,9 +179,16 @@ export function useRoutines({
 			setBusy(false);
 		}
 	}
+	// Query forgets the error of a load that never gave data as soon as it fetches again. The
+	// failure stays here until data arrives, so its notice and retry control are not taken away.
+	const failed =
+		!sample &&
+		(query.isError || (query.data === undefined && query.errorUpdateCount > 0));
 	return {
 		data: sample ? sampleData : query.data,
-		failed: !sample && query.isError,
+		failed,
+		/** The failed load is being fetched again. */
+		retrying: failed && query.isFetching,
 		busy: writesDisabled,
 		notice,
 		send,

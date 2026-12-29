@@ -10,7 +10,7 @@ import {
 	Sparkles,
 	Workflow,
 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantReport } from "#/lib/actions/assistant-changes";
 import type { CuratorSummary as CuratorSummaryModel } from "#/lib/curator/types";
 import { sessionFetch } from "#/lib/owner-request";
@@ -320,6 +320,8 @@ export function Briefing({
 	onAcknowledge,
 	onApprovals,
 	onRoutines,
+	onRetry,
+	retrying,
 	limit = 6,
 }: {
 	briefing?: BriefingView;
@@ -332,12 +334,48 @@ export function Briefing({
 	onAcknowledge?: (finding: BriefingFinding) => void;
 	onApprovals?: () => void;
 	onRoutines: () => void;
+	onRetry?: () => void;
+	/** The failed load is being fetched again: the notice and the retry control stay where they are. */
+	retrying?: boolean;
 	limit?: number;
 }) {
+	const headline = useRef<HTMLHeadingElement>(null);
+	const retryHadFocus = useRef(false);
+	// The retry control leaves with the failed card. Note whether keyboard focus was on it then.
+	const watchRetry = useCallback((node: HTMLButtonElement | null) => {
+		if (!node) return;
+		return () => {
+			retryHadFocus.current = node.ownerDocument.activeElement === node;
+		};
+	}, []);
+	// A briefing that replaces a focused retry control takes the focus, so it is not dropped.
+	useEffect(() => {
+		if (retryHadFocus.current && briefing) headline.current?.focus();
+		retryHadFocus.current = false;
+	});
 	if (!briefing)
 		return (
-			<section className="hub-card briefing" aria-busy="true">
-				<p className="hub-caption">Loading the briefing…</p>
+			<section className="hub-card briefing" aria-busy={!notice || undefined}>
+				{notice ? (
+					<>
+						<output className="block px-1 text-sm text-(--ancharr-warning)">
+							{notice}
+						</output>
+						{onRetry && (
+							<Button
+								ref={watchRetry}
+								variant="outline"
+								className="h-11"
+								aria-busy={retrying || undefined}
+								onClick={() => !retrying && onRetry()}
+							>
+								{retrying ? "Trying again…" : "Try again"}
+							</Button>
+						)}
+					</>
+				) : (
+					<p className="hub-caption">Loading the briefing…</p>
+				)}
 			</section>
 		);
 	const { storage = [] } = briefing;
@@ -356,7 +394,12 @@ export function Briefing({
 					<p className="briefing-eyebrow">
 						{sample ? "Sample briefing · Example records only" : "Hub briefing"}
 					</p>
-					<h2 id="briefing-title" className="briefing-headline">
+					<h2
+						id="briefing-title"
+						ref={headline}
+						tabIndex={-1}
+						className="briefing-headline"
+					>
 						{briefing.headline}
 					</h2>
 					<p className="hub-caption">{briefingCaption(briefing)}</p>

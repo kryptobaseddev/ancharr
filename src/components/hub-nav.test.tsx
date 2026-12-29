@@ -8,7 +8,7 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import type { ReactElement } from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1040,7 +1040,10 @@ describe("sample setup demo restart", () => {
 		access: { canManageUsers: true },
 	};
 
-	async function mountSample(session?: WorkspaceProps["session"]) {
+	async function mountSample(
+		session?: WorkspaceProps["session"],
+		initialEntry = "/",
+	) {
 		let hash = "#overview";
 		const location = {
 			get hash() {
@@ -1113,7 +1116,7 @@ describe("sample setup demo restart", () => {
 			routeTree: rootRoute.addChildren([
 				workspaceRoute.addChildren([indexRoute, deviceRoute]),
 			]),
-			history: createMemoryHistory({ initialEntries: ["/"] }),
+			history: createMemoryHistory({ initialEntries: [initialEntry] }),
 		});
 		await router.load();
 		const tree = mount(<RouterProvider router={router} />);
@@ -1139,6 +1142,94 @@ describe("sample setup demo restart", () => {
 			form.props.onSubmit({ preventDefault() {}, stopPropagation() {} });
 		});
 	}
+
+	type SampleDeviceDialogProps = {
+		children?: ReactNode;
+		onOverview: () => void;
+		onCancel: () => void;
+	};
+	function sampleDeviceDialog(tree: ReactTestRenderer) {
+		for (const dialog of tree.root.findAll(
+			({ props }) =>
+				"open" in props && typeof props.onOpenChange === "function",
+		)) {
+			let found: SampleDeviceDialogProps | undefined;
+			const visit = (node: ReactNode): void => {
+				if (found) return;
+				if (Array.isArray(node)) {
+					for (const child of node) visit(child);
+					return;
+				}
+				if (!isValidElement<SampleDeviceDialogProps>(node)) return;
+				if (
+					typeof node.props.onOverview === "function" &&
+					typeof node.props.onCancel === "function"
+				)
+					found = node.props;
+				else visit(node.props.children);
+			};
+			visit(dialog.props.children);
+			if (found)
+				return {
+					props: found,
+					close: () => dialog.props.onOpenChange(false),
+					isOpen: () => dialog.props.open as boolean,
+				};
+		}
+		throw new Error("Sample device dialog not found");
+	}
+
+	async function openSampleDevice(tree: ReactTestRenderer) {
+		clickButton(tree, "Add device");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		return sampleDeviceDialog(tree);
+	}
+
+	it.each([
+		[5, "Close"],
+		[10, "Cancel"],
+	] as const)("navigation.csv line %d closes Add device with %s", async (line, control) => {
+		await act(async () => {
+			await import("./add-device");
+		});
+		const sample = await mountSample(sampleSession, "/#overview");
+		const dialog = await openSampleDevice(sample.tree);
+		await act(async () => {
+			if (control === "Close") dialog.close();
+			else dialog.props.onCancel();
+		});
+		expect(dialog.isOpen()).toBe(false);
+		expect(sample.location.hash).toBe("#overview");
+		expect(
+			sample.tree.root.findAll(
+				(node) => node.type === "h1" && node.children.includes("Overview"),
+			),
+			`navigation.csv line ${line}`,
+		).toHaveLength(1);
+	});
+
+	it.each([
+		["root", "/#overview"],
+		["non-root", "/devices/nas#overview"],
+	] as const)("returns a device receipt to Overview from a %s route", async (_route, initialEntry) => {
+		await act(async () => {
+			await import("./add-device");
+		});
+		const sample = await mountSample(sampleSession, initialEntry);
+		const dialog = await openSampleDevice(sample.tree);
+		await act(async () => dialog.props.onOverview());
+		expect(dialog.isOpen()).toBe(false);
+		expect(sample.router.state.location.pathname).toBe("/");
+		expect(sample.router.state.location.hash).toBe("overview");
+		expect(sample.location.hash).toBe("#overview");
+		expect(
+			sample.tree.root.findAll(
+				(node) => node.type === "h1" && node.children.includes("Overview"),
+			),
+		).toHaveLength(1);
+	});
 
 	it.each([
 		["anonymous", undefined],

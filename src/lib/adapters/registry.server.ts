@@ -675,6 +675,35 @@ export function decodeCredentials(
 	}
 }
 
+const CADDY_ROUTE_TOKEN_CONFLICT =
+	"ANCHARR_CADDY_ROUTE_TOKEN must differ from every token or identity saved for Docker or plaintext providers";
+
+export function caddyRouteCredentialsConflict(credentials: {
+	token?: string;
+	identity?: string;
+}): string | null {
+	const configured = process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim().replace(
+		/=+$/,
+		"",
+	);
+	if (!configured) return null;
+	return [credentials.token, credentials.identity].some((value) =>
+		value?.includes(configured),
+	)
+		? CADDY_ROUTE_TOKEN_CONFLICT
+		: null;
+}
+
+function privilegedCredentialsConflict(credentials: {
+	token?: string;
+	identity?: string;
+}): string | null {
+	return (
+		dockerRestartCredentialsConflict(credentials) ??
+		caddyRouteCredentialsConflict(credentials)
+	);
+}
+
 /** Refuse restart key reuse by saved Docker or plaintext providers. */
 export function savedDockerRestartCredentialConflict(
 	restartToken = process.env.ANCHARR_DOCKER_RESTART_TOKEN,
@@ -698,6 +727,11 @@ export function savedDockerRestartCredentialConflict(
 		if (conflict) return conflict;
 	}
 	return null;
+}
+
+/** Whether a key saved for Docker or a plaintext connection equals or carries this server-set key. */
+export function savedCredentialCarries(key: string): boolean {
+	return savedDockerRestartCredentialConflict(key) !== null;
 }
 
 /**
@@ -839,7 +873,7 @@ export function saveProvider(
 					throw new ProviderError(400, "Provider credentials are required");
 				}
 				if (input.driver === "docker" || origin.startsWith("http://")) {
-					const conflict = dockerRestartCredentialsConflict({
+					const conflict = privilegedCredentialsConflict({
 						token: input.token,
 						identity: input.identity,
 					});
@@ -861,15 +895,15 @@ export function saveProvider(
 			} else if (sameTarget && priorConfig.credentialsEnc) {
 				if (
 					(input.driver === "docker" || origin.startsWith("http://")) &&
-					process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim()
+					(process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim() ||
+						process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim())
 				) {
 					const existingCredentials = decodeCredentials(
 						id,
 						priorConfig.credentialsEnc,
 						sealedFor(id, origin, target),
 					);
-					const conflict =
-						dockerRestartCredentialsConflict(existingCredentials);
+					const conflict = privilegedCredentialsConflict(existingCredentials);
 					if (conflict) throw new ProviderError(409, conflict);
 				}
 				credentialsEnc = priorConfig.credentialsEnc;
@@ -1107,7 +1141,7 @@ export function openSavedConnection(
 		sealedFor(id, origin, pin),
 	);
 	if (driver.data === "docker" || origin.startsWith("http://")) {
-		const conflict = dockerRestartCredentialsConflict(credentials);
+		const conflict = privilegedCredentialsConflict(credentials);
 		if (conflict) throw new ProviderError(409, conflict);
 	}
 	const fetchImpl = transportFor(origin, pin, {
@@ -1176,12 +1210,13 @@ export async function pollProvider(
 				);
 		const credentialConflict =
 			driver === "docker" || origin.startsWith("http://")
-				? dockerRestartCredentialsConflict(credentials)
+				? privilegedCredentialsConflict(credentials)
 				: null;
 		const present = (value?: string): value is string => Boolean(value);
 		const errorSecrets = [
 			credentials.token,
 			credentials.identity,
+			process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim(),
 			...(driver === "docker" || origin.startsWith("http://")
 				? [process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim()]
 				: []),

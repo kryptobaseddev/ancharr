@@ -88,19 +88,80 @@ it("offers Link service to admins only and hides the section in the sample", () 
 	expect(render(true, true, true)).toBe("");
 });
 
-it("keeps container column names whole and shows the table only where it fits", () => {
+it("wraps container columns within a fixed table and uses the list below desktop", () => {
 	const html = render(true, true);
-	// The card around the table breaks text anywhere, so column names must refuse to wrap.
+	// Fixed column widths and wrapping keep every field inside the 1280 px desktop card.
 	const names = html
 		.match(/<thead[\s\S]*?<\/thead>/)?.[0]
 		.match(/<button[^>]*>/g);
 	expect(names).toHaveLength(8);
-	for (const name of names ?? []) expect(name).toContain("whitespace-nowrap");
+	expect(html).toContain('class="w-full table-fixed text-left text-sm"');
+	expect(html.match(/<col class="w-\[\d+%\]"\/>/g)).toHaveLength(8);
+	for (const name of names ?? []) {
+		expect(name).toContain("break-words");
+		expect(name).not.toContain("whitespace-nowrap");
+	}
 	// The table shows where all its columns fit (measured from 1280 px); narrower screens get the list.
 	expect(html).toMatch(
 		/<div class="hidden overflow-x-auto [^"]*xl:block"><table/,
 	);
 	expect(html).toMatch(/<ul data-container-list[^>]*class="[^"]*xl:hidden"/);
+});
+
+it("uses handoff row density and retains a truthful compact summary", () => {
+	const html = render(true, false);
+	expect(html).toContain('<thead><tr class="h-[47px] border-b"');
+	expect(html).toContain(
+		'data-container-row="dock:container:abc" class="h-[66px] border-b last:border-0"',
+	);
+	const mobile = html.slice(html.indexOf("<ul data-container-list"));
+	expect(mobile).toContain("min-h-[66px]");
+	expect(mobile).toContain("Port 6767 → 6767 · Running");
+	expect(mobile).toContain("CPU 12.5%");
+	expect(mobile).toContain("Memory 800.0 MB · 40.0%");
+	expect(mobile).toContain("Healthcheck None reported");
+	expect(mobile).toContain("Source Media Docker");
+	expect(mobile).toContain("Not recorded");
+});
+
+it("keeps touch-sized filters and search connected to the responsive rows", () => {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<ContainerInventory
+				model={{ ...base, isAdmin: true }}
+				services={[]}
+				inspect={() => {}}
+				now={now}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Expected ContainerInventory to mount");
+	mounted.push(tree);
+	const running = tree.root.findByProps({ "data-container-filter": "running" });
+	expect(running.props.className).toContain("min-h-11");
+	expect(running.props["aria-pressed"]).toBe(false);
+	expect(
+		tree.root.findByProps({ "data-container-filter": "all" }).props[
+			"aria-pressed"
+		],
+	).toBe(true);
+	const stopped = tree.root.findByProps({ "data-container-filter": "stopped" });
+	act(() => stopped.props.onClick());
+	expect(stopped.props["aria-pressed"]).toBe(true);
+	expect(
+		tree.root.findAllByProps({ "data-container-row": "dock:container:abc" }),
+	).toHaveLength(0);
+	const all = tree.root.findByProps({ "data-container-filter": "all" });
+	act(() => all.props.onClick());
+	expect(
+		tree.root.findAllByProps({ "data-container-row": "dock:container:abc" }),
+	).toHaveLength(2);
+	const search = tree.root.findByProps({ id: "container-filter" });
+	act(() => search.props.onChange({ target: { value: "not-bazarr" } }));
+	expect(
+		tree.root.findAllByProps({ "data-container-row": "dock:container:abc" }),
+	).toHaveLength(0);
 });
 
 it("keeps read-only access visible without inventing host metrics or stack groups", () => {
@@ -335,6 +396,12 @@ it("routes linked container rows at both desktop and mobile layouts while keepin
 			const details = row.findByProps({
 				"data-container-inspect": `dock:container:${name}`,
 			});
+			expect(details.props["aria-label"]).toBe(`Details of ${name}`);
+			if (layout === mobile) {
+				expect(details.props.className).toContain("min-h-11");
+				expect(details.props.className).toContain("min-w-11");
+				expect(details.props.title).toBe(`Details of ${name}`);
+			}
 			act(() => details.props.onClick());
 			expect(inspect.mock.calls[0]?.[0]).toBe(name);
 			expect(onOpenPage).toHaveBeenCalledTimes(1);
@@ -355,5 +422,115 @@ it("routes linked container rows at both desktop and mobile layouts while keepin
 			expect(inspect).toHaveBeenCalledTimes(1);
 			expect(inspect.mock.calls[0]?.[0]).toBe(unlinked);
 		}
+	}
+});
+
+it("keeps realistic ports, valid log targets, stale guidance and unhealthy rows operable", () => {
+	const reading = providers[0].reading;
+	if (!reading) throw new Error("Expected a reading");
+	const baseItem = reading.items[0];
+	const item = (id: string, name: string, ports: string, health?: string) => ({
+		...baseItem,
+		id: `container:${id}`,
+		name,
+		labels: {
+			...baseItem.labels,
+			ports,
+			...(health ? { health } : {}),
+		},
+	});
+	const realisticProviders: Provider[] = [
+		{
+			...providers[0],
+			reading: {
+				...reading,
+				items: [
+					item("abcdef012345", "sabnzbd", "8080:8080, 8090:8090", "unhealthy"),
+					item("abcdef012346", "worker-no-port", ""),
+				],
+			},
+		},
+		{
+			...providers[0],
+			id: "stale",
+			name: "Stale Docker",
+			reading: {
+				...reading,
+				checkedAt: "2029-12-30T11:00:00Z",
+				items: [item("abcdef012347", "stale-app", "9000:9000")],
+			},
+		},
+	];
+	const onLink = vi.fn();
+	const onViewLogs = vi.fn();
+	const inventory = (
+		<ContainerInventory
+			model={{ ...base, providers: realisticProviders, isAdmin: true }}
+			services={[]}
+			inspect={() => {}}
+			onLink={onLink}
+			onViewLogs={onViewLogs}
+			now={now}
+		/>
+	);
+	const html = renderToStaticMarkup(inventory);
+	expect(html).toContain("No published TCP port reported in this check");
+	expect(html).toContain("Ports 8080 → 8080, 8090 → 8090");
+	expect(html).toContain("Healthcheck Unhealthy");
+	expect(html).toContain("Not recorded · Check again to link");
+	expect(html).not.toContain("Port 8080 → 8080, 8090 → 8090");
+
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(inventory);
+	});
+	if (!tree) throw new Error("Expected ContainerInventory to mount");
+	mounted.push(tree);
+	for (const layout of [
+		tree.root.findByProps({ "data-container-table": true }),
+		tree.root.findByProps({ "data-container-list": true }),
+	]) {
+		const worker = layout.findByProps({
+			"data-container-row": "dock:container:abcdef012346",
+		});
+		const open = worker.findByProps({
+			"data-container-inspect": "dock:container:abcdef012346",
+		});
+		expect(open.props.type).toBe("button");
+		const logs = worker.findByProps({
+			"data-container-logs": "dock:container:abcdef012346",
+		});
+		expect(logs.props.type).toBe("button");
+		expect(logs.props.title).toBe("View logs for worker-no-port");
+		act(() => logs.props.onClick());
+		expect(onViewLogs).toHaveBeenLastCalledWith({
+			providerId: "dock",
+			providerName: "Media Docker",
+			containerId: "abcdef012346",
+			containerName: "worker-no-port",
+		});
+		const link = worker.findByProps({
+			"data-container-link": "dock:container:abcdef012346",
+		});
+		if (link.props.className.includes("rounded-md")) {
+			expect(link.props.className).toContain("min-h-11");
+			expect(link.props.className).toContain("min-w-11");
+		}
+		act(() => link.props.onClick());
+		expect(onLink).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				container: "worker-no-port",
+				ports: [],
+				port: "",
+			}),
+		);
+		const stale = layout.findByProps({
+			"data-container-row": "stale:container:abcdef012347",
+		});
+		expect(
+			stale.findAllByProps({
+				"data-container-link": "stale:container:abcdef012347",
+			}),
+		).toHaveLength(0);
 	}
 });

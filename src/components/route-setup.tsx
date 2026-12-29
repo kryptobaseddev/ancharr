@@ -474,6 +474,7 @@ export function RouteSetup({
 			dnsProviderId: "",
 			proxyEnabled: false,
 			proxyProviderId: "",
+			proxyDriver: "none",
 			accessListId: "",
 			certificateId: "",
 		} as RouteFormValues,
@@ -491,7 +492,9 @@ export function RouteSetup({
 			setNotice("");
 			try {
 				const parsed = routeFormSchema.parse(value);
-				previewMutation.mutate(routeInputFromForm(parsed, targets));
+				previewMutation.mutate(
+					routeInputFromForm(parsed, targets, proxyProviders),
+				);
 			} catch (error) {
 				setNotice(
 					error instanceof Error
@@ -503,6 +506,9 @@ export function RouteSetup({
 	});
 	const formValues = useSelector(form.store, (state) => state.values);
 	const formTarget = targets.find((item) => item.key === formValues.target);
+	const selectedProxy = proxyProviders.find(
+		(item) => item.id === formValues.proxyProviderId,
+	);
 	const hostname = checkHostname(
 		inventory,
 		formValues.label,
@@ -799,7 +805,7 @@ export function RouteSetup({
 									<p className="hub-caption">
 										{proxyProviders.length
 											? "Off by default. Matching or conflicting DNS and proxy items are shown before any plan."
-											: "No saved NPM connection at the recorded ingress. DNS-only preview is available; pair the ingress proxy in Connections to enable this option."}
+											: "No saved NPM or Caddy connection at the recorded ingress. DNS-only preview is available; pair the ingress proxy in Connections to enable this option."}
 									</p>
 								</div>
 							)}
@@ -820,9 +826,19 @@ export function RouteSetup({
 														className="h-11 w-full rounded-md border bg-card px-3"
 														value={field.state.value}
 														onBlur={field.handleBlur}
-														onChange={(event) =>
-															field.handleChange(event.target.value)
-														}
+														onChange={(event) => {
+															const id = event.target.value;
+															const driver = proxyProviders.find(
+																(item) => item.id === id,
+															)?.driver;
+															field.handleChange(id);
+															form.setFieldValue(
+																"proxyDriver",
+																driver === "npm" || driver === "caddy"
+																	? driver
+																	: "none",
+															);
+														}}
 														required
 														aria-invalid={!field.state.meta.isValid}
 														aria-describedby="route-proxy-error"
@@ -841,56 +857,69 @@ export function RouteSetup({
 												</>
 											)}
 										</form.Field>
-										<div className="grid grid-cols-2 gap-3">
-											{(["accessListId", "certificateId"] as const).map(
-												(name) => (
-													<form.Field key={name} name={name}>
-														{(field) => {
-															const label =
-																name === "accessListId"
-																	? "Access list ID"
-																	: "Certificate ID";
-															return (
-																<div>
-																	<Label htmlFor={`route-${name}`}>
-																		{label}
-																	</Label>
-																	<Input
-																		id={`route-${name}`}
-																		name={field.name}
-																		type="number"
-																		min={1}
-																		max={2_147_483_647}
-																		step={1}
-																		inputMode="numeric"
-																		className="h-11"
-																		value={field.state.value}
-																		onBlur={field.handleBlur}
-																		onChange={(event) =>
-																			field.handleChange(event.target.value)
-																		}
-																		required
-																		aria-invalid={!field.state.meta.isValid}
-																		aria-describedby={`route-${name}-hint route-${name}-error`}
-																	/>
-																	<FieldError
-																		id={`route-${name}-error`}
-																		errors={field.state.meta.errors}
-																	/>
-																</div>
-															);
-														}}
-													</form.Field>
-												),
-											)}
-										</div>
-										<p id="route-accessListId-hint" className="hub-caption">
-											Use existing numeric IDs from the selected proxy. Only IDs
-											are sent; no credentials or custom proxy directives.
-										</p>
-										<span id="route-certificateId-hint" className="sr-only">
-											Existing numeric certificate ID from the selected proxy.
-										</span>
+										{selectedProxy?.driver === "npm" && (
+											<>
+												<div className="grid grid-cols-2 gap-3">
+													{(["accessListId", "certificateId"] as const).map(
+														(name) => (
+															<form.Field key={name} name={name}>
+																{(field) => {
+																	const label =
+																		name === "accessListId"
+																			? "Access list ID"
+																			: "Certificate ID";
+																	return (
+																		<div>
+																			<Label htmlFor={`route-${name}`}>
+																				{label}
+																			</Label>
+																			<Input
+																				id={`route-${name}`}
+																				name={field.name}
+																				type="number"
+																				min={1}
+																				max={2_147_483_647}
+																				step={1}
+																				inputMode="numeric"
+																				className="h-11"
+																				value={field.state.value}
+																				onBlur={field.handleBlur}
+																				onChange={(event) =>
+																					field.handleChange(event.target.value)
+																				}
+																				required
+																				aria-invalid={!field.state.meta.isValid}
+																				aria-describedby={`route-${name}-hint route-${name}-error`}
+																			/>
+																			<FieldError
+																				id={`route-${name}-error`}
+																				errors={field.state.meta.errors}
+																			/>
+																		</div>
+																	);
+																}}
+															</form.Field>
+														),
+													)}
+												</div>
+												<p id="route-accessListId-hint" className="hub-caption">
+													Use existing numeric IDs from the selected proxy. Only
+													IDs are sent; no credentials or custom proxy
+													directives.
+												</p>
+												<span id="route-certificateId-hint" className="sr-only">
+													Existing numeric certificate ID from the selected
+													proxy.
+												</span>
+											</>
+										)}
+										{selectedProxy?.driver === "caddy" && (
+											<p className="hub-caption">
+												Caddy uses its separately configured, owner-declared
+												HTTPS admin endpoint. No token or NPM-only IDs are
+												entered here.
+											</p>
+										)}
 									</div>
 								)
 							}

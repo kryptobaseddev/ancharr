@@ -129,10 +129,12 @@ it("offers only recorded targets and maps native form values to exact contract I
 			dnsProviderId: "dns-saved",
 			proxyEnabled: true,
 			proxyProviderId: "proxy-saved",
+			proxyDriver: "npm",
 			accessListId: "2",
 			certificateId: "7",
 		},
 		targets,
+		providers,
 	);
 	expect(input).toEqual(preview.input);
 	expect(previewCommand(input)).toEqual({ routePreview: preview.input });
@@ -154,10 +156,12 @@ it("omits proxy configuration when the optional route is off", () => {
 			dnsProviderId: "dns-saved",
 			proxyEnabled: false,
 			proxyProviderId: "",
+			proxyDriver: "none",
 			accessListId: "",
 			certificateId: "",
 		},
 		routeTargets(inventory),
+		[],
 	);
 	expect(input).toEqual({
 		targetType: "host",
@@ -593,19 +597,78 @@ it("parses the real preview and job envelopes and binds approval to the reviewed
 	expect(() => parseRouteJobResponse({ jobs: [] })).toThrow();
 });
 
-it("offers only NPM connections at the recorded wildcard ingress", () => {
+it("offers NPM and Caddy connections only at the recorded wildcard ingress", () => {
 	const saved = (id: string, driver: string, baseUrl: string) =>
 		({ id, driver, name: id, baseUrl, updatedAt: "" }) as never;
 	const list = [
 		saved("at-ingress", "npm", "http://192.168.1.8:81"),
 		saved("elsewhere", "npm", "http://192.168.1.9:81"),
-		saved("caddy", "caddy", "http://192.168.1.8:2019"),
+		saved("caddy-at-ingress", "caddy", "https://192.168.1.8:8443"),
+		saved("caddy-elsewhere", "caddy", "https://192.168.1.9:8443"),
 	];
 	const withIngress = {
 		network: { dns: { wildcardTarget: "192.168.1.8" } },
 	} as never;
 	expect(
 		routeProxyProviders(list, withIngress).map((p: { id: string }) => p.id),
-	).toEqual(["at-ingress"]);
+	).toEqual(["at-ingress", "caddy-at-ingress"]);
 	expect(routeProxyProviders(list, {} as never)).toEqual([]);
+});
+
+it("selects Caddy without NPM-only IDs and previews only its saved provider ID", () => {
+	const caddy: Provider = {
+		id: "caddy-saved",
+		driver: "caddy",
+		name: "Private Caddy",
+		baseUrl: "https://192.0.2.10:8443",
+		updatedAt: "2026-01-01T00:00:00Z",
+	};
+	const caddyProviders = [...providers, caddy];
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<QueryClientProvider client={new QueryClient()}>
+				<RouteSetup {...setupProps} providers={caddyProviders} />
+			</QueryClientProvider>,
+		);
+	});
+	if (!tree) throw new Error("Route Setup did not mount");
+	const mounted = tree;
+	const toggle = mounted.root.findAll(
+		(node) => node.type === "input" && node.props.type === "checkbox",
+	)[0];
+	act(() => toggle.props.onChange({ target: { checked: true } }));
+	const select = mounted.root.findByProps({ id: "route-proxy" });
+	expect(nodeText(select)).toContain("Private Caddy");
+	act(() => select.props.onChange({ target: { value: "caddy-saved" } }));
+	expect(
+		mounted.root.findAll((node) => node.props.id === "route-accessListId"),
+	).toHaveLength(0);
+	expect(
+		mounted.root.findAll((node) => node.props.id === "route-certificateId"),
+	).toHaveLength(0);
+	expect(
+		mounted.root.findAll(
+			(node) =>
+				node.type === "p" && nodeText(node).includes("owner-declared HTTPS"),
+		),
+	).toHaveLength(1);
+	expect(nodeText(mounted.root)).not.toContain("caddy-admin-token");
+
+	const input = routeInputFromForm(
+		{
+			target: "service:plex",
+			label: "media",
+			dnsProviderId: "dns-saved",
+			proxyEnabled: true,
+			proxyProviderId: caddy.id,
+			proxyDriver: "caddy",
+			accessListId: "",
+			certificateId: "",
+		},
+		routeTargets(inventory),
+		routeProxyProviders(caddyProviders, inventory),
+	);
+	expect(input.proxy).toEqual({ providerId: caddy.id });
+	expect(previewCommand(input)).toEqual({ routePreview: input });
 });

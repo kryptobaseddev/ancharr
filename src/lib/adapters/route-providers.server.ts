@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { OriginPin } from "./named-origin";
+import { connectionOrigin } from "./pinned-fetch.server";
 import {
 	createProviderRequest,
 	type ProviderConfig,
@@ -7,7 +9,7 @@ import {
 	validateProviderOrigin,
 } from "./provider-fetch.server";
 
-/** One approved private route: an exact Technitium A record and, optionally, one NPM proxy host. */
+/** One approved private route: an exact Technitium A record and, optionally, one NPM proxy host or one Caddy route. */
 export interface RouteSpec {
 	zone: string;
 	fqdn: string;
@@ -18,6 +20,21 @@ export interface RouteSpec {
 		config: ProviderConfig;
 		accessListId: number;
 		certificateId: number;
+	};
+	/** Instead of `proxy`: the owner's own Caddy admin endpoint, HTTPS with a bearer token. */
+	caddy?: {
+		config: ProviderConfig;
+		/**
+		 * The origin of the saved, read-only connection the owner declared this endpoint for. It is
+		 * read as a cross-check that can only refuse, and never gets the key. Nothing read from two
+		 * addresses proves that they reach one Caddy: the endpoint is where a route is read and
+		 * written because the owner says so.
+		 */
+		saved: string;
+		/** Discovery's address and certificate binding for a saved connection named by DNS. */
+		pin?: OriginPin;
+		/** Asked right before the write: why this endpoint may no longer be contacted, if so. */
+		refused?: () => string | null;
 	};
 }
 
@@ -35,7 +52,16 @@ type Outcome = {
 	guidance: string;
 };
 type Part<S extends string> = { state: S; reason?: string; snapshot: unknown };
-type ProxyPart = Part<RouteInspection["proxy"]> & { hostId?: number };
+type ProxyPart = Part<RouteInspection["proxy"]> & {
+	hostId?: number;
+	/** Caddy: the server a route goes to, and the Etag of the apps as read. */
+	server?: string;
+	etag?: string;
+	/** Caddy: the id of the route that is there, which each attempt makes anew. */
+	routeId?: string;
+	/** Caddy: the saved connection does not show what the endpoint shows. */
+	split?: true;
+};
 
 const record = (value: unknown): Record<string, unknown> =>
 	value && typeof value === "object" && !Array.isArray(value)
@@ -137,7 +163,31 @@ function validate(spec: RouteSpec) {
 		positiveId(spec.proxy.accessListId, "Access list");
 		positiveId(spec.proxy.certificateId, "Certificate");
 	}
-	return { dnsOrigin, proxyOrigin };
+	let caddyOrigin: string | undefined;
+	if (spec.caddy) {
+		const { config } = spec.caddy;
+		if (spec.proxy || config?.driver !== "caddy" || !config.token)
+			throw new ProviderError(
+				400,
+				"Proxy must be one Caddy admin endpoint with a token",
+			);
+		caddyOrigin = validateProviderOrigin("caddy", config.baseUrl);
+		// The token and the route travel only where the certificate was checked.
+		if (!caddyOrigin.startsWith("https://"))
+			throw new ProviderError(400, "Caddy admin endpoint must use HTTPS");
+		const savedOrigin = connectionOrigin(
+			"caddy",
+			text(spec.caddy.saved),
+			spec.caddy.pin,
+		);
+		if (savedOrigin === caddyOrigin)
+			throw new ProviderError(
+				400,
+				"The saved Caddy connection must be an origin of its own",
+			);
+		return { dnsOrigin, proxyOrigin, caddyOrigin, savedOrigin };
+	}
+	return { dnsOrigin, proxyOrigin, caddyOrigin, savedOrigin: undefined };
 }
 
 // ---------------------------------------------------------------- Technitium
@@ -528,6 +578,556 @@ async function readProxy(
 	);
 }
 
+// --------------------------------------------------------------------- Caddy
+
+const CADDY_APPS = "/config/apps";
+const LAN_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+/** Caddy's own strong Etag for that path: the path and a hash of what it holds. */
+const CADDY_ETAG = /^"\/config\/apps [0-9a-f]{1,64}"$/;
+const CADDY_NAME = /^[\w-]{1,64}$/;
+/** The id every attempt gives its route: random, so only that attempt's route carries it. */
+const CADDY_ROUTE_ID = /^ancharr-route-[0-9a-f]{32}$/;
+
+/**
+ * The one route Ancharr adds. It takes every request for this exact name and ends it there:
+ * private client addresses go to the one fixed upstream, every other client gets 403, and no
+ * later route is reached.
+ */
+const caddyRoute = (spec: RouteSpec) => ({
+	match: [{ host: [spec.fqdn] }],
+	handle: [
+		{
+			handler: "subroute",
+			routes: [
+				{
+					match: [{ remote_ip: { ranges: LAN_RANGES } }],
+					handle: [
+						{
+							handler: "reverse_proxy",
+							upstreams: [
+								{ dial: `${spec.upstream.ip}:${spec.upstream.port}` },
+							],
+						},
+					],
+					terminal: true,
+				},
+				{
+					handle: [{ handler: "static_response", status_code: 403 }],
+					terminal: true,
+				},
+			],
+		},
+	],
+	terminal: true,
+});
+
+/** Readable, but not something a route can safely be added to: reported as a conflict. */
+class CaddyUnsupported extends Error {}
+const unsupported = (reason: string): never => {
+	throw new CaddyUnsupported(reason);
+};
+
+/** Fail closed: a part of Caddy's config that is not the documented shape is never read as empty. */
+function plain(value: unknown, what: string): Record<string, unknown> {
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw malformed(what);
+	return value as Record<string, unknown>;
+}
+function strings(value: unknown, what: string): string[] {
+	const items = strictList(value, what);
+	if (!items.every((item) => typeof item === "string")) throw malformed(what);
+	return items as string[];
+}
+/** A list that may be left out, and is a list when it is there. */
+const optionalList = (value: unknown, what: string): unknown[] =>
+	value === undefined ? [] : strictList(value, what);
+
+/** Matchers that can name a host without a host list, so nothing shows which names they take. */
+const OPAQUE_MATCHERS = [
+	"expression",
+	"header",
+	"header_regexp",
+	"not",
+	"vars",
+	"vars_regexp",
+];
+
+/**
+ * Reads a route list strictly, with the routes nested in its handlers, and says whether a route
+ * in it could answer for the name. gated: the list sits beneath a route that only other names
+ * reach, so only its shape is read.
+ */
+function caddyRoutesName(
+	routes: unknown,
+	fqdn: string,
+	gated: boolean,
+	depth = 0,
+): boolean {
+	if (depth > 8) throw malformed("Caddy route nesting");
+	let named = false;
+	for (const value of strictList(routes, "Caddy routes")) {
+		const route = plain(value, "Caddy route");
+		const sets = optionalList(route.match, "Caddy matchers");
+		let childGated = gated || sets.length > 0;
+		if (!gated && sets.length === 0) named = true;
+		for (const set of sets) {
+			const matcher = plain(set, "Caddy matcher");
+			const hosts =
+				matcher.host === undefined
+					? []
+					: strings(matcher.host, "Caddy host matcher");
+			if (gated) continue;
+			if (OPAQUE_MATCHERS.some((key) => key in matcher))
+				unsupported(
+					"Caddy has a route whose matcher can name any host, so Ancharr cannot tell that the name is free",
+				);
+			if (
+				hosts.length === 0 ||
+				hosts.some((host) => caddyHostCovers(host, fqdn))
+			) {
+				named = true;
+				childGated = false;
+			}
+		}
+		if (caddyHandlersName(route.handle, fqdn, childGated, depth)) named = true;
+	}
+	return named;
+}
+
+/** A placeholder cannot be proven to be another name. */
+const caddyHostCovers = (host: string, fqdn: string) =>
+	host.includes("{") || serverNameCovers(host, fqdn);
+
+function caddyHandlersName(
+	handlers: unknown,
+	fqdn: string,
+	gated: boolean,
+	depth: number,
+): boolean {
+	let named = false;
+	for (const value of optionalList(handlers, "Caddy handlers")) {
+		const handler = plain(value, "Caddy handler");
+		if (typeof handler.handler !== "string") throw malformed("Caddy handler");
+		if (handler.handler === "invoke")
+			unsupported(
+				"Caddy has a route that invokes a named route, which Ancharr does not follow",
+			);
+		// Whatever a handler holds, a "routes" in it is a route list.
+		const walk = (inner: unknown) => {
+			if (Array.isArray(inner)) for (const item of inner) walk(item);
+			else if (inner && typeof inner === "object")
+				for (const [key, item] of Object.entries(inner))
+					if (key !== "routes") walk(item);
+					else if (caddyRoutesName(item, fqdn, gated, depth + 1)) named = true;
+		};
+		walk(handler);
+	}
+	return named;
+}
+
+/** One listener address as Caddy writes it: [network/]host:port[-port]. Null for anything else. */
+function caddyListener(address: string) {
+	const match =
+		/^(?:([a-z0-9]+)\/)?(\[[0-9a-f:.]*\]|[^\s:/[\]]*):(\d{1,5})(?:-(\d{1,5}))?$/i.exec(
+			address,
+		);
+	if (!match) return null;
+	const from = Number(match[3]);
+	return {
+		network: (match[1] ?? "tcp").toLowerCase(),
+		host: match[2].toLowerCase(),
+		from,
+		to: match[4] === undefined ? from : Number(match[4]),
+	};
+}
+
+/** Caddy's own rule for a policy subject: the name, or the name with its first labels as "*". */
+function caddySubjectIs(subject: string, fqdn: string): boolean {
+	const labels = fqdn.split(".");
+	return (
+		subject === fqdn ||
+		labels.some(
+			(_, i) =>
+				[...labels.slice(0, i + 1).fill("*"), ...labels.slice(i + 1)].join(
+					".",
+				) === subject,
+		)
+	);
+}
+
+/**
+ * Who would issue the name's certificate. Caddy applies the first policy whose subjects match,
+ * and without one asks a public authority, which publishes the name. Only what decides this is
+ * kept: a policy can hold the key of a DNS or certificate service.
+ */
+function caddyIssuer(apps: Record<string, unknown>, fqdn: string) {
+	const tls = apps.tls == null ? {} : plain(apps.tls, "Caddy TLS app");
+	const automation =
+		tls.automation == null
+			? {}
+			: plain(tls.automation, "Caddy certificate automation");
+	const policies =
+		automation.policies == null
+			? []
+			: strictList(automation.policies, "Caddy certificate policies");
+	for (const [index, value] of policies.entries()) {
+		const policy = plain(value, "Caddy certificate policy");
+		if ("subjects_raw" in policy)
+			unsupported(
+				"A Caddy certificate policy names its subjects in a way Ancharr cannot read",
+			);
+		const subjects = (
+			policy.subjects === undefined
+				? []
+				: strings(policy.subjects, "Caddy certificate policy subjects")
+		).map((subject) => subject.toLowerCase());
+		if (
+			subjects.length > 0 &&
+			!subjects.some((subject) => caddySubjectIs(subject, fqdn))
+		) {
+			if (subjects.some((subject) => caddyHostCovers(subject, fqdn)))
+				unsupported(
+					`A Caddy certificate policy may or may not apply to ${fqdn}, so who issues its certificate cannot be told`,
+				);
+			continue;
+		}
+		const issuers = optionalList(
+			policy.issuers,
+			"Caddy certificate issuers",
+		).map((issuer) => {
+			const { module } = plain(issuer, "Caddy certificate issuer");
+			if (typeof module !== "string")
+				throw malformed("Caddy certificate issuer");
+			return module;
+		});
+		for (const key of ["get_certificate", "managers"])
+			if (optionalList(policy[key], "Caddy certificate managers").length > 0)
+				unsupported(
+					`Caddy fetches the certificate of ${fqdn} from a certificate manager, which Ancharr cannot check`,
+				);
+		return {
+			policy: index,
+			subjects,
+			issuers,
+			local:
+				issuers.length > 0 && issuers.every((module) => module === "internal"),
+		};
+	}
+	return null;
+}
+
+/** What a Caddy server on port 443 may not have: each makes the new route more than it says. */
+const UNPROVABLE_SERVER_KEYS: Record<string, string> = {
+	automatic_https: "changes how certificates are handled",
+	errors: "has error routes that would also answer for the name",
+	listener_wrappers: "takes client addresses from a listener wrapper",
+	named_routes: "has named routes",
+	packet_conn_wrappers: "rewrites packet connection peer addresses",
+	tls_connection_policies: "has TLS connection policies Ancharr cannot inspect",
+	trusted_proxies:
+		"trusts proxies, so a client address is not the client's own",
+};
+
+/** The state of the route in Caddy's apps as read, from nothing but that one answer. */
+function caddyState(
+	spec: RouteSpec,
+	apps: Record<string, unknown>,
+	etag: string,
+): ProxyPart {
+	if (!CADDY_ETAG.test(etag))
+		unsupported(
+			"The Caddy admin endpoint returned no strong Etag for its apps, so a change cannot be bound to what was read",
+		);
+	const http = plain(apps.http, "Caddy HTTP app");
+	if (http.http_port === 443) unsupported("Caddy's HTTP port must not be 443");
+	if (http.https_port !== undefined && http.https_port !== 443)
+		unsupported("Caddy's HTTPS port is not 443");
+	const servers = plain(http.servers, "Caddy servers");
+	const names = Object.keys(servers).sort();
+	if (!names.every((name) => CADDY_NAME.test(name)))
+		unsupported("Caddy has a server whose name Ancharr cannot address safely");
+
+	const wanted = stable(caddyRoute(spec));
+	const users: { server: string; own: boolean }[] = [];
+	const https: string[] = [];
+	let open = true;
+	let routeId: string | undefined;
+	for (const name of names) {
+		const server = plain(servers[name], "Caddy server");
+		const listeners = strings(server.listen, "Caddy listen list").map(
+			(address) =>
+				caddyListener(address) ??
+				unsupported("Caddy has a listener address Ancharr cannot read"),
+		);
+		if (!listeners.some(({ from, to }) => from <= 443 && 443 <= to)) {
+			// On another port the name may not be in use at all, on any route Caddy could run.
+			const lists = [
+				server.routes ?? [],
+				...Object.values(
+					server.named_routes === undefined
+						? {}
+						: plain(server.named_routes, "Caddy named routes"),
+				).map((route) => [route]),
+				...(server.errors === undefined
+					? []
+					: [plain(server.errors, "Caddy error routes").routes ?? []]),
+			];
+			if (
+				lists
+					.map((list) => caddyRoutesName(list, spec.fqdn, false))
+					.some(Boolean)
+			)
+				users.push({ server: name, own: false });
+			continue;
+		}
+		https.push(name);
+		if (https.length > 1) continue;
+		for (const [key, why] of Object.entries(UNPROVABLE_SERVER_KEYS))
+			if (server[key] !== undefined)
+				unsupported(
+					`Caddy server ${name} ${why}, so a route limited to private addresses cannot be proven there`,
+				);
+		if (
+			!listeners.every(
+				({ network, host, from, to }) =>
+					network === "tcp" &&
+					from === 443 &&
+					to === 443 &&
+					["", "0.0.0.0", "[::]", spec.recordIp].includes(host),
+			)
+		)
+			unsupported(
+				`Caddy server ${name} must listen only on TCP port 443, on every address or on ${spec.recordIp}`,
+			);
+		if (server.routes === undefined)
+			unsupported(`Caddy server ${name} has no route list to add to`);
+		for (const value of strictList(server.routes, "Caddy routes")) {
+			const route = plain(value, "Caddy route");
+			const hosts = optionalList(route.match, "Caddy matchers").map((set) => {
+				const { host } = plain(set, "Caddy matcher");
+				return host === undefined ? [] : strings(host, "Caddy host matcher");
+			});
+			// Every way into a route must name its hosts, or the route answers every name.
+			if (hosts.length === 0 || hosts.some((list) => list.length === 0))
+				open = false;
+			if (hosts.flat().some((host) => caddyHostCovers(host, spec.fqdn))) {
+				const { "@id": id, ...rest } = route;
+				const own =
+					typeof id === "string" &&
+					CADDY_ROUTE_ID.test(id) &&
+					stable(rest) === wanted;
+				if (own) routeId = id;
+				users.push({ server: name, own });
+			}
+			// Beneath a route for other names nothing is reached by this one: only its shape is read.
+			caddyHandlersName(route.handle, spec.fqdn, true, 0);
+		}
+	}
+	const [server] = https;
+	if (https.length !== 1)
+		unsupported("Caddy must have exactly one server that listens on port 443");
+	const issuer = caddyIssuer(apps, spec.fqdn);
+
+	const snapshot = { server, open, users, issuer };
+	const conflict = (reason: string): ProxyPart => ({
+		state: "conflict",
+		reason,
+		snapshot,
+	});
+	// A route already there counts as this one only where a new one could be added safely too.
+	if (!open)
+		return conflict(
+			`Caddy server ${server} has a route that answers every name, so a route for ${spec.fqdn} is not safe there`,
+		);
+	if (!issuer?.local)
+		return conflict(
+			`Caddy has no certificate policy that issues ${spec.fqdn} from its own local authority only; no certificate is requested from a public authority`,
+		);
+	if (users.length === 1 && users[0].own && users[0].server === server)
+		return { state: "matching", snapshot, server, etag, routeId };
+	if (users.length > 0)
+		return conflict(
+			`${spec.fqdn} is already served by Caddy (${[...new Set(users.map((user) => user.server))].join(", ")}); nothing will be overwritten`,
+		);
+	return { state: "create", snapshot, server, etag };
+}
+
+interface CaddySession {
+	/** GET /config/apps, the one read: its Etag then covers the servers and the certificate policies. */
+	read: (onHeaders: (headers: Headers) => void) => Promise<unknown>;
+	/** The servers as the saved, read-only connection shows them. It is never sent the key. */
+	shown: () => Promise<unknown>;
+	append: (server: string, etag: string, route: unknown) => Promise<void>;
+}
+
+/**
+ * Reads use a GET-only transport and the one write a POST-only one. The key goes out only after
+ * the endpoint has answered a missing and a wrong key with 401 and a Bearer challenge, for the
+ * read and for a change. An address that refuses everyone for another reason never sees it.
+ * Then a change bound to a state Caddy is not in must come back as 412 from Caddy itself: the
+ * key decides on changes too, and If-Match is passed on. The change asked for names a server
+ * that does not exist, so nothing changes wherever it ends up.
+ */
+function caddySession(
+	config: ProviderConfig,
+	origin: string,
+	saved: string,
+	fetchImpl?: typeof fetch,
+): CaddySession {
+	const send = fetchImpl ?? fetch;
+	const mirror = createProviderRequest(saved, {
+		fetchImpl,
+		allowedMethods: ["GET"],
+	});
+	const key = `Bearer ${config.token}`;
+	const nowhere = `${CADDY_APPS}/http/servers/ancharr-probe-${randomBytes(8).toString("hex")}/routes`;
+	const get = createProviderRequest(origin, {
+		fetchImpl,
+		allowedMethods: ["GET"],
+	});
+	const post = createProviderRequest(origin, {
+		allowedMethods: ["POST"],
+		// Caddy answers an accepted change with an empty body, which is not JSON.
+		fetchImpl: async (input, init) => {
+			const reply = await send(input, init);
+			if (!reply.ok) return reply;
+			await reply.body?.cancel();
+			return new Response("null");
+		},
+	});
+	const probe = async (method: "GET" | "POST", authorization?: string) => {
+		let seen: { status: number; challenge: string } | undefined;
+		await createProviderRequest(origin, {
+			allowedMethods: [method],
+			fetchImpl: async (input, init) => {
+				const reply = await send(input, init);
+				seen = {
+					status: reply.status,
+					challenge: reply.headers.get("www-authenticate") ?? "",
+				};
+				return reply;
+			},
+		})(method === "GET" ? CADDY_APPS : nowhere, {
+			method,
+			headers: {
+				...(authorization && { Authorization: authorization }),
+				...(method === "POST" && {
+					"Content-Type": "application/json",
+					"If-Match": `"${CADDY_APPS} ${"0".repeat(16)}"`,
+				}),
+			},
+			body: method === "POST" ? "[]" : undefined,
+		}).catch(() => undefined);
+		return seen;
+	};
+	const prove = async () => {
+		for (const method of ["GET", "POST"] as const)
+			for (const authorization of [
+				undefined,
+				`Bearer ${randomBytes(32).toString("base64url")}`,
+			]) {
+				const seen = await probe(method, authorization);
+				if (seen?.status !== 401 || !/^bearer\b/i.test(seen.challenge))
+					throw new ProviderError(
+						502,
+						"Caddy admin endpoint must answer a missing or wrong key with HTTP 401 and a Bearer challenge, for reads and for changes",
+					);
+			}
+		if ((await probe("POST", key))?.status !== 412)
+			throw new ProviderError(
+				502,
+				"Caddy admin endpoint must pass If-Match on to Caddy, which refuses a change bound to another state with HTTP 412",
+			);
+	};
+	let proven: Promise<void> | undefined;
+	const authenticated = () => {
+		proven ??= prove();
+		return proven;
+	};
+	return {
+		read: async (onHeaders) => {
+			await authenticated();
+			return get(CADDY_APPS, { headers: { Authorization: key }, onHeaders });
+		},
+		shown: () => mirror(`${CADDY_APPS}/http/servers`),
+		// If-Match makes Caddy refuse the change unless its apps are exactly as last read.
+		append: async (server, etag, route) => {
+			await authenticated();
+			await post(`${CADDY_APPS}/http/servers/${server}/routes`, {
+				method: "POST",
+				headers: {
+					Authorization: key,
+					"Content-Type": "application/json",
+					"If-Match": etag,
+				},
+				body: JSON.stringify(route),
+			});
+		},
+	};
+}
+
+function caddyHasRouteId(value: unknown, routeId: string, depth = 0): boolean {
+	if (depth > 32) throw malformed("Caddy config nesting");
+	if (Array.isArray(value))
+		return value.some((item) => caddyHasRouteId(item, routeId, depth + 1));
+	if (!value || typeof value !== "object") return false;
+	const object = value as Record<string, unknown>;
+	if (object["@id"] === routeId) return true;
+	return Object.values(object).some((item) =>
+		caddyHasRouteId(item, routeId, depth + 1),
+	);
+}
+
+async function readCaddy(
+	spec: RouteSpec,
+	caddy: CaddySession,
+	attemptId?: string,
+): Promise<ProxyPart> {
+	const refused = (reason: string, routeId?: string): ProxyPart => ({
+		state: "conflict",
+		reason,
+		snapshot: { unsupported: reason },
+		...(routeId && { routeId }),
+	});
+	if (spec.upstream.scheme !== "http")
+		return refused("Caddy routes are supported for plain HTTP upstreams only");
+	let etag = "";
+	const apps = plain(
+		await caddy.read((headers) => {
+			etag = headers.get("etag") ?? "";
+		}),
+		"Caddy apps",
+	);
+	const routeId =
+		attemptId && caddyHasRouteId(apps, attemptId) ? attemptId : undefined;
+	const servers = plain(
+		plain(apps.http, "Caddy HTTP app").servers,
+		"Caddy servers",
+	);
+	// A cross-check that can only refuse. The endpoint alone decides and is written to: the owner
+	// declared it for this saved connection, and no reading proves that both reach one Caddy.
+	const shown = plain(
+		await caddy.shown(),
+		"Caddy servers of the saved connection",
+	);
+	if (stable(shown) !== stable(servers))
+		return {
+			...refused(
+				"The Caddy admin endpoint does not show the same servers as the saved Caddy connection it was declared for",
+				routeId,
+			),
+			split: true,
+		};
+	try {
+		const state = caddyState(spec, apps, etag);
+		return routeId ? { ...state, routeId } : state;
+	} catch (error) {
+		if (error instanceof CaddyUnsupported)
+			return refused(error.message, routeId);
+		throw error;
+	}
+}
+
 // ----------------------------------------------------------------- Inspect
 
 function connect(spec: RouteSpec, fetchImpl?: typeof fetch) {
@@ -546,6 +1146,15 @@ function connect(spec: RouteSpec, fetchImpl?: typeof fetch) {
 			spec.proxy && origins.proxyOrigin
 				? npmSession(spec.proxy.config, origins.proxyOrigin, fetchImpl)
 				: undefined,
+		caddy:
+			spec.caddy && origins.caddyOrigin && origins.savedOrigin
+				? caddySession(
+						spec.caddy.config,
+						origins.caddyOrigin,
+						origins.savedOrigin,
+						fetchImpl,
+					)
+				: undefined,
 	};
 }
 type Connection = ReturnType<typeof connect>;
@@ -554,7 +1163,9 @@ async function observe(spec: RouteSpec, link: Connection) {
 	const dns = await readDns(spec, link.dnsRead);
 	const proxy: ProxyPart = link.npm
 		? await readProxy(spec, link.npm, Date.now())
-		: { state: "off", snapshot: null };
+		: link.caddy
+			? await readCaddy(spec, link.caddy)
+			: { state: "off", snapshot: null };
 	const intent = {
 		zone: spec.zone,
 		fqdn: spec.fqdn,
@@ -582,7 +1193,7 @@ async function observe(spec: RouteSpec, link: Connection) {
 	return { inspection, dns, proxy };
 }
 
-/** Read-only: Technitium GETs plus NPM token auth and GETs. Never writes to either provider. */
+/** Read-only: Technitium GETs plus NPM token auth and GETs, or Caddy GETs. Never writes to a provider. */
 export async function inspectRouteProviders(
 	spec: RouteSpec,
 	fetchImpl?: typeof fetch,
@@ -715,12 +1326,16 @@ export function npmDefaults(
 
 // ------------------------------------------------------------------- Apply
 
-/** A definite refusal means the provider answered "no"; anything else may have landed. */
+/**
+ * A definite refusal means the provider answered "no"; anything else may have landed. A request
+ * timeout (408) is no such answer: whoever sent it gave up waiting, and says nothing about what
+ * became of the change.
+ */
 const definite = (error: unknown) =>
 	error instanceof ProviderError &&
 	(error.status === 400 ||
 		error.status === 409 ||
-		/HTTP 4\d\d$/.test(error.message));
+		(/HTTP 4\d\d$/.test(error.message) && !error.message.endsWith("HTTP 408")));
 
 async function safeRead<T>(read: () => Promise<T>): Promise<T | undefined> {
 	try {
@@ -745,7 +1360,8 @@ export async function applyRouteProviders(
 		status: "failed",
 		guidance,
 	});
-	const untouched = "Nothing was changed on Technitium or NGINX Proxy Manager.";
+	const proxyName = spec.caddy ? "Caddy" : "NGINX Proxy Manager";
+	const untouched = `Nothing was changed on Technitium or ${proxyName}.`;
 	const done: string[] = [];
 
 	step("recheck", "running");
@@ -783,12 +1399,20 @@ export async function applyRouteProviders(
 	const npm = link.npm;
 	let hostId = current.proxy.hostId;
 
+	/** The id of the Caddy route this attempt writes, if it writes one. No other route has it. */
+	const routeId = `ancharr-route-${randomBytes(16).toString("hex")}`;
+	let wroteRoute = false;
+
 	/** Success is only reported after both sides are re-read and still match together. */
 	const finish = async (): Promise<Outcome> => {
 		const final = await safeRead(() => observe(spec, link));
 		const proxyOk = proxy
 			? final?.proxy.state === "matching" && final.proxy.hostId === hostId
-			: final?.proxy.state === "off";
+			: spec.caddy
+				? final?.proxy.state === "matching" &&
+					final.proxy.server === current.proxy.server &&
+					(!wroteRoute || final.proxy.routeId === routeId)
+				: final?.proxy.state === "off";
 		if (final?.dns.state === "matching" && proxyOk) {
 			step("verify", "succeeded");
 			return {
@@ -803,7 +1427,9 @@ export async function applyRouteProviders(
 		return {
 			status: "unverified",
 			guidance: [
-				`The final re-check of ${spec.fqdn} did not confirm the DNS record and proxy host together. Inspect Technitium zone ${spec.zone} and NGINX Proxy Manager Hosts > Proxy Hosts manually; nothing was retried or removed.`,
+				spec.caddy
+					? `The final re-check of ${spec.fqdn} did not confirm the DNS record and the Caddy route together. Inspect Technitium zone ${spec.zone} and Caddy's routes manually; nothing was retried or removed.`
+					: `The final re-check of ${spec.fqdn} did not confirm the DNS record and proxy host together. Inspect Technitium zone ${spec.zone} and NGINX Proxy Manager Hosts > Proxy Hosts manually; nothing was retried or removed.`,
 				...done,
 			].join(" "),
 		};
@@ -811,13 +1437,97 @@ export async function applyRouteProviders(
 	const notOurs =
 		"A matching entry seen afterwards does not prove this attempt created it, so do not delete anything unless you confirm this attempt created it.";
 
+	// A Caddy route comes before the DNS record: no name is made until the route has been read
+	// back from the endpoint under the id only this attempt uses, and the saved connection the
+	// endpoint was declared for shows the same servers.
+	const caddy = link.caddy;
+	if (spec.caddy && caddy) {
+		const server = current.proxy.server;
+		const caddyId = `caddy-route:${server}/${spec.fqdn}`;
+		if (now.proxy === "matching") step("proxy", "skipped", caddyId);
+		else {
+			const fresh = await safeRead(() => readCaddy(spec, caddy));
+			if (
+				!server ||
+				!fresh?.etag ||
+				fresh.state !== "create" ||
+				fresh.server !== server ||
+				stable(fresh.snapshot) !== stable(current.proxy.snapshot)
+			) {
+				step("proxy", "failed");
+				return failed(
+					`Caddy state changed or could not be re-read just before writing. ${untouched}`,
+				);
+			}
+			// Asked with nothing awaited before the write, so a refusal made meanwhile still stops it.
+			const stopped = spec.caddy.refused?.();
+			if (stopped) {
+				step("proxy", "failed");
+				return failed(`${stopped}. ${untouched}`);
+			}
+			step("proxy", "running");
+			let writeError: unknown;
+			let accepted = false;
+			try {
+				await caddy.append(server, fresh.etag, {
+					"@id": routeId,
+					...caddyRoute(spec),
+				});
+				accepted = true;
+			} catch (error) {
+				writeError = error;
+			}
+			const readback = await safeRead(() => readCaddy(spec, caddy, routeId));
+			const routeUndo = `delete only the Caddy route with @id ${routeId} (${spec.fqdn} to ${spec.upstream.ip}:${spec.upstream.port}) in server ${server}, on the Caddy the admin endpoint reaches`;
+			if (
+				accepted &&
+				readback?.state === "matching" &&
+				readback.server === server &&
+				readback.routeId === routeId
+			) {
+				wroteRoute = true;
+				step("proxy", "succeeded", caddyId);
+				done.push(`To undo the proxy change, ${routeUndo}.`);
+			} else if (accepted && readback?.split) {
+				// The endpoint took the route and the saved connection does not show the same.
+				step("proxy", "unverified", caddyId);
+				return {
+					status: "unverified",
+					guidance: `The Caddy admin endpoint accepted the route for ${spec.fqdn}, but the saved Caddy connection it was declared for does not show the same servers. Ancharr cannot tell why and created no DNS record. To undo, ${routeUndo}.`,
+				};
+			} else if (
+				definite(writeError) &&
+				readback &&
+				!readback.split &&
+				readback.routeId !== routeId
+			) {
+				// Caddy said no, and an exact @id search independent of route classification found nothing.
+				step("proxy", "failed");
+				return failed(
+					`Caddy refused the route for ${spec.fqdn}, as it does when its configuration is no longer what was read; no route was created. ${untouched}`,
+				);
+			} else {
+				step("proxy", "unverified");
+				return {
+					status: "unverified",
+					guidance: `The Caddy write for ${spec.fqdn} could not be confirmed and was not retried. Look in Caddy for a route with @id ${routeId}, which only this attempt used, before trying again. No DNS change was attempted.`,
+				};
+			}
+		}
+	}
+	/** What stands before the DNS write: nothing, or the Caddy route this attempt just added. */
+	const sofar = () =>
+		done.length
+			? `The Caddy route was created and left in place. ${done.join(" ")}`
+			: untouched;
+
 	if (now.dns === "matching") step("dns", "skipped", dnsId);
 	else {
 		const fresh = await safeRead(() => readDns(spec, link.dnsRead));
 		if (!fresh || stable(fresh.snapshot) !== stable(current.dns.snapshot)) {
 			step("dns", "failed");
 			return failed(
-				`DNS state changed or could not be re-read just before writing. ${untouched}`,
+				`DNS state changed or could not be re-read just before writing. ${sofar()}`,
 			);
 		}
 		step("dns", "running");
@@ -854,17 +1564,21 @@ export async function applyRouteProviders(
 		} else if (definite(writeError) && readback?.state === "create") {
 			step("dns", "failed");
 			return failed(
-				`Technitium rejected the A record for ${spec.fqdn}. ${untouched}`,
+				`Technitium rejected the A record for ${spec.fqdn}. ${sofar()}`,
 			);
 		} else {
 			step("dns", "unverified", dnsId);
 			return {
 				status: "unverified",
-				guidance: `The Technitium write for ${spec.fqdn} could not be confirmed and was not retried. Inspect Technitium zone ${spec.zone} for ${spec.fqdn} manually before trying again. ${notOurs} No proxy change was attempted.`,
+				guidance: `The Technitium write for ${spec.fqdn} could not be confirmed and was not retried. Inspect Technitium zone ${spec.zone} for ${spec.fqdn} manually before trying again. ${notOurs} ${done.length ? sofar() : "No proxy change was attempted."}`,
 			};
 		}
 	}
 
+	if (spec.caddy) return finish();
+	const partial = done.length
+		? ` The DNS record was created and left in place. ${dnsUndo}`
+		: "";
 	if (!proxy || !npm) {
 		step("proxy", "skipped");
 		return finish();
@@ -873,9 +1587,6 @@ export async function applyRouteProviders(
 		step("proxy", "skipped", `npm-proxy-host:${hostId}`);
 		return finish();
 	}
-	const partial = done.length
-		? ` The DNS record was created and left in place. ${dnsUndo}`
-		: "";
 
 	const fresh = await safeRead(() => readProxy(spec, npm, Date.now()));
 	if (

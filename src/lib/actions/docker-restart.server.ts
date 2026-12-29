@@ -6,6 +6,7 @@ import { jobSteps, jobs, providers as providersTable } from "#/db/schema";
 import {
 	DOCKER_RESTART_TOKEN_CONFLICT,
 	dockerRestartCredentialsConflict,
+	dockerRestartTokenConflict,
 } from "#/lib/adapters/docker-token.server";
 import { connectionOrigin } from "#/lib/adapters/pinned-fetch.server";
 import {
@@ -170,6 +171,16 @@ function restartConfig(required = false): RestartConfig | null {
 		throw new ActionFailure(
 			500,
 			"ANCHARR_DOCKER_RESTART_TOKEN must be a bearer token of at least 32 characters",
+		);
+	const caddyToken = process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim();
+	if (
+		caddyToken &&
+		(dockerRestartTokenConflict(caddyToken, token) ||
+			dockerRestartTokenConflict(token, caddyToken))
+	)
+		throw new ActionFailure(
+			409,
+			"ANCHARR_DOCKER_RESTART_TOKEN must differ from ANCHARR_CADDY_ROUTE_TOKEN",
 		);
 	const savedConflict = savedDockerRestartCredentialConflict(token);
 	if (savedConflict) throw new ActionFailure(409, savedConflict);

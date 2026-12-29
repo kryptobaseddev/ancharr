@@ -15,6 +15,7 @@ import { ShortcutHelp, WorkspaceHotkeys } from "./workspace-hotkeys";
 const runtime = vi.hoisted(() => ({
 	side: "server" as "server" | "client",
 	agent: undefined as string | undefined,
+	responseHeaders: new Headers(),
 }));
 // Start's build picks one side per bundle; here a test picks it.
 vi.mock("@tanstack/react-start", () => ({
@@ -28,6 +29,9 @@ vi.mock("@tanstack/react-start", () => ({
 vi.mock("@tanstack/react-start/server", () => ({
 	getRequestHeader: (name: string) =>
 		name === "user-agent" ? runtime.agent : undefined,
+	getResponseHeader: (name: string) => runtime.responseHeaders.get(name),
+	setResponseHeader: (name: string, value: string) =>
+		runtime.responseHeaders.set(name, value),
 }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -58,6 +62,7 @@ Object.defineProperty(globalThis, "navigator", {
 afterEach(() => {
 	document = documentShim();
 	Object.assign(globalThis, { document });
+	runtime.responseHeaders = new Headers();
 	HotkeyManager.resetInstance();
 	vi.restoreAllMocks();
 });
@@ -128,6 +133,54 @@ it.each([
 	expect(html).toContain("Search dashboard");
 	expect(html).toContain(label);
 	registration.unregister();
+});
+
+it("separates incompatible User-Agent HTML variants without replacing response policy", () => {
+	runtime.side = "server";
+	runtime.responseHeaders = new Headers({
+		Vary: "Accept-Encoding",
+		"Cache-Control": "public, max-age=60",
+		"Content-Security-Policy": "frame-ancestors 'none'",
+	});
+	const render = (agent: string) => {
+		runtime.agent = agent;
+		const registration = HotkeyManager.getInstance().register(
+			"Mod+K",
+			() => undefined,
+			{ meta: { name: "Search dashboard" } },
+		);
+		const html = renderToStaticMarkup(
+			<HotkeysProvider defaultOptions={{ platform: hotkeysPlatform() }}>
+				<ShortcutHelp />
+			</HotkeysProvider>,
+		);
+		registration.unregister();
+		return html;
+	};
+	const mac = render("Mac OS X");
+	const windows = render("Windows NT 10.0");
+	expect(mac).toContain("⌘");
+	expect(windows).toContain("Ctrl+K");
+	expect(mac).not.toBe(windows);
+	expect(runtime.responseHeaders.get("Vary")).toBe(
+		"Accept-Encoding, User-Agent",
+	);
+	expect(runtime.responseHeaders.get("Cache-Control")).toBe(
+		"public, max-age=60",
+	);
+	expect(runtime.responseHeaders.get("Content-Security-Policy")).toBe(
+		"frame-ancestors 'none'",
+	);
+});
+
+it.each([
+	"Accept-Encoding, user-agent",
+	"*",
+])("keeps the existing Vary policy %s intact", (vary) => {
+	runtime.side = "server";
+	runtime.responseHeaders = new Headers({ Vary: vary });
+	hotkeysPlatform();
+	expect(runtime.responseHeaders.get("Vary")).toBe(vary);
 });
 
 it("hydrates with the platform the server rendered, not the browser's own", async () => {

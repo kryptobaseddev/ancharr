@@ -75,7 +75,10 @@ function syntheticDocker() {
 				ExitCode: 0,
 				Health: { Status: "healthy" },
 			},
-			Config: { Image: "jellyfin/jellyfin:latest" },
+			Config: {
+				Image: "jellyfin/jellyfin:latest",
+				Env: ["API_TOKEN=synthetic-container-secret-do-not-return"],
+			},
 			RestartCount: 0,
 		},
 		postStatus: 204,
@@ -355,6 +358,9 @@ it("binds admin approval to the exact ID and observed state, then performs one v
 	).toBe(403);
 	const job = await proposedJob(t.propose(deps));
 	expect(job.status).toBe("pending");
+	expect(JSON.stringify(job)).not.toContain(
+		"synthetic-container-secret-do-not-return",
+	);
 	expect(job.input).toMatchObject({
 		providerId: "dock-1",
 		containerId: FULL_CONTAINER,
@@ -376,6 +382,9 @@ it("binds admin approval to the exact ID and observed state, then performs one v
 	const approved = await t.approve(job, deps);
 	expect(approved.status).toBe(200);
 	const finished = ((await approved.json()) as { job: TestJob }).job;
+	expect(JSON.stringify(finished)).not.toContain(
+		"synthetic-container-secret-do-not-return",
+	);
 	expect(finished.status).toBe("succeeded");
 	expect(finished.result).toMatchObject({
 		outcome: "succeeded",
@@ -803,6 +812,26 @@ it("contacts nothing while certificate checks are turned off for the server", as
 	const t = await setup();
 	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
 	await expectNotConfigured(t, 500);
+});
+
+it("refuses a restart key reused by the Caddy route endpoint", async () => {
+	const t = await setup();
+	const lab = syntheticDocker();
+	const job = await proposedJob(t.propose(lab));
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", RESTART_TOKEN);
+	expect(t.restart.dockerRestartAvailable()).toBe(false);
+	lab.dockerFetch.mockClear();
+	lab.restartFetch.mockClear();
+	for (const refused of [await t.propose(lab), await t.approve(job, lab)]) {
+		expect(refused.status).toBe(409);
+		const body = await refused.text();
+		expect(body).toContain(
+			"ANCHARR_DOCKER_RESTART_TOKEN must differ from ANCHARR_CADDY_ROUTE_TOKEN",
+		);
+		expect(body).not.toContain(RESTART_TOKEN);
+	}
+	expect(lab.dockerFetch).not.toHaveBeenCalled();
+	expect(lab.restartFetch).not.toHaveBeenCalled();
 });
 
 it.each([

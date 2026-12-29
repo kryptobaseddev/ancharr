@@ -166,6 +166,8 @@ async function review(providers: Provider[] = [], label = device.label) {
 				onCheck={onCheck}
 				onSaved={onSaved}
 				onView={() => undefined}
+				onOverview={() => undefined}
+				onCancel={() => undefined}
 				onUnauthorized={onUnauthorized}
 			/>,
 		);

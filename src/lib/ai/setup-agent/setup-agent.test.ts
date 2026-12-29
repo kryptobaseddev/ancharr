@@ -1911,6 +1911,7 @@ it("reuses an answer the owner gave in an earlier run instead of asking again", 
 it("approves the external plan only as previewed and included, with server picks, owner choices and typed device names", async () => {
 	const h = await hub();
 	vi.stubEnv("ANCHARR_TAILSCALE_TAGGING", "true");
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", "tskey-fixture-write-000");
 	const { saveProvider } = await import("#/lib/adapters/registry.server");
 	const { db } = await import("#/db");
 	const { providers } = await import("#/db/schema");
@@ -4777,12 +4778,11 @@ it("asks for no key when a service that needs none refuses a read", async () => 
 	).toEqual([]);
 });
 
-it("refuses sealing ANCHARR_DOCKER_RESTART_TOKEN into a Docker setup credential slot", async () => {
+it("refuses sealing privileged server tokens into a Docker setup credential slot", async () => {
 	const h = await hub();
 	const run = h.newRun();
-	const restartToken = "synthetic-setup-restart-key-".padEnd(44, "w");
+	const privilegedToken = "synthetic-setup-restart-key-".padEnd(44, "w");
 	const distinctToken = "synthetic-setup-read-key-".padEnd(44, "r");
-	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", restartToken);
 	const { item: work } = h.store.upsertWork(
 		run.id,
 		"docker:192.168.10.20:2377",
@@ -4796,23 +4796,30 @@ it("refuses sealing ANCHARR_DOCKER_RESTART_TOKEN into a Docker setup credential 
 			detail: {},
 		},
 	);
-	const slotId = h.credentials.requestCredentialSlot({
-		runId: run.id,
-		workId: work.id,
-		questionId: null,
-		driver: "docker",
-		baseUrl: "http://192.168.10.20:2377",
-		tlsKeySha256: null,
-	});
-	expect(() =>
-		h.credentials.fillCredential(run.id, slotId, {
-			token: `Bearer ${restartToken}==`,
-		}),
-	).toThrow(/must differ/);
-	expect(h.store.readCredentialSlot(slotId)?.filled).toBe(false);
-	expect(
-		h.credentials.fillCredential(run.id, slotId, { token: distinctToken }),
-	).toEqual({ reference: slotId });
+	for (const variable of [
+		"ANCHARR_DOCKER_RESTART_TOKEN",
+		"ANCHARR_CADDY_ROUTE_TOKEN",
+	] as const) {
+		vi.stubEnv(variable, privilegedToken);
+		const slotId = h.credentials.requestCredentialSlot({
+			runId: run.id,
+			workId: work.id,
+			questionId: null,
+			driver: "docker",
+			baseUrl: "http://192.168.10.20:2377",
+			tlsKeySha256: null,
+		});
+		expect(() =>
+			h.credentials.fillCredential(run.id, slotId, {
+				token: `Bearer ${privilegedToken}==`,
+			}),
+		).toThrow(/must differ/);
+		expect(h.store.readCredentialSlot(slotId)?.filled).toBe(false);
+		vi.stubEnv(variable, undefined);
+		expect(
+			h.credentials.fillCredential(run.id, slotId, { token: distinctToken }),
+		).toEqual({ reference: slotId });
+	}
 });
 
 it("T207: reruns cleanly after whole-run undo, scrubs setup_credentials rows, and never reports unpersisted writes", async () => {

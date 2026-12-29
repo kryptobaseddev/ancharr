@@ -630,5 +630,5 @@ it("counts the queue and requests of an app only when it reported them", () => {
 	expect(text).toContain("2 in queue · Checked 2 h ago");
 	expect(text).toContain("1 pending request · Checked 2 h ago");
 	expect(text).toContain("50+ in queue · Checked 2 h ago");
-	expect(text).toMatch(/Prowlarr Indexers · Media NAS Checked 2 h ago/);
+	expect(text).toMatch(/Prowlarr Indexers · Media NAS · Checked 2 h ago/);
 });

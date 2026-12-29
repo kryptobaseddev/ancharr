@@ -45,6 +45,7 @@ import {
 	scheduleIntervals,
 } from "#/lib/adapters/providers";
 import {
+	caddyRouteCredentialsConflict,
 	connectionKey,
 	connectionPin,
 	connectionPrint,
@@ -447,7 +448,9 @@ async function approveSave(
 		if (credential && needs.identity && !credential.identity)
 			throw new ActionFailure(400, "Enter the user name for this connection");
 		if (input.driver === "docker") {
-			const conflict = dockerRestartTokenConflict(credential?.token);
+			const conflict =
+				dockerRestartTokenConflict(credential?.token) ??
+				caddyRouteCredentialsConflict(credential ?? {});
 			if (conflict) throw new ActionFailure(409, conflict);
 		}
 		if (credential && !hasMasterKey())

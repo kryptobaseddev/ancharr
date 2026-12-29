@@ -64,6 +64,7 @@ function mount(
 	saved = providers,
 	createNodeMock: (element: ReactElement) => unknown = () => null,
 	failed = false,
+	canSave = true,
 ) {
 	act(() => {
 		tree = create(
@@ -74,7 +75,7 @@ function mount(
 					busy: false,
 					notice: "",
 					isAdmin: true,
-					canSave: true,
+					canSave,
 					signInOrigin: "https://hub.example.org",
 					userId: undefined,
 					providers: saved,
@@ -205,4 +206,148 @@ it("keeps the catalog closed when the saved connections could not be loaded", ()
 	const root = mount([], undefined, true);
 	expect(root.findByProps({ id: "connections-failed" })).toBeDefined();
 	expect(catalogOf(root).props.open).toBe(false);
+});
+
+const networkProviders: Provider[] = [
+	{
+		id: "prov-technitium",
+		name: "Primary Technitium",
+		driver: "technitium",
+		baseUrl: "http://192.0.2.10:5380",
+		updatedAt: checkedAt,
+		reading: { ok: true, checkedAt, detail: "3 zones.", items: [] },
+	},
+	{
+		id: "prov-caddy",
+		name: "Edge Caddy",
+		driver: "caddy",
+		baseUrl: "http://192.0.2.11:2019",
+		updatedAt: checkedAt,
+		reading: { ok: true, checkedAt, detail: "2 routes.", items: [] },
+	},
+	{
+		id: "prov-tailscale",
+		name: "Home Tailscale",
+		driver: "tailscale",
+		baseUrl: "https://api.tailscale.com",
+		updatedAt: checkedAt,
+		reading: { ok: true, checkedAt, detail: "4 nodes.", items: [] },
+	},
+];
+
+// Screen 28 (Adapter catalog) navigation.csv rows 157-159 route connected
+// Technitium DNS, Caddy, and Tailscale entries to #network (Screen 25 Network),
+// while separate Add controls retain add/config behavior with keyboard access.
+it("routes connected Technitium, Caddy and Tailscale entries to Network while keeping separate Add controls for PairForm", () => {
+	const root = mount(networkProviders);
+	const catalog = catalogOf(root);
+
+	for (const [label, savedName] of [
+		["Technitium DNS", "Primary Technitium"],
+		["Caddy", "Edge Caddy"],
+		["Tailscale", "Home Tailscale"],
+	]) {
+		const link = catalog.find(
+			(node) => node.type === "a" && text(node).includes(label),
+		);
+		expect(link.props.href).toBe("#network");
+		expect(link.props.tabIndex).toBeUndefined();
+		expect(link.props.onClick).toBeUndefined();
+		expect(text(link)).toContain("Connected");
+		// No nested interactive button inside the link.
+		expect(link.findAllByType("button")).toHaveLength(0);
+
+		const addButton = button(catalog, `Add ${label} connection`);
+		expect(addButton.props.type).toBe("button");
+		expect(addButton.props.disabled).toBe(false);
+		expect(addButton.props.tabIndex).toBeUndefined();
+
+		const savedCard = card(root, savedName);
+		const cardLink = savedCard.find(
+			(node) =>
+				node.type === "a" &&
+				node.props["aria-label"] === `Open Network for ${savedName}`,
+		);
+		expect(cardLink.props.href).toBe("#network");
+		expect(cardLink.props.tabIndex).toBeUndefined();
+		const folded = new Set(savedCard.findByType("details").findAll(() => true));
+		expect(folded.has(cardLink)).toBe(false);
+	}
+
+	// Separate Add connection button for a connected driver still opens PairForm in add mode,
+	// while Edit on the saved card still edits the existing provider.
+	for (const label of ["Technitium DNS", "Caddy", "Tailscale"]) {
+		const catalogNow = catalogOf(root);
+		act(() => button(catalogNow, `Add ${label} connection`).props.onClick());
+		expect(root.findByProps({ id: "connection-name" }).props.defaultValue).toBe(
+			label,
+		);
+		act(() => button(root, "Cancel").props.onClick());
+	}
+	act(() =>
+		button(
+			card(root, "Primary Technitium"),
+			"Edit Primary Technitium",
+		).props.onClick(),
+	);
+	expect(root.findByProps({ id: "connection-name" }).props.defaultValue).toBe(
+		"Primary Technitium",
+	);
+	act(() => button(root, "Cancel").props.onClick());
+});
+
+it("keeps unconnected Technitium, Caddy and Tailscale catalog entries as add/config buttons", () => {
+	const root = mount([]);
+	const catalog = catalogOf(root);
+	expect(catalog.findAllByType("a")).toHaveLength(0);
+
+	for (const label of ["Technitium DNS", "Caddy", "Tailscale"]) {
+		const catalogNow = catalogOf(root);
+		const addRow = catalogNow.find(
+			(node) => node.type === "button" && text(node).includes(label),
+		);
+		expect(addRow.props.type).toBe("button");
+		expect(addRow.props.disabled).toBe(false);
+		act(() => addRow.props.onClick());
+		expect(root.findByProps({ id: "connection-name" }).props.defaultValue).toBe(
+			label,
+		);
+		act(() => button(root, "Cancel").props.onClick());
+	}
+});
+
+it("preserves Network navigation when ANCHARR_MASTER_KEY is missing while disabling credentialed Add buttons", () => {
+	const noKey = mount(networkProviders, undefined, false, false);
+	const noKeyCatalog = catalogOf(noKey);
+	for (const label of ["Technitium DNS", "Caddy", "Tailscale"]) {
+		const link = noKeyCatalog.find(
+			(node) => node.type === "a" && text(node).includes(label),
+		);
+		expect(link.props.href).toBe("#network");
+	}
+	expect(
+		button(noKeyCatalog, "Add Technitium DNS connection").props.disabled,
+	).toBe(true);
+	expect(
+		button(noKeyCatalog, "Add Technitium DNS connection").props[
+			"aria-describedby"
+		],
+	).toBe("connections-key-note");
+	expect(button(noKeyCatalog, "Add Tailscale connection").props.disabled).toBe(
+		true,
+	);
+	expect(button(noKeyCatalog, "Add Caddy connection").props.disabled).toBe(
+		false,
+	);
+});
+
+it("does not render connected Network links in the catalog when loading saved connections failed", () => {
+	const failedRoot = mount(networkProviders, undefined, true);
+	const failedCatalog = catalogOf(failedRoot);
+	expect(failedCatalog.findAllByType("a")).toHaveLength(0);
+	const technitiumButton = failedCatalog.find(
+		(node) => node.type === "button" && text(node).includes("Technitium DNS"),
+	);
+	expect(technitiumButton.props.disabled).toBe(true);
+	expect(technitiumButton.props["aria-describedby"]).toBe("connections-failed");
 });

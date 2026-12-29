@@ -578,6 +578,37 @@ it("reads Tailscale nodes without any device write", async () => {
 	]);
 });
 
+it("refuses malformed Tailscale inventories and signals a capped inventory", async () => {
+	await expect(
+		read(
+			{ driver: "tailscale", token: secret },
+			{ "GET /api/v2/tailnet/-/devices?fields=all": {} },
+		).result,
+	).rejects.toMatchObject({ status: 502 });
+	await expect(
+		read(
+			{ driver: "tailscale", token: secret },
+			{ "GET /api/v2/tailnet/-/devices?fields=all": { devices: [{}] } },
+		).result,
+	).rejects.toMatchObject({ status: 502 });
+
+	const devices = Array.from({ length: 201 }, (_, i) => ({
+		nodeId: `n${i}`,
+		hostname: `node-${i}`,
+		authorized: true,
+	}));
+	const items = await read(
+		{ driver: "tailscale", token: secret },
+		{ "GET /api/v2/tailnet/-/devices?fields=all": { devices } },
+	).result;
+	expect(items).toHaveLength(200);
+	expect(items[0]).toMatchObject({
+		id: "tailscale:truncated",
+		status: "Partial",
+		labels: { truncated: "true" },
+	});
+});
+
 it("reads Docker container health through the connector with GET only", async () => {
 	let samples = 0;
 	const { calls, result } = read(
@@ -688,6 +719,38 @@ it("reads Docker container health through the connector with GET only", async ()
 	]);
 });
 
+it("refuses malformed Docker inventories and signals a capped inventory", async () => {
+	await expect(
+		read(
+			{ driver: "docker", baseUrl: "http://192.0.2.5:2377" },
+			{ "GET /containers/json?all=1": { containers: [] } },
+		).result,
+	).rejects.toMatchObject({ status: 502 });
+	await expect(
+		read(
+			{ driver: "docker", baseUrl: "http://192.0.2.5:2377" },
+			{ "GET /containers/json?all=1": [{ Names: ["/missing-id"] }] },
+		).result,
+	).rejects.toMatchObject({ status: 502 });
+
+	const containers = Array.from({ length: 201 }, (_, i) => ({
+		Id: i.toString(16).padStart(12, "0"),
+		Names: [`/container-${i}`],
+		State: "exited",
+		Status: "Exited",
+	}));
+	const items = await read(
+		{ driver: "docker", baseUrl: "http://192.0.2.5:2377" },
+		{ "GET /containers/json?all=1": containers },
+	).result;
+	expect(items).toHaveLength(200);
+	expect(items[0]).toMatchObject({
+		id: "docker:truncated",
+		status: "Partial",
+		labels: { truncated: "true" },
+	});
+});
+
 it("keeps only genuine published TCP bindings and bounded Docker facts", async () => {
 	const tcp = (
 		IP: unknown,
@@ -737,14 +800,17 @@ it("keeps only genuine published TCP bindings and bounded Docker facts", async (
 
 it("caps readings and refuses missing credentials and other drivers before any request", async () => {
 	const many = Array.from({ length: 250 }, (_, i) => ({
-		Id: `id${i}`,
+		Id: i.toString(16).padStart(12, "0"),
 		Names: [`/c${i}`],
 		State: "running",
+		Status: "Up",
 	}));
-	expect(
-		await read({ driver: "docker" }, { "GET /containers/json?all=1": many })
-			.result,
-	).toHaveLength(200);
+	const capped = await read(
+		{ driver: "docker" },
+		{ "GET /containers/json?all=1": many },
+	).result;
+	expect(capped).toHaveLength(200);
+	expect(capped[0]).toMatchObject({ labels: { truncated: "true" } });
 	const missing = read({ driver: "tailscale" }, {});
 	await expect(missing.result).rejects.toThrow("API token is not configured");
 	expect(missing.calls).toHaveLength(0);

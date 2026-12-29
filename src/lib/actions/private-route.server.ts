@@ -2,8 +2,15 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { db } from "#/db";
+import { currentOrganization, db, HOME_ORGANIZATION } from "#/db";
 import { providers as providersTable } from "#/db/schema";
+import { dockerRestartTokenConflict } from "#/lib/adapters/docker-token.server";
+import { plainOrigin } from "#/lib/adapters/named-origin";
+import {
+	connectionOrigin,
+	directHttpFetch,
+	trustedPinnedFetch,
+} from "#/lib/adapters/pinned-fetch.server";
 import {
 	type ProviderConfig,
 	validateProviderOrigin,
@@ -12,13 +19,19 @@ import type { Driver } from "#/lib/adapters/providers";
 import {
 	openSavedConnection,
 	parseStoredConfig,
+	savedCredentialCarries,
 } from "#/lib/adapters/registry.server";
 import type {
 	NpmChoices,
 	RouteInspection,
 	RouteSpec,
 } from "#/lib/adapters/route-providers.server";
-import { auditUserId, signedInUserId } from "#/lib/audit-context.server";
+import {
+	auditUserId,
+	signedInRequest,
+	signedInUserId,
+} from "#/lib/audit-context.server";
+import { isStillAdmin } from "#/lib/auth.server";
 import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
 import { assertSafeKnowledge } from "#/lib/kb/archive";
 import {
@@ -29,11 +42,13 @@ import {
 	recordVerifiedRoute,
 } from "#/lib/kb/engine.server";
 import { isPrivateIpv4, zonePattern } from "#/lib/kb/network-profile";
+import { accountAccess } from "#/lib/organization.server";
 import type { ActingOwner } from "#/lib/owner-proof.server";
 import {
 	type ActionActor,
 	ActionFailure,
 	auditAction,
+	checkApproval,
 	claimAction,
 	proposeAction,
 	recordRunningStep,
@@ -60,8 +75,9 @@ export const routePreviewInputSchema = z.strictObject({
 	proxy: z
 		.strictObject({
 			providerId,
-			accessListId: npmId,
-			certificateId: npmId,
+			// Both for NGINX Proxy Manager, neither for Caddy.
+			accessListId: npmId.optional(),
+			certificateId: npmId.optional(),
 		})
 		.optional(),
 });
@@ -125,6 +141,18 @@ function requireSignedIn(actor: ActionActor = "ui") {
 		throw new ActionFailure(403, "Admin role required");
 }
 
+async function requireAdmin(): Promise<void> {
+	const request = signedInRequest();
+	if (
+		!request ||
+		!(await isStillAdmin(request.session)) ||
+		request.ended ||
+		request.organization !== currentOrganization() ||
+		!accountAccess(request.userId)?.canManage
+	)
+		throw new ActionFailure(403, "Admin role required");
+}
+
 function digest(value: unknown) {
 	return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -150,6 +178,7 @@ function safeText(value: unknown, fallback: string, max = 2000): string {
 const driverNames: Partial<Record<Driver, string>> = {
 	technitium: "Technitium DNS",
 	npm: "NGINX Proxy Manager",
+	caddy: "Caddy",
 };
 
 /** Owner-saved private connection; the address is never caller-supplied. */
@@ -184,9 +213,136 @@ function loadConnection(id: string, driver: "technitium" | "npm") {
 		fingerprint: digest([row.id, row.driver, row.baseUrl, credentialsEnc]),
 	};
 }
-type Connection = ReturnType<typeof loadConnection>;
+
+const CADDY_TOKEN = /^[A-Za-z0-9._~+/-]{32,512}=*$/;
+
+/**
+ * The owner's saved Caddy connection, written through the one admin endpoint the owner set on
+ * this server and declared for exactly this connection: a separate HTTPS endpoint on the same
+ * device, with a key that is never saved, shown or part of a plan. Without all of it there is
+ * no Caddy route.
+ *
+ * Ancharr cannot prove that two addresses reach one Caddy, and does not claim it. The endpoint
+ * is where a route is read and written because the owner says so.
+ */
+function loadCaddy(id: string) {
+	const name = driverNames.caddy;
+	const row = db
+		.select()
+		.from(providersTable)
+		.where(eq(providersTable.id, id))
+		.get();
+	if (!row || row.driver !== "caddy")
+		throw new ActionFailure(404, `${name} connection not found`);
+	if (!row.enabled)
+		throw new ActionFailure(409, `${name} connection is turned off`);
+	// The endpoint and its key are this installation's own, which only the home organization runs.
+	const home = currentOrganization() === HOME_ORGANIZATION;
+	const raw = home
+		? process.env.ANCHARR_CADDY_ROUTE_ENDPOINT?.trim()
+		: undefined;
+	const token = home
+		? process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim()
+		: undefined;
+	const declared = home
+		? process.env.ANCHARR_CADDY_ROUTE_CONNECTION?.trim()
+		: undefined;
+	if (!raw || !token || !declared)
+		throw new ActionFailure(
+			409,
+			"Caddy routes are off until the owner sets ANCHARR_CADDY_ROUTE_ENDPOINT, ANCHARR_CADDY_ROUTE_TOKEN and ANCHARR_CADDY_ROUTE_CONNECTION",
+		);
+	const { pin } = parseStoredConfig(row.configJson);
+	let origin: string;
+	let saved: string;
+	try {
+		origin = validateProviderOrigin("caddy", raw);
+		// A connection saved by name goes to the address a scan pinned for it.
+		saved = connectionOrigin("caddy", row.baseUrl, pin);
+	} catch {
+		throw new ActionFailure(409, `${name} connection address is not allowed`);
+	}
+	if (
+		!origin.startsWith("https://") ||
+		!CADDY_TOKEN.test(token) ||
+		process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0"
+	)
+		throw new ActionFailure(
+			409,
+			"Caddy routes need an HTTPS admin endpoint, certificate checks left on and a key of at least 32 characters",
+		);
+	// Which saved connection the endpoint stands for is the owner's statement, never a guess from
+	// addresses: with two Caddy connections on one device, only the one named here gets a route.
+	if (plainOrigin(declared) !== saved)
+		throw new ActionFailure(
+			409,
+			"ANCHARR_CADDY_ROUTE_CONNECTION does not name this Caddy connection, so the admin endpoint is not declared for it",
+		);
+	const endpointUrl = new URL(origin);
+	const savedUrl = new URL(saved);
+	const endpointPort = endpointUrl.port || "443";
+	const savedPort =
+		savedUrl.port || (savedUrl.protocol === "https:" ? "443" : "80");
+	if (
+		origin === saved ||
+		endpointUrl.hostname !== (pin?.address ?? savedUrl.hostname) ||
+		endpointPort === savedPort
+	)
+		throw new ActionFailure(
+			409,
+			"ANCHARR_CADDY_ROUTE_ENDPOINT must be a separate endpoint on the device of this Caddy connection",
+		);
+	// Asked here and again right before the write: either address may be put out of bounds meanwhile.
+	const refused = () =>
+		connectionRefusal(saved, pin?.address) ?? connectionRefusal(origin);
+	const refusal = refused();
+	if (refusal) throw new ActionFailure(409, refusal);
+	// A key saved for Docker or a plain HTTP connection travels unprotected, so it may not be this one.
+	let reused: boolean;
+	try {
+		reused = savedCredentialCarries(token);
+	} catch {
+		throw new ActionFailure(
+			409,
+			"Saved connection credentials are unavailable",
+		);
+	}
+	if (reused)
+		throw new ActionFailure(
+			409,
+			"ANCHARR_CADDY_ROUTE_TOKEN must differ from every key saved for a Docker or plain HTTP connection",
+		);
+	const restartToken = process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim();
+	if (
+		dockerRestartTokenConflict(token, restartToken) ||
+		dockerRestartTokenConflict(restartToken, token)
+	)
+		throw new ActionFailure(
+			409,
+			"ANCHARR_CADDY_ROUTE_TOKEN must differ from ANCHARR_DOCKER_RESTART_TOKEN",
+		);
+	return {
+		id: row.id,
+		driver: "caddy" as const,
+		origin,
+		/** The read-only connection the owner declared the endpoint for: a cross-check, no proof. */
+		saved,
+		token,
+		pin,
+		refused,
+		// Binds the saved connection, its certificate pin and the endpoint, never the key.
+		fingerprint: digest([row.id, row.driver, row.baseUrl, origin, pin ?? null]),
+	};
+}
+type Connection = ReturnType<typeof loadConnection | typeof loadCaddy>;
 
 function openConfig(connection: Connection): ProviderConfig {
+	if (connection.driver === "caddy")
+		return {
+			driver: "caddy",
+			baseUrl: connection.origin,
+			token: connection.token,
+		};
 	let credentials: { identity?: string; token?: string };
 	try {
 		credentials = openSavedConnection(connection.id).credentials;
@@ -218,11 +374,27 @@ function fetchFor(
 ): typeof fetch | undefined {
 	if (fetchImpl) return fetchImpl;
 	const own = new Map(
-		connections.flatMap((c) =>
-			c
-				? [[c.origin, openSavedConnection(c.id).fetchImpl ?? fetch] as const]
-				: [],
-		),
+		connections.flatMap((c): [string, typeof fetch][] => {
+			if (!c) return [];
+			if (c.driver !== "caddy")
+				return [[c.origin, openSavedConnection(c.id).fetchImpl ?? fetch]];
+			return [
+				// A pinned endpoint must present a Node-trusted certificate with the recorded key;
+				// otherwise Node checks the certificate without a key pin.
+				[
+					c.origin,
+					c.pin?.tlsKeySha256
+						? trustedPinnedFetch(c.origin, c.pin)
+						: directHttpFetch(c.origin),
+				],
+				// The saved connection itself, read as a cross-check that can only refuse. Caddy's
+				// admin API refuses what the ordinary fetch adds to a request.
+				[
+					c.saved,
+					openSavedConnection(c.id).fetchImpl ?? directHttpFetch(c.saved),
+				],
+			];
+		}),
 	);
 	return (input, init) => {
 		const { origin } = new URL(input instanceof Request ? input.url : input);
@@ -343,7 +515,23 @@ function derive(input: PreviewInput) {
 		ingress = snap.network?.wildcardTarget ?? null;
 		if (!ingress || !isPrivateIpv4(ingress))
 			throw new ActionFailure(409, "Inventory has no private ingress address");
-		proxyConnection = loadConnection(input.proxy.providerId, "npm");
+		const { providerId, accessListId, certificateId } = input.proxy;
+		const caddy =
+			db
+				.select({ driver: providersTable.driver })
+				.from(providersTable)
+				.where(eq(providersTable.id, providerId))
+				.get()?.driver === "caddy";
+		// NGINX Proxy Manager takes an existing access list and certificate; Caddy takes neither.
+		if (
+			caddy
+				? accessListId !== undefined || certificateId !== undefined
+				: accessListId === undefined || certificateId === undefined
+		)
+			throw new ActionFailure(400, "Invalid action input");
+		proxyConnection = caddy
+			? loadCaddy(providerId)
+			: loadConnection(providerId, "npm");
 		if (new URL(proxyConnection.origin).hostname !== ingress)
 			throw new ActionFailure(
 				409,
@@ -373,8 +561,10 @@ function derive(input: PreviewInput) {
 		...(input.proxy && {
 			proxy: {
 				providerId: input.proxy.providerId,
-				accessListId: input.proxy.accessListId,
-				certificateId: input.proxy.certificateId,
+				...(input.proxy.accessListId !== undefined && {
+					accessListId: input.proxy.accessListId,
+					certificateId: input.proxy.certificateId,
+				}),
 			},
 		}),
 	};
@@ -454,20 +644,33 @@ function material(d: Derived, inspection: RouteInspection | null) {
 }
 
 function spec(d: Derived): RouteSpec {
+	const { proxy } = d.input;
+	const via = d.proxyConnection;
 	return {
 		zone: d.zone,
 		fqdn: d.fqdn,
 		recordIp: d.recordIp,
 		upstream: d.upstream,
 		dns: openConfig(d.dnsConnection),
-		...(d.input.proxy &&
-			d.proxyConnection && {
-				proxy: {
-					config: openConfig(d.proxyConnection),
-					accessListId: d.input.proxy.accessListId,
-					certificateId: d.input.proxy.certificateId,
-				},
-			}),
+		...(proxy &&
+			via &&
+			(via.driver === "caddy"
+				? {
+						caddy: {
+							config: openConfig(via),
+							saved: via.saved,
+							pin: via.pin,
+							refused: via.refused,
+						},
+					}
+				: {
+						proxy: {
+							config: openConfig(via),
+							// derive refused a route without both; the adapter refuses 0.
+							accessListId: proxy.accessListId ?? 0,
+							certificateId: proxy.certificateId ?? 0,
+						},
+					})),
 	};
 }
 
@@ -722,19 +925,29 @@ function refuse(): never {
 	throw new ActionFailure(409, "Plan is no longer pending");
 }
 
+// The server build loads its code more than once, so the set is shared through the global object.
+const writesKey = Symbol.for("ancharr.caddy-route-writes");
+const writesHolder = globalThis as { [writesKey]?: Set<string> };
+writesHolder[writesKey] ??= new Set();
+/** The Caddy endpoints an approval is writing to right now. */
+const caddyWrites = writesHolder[writesKey];
+
 const stepToken = /^[\w.:-]{1,64}$/;
 const resourceToken = /^[\w.:/-]{1,256}$/;
 
 function manualGuidance(d: Derived) {
-	const proxy = d.input.proxy
-		? ` In NGINX Proxy Manager, look for a proxy host ${d.fqdn} forwarding to ${upstreamText(d)}.`
-		: "";
+	const proxy = !d.input.proxy
+		? ""
+		: d.proxyConnection?.driver === "caddy"
+			? ` In Caddy, look for a route for ${d.fqdn} forwarding to ${upstreamText(d)}.`
+			: ` In NGINX Proxy Manager, look for a proxy host ${d.fqdn} forwarding to ${upstreamText(d)}.`;
 	return `Outcome unknown. In Technitium DNS, open zone ${d.zone} and look for an A record ${d.fqdn} pointing to ${d.recordIp}.${proxy} Ancharr will not retry this change. To undo it, remove only entries that match these exact values.`;
 }
 
 /**
- * Two-phase approval: fresh local and live recheck, one-shot claim in SQLite, a single
- * adapter apply with read-back, then settle. Never retried; doubt is recorded as unverified.
+ * Two-phase approval: the plan hash first, then a fresh local and live recheck, a one-shot
+ * claim in SQLite, a single adapter apply with read-back, then settle. Never retried; doubt is
+ * recorded as unverified.
  */
 export async function approvePrivateRoute(
 	id: string,
@@ -750,6 +963,9 @@ export async function approvePrivateRoute(
 		if ("replay" in claim) return claim.replay;
 		refuse();
 	}
+	// A wrong, decided or expired approval is refused before any provider is read for it.
+	const open = checkApproval(id, planHash);
+	if ("replay" in open) return open.replay;
 	const parsed = storedRouteSchema.safeParse(JSON.parse(job.inputJson));
 	if (!parsed.success) throw new ActionFailure(409, "Approval does not match");
 	const input = parsed.data;
@@ -758,13 +974,63 @@ export async function approvePrivateRoute(
 	// 1. Fresh recheck outside any transaction. A failed read leaves the plan pending.
 	await ensureKnowledgeBaseLoaded();
 	const d = derive(previewInput);
-	const routeSpec = d.conflict ? null : spec(d);
 	const before = await inspectLive(d, deps);
 
 	// Load the adapter before the claim so a load failure leaves the plan pending.
 	const apply = await loadApply(deps);
 
+	// Asked again after the waits above: the session, role, organization or open request may be gone.
+	await requireAdmin();
+	// One write to a Caddy at a time, before either provider is changed.
+	const held =
+		d.proxyConnection?.driver === "caddy"
+			? d.proxyConnection.origin
+			: undefined;
+	if (held && caddyWrites.has(held))
+		throw new ActionFailure(
+			409,
+			"Another route is being written to this Caddy; approve again when it has finished",
+		);
+	if (held) caddyWrites.add(held);
+	try {
+		return await claimAndApply({
+			id,
+			planHash,
+			input,
+			previewInput,
+			before,
+			apply,
+			acting,
+			deps,
+		});
+	} finally {
+		if (held) caddyWrites.delete(held);
+	}
+}
+
+/** Steps 2 to 4 of an approval. Nothing is awaited before the claim. */
+async function claimAndApply({
+	id,
+	planHash,
+	input,
+	previewInput,
+	before,
+	apply,
+	acting,
+	deps,
+}: {
+	id: string;
+	planHash: string;
+	input: StoredRoute;
+	previewInput: PreviewInput;
+	before: RouteInspection | null;
+	apply: Apply;
+	acting: ActingOwner;
+	deps?: PrivateRouteDeps;
+}) {
 	// 2. One-shot claim: inventory and connections are re-derived under the write lock.
+	let claimedPlan: Derived | undefined;
+	let claimedSpec: RouteSpec | undefined;
 	const claim = claimAction(id, planHash, (name, storedInput, actor) => {
 		if (name !== PRIVATE_ROUTE_ACTION || actor === "mcp")
 			throw new ActionFailure(409, "Approval does not match");
@@ -772,10 +1038,15 @@ export async function approvePrivateRoute(
 			throw new ActionFailure(409, "Approval does not match");
 		const fresh = derive(previewInput);
 		if (!canApply(fresh, before)) throw new ActionFailure(409, "Route changed");
+		const freshSpec = spec(fresh);
+		claimedPlan = fresh;
+		claimedSpec = freshSpec;
 		return plan(input, fresh, before, actor);
 	});
 	if ("replay" in claim) return claim.replay;
-	if (!before || !routeSpec) refuse();
+	if (!before || !claimedPlan || !claimedSpec) refuse();
+	const d = claimedPlan;
+	const routeSpec = claimedSpec;
 
 	// 3. Exactly one adapter apply. It rechecks before writes and never overwrites or deletes.
 	// A step that cannot be journaled throws, so the adapter stops before any untraced write.

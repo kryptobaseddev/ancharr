@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
+	pendingDeviceGrantIds,
+	revokeUserDeviceCodes,
+} from "#/lib/device-codes.server";
+import {
 	mcpProposeScope,
 	mcpReadScope,
 } from "#/lib/oauth-provider-policy.server";
@@ -427,11 +431,15 @@ export function mcpProposer(
 		: undefined;
 }
 
-/** End a user's OAuth grants, for a password reset that already ends their sessions. */
+/**
+ * End a user's OAuth grants and device codes, for a password reset or sign-out everywhere that
+ * already ends their sessions. Device codes go first: they exist without the OAuth provider too.
+ */
 export function revokeUserOAuthGrants(
 	db: Database.Database,
 	userId: string,
 ): void {
+	revokeUserDeviceCodes(db, userId);
 	if (!hasOAuthTables(db)) return;
 	db.transaction(() => {
 		db.prepare("DELETE FROM oauthAccessToken WHERE userId = ?").run(userId);
@@ -479,6 +487,8 @@ export function listUserOAuthConsents(
 	const nowMs = Date.now();
 	const isoNow = new Date(nowMs).toISOString();
 	const hasGrantTable = hasTable(db, "ancharr_oauth_code_grants");
+	// An approved device code nobody collected yet has issued nothing.
+	const uncollected = pendingDeviceGrantIds(db, userId);
 	const parseExpiry = (value: string | number | null): number =>
 		typeof value === "number" ? value : Date.parse(value ?? "");
 	return rows.map((row) => {
@@ -500,7 +510,7 @@ export function listUserOAuthConsents(
 			? (
 					db
 						.prepare(
-							`SELECT g.expiresAt
+							`SELECT g.expiresAt, g.authorizationCodeId
 							 FROM ancharr_oauth_code_grants g
 							 WHERE g.userId = ? AND g.clientId = ?
 							   AND NOT EXISTS (SELECT 1 FROM verification v WHERE v.identifier = g.authorizationCodeId)
@@ -518,8 +528,10 @@ export function listUserOAuthConsents(
 						)
 						.all(userId, row.clientId, nowMs, isoNow) as {
 						expiresAt: string | number | null;
+						authorizationCodeId: string;
 					}[]
 				)
+					.filter((value) => !uncollected.has(value.authorizationCodeId))
 					.map((value) => parseExpiry(value.expiresAt) + 300_000)
 					.filter((value) => Number.isFinite(value) && value > nowMs)
 			: [];

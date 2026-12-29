@@ -290,6 +290,45 @@ it("previews, proposes and applies a service route exactly once, then records th
 	expect(body).not.toContain(NPM_SECRET);
 });
 
+it("refuses approval when the admin session is revoked during provider checks", async () => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	const auth = await import("#/lib/auth.server");
+	const revoked = vi.spyOn(auth, "isStillAdmin").mockResolvedValue(false);
+	onTestFinished(() => revoked.mockRestore());
+	const response = await t.call({ approve: job.id, planHash: job.planHash });
+	expect(response.status).toBe(403);
+	expect(t.state.applied).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
+it("refuses approval when the request ends during provider checks", async () => {
+	let endOnRead = false;
+	const t = await setup({
+		deps: (fake) => ({
+			inspectRoute: async (spec) => {
+				const inspection = await fake.inspectRoute(spec);
+				if (endOnRead) {
+					const { signedInRequest } = await import(
+						"#/lib/audit-context.server"
+					);
+					const request = signedInRequest();
+					expect(request).toBeDefined();
+					if (request) request.ended = true;
+				}
+				return inspection;
+			},
+			applyRoute: fake.applyRoute,
+		}),
+	});
+	const { job } = await (await t.propose()).json();
+	endOnRead = true;
+	const response = await t.call({ approve: job.id, planHash: job.planHash });
+	expect(response.status).toBe(403);
+	expect(t.state.applied).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
 it("lets the assistant propose a previewed route that only the owner's approval applies", async () => {
 	const t = await setup();
 	const { proposePrivateRoute } = await import("./private-route.server");
@@ -408,6 +447,78 @@ it("rejects a stale revision and goes stale when remote state changes before app
 			.status,
 	).toBe(409);
 	expect(t.state.applied).toEqual([]);
+});
+
+it("goes stale when saved credentials cannot open after the final inspection", async () => {
+	let conflict = false;
+	const t = await setup({
+		deps: (fake) => ({
+			inspectRoute: async (route) => {
+				const inspection = await fake.inspectRoute(route);
+				if (conflict) {
+					conflict = false;
+					vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", DNS_TOKEN);
+				}
+				return inspection;
+			},
+			applyRoute: fake.applyRoute,
+		}),
+	});
+	const { job } = await (await t.propose()).json();
+	conflict = true;
+	expect(
+		(await t.call({ approve: job.id, planHash: job.planHash })).status,
+	).toBe(409);
+	expect(t.jobs().find((row) => row.id === job.id)?.status).toBe("stale");
+	expect(t.state.applied).toEqual([]);
+});
+
+it("uses the under-lock plan and connections after an A-B-A local change", async () => {
+	let restore: (() => void) | undefined;
+	const t = await setup({
+		deps: (fake) => ({
+			inspectRoute: async (route) => {
+				const inspection = await fake.inspectRoute(route);
+				restore?.();
+				restore = undefined;
+				return inspection;
+			},
+			applyRoute: fake.applyRoute,
+		}),
+	});
+	const { job } = await (await t.propose()).json();
+	const { providers } = await import("#/db/schema");
+	const original = t.db
+		.select()
+		.from(providers)
+		.all()
+		.find((row) => row.id === "dns-1")?.configJson;
+	if (!original) throw new Error("Synthetic DNS connection missing");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	const changed = JSON.stringify({
+		credentialsEnc: sealSecret(
+			JSON.stringify({ token: "synthetic-other-dns-token" }),
+			"provider:dns-1",
+		),
+	});
+	t.sqlite
+		.prepare("UPDATE providers SET config_json = ? WHERE id = 'dns-1'")
+		.run(changed);
+	restore = () => {
+		t.sqlite
+			.prepare("UPDATE providers SET config_json = ? WHERE id = 'dns-1'")
+			.run(original);
+	};
+
+	const done = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(done.job).toMatchObject({
+		status: "succeeded",
+		result: { kbRecorded: true },
+	});
+	expect(t.state.applied).toHaveLength(1);
+	expect(t.state.applied[0].dns.token).toBe(DNS_TOKEN);
 });
 
 it("proxies a host route only through the inventory ingress and records a host fact", async () => {
@@ -922,4 +1033,680 @@ it("offers no name without a DNS server that hosts the zone", async () => {
 	expect(suggestion).toEqual({
 		problem: `No saved Technitium connection that answers hosts ${ZONE}.`,
 	});
+});
+
+const CADDY_KEY = "synthetic-caddy-admin-key-0123456789";
+const CADDY_ENDPOINT = "https://192.168.1.8:2443";
+/** The owner's saved, read-only Caddy connection. */
+const CADDY_SAVED = "http://192.168.1.8:2019";
+const caddyOwnRoute = (name: string) => ({
+	"@id": expect.stringMatching(/^ancharr-route-[0-9a-f]{32}$/),
+	match: [{ host: [name] }],
+	handle: [
+		{
+			handler: "subroute",
+			routes: [
+				{
+					match: [
+						{
+							remote_ip: {
+								ranges: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+							},
+						},
+					],
+					handle: [
+						{
+							handler: "reverse_proxy",
+							upstreams: [{ dial: "192.168.1.20:8989" }],
+						},
+					],
+					terminal: true,
+				},
+				{
+					handle: [{ handler: "static_response", status_code: 403 }],
+					terminal: true,
+				},
+			],
+		},
+	],
+	terminal: true,
+});
+
+/** Synthetic Caddy admin API behind a key, in front of the Technitium lab; no network. */
+function caddyLab(savedOrigin = CADDY_SAVED) {
+	const base = lab();
+	const routes: unknown[] = [];
+	const caddyCalls: { method: string; url: string; keyed: boolean }[] = [];
+	const savedCalls: { method: string; url: string; auth: string | null }[] = [];
+	/** A test can hold a route change open here. */
+	const hold: { write?: Promise<void> } = {};
+	/** What the saved, read-only connection shows: by default the very same routes. */
+	const saved: { routes: unknown[] } = { routes };
+	const fetchImpl = (async (
+		input: RequestInfo | URL,
+		init: RequestInit = {},
+	) => {
+		const url = new URL(String(input));
+		if (url.origin === savedOrigin) {
+			savedCalls.push({
+				method: init.method ?? "GET",
+				url: url.href,
+				auth: new Headers(init.headers).get("authorization"),
+			});
+			return new Response(
+				JSON.stringify({ srv0: { listen: [":443"], routes: saved.routes } }),
+			);
+		}
+		if (url.origin !== CADDY_ENDPOINT) return base.fetchImpl(input, init);
+		const method = init.method ?? "GET";
+		const headers = new Headers(init.headers);
+		const keyed = headers.get("authorization") === `Bearer ${CADDY_KEY}`;
+		caddyCalls.push({ method, url: url.href, keyed });
+		if (!keyed)
+			return new Response(null, {
+				status: 401,
+				headers: { "www-authenticate": "Bearer" },
+			});
+		const etag = `"/config/apps a${routes.length.toString(16).padStart(15, "0")}"`;
+		if (method === "GET" && url.pathname === "/config/apps")
+			return new Response(
+				JSON.stringify({
+					http: { servers: { srv0: { listen: [":443"], routes } } },
+					tls: {
+						automation: {
+							policies: [
+								{
+									subjects: [`*.${ZONE}`],
+									issuers: [{ module: "internal" }],
+								},
+							],
+						},
+					},
+				}),
+				{ headers: { etag } },
+			);
+		if (
+			method === "POST" &&
+			/^\/config\/apps\/http\/servers\/[\w-]+\/routes$/.test(url.pathname)
+		) {
+			if (headers.get("if-match") !== etag)
+				return new Response(null, { status: 412 });
+			if (!url.pathname.includes("/srv0/"))
+				return new Response(null, { status: 400 });
+			await hold.write;
+			routes.push(JSON.parse(String(init.body)));
+			return new Response(null, { status: 200 });
+		}
+		return new Response(null, { status: 404 });
+	}) as typeof fetch;
+	/** The changes sent to the real server; the probes name one that does not exist. */
+	const caddyWrites = () =>
+		caddyCalls.filter((c) => c.method === "POST" && c.url.includes("/srv0/"));
+	return {
+		...base,
+		fetchImpl,
+		routes,
+		caddyCalls,
+		savedCalls,
+		caddyWrites,
+		hold,
+		saved,
+	};
+}
+
+async function addCaddy(t: Awaited<ReturnType<typeof setup>>) {
+	const { providers } = await import("#/db/schema");
+	t.db
+		.insert(providers)
+		.values({
+			id: "caddy-1",
+			kind: "infra",
+			driver: "caddy",
+			name: "Caddy",
+			baseUrl: CADDY_SAVED,
+			configJson: "{}",
+		})
+		.run();
+	return { ...t.serviceRoute, proxy: { providerId: "caddy-1" } };
+}
+
+function caddyEnv() {
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_ENDPOINT", CADDY_ENDPOINT);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", CADDY_KEY);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_CONNECTION", CADDY_SAVED);
+	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", undefined);
+}
+
+async function caddySetup() {
+	const fake = caddyLab();
+	const t = await setup({ deps: () => ({ fetchImpl: fake.fetchImpl }) });
+	const route = await addCaddy(t);
+	return { fake, t, route, fqdn: `shows.${ZONE}` };
+}
+
+it("offers no Caddy route unless the server's own endpoint and key are set safely", async () => {
+	const { fake, t, route } = await caddySetup();
+	const refused = async (input: unknown = route) => {
+		const response = await t.call({ routePreview: input });
+		return [response.status, (await response.json()).error];
+	};
+	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", undefined);
+	expect(await refused()).toEqual([
+		409,
+		expect.stringContaining("ANCHARR_CADDY_ROUTE_ENDPOINT"),
+	]);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", CADDY_KEY);
+	// The endpoint is written to on the owner's word alone, so that word must be there: which
+	// saved connection it stands for is never guessed from an address.
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_ENDPOINT", CADDY_ENDPOINT);
+	expect(await refused()).toEqual([
+		409,
+		expect.stringContaining("ANCHARR_CADDY_ROUTE_CONNECTION"),
+	]);
+	for (const declared of [
+		"http://192.168.1.8:2020",
+		"http://192.168.1.9:2019",
+		"https://192.168.1.8:2019",
+		"not an address",
+	]) {
+		vi.stubEnv("ANCHARR_CADDY_ROUTE_CONNECTION", declared);
+		expect(await refused()).toEqual([
+			409,
+			expect.stringContaining("does not name this Caddy connection"),
+		]);
+	}
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_CONNECTION", CADDY_SAVED);
+	// A second Caddy connection on the same device is not the one the owner named.
+	t.db
+		.insert((await import("#/db/schema")).providers)
+		.values({
+			id: "caddy-2",
+			kind: "infra",
+			driver: "caddy",
+			name: "Another Caddy",
+			baseUrl: "http://192.168.1.8:2020",
+			configJson: "{}",
+		})
+		.run();
+	expect(await refused({ ...route, proxy: { providerId: "caddy-2" } })).toEqual(
+		[409, expect.stringContaining("does not name this Caddy connection")],
+	);
+	// Plain HTTP, another device, a name, the read-only connection itself.
+	for (const endpoint of [
+		"http://192.168.1.8:2443",
+		"https://192.168.1.9:2443",
+		"https://caddy.example.org:2443",
+		"http://192.168.1.8:2019",
+	]) {
+		vi.stubEnv("ANCHARR_CADDY_ROUTE_ENDPOINT", endpoint);
+		expect((await refused())[0]).toBe(409);
+	}
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_ENDPOINT", CADDY_ENDPOINT);
+	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+	expect((await refused())[0]).toBe(409);
+	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", undefined);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", "short-key");
+	expect((await refused())[0]).toBe(409);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", CADDY_KEY);
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", CADDY_KEY);
+	expect(await refused()).toEqual([
+		409,
+		expect.stringContaining("must differ from ANCHARR_DOCKER_RESTART_TOKEN"),
+	]);
+	vi.stubEnv(
+		"ANCHARR_DOCKER_RESTART_TOKEN",
+		"a-distinct-docker-restart-key-0123456789",
+	);
+	// A key that is also saved for a plain HTTP connection has already travelled unprotected.
+	const { providers } = await import("#/db/schema");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	t.db
+		.insert(providers)
+		.values({
+			id: "reused",
+			kind: "infra",
+			driver: "npm",
+			name: "Reuses the key",
+			baseUrl: "http://192.168.1.30:81",
+			configJson: JSON.stringify({
+				credentialsEnc: sealSecret(
+					JSON.stringify({ identity: "admin@example.org", token: CADDY_KEY }),
+					"provider:reused",
+				),
+			}),
+		})
+		.run();
+	expect(await refused()).toEqual([
+		409,
+		expect.stringContaining("ANCHARR_CADDY_ROUTE_TOKEN must differ"),
+	]);
+	t.sqlite.exec("DELETE FROM providers WHERE id = 'reused'");
+	// NGINX Proxy Manager's IDs belong to it alone, and it still needs both.
+	expect(
+		(
+			await refused({
+				...route,
+				proxy: { providerId: "caddy-1", accessListId: 2, certificateId: 3 },
+			})
+		)[0],
+	).toBe(400);
+	expect((await refused({ ...route, proxy: { providerId: "npm-1" } }))[0]).toBe(
+		400,
+	);
+	t.sqlite.exec("UPDATE providers SET enabled = 0 WHERE id = 'caddy-1'");
+	expect((await refused())[0]).toBe(409);
+	t.sqlite.exec("UPDATE providers SET enabled = 1 WHERE id = 'caddy-1'");
+	// None of this contacted a provider.
+	expect(fake.calls).toEqual([]);
+	expect(fake.caddyCalls).toEqual([]);
+	expect(fake.savedCalls).toEqual([]);
+	expect((await t.preview(route)).preview).toMatchObject({
+		proxy: "create",
+		canApply: true,
+	});
+	expect(t.jobs()).toEqual([]);
+});
+
+it("previews and provisions a Caddy route through the shared action, with the plan hash checked before any provider is read", async () => {
+	const { fake, t, route, fqdn } = await caddySetup();
+	caddyEnv();
+	const { preview } = await t.preview(route);
+	expect(preview).toMatchObject({
+		input: route,
+		fqdn,
+		recordIp: "192.168.1.8",
+		upstream: "http://192.168.1.20:8989",
+		dns: "create",
+		proxy: "create",
+		canApply: true,
+	});
+	const { job } = await (await t.propose(route)).json();
+	expect(job.status).toBe("pending");
+	// A wrong plan hash and a member are refused before anything is read for them.
+	const read = [
+		fake.calls.length,
+		fake.caddyCalls.length,
+		fake.savedCalls.length,
+	];
+	expect(
+		(await t.call({ approve: job.id, planHash: "0".repeat(64) })).status,
+	).toBe(409);
+	const approve = { approve: job.id, planHash: job.planHash };
+	expect((await t.call(approve, "member")).status).toBe(403);
+	expect([
+		fake.calls.length,
+		fake.caddyCalls.length,
+		fake.savedCalls.length,
+	]).toEqual(read);
+	expect(fake.writes()).toEqual([]);
+	expect(fake.routes).toEqual([]);
+	expect(t.jobs().at(-1)?.status).toBe("pending");
+
+	const done = await (await t.call(approve)).json();
+	expect(done.job).toMatchObject({
+		status: "succeeded",
+		result: { fqdn, proxy: "create", outcome: "succeeded", kbRecorded: true },
+	});
+	expect(
+		done.job.steps.map(
+			(s: { name: string; status: string; resourceId?: string | null }) =>
+				`${s.name}:${s.status}:${s.resourceId ?? ""}`,
+		),
+	).toEqual(
+		expect.arrayContaining([
+			`route.dns:succeeded:technitium:${ZONE}/${fqdn}/A/192.168.1.8`,
+			`route.proxy:succeeded:caddy-route:srv0/${fqdn}`,
+			"route.verify:succeeded:",
+		]),
+	);
+	expect(fake.routes).toEqual([caddyOwnRoute(fqdn)]);
+	expect((await t.service("sonarr"))?.domain).toBe(fqdn);
+	// A second approval replays the receipt and writes nothing.
+	expect((await (await t.call(approve)).json()).job.status).toBe("succeeded");
+	expect(fake.caddyWrites()).toHaveLength(1);
+	expect(fake.records).toHaveLength(1);
+	// The key went out only after the endpoint had refused to read and to change without it.
+	const first = fake.caddyCalls.findIndex((c) => c.keyed);
+	expect(fake.caddyCalls.slice(0, first).map((c) => c.method)).toEqual([
+		"GET",
+		"GET",
+		"POST",
+		"POST",
+	]);
+	// The saved connection was only read, and never saw the key.
+	expect(fake.savedCalls.length).toBeGreaterThan(0);
+	for (const call of fake.savedCalls)
+		expect([call.method, call.auth]).toEqual(["GET", null]);
+	const seen =
+		t.everything() + JSON.stringify([done, fake.caddyCalls, fake.savedCalls]);
+	expect(seen).not.toContain(CADDY_KEY);
+	expect(seen).not.toContain(DNS_TOKEN);
+});
+
+it("provisions through a named saved Caddy connection with a discovery pin", async () => {
+	const namedOrigin = "https://caddy.home.example:2019";
+	const fake = caddyLab(namedOrigin);
+	const t = await setup({ deps: () => ({ fetchImpl: fake.fetchImpl }) });
+	const pin = {
+		address: "192.168.1.8",
+		tlsKeySha256: "a".repeat(64),
+		pinnedAt: "2026-12-24T08:00:00.000Z",
+	};
+	t.db
+		.insert((await import("#/db/schema")).providers)
+		.values({
+			id: "named-caddy",
+			kind: "infra",
+			driver: "caddy",
+			name: "Named Caddy",
+			baseUrl: namedOrigin,
+			configJson: JSON.stringify({ pin }),
+		})
+		.run();
+	seedApprovedRanges(t.sqlite, ["192.168.1.0/24"]);
+	caddyEnv();
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_CONNECTION", namedOrigin);
+	const route = { ...t.serviceRoute, proxy: { providerId: "named-caddy" } };
+
+	const previewed = await t.call({ routePreview: route });
+	expect(previewed.status).toBe(200);
+	const { job } = await (await t.propose(route)).json();
+	const done = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(done.job).toMatchObject({
+		status: "succeeded",
+		result: { fqdn: `shows.${ZONE}`, kbRecorded: true },
+	});
+	expect(fake.caddyWrites()).toHaveLength(1);
+	expect(fake.records).toHaveLength(1);
+	expect(fake.savedCalls.length).toBeGreaterThan(0);
+	for (const call of fake.savedCalls) {
+		expect(call.url).toBe(`${namedOrigin}/config/apps/http/servers`);
+		expect(call.auth).toBeNull();
+	}
+});
+
+it("refuses a Caddy route that conflicts, and one whose Caddy state changed before approval", async () => {
+	const { fake, t, route, fqdn } = await caddySetup();
+	caddyEnv();
+	const wildcard = { match: [{ host: [`*.${ZONE}`] }], terminal: true };
+	fake.routes.push(wildcard);
+	const { preview } = await t.preview(route);
+	expect(preview).toMatchObject({ proxy: "conflict", canApply: false });
+	expect(preview.reason).toContain(`${fqdn} is already served by Caddy`);
+	expect((await t.propose(route)).status).toBe(409);
+	expect(t.jobs()).toEqual([]);
+
+	fake.routes.length = 0;
+	const { job } = await (await t.propose(route)).json();
+	fake.routes.push(wildcard);
+	expect(
+		(await t.call({ approve: job.id, planHash: job.planHash })).status,
+	).toBe(409);
+	expect(t.jobs().at(-1)?.status).toBe("stale");
+	expect(fake.writes()).toEqual([]);
+	expect(fake.routes).toEqual([wildcard]);
+	expect((await t.service("sonarr"))?.domain ?? null).toBeNull();
+});
+
+it("writes to one Caddy at a time, so a second approval leaves no DNS record behind", async () => {
+	const { fake, t, route } = await caddySetup();
+	caddyEnv();
+	const first = (await (await t.propose(route)).json()).job;
+	const second = (await (await t.propose({ ...route, label: "tv" })).json())
+		.job;
+	let release = () => {};
+	fake.hold.write = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const running = t.call({ approve: first.id, planHash: first.planHash });
+	await vi.waitFor(() => expect(fake.caddyWrites()).toHaveLength(1), {
+		timeout: 5_000,
+	});
+	const blocked = await t.call({
+		approve: second.id,
+		planHash: second.planHash,
+	});
+	expect(blocked.status).toBe(409);
+	expect((await blocked.json()).error).toContain(
+		"Another route is being written",
+	);
+	// Refused before its claim: still pending, and nothing of it was written.
+	expect(t.jobs().find((j) => j.id === second.id)?.status).toBe("pending");
+	expect(fake.caddyWrites()).toHaveLength(1);
+	expect(fake.records).toHaveLength(0);
+	release();
+	expect((await (await running).json()).job.status).toBe("succeeded");
+	expect(fake.records).toHaveLength(1);
+	expect(fake.routes).toHaveLength(1);
+});
+
+it("lets Hub AI propose a Caddy route that only the owner's approval applies, and keeps it out of MCP", async () => {
+	const { fake, t, route, fqdn } = await caddySetup();
+	caddyEnv();
+	const { proposePrivateRoute } = await import("./private-route.server");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const { preview } = await t.preview(route);
+	const { job } = await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+		proposePrivateRoute(
+			{ ...preview.input, revision: preview.revision },
+			"hub-ai",
+			{ fetchImpl: fake.fetchImpl },
+		),
+	);
+	expect(job).toMatchObject({
+		actor: "hub-ai",
+		status: "pending",
+		input: { shown: { name: fqdn, proxy: "create" } },
+	});
+	expect(fake.routes).toEqual([]);
+	await expect(
+		t.invokeAction("provision_private_route", route, "mcp"),
+	).rejects.toMatchObject({ status: 404 });
+	const done = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(done.job).toMatchObject({
+		status: "succeeded",
+		result: { fqdn, kbRecorded: true },
+	});
+	expect(fake.routes).toEqual([caddyOwnRoute(fqdn)]);
+});
+
+it("reaches the Caddy endpoint only under the saved connection's own certificate rule and approved ranges", async () => {
+	const seen: { spec: RouteSpec; fetchImpl?: typeof fetch }[] = [];
+	const t = await setup({
+		deps: (fake) => ({
+			applyRoute: fake.applyRoute,
+			inspectRoute: async (spec: RouteSpec, fetchImpl?: typeof fetch) => {
+				seen.push({ spec, fetchImpl });
+				return { dns: "create", proxy: "create", fingerprint: "caddy-v1" };
+			},
+		}),
+	});
+	const route = await addCaddy(t);
+	caddyEnv();
+	const transports = await import("#/lib/adapters/pinned-fetch.server");
+	const pinned = vi.spyOn(transports, "trustedPinnedFetch");
+	const direct = vi.spyOn(transports, "directHttpFetch");
+	onTestFinished(() => void vi.restoreAllMocks());
+
+	// A plain saved connection: Node checks the endpoint's certificate, and the key is not saved.
+	expect((await t.preview(route)).preview.canApply).toBe(true);
+	expect(seen[0].spec.proxy).toBeUndefined();
+	expect(seen[0].spec.caddy?.config).toEqual({
+		driver: "caddy",
+		baseUrl: CADDY_ENDPOINT,
+		token: CADDY_KEY,
+	});
+	expect(seen[0].spec.caddy?.saved).toBe(CADDY_SAVED);
+	expect(seen[0].spec.caddy?.refused?.()).toBeNull();
+	// The saved connection is read over its own transport, without what plain fetch adds.
+	expect(direct).toHaveBeenCalledWith(CADDY_SAVED);
+	expect(direct).toHaveBeenCalledWith(CADDY_ENDPOINT);
+	expect(pinned).not.toHaveBeenCalled();
+	// Only the route's own connections can be reached through what the driver is given.
+	expect(() =>
+		seen[0].fetchImpl?.("https://192.168.1.8:9443/config/apps"),
+	).toThrow(/Not a connection/);
+
+	// A connection confirmed with a certificate key: that same rule decides for the endpoint.
+	const { saveProvider } = await import("#/lib/adapters/registry.server");
+	const pin = {
+		address: "192.168.1.8",
+		tlsKeySha256: "a".repeat(64),
+		pinnedAt: "2026-12-24T08:00:00.000Z",
+	};
+	seedApprovedRanges(t.sqlite, ["192.168.1.0/24"]);
+	const { provider } = saveProvider(
+		{
+			action: "save",
+			driver: "caddy",
+			name: "Confirmed Caddy",
+			baseUrl: "https://192.168.1.8:2019",
+		},
+		"ui",
+		pin,
+	);
+	const confirmed = { ...route, proxy: { providerId: provider.id } };
+	// Being on the same device does not make it the connection the owner named.
+	const unnamed = await t.call({ routePreview: confirmed });
+	expect(unnamed.status).toBe(409);
+	expect((await unnamed.json()).error).toContain(
+		"does not name this Caddy connection",
+	);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_CONNECTION", "https://192.168.1.8:2019");
+	const firstPreview = await t.preview(confirmed);
+	expect(firstPreview.preview.canApply).toBe(true);
+	expect(pinned).toHaveBeenCalledWith(
+		CADDY_ENDPOINT,
+		expect.objectContaining({
+			address: pin.address,
+			tlsKeySha256: pin.tlsKeySha256,
+		}),
+	);
+	saveProvider(
+		{
+			action: "save",
+			id: provider.id,
+			driver: "caddy",
+			name: "Confirmed Caddy",
+			baseUrl: "https://192.168.1.8:2019",
+		},
+		"ui",
+		{
+			...pin,
+			tlsKeySha256: "b".repeat(64),
+			pinnedAt: "2026-12-25T08:00:00.000Z",
+		},
+	);
+	expect((await t.preview(confirmed)).preview.revision).not.toBe(
+		firstPreview.preview.revision,
+	);
+	const named = saveProvider(
+		{
+			action: "save",
+			driver: "caddy",
+			name: "Named Caddy",
+			baseUrl: "https://caddy.home.example:2019",
+		},
+		"ui",
+		pin,
+	).provider;
+	vi.stubEnv(
+		"ANCHARR_CADDY_ROUTE_CONNECTION",
+		"https://caddy.home.example:2019",
+	);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_ENDPOINT", "https://192.168.1.8:2019");
+	const sameSocket = await t.call({
+		routePreview: { ...route, proxy: { providerId: named.id } },
+	});
+	expect(sameSocket.status).toBe(409);
+	expect((await sameSocket.json()).error).toContain("separate endpoint");
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_ENDPOINT", CADDY_ENDPOINT);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_CONNECTION", "https://192.168.1.8:2019");
+	// Withdrawing its range stops it, at the preview and at the check right before a write.
+	const ask = seen.at(-1)?.spec.caddy?.refused;
+	expect(ask?.()).toBeNull();
+	seedApprovedRanges(t.sqlite, []);
+	expect(ask?.()).toMatch(/approved ranges/);
+	const refused = await t.call({ routePreview: confirmed });
+	expect(refused.status).toBe(409);
+	expect((await refused.json()).error).toMatch(/approved ranges/);
+});
+
+it("creates no name and records nothing when the saved connection does not show what the endpoint shows", async () => {
+	const { fake, t, route, fqdn } = await caddySetup();
+	caddyEnv();
+	// It shows other servers: refused at the preview, before any plan.
+	fake.saved.routes = [{ match: [{ host: ["other.example.org"] }] }];
+	const { preview } = await t.preview(route);
+	expect(preview).toMatchObject({ proxy: "conflict", canApply: false });
+	expect(preview.reason).toContain(
+		"does not show the same servers as the saved Caddy connection",
+	);
+	expect((await t.propose(route)).status).toBe(409);
+	expect(t.jobs()).toEqual([]);
+
+	// A second Caddy with the very same configuration cannot be told apart by reading, so the
+	// endpoint is written to on the owner's declaration. When the saved connection then does
+	// not show the route, Ancharr says so and makes no name; it claims nothing about why.
+	fake.saved.routes = [];
+	const { job } = await (await t.propose(route)).json();
+	const done = await (
+		await t.call({ approve: job.id, planHash: job.planHash })
+	).json();
+	expect(done.job).toMatchObject({
+		status: "unverified",
+		result: { outcome: "unverified", kbRecorded: false },
+	});
+	expect(done.job.result.guidance).toContain("does not show the same servers");
+	expect(done.job.result.guidance).toContain("created no DNS record");
+	expect(done.job.result.guidance).not.toMatch(
+		/one Caddy|same instance|proven/i,
+	);
+	expect(fake.routes).toEqual([caddyOwnRoute(fqdn)]);
+	expect(fake.saved.routes).toEqual([]);
+	expect(fake.writes()).toEqual([]);
+	expect(fake.records).toEqual([]);
+	expect((await t.service("sonarr"))?.domain ?? null).toBeNull();
+	// Never retried.
+	await t.call({ approve: job.id, planHash: job.planHash });
+	expect(fake.caddyWrites()).toHaveLength(1);
+});
+
+it.each([
+	false,
+	true,
+])("settles a route whose DNS write timed out as unknown, never as refused, and never repeats it (landed=%s)", async (landed) => {
+	const fake = lab();
+	let adds = 0;
+	const fetchImpl = (async (
+		input: RequestInfo | URL,
+		init: RequestInit = {},
+	) => {
+		const url = new URL(String(input));
+		if (init.method !== "POST" || !url.pathname.endsWith("/records/add"))
+			return fake.fetchImpl(input, init);
+		adds++;
+		if (landed) await fake.fetchImpl(input, init);
+		return new Response("{}", { status: 408 });
+	}) as typeof fetch;
+	const t = await setup({ deps: () => ({ fetchImpl }) });
+	const { job } = await (await t.propose()).json();
+	const approve = { approve: job.id, planHash: job.planHash };
+	const done = await (await t.call(approve)).json();
+	// Unknown is what the owner is told: a refusal would say nothing changed and invite another try.
+	expect(done.job).toMatchObject({
+		status: "unverified",
+		result: { outcome: "unverified", kbRecorded: false },
+	});
+	expect(done.job.result.guidance).toContain("was not retried");
+	expect(done.job.result.guidance).not.toMatch(/rejected|Nothing was changed/);
+	expect(fake.records).toHaveLength(landed ? 1 : 0);
+	expect((await t.service("sonarr"))?.domain ?? null).toBeNull();
+	// The plan is spent: approving it again reaches no provider.
+	expect((await t.call(approve)).status).toBe(409);
+	expect(adds).toBe(1);
 });

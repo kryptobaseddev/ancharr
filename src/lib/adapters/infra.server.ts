@@ -51,6 +51,35 @@ const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const text = (value: unknown): string =>
 	typeof value === "string" ? value : "";
 const clip = (items: ReadingItem[]): ReadingItem[] => items.slice(0, maxItems);
+function records(value: unknown, provider: string): Record<string, unknown>[] {
+	if (
+		!Array.isArray(value) ||
+		value.some(
+			(item) => !item || typeof item !== "object" || Array.isArray(item),
+		)
+	)
+		throw new ProviderError(502, `${provider} returned an invalid response`);
+	return value.map(record);
+}
+function partialReading(
+	items: ReadingItem[],
+	id: string,
+	name: string,
+	provider: string,
+): ReadingItem[] {
+	if (items.length <= maxItems) return items;
+	return [
+		{
+			id,
+			name,
+			kind: "service",
+			status: "Partial",
+			detail: `More than ${maxItems} ${provider} items reported; list is incomplete`,
+			labels: { truncated: "true" },
+		},
+		...items.slice(0, maxItems - 1),
+	];
+}
 
 /** An id the registry keeps. A cut one ends in a hash of the whole, so two long ones stay apart. */
 function boundedId(id: string): string {
@@ -560,51 +589,59 @@ async function tailscale(
 			bearer(need(token, "API token")),
 		),
 	);
-	return clip(
-		list(body.devices)
-			.map(record)
-			.map((device): ReadingItem => {
-				const expires = Date.parse(text(device.expires));
-				const seen = Date.parse(text(device.lastSeen));
-				const online =
-					typeof device.connectedToControl === "boolean"
-						? device.connectedToControl
-						: now - seen < 10 * 60_000;
-				const advertised = list(device.advertisedRoutes).map(text);
-				const enabled = new Set(list(device.enabledRoutes).map(text));
-				const labels = {
-					routes: joinWithin(
-						advertised.filter((route) => enabled.has(route)),
-						labelMax,
-					),
-					unapproved: joinWithin(
-						advertised.filter((route) => !enabled.has(route)),
-						labelMax,
-					),
-					tags: joinWithin(list(device.tags).map(text), labelMax),
-					expires: device.keyExpiryDisabled
-						? ""
-						: text(device.expires).slice(0, 40),
-					external: device.isExternal === true ? "yes" : "",
-				};
-				const known = Object.entries(labels).filter(([, value]) => value);
-				return {
-					id: `node:${text(device.nodeId) || text(device.id)}`,
-					name: text(device.hostname) || text(device.name),
-					kind: "device",
-					status: !device.authorized
-						? "awaiting approval"
-						: !device.keyExpiryDisabled && expires < now
-							? "key expired"
-							: online
-								? "online"
-								: "offline",
-					detail: [list(device.addresses).map(text)[0], text(device.os)]
-						.filter(Boolean)
-						.join(" · "),
-					...(known.length > 0 && { labels: Object.fromEntries(known) }),
-				};
-			}),
+	const devices = records(body.devices, "Tailscale");
+	return partialReading(
+		devices.map((device): ReadingItem => {
+			const id = text(device.nodeId) || text(device.id);
+			if (
+				!/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+				typeof device.authorized !== "boolean"
+			)
+				throw new ProviderError(502, "Tailscale returned an invalid device");
+			const expires = Date.parse(text(device.expires));
+			const seen = Date.parse(text(device.lastSeen));
+			const online =
+				typeof device.connectedToControl === "boolean"
+					? device.connectedToControl
+					: now - seen < 10 * 60_000;
+			const advertised = list(device.advertisedRoutes).map(text);
+			const enabled = new Set(list(device.enabledRoutes).map(text));
+			const labels = {
+				routes: joinWithin(
+					advertised.filter((route) => enabled.has(route)),
+					labelMax,
+				),
+				unapproved: joinWithin(
+					advertised.filter((route) => !enabled.has(route)),
+					labelMax,
+				),
+				tags: joinWithin(list(device.tags).map(text), labelMax),
+				expires: device.keyExpiryDisabled
+					? ""
+					: text(device.expires).slice(0, 40),
+				external: device.isExternal === true ? "yes" : "",
+			};
+			const known = Object.entries(labels).filter(([, value]) => value);
+			return {
+				id: `node:${id}`,
+				name: text(device.hostname) || text(device.name) || id,
+				kind: "device",
+				status: !device.authorized
+					? "awaiting approval"
+					: !device.keyExpiryDisabled && expires < now
+						? "key expired"
+						: online
+							? "online"
+							: "offline",
+				detail: [list(device.addresses).map(text)[0], text(device.os)]
+					.filter(Boolean)
+					.join(" · "),
+				...(known.length > 0 && { labels: Object.fromEntries(known) }),
+			};
+		}),
+		"tailscale:truncated",
+		"Tailnet devices",
+		"Tailscale",
 	);
 }
 
@@ -683,63 +720,77 @@ async function docker(
 		request("/containers/json?all=1", auth),
 		readOwnHost(),
 	]);
-	const containers = list(answer).map(record);
+	const containers = records(answer, "Docker");
+	if (
+		containers.some(
+			(container) =>
+				!/^[0-9a-f]{12,64}$/i.test(text(container.Id)) ||
+				typeof container.State !== "string" ||
+				typeof container.Status !== "string",
+		)
+	)
+		throw new ProviderError(502, "Docker returned an invalid container list");
 	const stats = await readDockerStats(containers, request, auth);
 	// Ancharr's own container in this list proves that this is the machine it can read.
 	if (own && containers.some(({ Id }) => text(Id) === own.container))
 		onVitals?.(own.vitals);
-	return clip([
-		...containers.map((container): ReadingItem => {
-			const reported = text(record(container.Health).Status);
-			// Health comes from the engine's healthcheck: the Health field, else the Status suffix.
-			const health = dockerHealth.includes(reported)
-				? reported
-				: (
-						/\((healthy|unhealthy|health: starting)\)/.exec(
-							text(container.Status),
-						)?.[1] ?? ""
-					).replace("health: ", "");
-			const state = text(container.State);
-			const image = text(container.Image);
-			const ports = publishedPorts(container.Ports);
-			// Its own network addresses: a proxy upstream may name one of these.
-			const addresses = joinWithin(
-				Object.values(record(record(container.NetworkSettings).Networks))
-					.map((network) => text(record(network).IPAddress))
-					.filter(isPrivateIpv4),
-				labelMax,
-			);
-			const id = text(container.Id);
-			const stack = text(
-				record(container.Labels)["com.docker.compose.project"],
-			).slice(0, labelMax);
-			const usage = stats.get(id);
-			return {
-				id: `container:${id.slice(0, 12)}`,
-				name:
-					text(list(container.Names)[0]).replace(/^\//, "") ||
-					text(container.Id).slice(0, 12),
-				kind: "container",
-				status: health || state || "unknown",
-				detail: text(container.Status).slice(0, 120),
-				labels: {
-					...(/^[\w][\w./:@-]{0,119}$/.test(image) && { image }),
-					...(dockerStates.includes(state) && { state }),
-					...(health && { health }),
-					...(ports && { ports }),
-					...(addresses && { addresses }),
-					...(stack && { stack }),
-					...(usage?.cpu !== undefined && { cpu: usage.cpu.toFixed(1) }),
-					...(usage?.memory !== undefined && {
-						memory: usage.memory.toFixed(1),
-					}),
-					...(usage?.memoryBytes !== undefined && {
-						memoryBytes: String(usage.memoryBytes),
-					}),
-				},
-			};
-		}),
-	]);
+	return partialReading(
+		[
+			...containers.map((container): ReadingItem => {
+				const reported = text(record(container.Health).Status);
+				// Health comes from the engine's healthcheck: the Health field, else the Status suffix.
+				const health = dockerHealth.includes(reported)
+					? reported
+					: (
+							/\((healthy|unhealthy|health: starting)\)/.exec(
+								text(container.Status),
+							)?.[1] ?? ""
+						).replace("health: ", "");
+				const state = text(container.State);
+				const image = text(container.Image);
+				const ports = publishedPorts(container.Ports);
+				// Its own network addresses: a proxy upstream may name one of these.
+				const addresses = joinWithin(
+					Object.values(record(record(container.NetworkSettings).Networks))
+						.map((network) => text(record(network).IPAddress))
+						.filter(isPrivateIpv4),
+					labelMax,
+				);
+				const id = text(container.Id);
+				const stack = text(
+					record(container.Labels)["com.docker.compose.project"],
+				).slice(0, labelMax);
+				const usage = stats.get(id);
+				return {
+					id: `container:${id.slice(0, 12)}`,
+					name:
+						text(list(container.Names)[0]).replace(/^\//, "") ||
+						text(container.Id).slice(0, 12),
+					kind: "container",
+					status: health || state || "unknown",
+					detail: text(container.Status).slice(0, 120),
+					labels: {
+						...(/^[\w][\w./:@-]{0,119}$/.test(image) && { image }),
+						...(dockerStates.includes(state) && { state }),
+						...(health && { health }),
+						...(ports && { ports }),
+						...(addresses && { addresses }),
+						...(stack && { stack }),
+						...(usage?.cpu !== undefined && { cpu: usage.cpu.toFixed(1) }),
+						...(usage?.memory !== undefined && {
+							memory: usage.memory.toFixed(1),
+						}),
+						...(usage?.memoryBytes !== undefined && {
+							memoryBytes: String(usage.memoryBytes),
+						}),
+					},
+				};
+			}),
+		],
+		"docker:truncated",
+		"Docker containers",
+		"Docker",
+	);
 }
 
 /**

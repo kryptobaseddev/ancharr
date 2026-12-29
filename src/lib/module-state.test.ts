@@ -32,6 +32,10 @@ const allowed: Record<string, string> = {
 	"lib/audit-context.server.ts organizations":
 		"marks one request's session; the copy that authorized it also runs it",
 	"lib/adapters/registry.server.ts activePolls": "shared through globalThis",
+	"lib/actions/private-route.server.ts writesHolder":
+		"shared through globalThis across duplicate loads in this process",
+	"lib/actions/private-route.server.ts caddyWrites":
+		"one in-flight Caddy route write per origin in this process; SQLite owns durable plan state",
 	"lib/better-auth.server.ts url": "read from the environment once, at load",
 	"lib/better-auth.server.ts oneTapPluginOptions":
 		"Better Auth oneTap plugin options object, synced from SQLite before each One Tap request and reload",

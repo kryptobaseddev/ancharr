@@ -528,8 +528,11 @@ export async function readDockerContainerLogs(
 	}
 
 	const expectedItemId = `container:${containerId}`;
+	const reportedPrefix = `container:${containerId.slice(0, 12)}`;
 	const matching = stored.reading.items.filter(
-		(item) => item.kind === "container" && item.id === expectedItemId,
+		(item) =>
+			item.kind === "container" &&
+			(item.id === expectedItemId || item.id === reportedPrefix),
 	);
 	if (matching.length !== 1) {
 		throw new ProviderError(
@@ -545,9 +548,13 @@ export async function readDockerContainerLogs(
 	});
 	assertDistinctDockerReadToken(saved.credentials.token);
 	const origin = connectionOrigin("docker", row.baseUrl, stored.pin);
-	const secrets = [saved.credentials.token, saved.credentials.identity].filter(
-		(value): value is string => Boolean(value),
-	);
+	const secrets = [
+		saved.credentials.token,
+		saved.credentials.identity,
+		process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim(),
+		process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim(),
+		process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim(),
+	].filter((value): value is string => Boolean(value));
 	const requestBytes = createProviderBytesRequest(origin, {
 		fetchImpl: saved.fetchImpl,
 		allowedMethods: allowedMethodsForDriver("docker"),

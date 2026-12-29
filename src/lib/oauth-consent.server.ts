@@ -33,7 +33,12 @@ li { margin-bottom: 10px; }
 section { margin-top: 16px; }
 label { display: flex; align-items: flex-start; gap: 10px; min-height: 48px; }
 input[type="checkbox"] { width: 20px; height: 20px; flex: none; margin-top: 3px; }
+input[type="text"] { flex: 1 1 100%; min-width: 0; min-height: 48px; padding: 8px 12px; border: 1px solid #4a5867; border-radius: 10px; background: #0b0f14; color: inherit; font: inherit; letter-spacing: 0.12em; text-transform: uppercase; }
+input:focus-visible, a:focus-visible { outline: 3px solid #6bb3ff; outline-offset: 2px; }
+a { color: #9ccbff; }
 code { overflow-wrap: anywhere; }
+.code { font: 600 28px/1.3 ui-monospace, monospace; letter-spacing: 0.12em; }
+.wide { flex: 1 1 100%; }
 .boundary { padding: 12px; border: 1px solid #4a5867; border-radius: 10px; }
 .note { color: #a9b5c1; font-size: 14px; }
 form { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
@@ -46,7 +51,11 @@ button:focus-visible { outline: 3px solid #6bb3ff; outline-offset: 2px; }
  * Chrome applies form-action to the redirect that answers a form, so the client's own redirect
  * target has to be named beside 'self'. Nothing else is allowed.
  */
-function html(body: string, status = 200, redirectTo?: string): Response {
+export function html(
+	body: string,
+	status = 200,
+	redirectTo?: string,
+): Response {
 	const nonce = randomBytes(16).toString("base64");
 	return new Response(
 		`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ancharr authorization</title><style nonce="${nonce}">${style}</style></head><body><main>${body}</main></body></html>`,
@@ -68,7 +77,7 @@ const problem = (title: string, status: number, detail = "") =>
 		status,
 	);
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
 	return value.replace(
 		/[&<>"']/g,
 		(character) =>
@@ -82,7 +91,7 @@ function escapeHtml(value: string): string {
 	);
 }
 
-const scopeText: Record<string, string> = {
+export const scopeText: Record<string, string> = {
 	openid: "Confirm who you are",
 	profile: "See your name and picture",
 	email: "See your email address",
@@ -122,7 +131,10 @@ function requestedClaims(raw: string | null): string[] {
 const items = (values: string[]) =>
 	`<ul>${values.map((value) => `<li>${escapeHtml(value)}</li>`).join("")}</ul>`;
 
-function resourceItems(parameters: URLSearchParams, clientId: string): string {
+export function resourceItems(
+	parameters: URLSearchParams,
+	clientId: string,
+): string {
 	const resources = parameters.getAll("resource").map((identifier) => {
 		const row = sqlite
 			.prepare(
@@ -179,12 +191,12 @@ const asksForMcp = (parameters: URLSearchParams): boolean =>
 	parameters.getAll("resource").includes(ancharrMcpResource(authOrigin));
 
 /** The open organization, when this person may give an application MCP access to it. */
-function mcpOrganization({ user, session }: AuthSession) {
+export function mcpOrganization({ user, session }: AuthSession) {
 	const open = sessionOrganization(user, session.activeOrganizationId);
 	return open?.canManage ? open : undefined;
 }
 
-const mcpRefused = () =>
+export const mcpRefused = () =>
 	problem(
 		"Authorization refused",
 		403,

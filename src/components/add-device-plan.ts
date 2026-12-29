@@ -440,6 +440,14 @@ export interface SavedScanDevice extends SetupDevice {
 	typeSource: string;
 }
 
+/** Defaults for a saved scan's own NAS product claim; the review still requires approval. */
+export function savedScanProfile(device: SavedScanDevice): DeviceProfile {
+	return device.says?.kind === "NAS" &&
+		/\bsynology\b/i.test(device.says.product ?? "")
+		? "synology"
+		: "generic";
+}
+
 /** Unrecorded devices from the already-saved setup snapshot; this never starts a scan. */
 export function savedScanDevices(
 	view: Pick<SetupRunView, "run" | "devices"> | null | undefined,

@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import type { Driver, Provider, ReadingItem } from "#/lib/adapters/providers";
 import { isIpv4 } from "#/lib/discovery/scope";
 import {
@@ -288,7 +289,11 @@ export function PrivateRoutes({
 					</div>
 				)}
 				{routes.map((route) => (
-					<div className="queue-line table-line" key={route.id}>
+					<div
+						className="queue-line table-line min-h-[66px]"
+						data-route-row={route.id}
+						key={route.id}
+					>
 						<button
 							type="button"
 							className="hub-row max-md:col-span-2"
@@ -311,10 +316,18 @@ export function PrivateRoutes({
 							<span className="min-w-0">
 								<strong className="block">{route.name}</strong>
 								<span className="hub-caption block md:hidden">
-									{route.upstream} · {route.certificate} · {route.access}
+									{[
+										route.upstream,
+										route.certificate,
+										route.access,
+										route.target,
+										!route.wrong && route.dnsLine,
+									]
+										.filter(Boolean)
+										.join(" · ")}
 								</span>
 								{(route.target || route.dnsLine) && (
-									<span className="hub-caption block">
+									<span className="hub-caption hidden md:block">
 										{[route.target, !route.wrong && route.dnsLine]
 											.filter(Boolean)
 											.join(" · ")}
@@ -467,27 +480,57 @@ export function ConnectedServices({
 				{apps.map(({ provider, health }) => {
 					const app = appPages[provider.driver];
 					const source = deviceOf(view, provider) ?? "Device not known";
+					const waitingText = waiting(provider);
+					const countsText = appCounts(provider);
 					return (
-						<div className="queue-line table-line" key={provider.id}>
-							<div className="flex min-w-0 items-center gap-3">
+						<div
+							className="queue-line table-line min-h-[66px] md:min-h-[72px]"
+							data-service-row={provider.id}
+							key={provider.id}
+						>
+							<button
+								type="button"
+								className="hub-row min-w-0"
+								data-service-row-open={provider.id}
+								aria-label={`${app.open} for ${provider.name}`}
+								onClick={() => open(app.page)}
+							>
 								<DriverIcon driver={provider.driver} />
 								<span className="min-w-0 wrap-anywhere">
 									<strong className="block font-medium text-foreground">
 										{provider.name}
 									</strong>
-									<span className="hub-caption block md:hidden">
-										{app.job} · {source}
+									<span
+										className={
+											health.state === "failed"
+												? "block text-sm text-(--ancharr-warning) md:hidden"
+												: "hub-caption block md:hidden"
+										}
+									>
+										{[
+											app.job,
+											source,
+											waitingText,
+											countsText,
+											provider.reading?.ok && health.state === "ok"
+												? `Checked ${relativeTime(provider.reading.checkedAt)}`
+												: !provider.reading?.ok || health.state !== "ok"
+													? health.label
+													: undefined,
+										]
+											.filter(Boolean)
+											.join(" · ")}
 									</span>
 									<span
 										className={
 											health.state === "failed"
-												? "block text-sm text-(--ancharr-warning)"
-												: "hub-caption block"
+												? "hidden text-sm text-(--ancharr-warning) md:block"
+												: "hub-caption hidden md:block"
 										}
 									>
 										{[
-											waiting(provider),
-											appCounts(provider),
+											waitingText,
+											countsText,
 											provider.reading?.ok
 												? `Checked ${relativeTime(provider.reading.checkedAt)}`
 												: health.label,
@@ -499,18 +542,20 @@ export function ConnectedServices({
 											.join(" · ")}
 									</span>
 								</span>
-							</div>
+							</button>
 							<span className="hidden md:block">{app.job}</span>
 							<span className="hidden min-w-0 wrap-anywhere md:block">
 								{source}
 							</span>
 							<button
 								type="button"
-								className="hub-link"
+								className="hub-link max-md:size-11 max-md:shrink-0 max-md:justify-center"
+								data-service-action={provider.id}
 								aria-label={`${app.open} for ${provider.name}`}
 								onClick={() => open(app.page)}
 							>
-								{app.open}
+								<span className="max-md:hidden">{app.open}</span>
+								<ChevronRight aria-hidden className="size-5 md:hidden" />
 							</button>
 						</div>
 					);

@@ -21,6 +21,7 @@ import {
 
 const TEST_MASTER_KEY = "0123456789abcdef".repeat(4);
 const CONTAINER_A = "abcdef012345";
+const FULL_CONTAINER_A = `${CONTAINER_A.repeat(5)}abcd`;
 const CONTAINER_B = "0123456789ab";
 const UNKNOWN_CONTAINER = "fedcba987654";
 
@@ -382,6 +383,24 @@ it("binds strictly to one confirmed container ID and keeps Docker transport read
 	).rejects.toThrow(/method/i);
 });
 
+it("matches the full Docker ID to the unique 12-character ID in the saved inventory", async () => {
+	const { seedDockerProvider, callLogs } = await setup();
+	seedDockerProvider("dock-1");
+	const syntheticFetch = vi.fn<typeof fetch>(
+		async () => new Response("started\n"),
+	);
+	const response = await callLogs(
+		dockerLogsPath("dock-1", FULL_CONTAINER_A),
+		"admin",
+		{ deps: { fetchImpl: syntheticFetch } },
+	);
+	expect(response.status).toBe(200);
+	expect(String(syntheticFetch.mock.calls[0]?.[0])).toContain(
+		`/containers/${FULL_CONTAINER_A}/logs?`,
+	);
+	expect((await response.json()).containerId).toBe(FULL_CONTAINER_A);
+});
+
 it("enforces strict line and byte caps, cancels oversized streams, and decodes multiplexed frames", async () => {
 	const { seedDockerProvider, callLogs } = await setup();
 	seedDockerProvider("dock-1");
@@ -560,12 +579,19 @@ it("enforces hard request-time limits on both hanging headers and stalled log st
 it("redacts known token, password, cookie, URL, PEM, and API-key shapes and strips untrusted control sequences", async () => {
 	const { seedDockerProvider, callLogs } = await setup();
 	const connectorToken = "docker-proxy-secret-987654";
+	const restartToken = "ancharr-docker-restart-secret-123456789";
+	const caddyToken = "ancharr-caddy-route-secret-123456789";
+	const tailscaleToken = "ancharr-tailscale-tag-secret-123456789";
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", restartToken);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", caddyToken);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", tailscaleToken);
 	seedDockerProvider("dock-1", { token: connectorToken });
 
 	const jwt =
 		"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue12345";
 	const rawLogs = [
 		`\u001b[31mERROR\u001b[0m \u202eSpoofed\u202c connector=${connectorToken}`,
+		`server secrets ${restartToken} ${caddyToken} ${tailscaleToken}`,
 		"Authorization: Bearer super-secret-bearer-token-12345",
 		"Authorization: Basic YWRtaW46c3VwZXJzZWNyZXQ=",
 		"X-Api-Key: header-api-key-value-999",
@@ -611,6 +637,9 @@ it("redacts known token, password, cookie, URL, PEM, and API-key shapes and stri
 
 	for (const leaked of [
 		connectorToken,
+		restartToken,
+		caddyToken,
+		tailscaleToken,
 		"super-secret-bearer-token-12345",
 		"YWRtaW46c3VwZXJzZWNyZXQ=",
 		"header-api-key-value-999",

@@ -398,6 +398,22 @@ it("adds a connection that needs no key at once, and undo removes it", async () 
 	expect(JSON.stringify(conflict.body)).toContain("must differ");
 	expect(JSON.stringify(conflict.body)).not.toContain(restartToken);
 	expect(t.providers()).toEqual([]);
+	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", undefined);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", restartToken);
+	const caddyConflict = await t.approve(pendingDocker.id, {
+		credential: { token: `Bearer ${restartToken}==` },
+	});
+	expect(caddyConflict.status).toBe(409);
+	expect(JSON.stringify(caddyConflict.body)).toContain("must differ");
+	expect(
+		t.db
+			.select()
+			.from(t.schema.jobs)
+			.all()
+			.find(({ id }) => id === pendingDocker.id)?.status,
+	).toBe("pending");
+	expect(t.providers()).toEqual([]);
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", undefined);
 	const okDocker = await t.approve(pendingDocker.id, {
 		credential: { token: distinctToken },
 	});

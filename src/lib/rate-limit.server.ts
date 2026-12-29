@@ -208,6 +208,12 @@ const sensitiveLimiter: Limiter = createLimiter(
 	Date.now,
 	"sensitive-minute",
 );
+/** Wrong device codes one account may try in a minute; a code has a trillion possibilities. */
+export const wrongDeviceCodes: Limiter = createLimiter(
+	{ max: 10, windowMs: minute },
+	Date.now,
+	"device-user-code",
+);
 const setup = createLimiter({ max: 20, windowMs: minute });
 const actions = createLimiter({ max: 60, windowMs: minute });
 
@@ -236,6 +242,14 @@ export function enableSqliteAuthRateLimits(db: Database.Database): void {
 		[
 			"sensitive-minute",
 			createSqliteLimiter(db, { max: 6, windowMs: minute }, "sensitive-minute"),
+		],
+		[
+			"device-user-code",
+			createSqliteLimiter(
+				db,
+				{ max: 10, windowMs: minute },
+				"device-user-code",
+			),
 		],
 	]);
 	sharedRoot()[sqliteSlotKey] = { db, limiters };
@@ -269,6 +283,7 @@ const sensitivePostPaths = new Set([
 	"/phone-number/reset-password",
 	"/two-factor/send-otp",
 	"/one-tap/callback",
+	"/device/code",
 ]);
 
 const sensitiveGetPaths = new Set(["/magic-link/verify"]);

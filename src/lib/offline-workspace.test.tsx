@@ -2041,6 +2041,8 @@ describe("T240 offline write suppression (transport + UI)", () => {
 				sample={false}
 				onSaved={async () => {}}
 				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
 				onUnauthorized={() => {}}
 			/>,
 		);

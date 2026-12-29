@@ -406,4 +406,8 @@ export function cleanupDeletedAccountState(
 	if (tableExists(db, "apikey")) {
 		db.prepare("DELETE FROM apikey WHERE referenceId = ?").run(userId);
 	}
+	// A code this person approved must not sign a device in after the account is gone.
+	if (tableExists(db, "deviceCode")) {
+		db.prepare("DELETE FROM deviceCode WHERE userId = ?").run(userId);
+	}
 }

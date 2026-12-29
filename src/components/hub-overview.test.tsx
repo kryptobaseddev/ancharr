@@ -787,6 +787,78 @@ it("shows the whole briefing without ever asking for an AI key, in the hub and i
 	expect(sample.text).toContain("Example records only");
 });
 
+it("keeps the failed briefing notice and its retry control through a retry of the routines query alone", async () => {
+	const { sampleRoutines } = await import("./routines");
+	const answer = sampleRoutines({ version: 1, inventory: {}, facts: [] });
+	// No routines answer: the first load fails.
+	const view = await overview([]);
+	const briefing = () =>
+		view.root.findAll(
+			({ type, props }) =>
+				type === "section" &&
+				/(^| )briefing( |$)/.test(String(props.className ?? "")),
+		)[0];
+	const read = (node: ReactTestInstance | string): string =>
+		typeof node === "string" ? node : node.children.map(read).join(" ");
+	const text = () => read(briefing()).replace(/\s+/g, " ");
+	const retry = () =>
+		briefing()
+			.findAllByType("button")
+			.find(({ children }) => /^Try(ing)? again/.test(String(children[0])));
+	const routines = (url: unknown) =>
+		String(url).split("?")[0] === "/api/routines";
+	expect(text()).toContain(
+		"The briefing could not load. It will retry shortly.",
+	);
+	const button = retry();
+	if (!button) throw new Error("no retry control");
+	expect(button.children).toEqual(["Try again"]);
+
+	// From here the routines request waits to be answered by the test.
+	const elsewhere = view.fetched.getMockImplementation();
+	let respond: (response: Response) => void = () => undefined;
+	view.fetched.mockImplementation(async (input, init) =>
+		routines(input)
+			? new Promise<Response>((done) => {
+					respond = done;
+				})
+			: (elsewhere?.(input, init) as Promise<Response>),
+	);
+	const before = view.fetched.mock.calls.length;
+	await act(async () => button.props.onClick());
+	await settled();
+	// Exactly this account's routines were asked for again, and nothing else.
+	expect(view.fetched.mock.calls.slice(before).map(([url]) => url)).toEqual([
+		"/api/routines",
+	]);
+	// While it waits the failure stays, with the same mounted control, and nothing claims a first load.
+	expect(retry()).toBe(button);
+	expect(button.children).toEqual(["Trying again…"]);
+	expect(button.props["aria-busy"]).toBe(true);
+	expect(text()).toContain("The briefing could not load. Trying again…");
+	expect(text()).not.toContain("Loading the briefing");
+
+	await act(async () =>
+		respond(Response.json({ error: "Not here" }, { status: 500 })),
+	);
+	await settled();
+	expect(retry()).toBe(button);
+	expect(button.children).toEqual(["Try again"]);
+	expect(button.props["aria-busy"]).toBeUndefined();
+	expect(text()).toContain(
+		"The briefing could not load. It will retry shortly.",
+	);
+
+	await act(async () => button.props.onClick());
+	await settled();
+	expect(retry()).toBe(button);
+	await act(async () => respond(Response.json(answer)));
+	await settled();
+	expect(view.words("briefing-title")).toContain(answer.briefing.headline);
+	expect(view.pageText()).not.toContain("The briefing could not load");
+	expect(retry()).toBeUndefined();
+});
+
 it("tells one story on the sample overview and asks no server for it", async () => {
 	const { pageText, words, fetched } = await overview([], { sample: true });
 	expect(words("briefing-title")).toContain("All clear");

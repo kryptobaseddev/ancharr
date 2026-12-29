@@ -429,15 +429,27 @@ it("opens the page that shows each connected app", () => {
 	act(() => {
 		tree = create(table(apps));
 	});
-	for (const button of tree?.root.findAllByType("button") ?? [])
-		act(() => button.props.onClick());
+	for (const provider of apps) {
+		const button = tree?.root.findByProps({
+			"data-service-action": provider.id,
+		});
+		act(() => button?.props.onClick());
+	}
+	expect(open.mock.calls).toEqual([["network"], ["media"], ["downloads"]]);
+	open.mockClear();
+	for (const provider of apps) {
+		const row = tree?.root.findByProps({
+			"data-service-row-open": provider.id,
+		});
+		act(() => row?.props.onClick());
+	}
 	expect(open.mock.calls).toEqual([["network"], ["media"], ["downloads"]]);
 	act(() => tree?.unmount());
 	const text = words(renderToStaticMarkup(table(apps)));
 	expect(text).toContain("3 items");
-	expect(text).toMatch(/Proxy HTTPS routes · Gateway Checked 2 h ago/);
-	expect(text).toMatch(/Plex Playback · Media NAS Last check failed/);
-	expect(text).toMatch(/Sonarr Series · Device not known Not checked yet/);
+	expect(text).toMatch(/Proxy HTTPS routes · Gateway · Checked 2 h ago/);
+	expect(text).toMatch(/Plex Playback · Media NAS · Last check failed/);
+	expect(text).toMatch(/Sonarr Series · Device not known · Not checked yet/);
 	expect(words(renderToStaticMarkup(table([])))).toContain("Connect an app");
 	expect(words(renderToStaticMarkup(table([], { isAdmin: false })))).toContain(
 		"No app is connected yet.",
@@ -451,6 +463,43 @@ it("opens the page that shows each connected app", () => {
 				isAdmin: false,
 			}),
 		).toBe(true);
+});
+
+it("uses the handoff row density while retaining responsive details and actions", () => {
+	let tree: ReturnType<typeof create> | undefined;
+	act(() => {
+		tree = create(
+			<PrivateRoutes {...shared} model={model([npm])} inspect={vi.fn()} />,
+		);
+	});
+	const routeRow = tree?.root.findByProps({ "data-route-row": "Proxy:1" });
+	expect(routeRow?.props.className).toContain("min-h-[66px]");
+	const routeButton = routeRow?.findByType("button");
+	expect(routeButton?.props.className).toContain("max-md:col-span-2");
+	expect(routeButton?.props.type).toBe("button");
+	act(() => tree?.unmount());
+
+	act(() => {
+		tree = create(
+			<ConnectedServices {...shared} model={model([npm])} open={vi.fn()} />,
+		);
+	});
+	const serviceRow = tree?.root.findByProps({ "data-service-row": "Proxy" });
+	expect(serviceRow?.props.className).toContain("min-h-[66px]");
+	expect(serviceRow?.props.className).toContain("md:min-h-[72px]");
+	const open = serviceRow?.findByProps({
+		"data-service-row-open": "Proxy",
+	});
+	expect(open?.props.type).toBe("button");
+	expect(open?.props.className).toContain("hub-row");
+	expect(open?.props["aria-label"]).toBe("View network for Proxy");
+	const action = serviceRow?.findByProps({
+		"data-service-action": "Proxy",
+	});
+	expect(action?.props.type).toBe("button");
+	expect(action?.props.className).toContain("max-md:size-11");
+	expect(action?.findByType("svg").props.className).toContain("md:hidden");
+	act(() => tree?.unmount());
 });
 
 it("shows Traefik routes with AdGuard Home DNS resolution and Beszel in ConnectedServices", () => {

@@ -48,6 +48,7 @@ const server = spawn(
 			ANCHARR_KB_DIR: path.join(temporary, "kb"),
 			ANCHARR_MASTER_KEY: randomBytes(32).toString("hex"),
 			ANCHARR_TAILSCALE_TAGGING: "true",
+			ANCHARR_TAILSCALE_TAG_TOKEN: randomBytes(32).toString("hex"),
 			BETTER_AUTH_URL: base,
 			BETTER_AUTH_SECRET: randomBytes(32).toString("base64url"),
 			PORT: String(port),

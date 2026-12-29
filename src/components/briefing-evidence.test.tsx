@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it, vi } from "vitest";
 import {
 	askWithFinding,
@@ -51,6 +52,152 @@ const evidence = {
 	],
 	unknowns: ["No matching request was found in other saved readings."],
 } as const;
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it("shows a failed first load with retry and replaces it after recovery", () => {
+	const retry = vi.fn();
+	const onRoutines = () => undefined;
+	let view!: ReactTestRenderer;
+	act(() => {
+		view = create(
+			<Briefing
+				sample={false}
+				canManage={false}
+				notice="The briefing could not load. It will retry shortly."
+				onRetry={retry}
+				onRoutines={onRoutines}
+			/>,
+		);
+	});
+	const text = () => JSON.stringify(view.toJSON());
+	expect(text()).toContain("The briefing could not load");
+	expect(text()).toContain("Try again");
+	expect(text()).not.toContain("Loading the briefing");
+
+	act(() => view.root.findByType("button").props.onClick());
+	expect(retry).toHaveBeenCalledOnce();
+
+	act(() => {
+		view.update(
+			<Briefing
+				briefing={{
+					status: "clear",
+					headline: "All clear",
+					counts: { critical: 0, warning: 0, info: 0 },
+					lastRunAt: null,
+					approvals: 0,
+					routines: { enabled: 1, total: 1 },
+					findings: [],
+				}}
+				sample={false}
+				canManage={false}
+				onRoutines={onRoutines}
+			/>,
+		);
+	});
+	expect(text()).toContain("All clear");
+	expect(text()).not.toContain("The briefing could not load");
+	expect(text()).not.toContain("Try again");
+	act(() => view.unmount());
+});
+
+it("keeps the focused retry control in place through a retry and says how each one ended", () => {
+	const retry = vi.fn();
+	const failed = "The briefing could not load. It will retry shortly.";
+	const trying = "The briefing could not load. Trying again…";
+	const loaded = {
+		status: "clear",
+		headline: "All clear",
+		counts: { critical: 0, warning: 0, info: 0 },
+		lastRunAt: null,
+		approvals: 0,
+		routines: { enabled: 1, total: 1 },
+		findings: [],
+	} satisfies BriefingView;
+	// The test renderer has no DOM: these stand in for the page's focus and the two nodes that take it.
+	const page = { activeElement: null as unknown };
+	const headline = {
+		focus: () => {
+			page.activeElement = headline;
+		},
+	};
+	const controls: unknown[] = [];
+	const card = (props: Partial<Parameters<typeof Briefing>[0]>) => (
+		<Briefing
+			sample={false}
+			canManage={false}
+			onRoutines={() => undefined}
+			{...props}
+		/>
+	);
+	const mount = (props: Parameters<typeof card>[0]) => {
+		let view!: ReactTestRenderer;
+		act(() => {
+			view = create(card(props), {
+				createNodeMock: ({ type }) => {
+					if (type === "h2") return headline;
+					const control = { ownerDocument: page };
+					controls.push(control);
+					return control;
+				},
+			});
+		});
+		return view;
+	};
+	const view = mount({ notice: failed, onRetry: retry });
+	const text = () => JSON.stringify(view.toJSON());
+	const button = view.root.findByType("button");
+	const press = () => act(() => button.props.onClick());
+	const stillFocused = () => {
+		// The same mounted node, never a replacement: a remount would drop keyboard focus.
+		expect(view.root.findByType("button")).toBe(button);
+		expect(controls).toHaveLength(1);
+		expect(page.activeElement).toBe(controls[0]);
+	};
+	page.activeElement = controls[0];
+
+	press();
+	act(() =>
+		view.update(card({ notice: trying, onRetry: retry, retrying: true })),
+	);
+	stillFocused();
+	expect(text()).toContain(trying);
+	expect(text()).toContain("Trying again…");
+	expect(text()).not.toContain("Loading the briefing");
+	expect(button.props["aria-busy"]).toBe(true);
+	press();
+	expect(retry).toHaveBeenCalledOnce();
+
+	// The retry failed too: the failure is back, on the same control.
+	act(() => view.update(card({ notice: failed, onRetry: retry })));
+	stillFocused();
+	expect(text()).toContain(failed);
+	expect(text()).not.toContain("Trying again…");
+	expect(button.props["aria-busy"]).toBeUndefined();
+
+	press();
+	expect(retry).toHaveBeenCalledTimes(2);
+	act(() =>
+		view.update(card({ notice: trying, onRetry: retry, retrying: true })),
+	);
+	stillFocused();
+
+	// It loaded: no failure is left on the page, and focus moves to the briefing instead of vanishing.
+	act(() => view.update(card({ briefing: loaded })));
+	expect(text()).toContain("All clear");
+	expect(text()).not.toContain("The briefing could not load");
+	expect(text()).not.toContain("again");
+	expect(page.activeElement).toBe(headline);
+	act(() => view.unmount());
+
+	// Focus that was elsewhere when the briefing arrived is left alone.
+	const other = mount({ notice: failed, onRetry: retry });
+	page.activeElement = "elsewhere";
+	act(() => other.update(card({ briefing: loaded })));
+	expect(page.activeElement).toBe("elsewhere");
+	act(() => other.unmount());
+});
 
 it("loads nothing until the owner asks for evidence", () => {
 	const load = vi.fn();

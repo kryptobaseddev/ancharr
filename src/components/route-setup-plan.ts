@@ -42,8 +42,8 @@ export const routeInputSchema = routeTargetSchema.extend({
 		.max(128),
 	proxy: strictObject({
 		providerId: string().trim().min(1).max(128),
-		accessListId: positiveInt(2_147_483_647),
-		certificateId: positiveInt(2_147_483_647),
+		accessListId: positiveInt(2_147_483_647).optional(),
+		certificateId: positiveInt(2_147_483_647).optional(),
 	}).optional(),
 });
 export type RouteInput = Infer<typeof routeInputSchema>;
@@ -132,6 +132,7 @@ export const routeFormSchema = object({
 	dnsProviderId: routeInputSchema.shape.dnsProviderId,
 	proxyEnabled: boolean(),
 	proxyProviderId: string(),
+	proxyDriver: oneOf(["npm", "caddy", "none"]),
 	accessListId: string(),
 	certificateId: string(),
 }).superRefine((value, add) => {
@@ -142,6 +143,7 @@ export const routeFormSchema = object({
 			"Choose a saved proxy connection or turn off the proxy.",
 		);
 	}
+	if (value.proxyDriver !== "npm") return;
 	for (const field of ["accessListId", "certificateId"] as const) {
 		if (!/^[1-9]\d*$/.test(value[field])) {
 			add([field], "Enter an existing positive integer ID.");
@@ -179,7 +181,7 @@ export function routeTargets(
 	];
 }
 
-/** Saved NPM connections at the recorded private ingress only. */
+/** Saved NPM and Caddy connections at the recorded private ingress only. */
 export function routeProxyProviders(
 	providers: Provider[],
 	inventory: KnowledgeArchive["inventory"],
@@ -187,7 +189,7 @@ export function routeProxyProviders(
 	const ingress = inventory.network?.dns?.wildcardTarget;
 	if (!ingress) return [];
 	return providers.filter((provider) => {
-		if (provider.driver !== "npm") return false;
+		if (provider.driver !== "npm" && provider.driver !== "caddy") return false;
 		try {
 			return new URL(provider.baseUrl).hostname === ingress;
 		} catch {
@@ -200,21 +202,35 @@ export function routeProxyProviders(
 export function routeInputFromForm(
 	value: RouteFormValues,
 	targets: RouteTargetOption[],
+	proxyProviders: Provider[],
 ): RouteInput {
 	const target = targets.find((item) => item.key === value.target);
 	if (!target) throw new Error("Choose a recorded device or service.");
+	const proxyProvider = value.proxyEnabled
+		? proxyProviders.find((item) => item.id === value.proxyProviderId)
+		: undefined;
+	if (value.proxyEnabled && !proxyProvider)
+		throw new Error("Choose a saved proxy connection at the recorded ingress.");
+	const proxy =
+		proxyProvider?.driver === "npm"
+			? {
+					providerId: proxyProvider.id,
+					accessListId: Number(value.accessListId),
+					certificateId: Number(value.certificateId),
+				}
+			: proxyProvider?.driver === "caddy"
+				? { providerId: proxyProvider.id }
+				: undefined;
+	if (value.proxyEnabled && !proxy)
+		throw new Error(
+			"Choose an NPM or Caddy connection at the recorded ingress.",
+		);
 	return routeInputSchema.parse({
 		targetType: target.targetType,
 		targetId: target.targetId,
 		label: value.label,
 		dnsProviderId: value.dnsProviderId,
-		...(value.proxyEnabled && {
-			proxy: {
-				providerId: value.proxyProviderId,
-				accessListId: Number(value.accessListId),
-				certificateId: Number(value.certificateId),
-			},
-		}),
+		...(proxy && { proxy }),
 	});
 }
 

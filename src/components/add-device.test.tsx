@@ -5,7 +5,7 @@ import {
 	type ReactTestInstance,
 	type ReactTestRenderer,
 } from "react-test-renderer";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
 import { AddDevice, NasConnection, OnboardingReview } from "./add-device";
 import {
@@ -21,6 +21,25 @@ import {
 	synologyConnection,
 } from "./add-device-plan";
 import type { SetupRunView } from "./setup-agent-client";
+
+const sessionRequestMock = vi.hoisted(() => vi.fn());
+vi.mock("#/lib/owner-request", () => ({ sessionRequest: sessionRequestMock }));
+
+beforeEach(() => {
+	sessionRequestMock.mockReset();
+	sessionRequestMock.mockImplementation(
+		async (_path: string, data?: unknown) => ({
+			job: {
+				id: "018f2f50-7cc6-7f20-8f84-2c6c8e5a7b0d",
+				planHash: "e".repeat(64),
+				status:
+					typeof data === "object" && data !== null && "approve" in data
+						? "succeeded"
+						: "pending",
+			},
+		}),
+	);
+});
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -426,6 +445,8 @@ it("prefills only the sample flow and starts at the device step", () => {
 		inventory,
 		onSaved: async () => {},
 		onView: () => {},
+		onOverview: () => {},
+		onCancel: () => {},
 		onUnauthorized: () => {},
 	};
 	const sample = renderToStaticMarkup(<AddDevice {...props} sample />);
@@ -546,6 +567,8 @@ it("shows saved results, manual entry, empty states, and the desktop two-column 
 		sample: false,
 		onSaved: async () => {},
 		onView: () => {},
+		onOverview: () => {},
+		onCancel: () => {},
 		onUnauthorized: () => {},
 	};
 	const html = renderToStaticMarkup(<AddDevice {...props} scan={scanView} />);
@@ -580,6 +603,237 @@ it("shows saved results, manual entry, empty states, and the desktop two-column 
 	expect(recorded).toContain("No unrecorded devices in this saved scan");
 });
 
+it("navigation.csv line 8 enters a blank Generic manual form", () => {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<AddDevice
+				inventory={inventory}
+				sample
+				onSaved={async () => {}}
+				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const input = (id: string) => mounted.root.findByProps({ id });
+	const profile = (value: string) =>
+		mounted.root.find(
+			(node) =>
+				node.type === "input" &&
+				node.props.name === "device-profile" &&
+				node.props.value === value,
+		);
+	act(() => profile("synology").props.onChange());
+	expect(input("device-port").props.value).toBe("5001");
+	const manual = mounted.root
+		.findAll((node) => node.type === "button")
+		.find((node) => nodeText(node) === "Enter address manually");
+	expect(manual).toBeDefined();
+	act(() => manual?.props.onClick());
+	expect(input("device-name").props.value).toBe("");
+	expect(input("device-ip").props.value).toBe("");
+	expect(input("device-port").props.value).toBe("9443");
+	expect(input("device-scheme").props.value).toBe("https");
+	expect(profile("generic").props.checked).toBe(true);
+	expect(sessionRequestMock).not.toHaveBeenCalled();
+	act(() => mounted.unmount());
+});
+
+it("navigation.csv line 10 Cancel calls the parent navigation callback", () => {
+	const onCancel = vi.fn();
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<AddDevice
+				inventory={inventory}
+				sample
+				onSaved={async () => {}}
+				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={onCancel}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const cancel = mounted.root
+		.findAll((node) => node.type === "button")
+		.find((node) => nodeText(node) === "Cancel");
+	expect(cancel).toBeDefined();
+	act(() => cancel?.props.onClick());
+	expect(onCancel).toHaveBeenCalledOnce();
+	act(() => mounted.unmount());
+});
+
+it.each([
+	{ line: 9, domain: true, destination: "Choose a hostname", requests: 0 },
+	{ line: 9, domain: false, destination: "Review setup", requests: 1 },
+])("navigation.csv line $line continues to $destination when domain is $domain", async ({
+	domain,
+	destination,
+	requests,
+}) => {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<AddDevice
+				inventory={domain ? inventory : { ...inventory, domain: undefined }}
+				sample={false}
+				resume={{
+					key: `continue-${domain}`,
+					values: device,
+					profile: "generic",
+					step: "device",
+				}}
+				onSaved={async () => {}}
+				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const continueButton = mounted.root
+		.findAll((node) => node.type === "button")
+		.find((node) => nodeText(node) === "Continue");
+	expect(continueButton).toBeDefined();
+	expect(continueButton?.props.type).toBe("submit");
+	await act(async () =>
+		mounted.root.findByType("form").props.onSubmit({
+			preventDefault() {},
+			stopPropagation() {},
+		}),
+	);
+	expect(nodeText(mounted.root)).toContain(destination);
+	expect(sessionRequestMock).toHaveBeenCalledTimes(requests);
+	act(() => mounted.unmount());
+});
+
+it.each([
+	{
+		line: 6,
+		name: "UGREEN",
+		product: "UGREEN DXP8800",
+		port: "9443",
+		role: "Kind not known",
+		destination: "Review setup",
+		excluded: "Synology setup",
+		submit: "Approve and save device",
+	},
+	{
+		line: 7,
+		name: "Synology",
+		product: "Synology DS920+",
+		port: "5001",
+		role: "Synology NAS",
+		destination: "Synology setup",
+		excluded: "Review setup",
+		submit: "Add device",
+	},
+])("navigation.csv line $line opens $destination for the selected saved device", async ({
+	name,
+	product,
+	port,
+	role,
+	destination,
+	excluded,
+	submit,
+}) => {
+	const onSaved = vi.fn(async () => {});
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<AddDevice
+				inventory={inventory}
+				sample={false}
+				scan={{
+					...scanView,
+					devices: [
+						{
+							ip: "192.0.2.60",
+							seenAt: "2026-01-02T03:01:03.000Z",
+							knownAs: name,
+							ownName: true,
+							says: { kind: "NAS", product },
+						},
+					],
+				}}
+				onSaved={onSaved}
+				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const result = () =>
+		mounted.root
+			.findAll((node) => node.type === "button")
+			.find((node) => nodeText(node).includes("192.0.2.60"));
+	expect(result()).toBeDefined();
+	await act(async () => result()?.props.onClick());
+	const text = nodeText(mounted.root);
+	expect(text).toContain(destination);
+	expect(text).not.toContain(excluded);
+	expect(text).toContain(`https://192.0.2.60:${port}`);
+	expect(text).toContain(role);
+	expect(
+		mounted.root
+			.findAll((node) => node.type === "button")
+			.some((node) => nodeText(node) === submit),
+	).toBe(true);
+	expect(
+		mounted.root.findAll(
+			(node) => node.type === "input" && node.props.id === "device-label",
+		),
+	).toHaveLength(0);
+
+	if (destination === "Synology setup") {
+		expect(text).toContain(
+			"Adding the device does not pair, contact or monitor it.",
+		);
+		const back = mounted.root
+			.findAll((node) => node.type === "button")
+			.find((node) => nodeText(node) === "Back");
+		await act(async () => back?.props.onClick());
+		expect(nodeText(mounted.root)).toContain("Device details");
+		const provenance = mounted.root.findByProps({
+			id: "device-scan-provenance",
+		});
+		expect(nodeText(provenance)).toContain(
+			"HTTPS 5001 · Synology DSM defaults, not reported by the scan",
+		);
+		expect(nodeText(provenance)).not.toContain("HTTPS 9443");
+		await act(async () => result()?.props.onClick());
+		await act(async () =>
+			mounted.root.findByType("form").props.onSubmit({
+				preventDefault() {},
+				stopPropagation() {},
+			}),
+		);
+		expect(onSaved).toHaveBeenCalledWith(
+			expect.objectContaining({ name: "Synology", role: "Synology NAS" }),
+		);
+		expect(
+			mounted.root.findAll(
+				(node) => node.props["data-device-receipt"] !== undefined,
+			),
+		).toHaveLength(1);
+		expect(nodeText(mounted.root)).toContain("View device");
+	}
+	act(() => mounted.unmount());
+});
+
 it("fills editable values and shows their provenance without any network call", () => {
 	const fetchSpy = vi.fn();
 	vi.stubGlobal("fetch", fetchSpy);
@@ -590,9 +844,22 @@ it("fills editable values and shows their provenance without any network call", 
 				<AddDevice
 					inventory={inventory}
 					sample={false}
-					scan={scanView}
+					scan={{
+						...scanView,
+						devices: [
+							{
+								ip: "192.0.2.60",
+								seenAt: "2026-01-02T03:01:03.000Z",
+								knownAs: "B",
+								ownName: true,
+								says: { kind: "NAS", product: "Example NAS" },
+							},
+						],
+					}}
 					onSaved={async () => {}}
 					onView={() => {}}
+					onOverview={() => {}}
+					onCancel={() => {}}
 					onUnauthorized={() => {}}
 				/>,
 			);
@@ -601,14 +868,14 @@ it("fills editable values and shows their provenance without any network call", 
 		const mounted = tree;
 		const result = mounted.root
 			.findAll((node) => node.type === "button")
-			.find((node) => nodeText(node).includes("Backup server"));
+			.find((node) => nodeText(node).includes("192.0.2.60"));
 		expect(result).toBeDefined();
 		act(() => result?.props.onClick());
 		const input = (id: string) =>
 			mounted.root.findAll(
 				(node) => node.type === "input" && node.props.id === id,
 			)[0];
-		expect(input("device-name").props.value).toBe("Backup server");
+		expect(input("device-name").props.value).toBe("B");
 		expect(input("device-ip").props.value).toBe("192.0.2.60");
 		expect(input("device-ip").props.readOnly).toBe(false);
 		expect(input("device-port").props.value).toBe("9443");
@@ -638,6 +905,8 @@ it("links field errors only while they exist, including hostname status", async 
 		inventory,
 		onSaved: async () => {},
 		onView: () => {},
+		onOverview: () => {},
+		onCancel: () => {},
 		onUnauthorized: () => {},
 	};
 	let tree: ReactTestRenderer | undefined;
@@ -696,7 +965,7 @@ it("links field errors only while they exist, including hostname status", async 
 	expect(element("device-label-status").props["aria-live"]).toBe("polite");
 });
 
-it("selects an available suggested name with a 44px target and leaves sample markup untouched", () => {
+it("navigation.csv line 38 advances an available suggested name and keeps a 44px target", async () => {
 	const providers = [syntheticDnsProvider()];
 	const props = {
 		inventory,
@@ -711,6 +980,8 @@ it("selects an available suggested name with a 44px target and leaves sample mar
 		},
 		onSaved: async () => {},
 		onView: () => {},
+		onOverview: () => {},
+		onCancel: () => {},
 		onUnauthorized: () => {},
 	};
 	let tree: ReactTestRenderer | undefined;
@@ -737,12 +1008,13 @@ it("selects an available suggested name with a 44px target and leaves sample mar
 	expect(nodeText(mounted.root)).toContain("Available");
 	for (const suggestion of suggestions)
 		expect(suggestion.props.className).toContain("min-h-11");
-	act(() => suggestions[1]?.props.onClick());
+	await act(async () => suggestions[1]?.props.onClick());
+	expect(nodeText(mounted.root)).toContain("Review setup");
 	expect(
 		mounted.root.findAll(
 			(node) => node.type === "input" && node.props.id === "device-label",
-		)[0]?.props.value,
-	).toBe("ugreen-dxp8800-plus");
+		),
+	).toHaveLength(0);
 	act(() => mounted.unmount());
 
 	const sample = renderToStaticMarkup(
@@ -758,7 +1030,7 @@ it("selects an available suggested name with a 44px target and leaves sample mar
 	expect(sampleHostname).not.toContain("data-hostname-suggestion");
 });
 
-it("applies a DNS-free alternative with one tap in Add Device", async () => {
+it("navigation.csv line 44 applies a DNS-free alternative and advances in one action", async () => {
 	const providers = [
 		syntheticDnsProvider({
 			items: [
@@ -788,6 +1060,8 @@ it("applies a DNS-free alternative with one tap in Add Device", async () => {
 				}}
 				onSaved={async () => {}}
 				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
 				onUnauthorized={() => {}}
 			/>,
 		);
@@ -799,17 +1073,209 @@ it("applies a DNS-free alternative with one tap in Add Device", async () => {
 			node.type === "button" && node.props.id === "device-suggestion-button",
 	)[0];
 	expect(button).toBeDefined();
-	act(() => button.props.onClick());
-	const label = mounted.root.findAll(
-		(node) => node.type === "input" && node.props.id === "device-label",
-	)[0];
-	expect(label.props.value).toBe("ugreen-dxp8800-plus");
+	await act(async () => button.props.onClick());
+	expect(nodeText(mounted.root)).toContain("Review setup");
 	expect(
 		mounted.root.findAll(
 			(node) =>
 				node.type === "button" && node.props.id === "device-suggestion-button",
 		),
 	).toHaveLength(0);
+});
+
+it("navigation.csv line 45 clears a conflict and advances by IP in one action", async () => {
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<AddDevice
+				inventory={inventory}
+				sample={false}
+				providers={[syntheticDnsProvider()]}
+				resume={{
+					key: "synthetic-ip-only",
+					values: { ...device, label: "nas" },
+					profile: "generic",
+					step: "hostname",
+				}}
+				onSaved={async () => {}}
+				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const button = mounted.root
+		.findAll((node) => node.type === "button")
+		.find((node) => nodeText(node) === "Connect by IP only");
+	expect(button).toBeDefined();
+	await act(async () => button?.props.onClick());
+	const text = nodeText(mounted.root);
+	expect(text).toContain("Review setup");
+	expect(text).toContain("Skipped · IP only");
+	expect(
+		mounted.root.findAll(
+			(node) => node.type === "input" && node.props.id === "device-label",
+		),
+	).toHaveLength(0);
+});
+
+it("keeps scan and hostname planning single-flight and approves the reviewed plan", async () => {
+	const firstJob = {
+		id: "018f2f51-7cc6-7f20-8f84-2c6c8e5a7b0d",
+		planHash: "a".repeat(64),
+		status: "pending",
+	};
+	const secondJob = {
+		id: "018f2f52-7cc6-7f20-8f84-2c6c8e5a7b0d",
+		planHash: "b".repeat(64),
+		status: "pending",
+	};
+	let resolveFirst!: (value: unknown) => void;
+	let resolveSecond!: (value: unknown) => void;
+	const first = new Promise((resolve) => {
+		resolveFirst = resolve;
+	});
+	const second = new Promise((resolve) => {
+		resolveSecond = resolve;
+	});
+	sessionRequestMock.mockReset();
+	sessionRequestMock
+		.mockImplementationOnce(() => first)
+		.mockImplementationOnce(() => second)
+		.mockImplementation(
+			async (
+				_path: string,
+				command: { approve: string; planHash: string },
+			) => ({
+				job: {
+					id: command.approve,
+					planHash: command.planHash,
+					status: "succeeded",
+				},
+			}),
+		);
+	const onSaved = vi.fn(async () => {});
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<AddDevice
+				inventory={inventory}
+				sample={false}
+				providers={[syntheticDnsProvider()]}
+				scan={{
+					...scanView,
+					devices: [
+						{
+							ip: "192.0.2.60",
+							seenAt: "2026-01-02T03:01:03.000Z",
+							knownAs: "Synology",
+							ownName: true,
+							says: { kind: "NAS", product: "Synology DS920+" },
+						},
+					],
+				}}
+				resume={{
+					key: "single-flight",
+					values: { ...device, label: "nas" },
+					profile: "generic",
+					step: "hostname",
+				}}
+				onSaved={onSaved}
+				onView={() => {}}
+				onOverview={() => {}}
+				onCancel={() => {}}
+				onUnauthorized={() => {}}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Add Device did not mount");
+	const mounted = tree;
+	const button = (label: string) =>
+		mounted.root
+			.findAll((node) => node.type === "button")
+			.find((node) => nodeText(node) === label);
+	const ipOnly = button("Connect by IP only");
+	expect(ipOnly).toBeDefined();
+	act(() => {
+		ipOnly?.props.onClick();
+		ipOnly?.props.onClick();
+	});
+	expect(sessionRequestMock).toHaveBeenCalledTimes(1);
+	expect(sessionRequestMock).toHaveBeenLastCalledWith("/api/actions", {
+		action: "kb_add_device",
+		input: expect.objectContaining({ ip: "192.0.2.60", adminPort: 9443 }),
+	});
+	expect(mounted.root.findByType("form").props["aria-busy"]).toBe(true);
+	expect(mounted.root.findByType("fieldset").props.disabled).toBe(true);
+	const waitingBack = button("Back");
+	expect(waitingBack).toBeDefined();
+	expect(button("Connect by IP only")).toBeUndefined();
+	expect(button("Continue by IP only")).toBeDefined();
+	expect(sessionRequestMock).toHaveBeenCalledTimes(1);
+
+	act(() => waitingBack?.props.onClick());
+	const scanResult = () =>
+		mounted.root
+			.findAll((node) => node.type === "button")
+			.find((node) => nodeText(node).includes("192.0.2.60"));
+	const selected = scanResult();
+	expect(selected?.props.disabled).toBe(false);
+	act(() => selected?.props.onClick());
+	expect(sessionRequestMock).toHaveBeenCalledTimes(2);
+	expect(scanResult()?.props.disabled).toBe(true);
+	act(() => scanResult()?.props.onClick());
+	expect(sessionRequestMock).toHaveBeenCalledTimes(2);
+	const change = (id: string, value: string) =>
+		mounted.root.findByProps({ id }).props.onChange({ target: { value } });
+	act(() => {
+		change("device-name", "Edited after planning");
+		change("device-ip", "192.0.2.62");
+		change("device-port", "9443");
+	});
+
+	await act(async () => {
+		resolveSecond({ job: secondJob });
+		await second;
+	});
+	expect(nodeText(mounted.root)).toContain("Synology setup");
+	expect(nodeText(mounted.root)).toContain("https://192.0.2.60:5001");
+	expect(nodeText(mounted.root)).not.toContain("Edited after planning");
+	await act(async () => {
+		resolveFirst({ job: firstJob });
+		await first;
+	});
+	expect(nodeText(mounted.root)).toContain("Synology setup");
+	expect(nodeText(mounted.root)).toContain("https://192.0.2.60:5001");
+	expect(sessionRequestMock).toHaveBeenCalledTimes(2);
+
+	await act(async () =>
+		mounted.root.findByType("form").props.onSubmit({
+			preventDefault() {},
+			stopPropagation() {},
+		}),
+	);
+	expect(sessionRequestMock).toHaveBeenCalledTimes(3);
+	expect(sessionRequestMock).toHaveBeenLastCalledWith("/api/actions", {
+		approve: secondJob.id,
+		planHash: secondJob.planHash,
+	});
+	expect(onSaved).toHaveBeenCalledWith(
+		expect.objectContaining({
+			name: "Synology",
+			ip: "192.0.2.60",
+			url: "https://192.0.2.60:5001",
+			role: "Synology NAS",
+		}),
+	);
+	const receipt = nodeText(mounted.root);
+	expect(receipt).toContain("https://192.0.2.60:5001");
+	expect(receipt).toContain("Job 018f2f52");
+	expect(receipt).not.toContain("Job 018f2f51");
+	expect(receipt).not.toContain("192.0.2.62:9443");
+	act(() => mounted.unmount());
 });
 
 const dsm: Provider = {
@@ -949,6 +1415,8 @@ it("offers the explicit Generic or Synology choice on the manual path", () => {
 			sample={false}
 			onSaved={async () => {}}
 			onView={() => {}}
+			onOverview={() => {}}
+			onCancel={() => {}}
 			onUnauthorized={() => {}}
 		/>,
 	);
@@ -979,6 +1447,8 @@ it("prefills only safe observed values from a source suggestion draft and keeps 
 			}}
 			onSaved={async () => {}}
 			onView={() => {}}
+			onOverview={() => {}}
+			onCancel={() => {}}
 			onUnauthorized={() => {}}
 		/>,
 	);
@@ -1004,6 +1474,8 @@ it("prefills only safe observed values from a source suggestion draft and keeps 
 			}}
 			onSaved={async () => {}}
 			onView={() => {}}
+			onOverview={() => {}}
+			onCancel={() => {}}
 			onUnauthorized={() => {}}
 		/>,
 	);

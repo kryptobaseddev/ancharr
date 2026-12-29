@@ -6,7 +6,15 @@ import {
 	tableFeatures,
 	useTable,
 } from "@tanstack/react-table";
-import { ArrowUpDown, Box, Search } from "lucide-react";
+import {
+	ArrowUpDown,
+	Box,
+	ChevronRight,
+	Info,
+	Link as LinkIcon,
+	ScrollText,
+	Search,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
 import {
@@ -198,26 +206,39 @@ export function ContainerInventory({
 		}
 		inspect(row.name, containerFields(row));
 	};
-	const link = (row: ContainerRow) => {
+	const link = (row: ContainerRow, compact = false) => {
 		// The name of a linked row opens the app's page, so its details get a control of their own.
+		const actionClass = compact
+			? "hub-link min-h-11 min-w-11 shrink-0 justify-center gap-1.5 rounded-md border px-3"
+			: "hub-link shrink-0";
 		const detailsButton =
 			onOpenPage && containerDestination(row) ? (
 				<button
 					type="button"
-					className="hub-link"
+					className={actionClass}
 					data-container-inspect={row.key}
 					aria-label={`Details of ${row.name}`}
+					title={`Details of ${row.name}`}
 					onClick={() => inspect(row.name, containerFields(row))}
 				>
-					Details
+					{compact ? (
+						<>
+							<Info aria-hidden className="size-4" />
+							<span>Details</span>
+						</>
+					) : (
+						"Details"
+					)}
 				</button>
 			) : null;
 		const logsButton =
 			model.isAdmin && !model.sample && onViewLogs && row.containerId ? (
 				<button
 					type="button"
-					className="hub-link"
+					className={actionClass}
 					data-container-logs={row.key}
+					aria-label={`View logs for ${row.name}`}
+					title={`View logs for ${row.name}`}
 					onClick={() =>
 						row.containerId &&
 						onViewLogs({
@@ -228,21 +249,39 @@ export function ContainerInventory({
 						})
 					}
 				>
-					View logs
+					{compact ? (
+						<>
+							<ScrollText aria-hidden className="size-4" />
+							<span>View logs</span>
+						</>
+					) : (
+						"View logs"
+					)}
 				</button>
 			) : null;
 		const hubCell =
 			onLink && row.suggestion ? (
 				<button
 					type="button"
-					className="hub-link"
+					className={actionClass}
 					data-container-link={row.key}
+					aria-label={`Link service for ${row.name}`}
+					title={`Link service for ${row.name}`}
 					onClick={() => row.suggestion && onLink(row.suggestion)}
 				>
-					Link service
+					{compact ? (
+						<>
+							<LinkIcon aria-hidden className="size-4" />
+							<span>Link service</span>
+						</>
+					) : (
+						"Link service"
+					)}
 				</button>
-			) : (
-				<span className={row.candidates.length ? "" : "hub-caption"}>
+			) : compact ? null : (
+				<span
+					className={`${row.candidates.length ? "" : "hub-caption"} min-w-0 break-words [overflow-wrap:anywhere]`}
+				>
 					{hubText(row)}
 					{row.stale &&
 						!row.candidates.length &&
@@ -252,7 +291,13 @@ export function ContainerInventory({
 			);
 		if (!logsButton && !detailsButton) return hubCell;
 		return (
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+			<div
+				className={
+					compact
+						? "flex flex-wrap items-center gap-2"
+						: "flex flex-wrap items-center gap-x-3 gap-y-1"
+				}
+			>
 				{hubCell}
 				{detailsButton}
 				{logsButton}
@@ -387,11 +432,21 @@ export function ContainerInventory({
 							<div className="hidden overflow-x-auto rounded-md border xl:block">
 								<table
 									data-container-table
-									className="w-full text-left text-sm"
+									className="w-full table-fixed text-left text-sm"
 								>
+									<colgroup>
+										<col className="w-[14%]" />
+										<col className="w-[8%]" />
+										<col className="w-[12%]" />
+										<col className="w-[7%]" />
+										<col className="w-[11%]" />
+										<col className="w-[16%]" />
+										<col className="w-[11%]" />
+										<col className="w-[21%]" />
+									</colgroup>
 									<thead>
 										{table.getHeaderGroups().map((group) => (
-											<tr className="border-b" key={group.id}>
+											<tr className="h-[47px] border-b" key={group.id}>
 												{group.headers.map((header) => {
 													const sorted = header.column.getIsSorted();
 													return (
@@ -407,11 +462,16 @@ export function ContainerInventory({
 														>
 															<button
 																type="button"
-																className="flex min-h-11 w-full items-center gap-2 whitespace-nowrap px-2 font-medium hover:text-primary"
+																className="flex min-h-11 w-full items-center gap-1 break-words px-2 text-left text-xs font-medium hover:text-primary"
 																onClick={header.column.getToggleSortingHandler()}
 															>
-																<table.FlexRender header={header} />
-																<ArrowUpDown aria-hidden className="size-3.5" />
+																<span className="min-w-0 break-words">
+																	<table.FlexRender header={header} />
+																</span>
+																<ArrowUpDown
+																	aria-hidden
+																	className="size-3.5 shrink-0"
+																/>
 															</button>
 														</th>
 													);
@@ -448,7 +508,7 @@ export function ContainerInventory({
 													<tr
 														key={row.key}
 														data-container-row={row.key}
-														className="border-b last:border-0"
+														className="h-[66px] border-b last:border-0"
 													>
 														<td className="px-2 py-2">
 															<button
@@ -462,41 +522,36 @@ export function ContainerInventory({
 																		? `${row.name} — Open ${PAGE_LABELS[destination]}`
 																		: undefined
 																}
-																className="flex items-center gap-2 text-left font-medium hover:text-primary"
+																className="flex min-h-11 w-full items-center gap-2 text-left font-medium hover:text-primary"
 																onClick={() => open(row)}
 															>
 																<Box
 																	aria-hidden
-																	className="size-4 shrink-0 text-primary"
+																	className="size-[38px] shrink-0 rounded-[11px] bg-secondary p-2 text-primary xl:size-[34px]"
 																/>
 																<span className="min-w-0">
 																	<span className="block break-words [overflow-wrap:anywhere]">
 																		{row.name}
 																	</span>
-																	{row.image && (
-																		<span className="hub-caption block break-words [overflow-wrap:anywhere] font-normal">
-																			{row.image}
-																		</span>
-																	)}
 																</span>
 															</button>
 														</td>
-														<td className="whitespace-nowrap px-2 py-2">
+														<td className="min-w-0 px-2 py-2 break-words [overflow-wrap:anywhere]">
 															{stateText(row)}
 														</td>
-														<td className="whitespace-nowrap px-2 py-2">
+														<td className="min-w-0 px-2 py-2 break-words [overflow-wrap:anywhere]">
 															{healthText(row)}
 														</td>
-														<td className="whitespace-nowrap px-2 py-2">
+														<td className="min-w-0 px-2 py-2 break-words [overflow-wrap:anywhere]">
 															{percentText(row.cpu)}
 														</td>
-														<td className="whitespace-nowrap px-2 py-2">
+														<td className="min-w-0 px-2 py-2 break-words [overflow-wrap:anywhere]">
 															{memoryText(row)}
 														</td>
-														<td className="px-2 py-2">
+														<td className="min-w-0 px-2 py-2 break-words [overflow-wrap:anywhere]">
 															{portSummary(row.ports, row.portsKnown)}
 														</td>
-														<td className="px-2 py-2">
+														<td className="min-w-0 px-2 py-2 break-words [overflow-wrap:anywhere]">
 															{row.source}
 															{row.stale && (
 																<span className="block text-(--ancharr-warning)">
@@ -531,44 +586,64 @@ export function ContainerInventory({
 													<li
 														key={row.key}
 														data-container-row={row.key}
-														className="space-y-1 p-3"
+														className="space-y-2 p-3"
 													>
-														<button
-															type="button"
-															data-container-inspect={
-																destination ? undefined : row.key
-															}
-															data-container-destination={destination}
-															aria-label={
-																destination
-																	? `${row.name} — Open ${PAGE_LABELS[destination]}`
-																	: undefined
-															}
-															className="flex w-full min-h-11 items-center gap-2 text-left font-medium hover:text-primary"
-															onClick={() => open(row)}
-														>
-															<Box
-																aria-hidden
-																className="size-4 shrink-0 text-primary"
-															/>
-															<span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-																{row.name}
-															</span>
-														</button>
-														<p className="hub-caption">
-															{stateText(row)} · Healthcheck{" "}
-															{healthText(row).toLowerCase()}
-															{` · ${portSummary(row.ports, row.portsKnown)}`}
-														</p>
-														<p className="hub-caption">
-															CPU {percentText(row.cpu)} · Memory{" "}
-															{memoryText(row)}
-														</p>
-														<p className="hub-caption">
-															{row.source}
-															{row.stale && " · Stale"}
-														</p>
-														<div className="text-sm">{link(row)}</div>
+														<div className="flex min-h-[66px] flex-wrap items-center">
+															<button
+																type="button"
+																data-container-inspect={
+																	destination ? undefined : row.key
+																}
+																data-container-destination={destination}
+																aria-label={
+																	destination
+																		? `${row.name} — Open ${PAGE_LABELS[destination]}`
+																		: undefined
+																}
+																className="flex min-h-11 w-full min-w-0 items-center gap-2 self-stretch py-2 text-left font-medium hover:text-primary"
+																onClick={() => open(row)}
+															>
+																<Box
+																	aria-hidden
+																	className="size-[38px] shrink-0 rounded-[11px] bg-secondary p-2 text-primary xl:size-[34px]"
+																/>
+																<span className="relative min-w-0 flex-1 pr-6 break-words [overflow-wrap:anywhere]">
+																	<span className="block">{row.name}</span>
+																	<span className="hub-caption block font-normal">
+																		{row.ports.length
+																			? `${row.ports.length === 1 ? "Port" : "Ports"} `
+																			: ""}
+																		{portSummary(row.ports, row.portsKnown)} ·{" "}
+																		{stateText(row)}
+																		{healthText(row) &&
+																			` · Healthcheck ${healthText(row)}`}
+																		{row.stale && " · Stale"}
+																		{` · CPU ${percentText(row.cpu)} · Memory ${memoryText(row)} · Source ${row.source} · ${hubText(row)}`}
+																		{onLink &&
+																			row.suggestion &&
+																			" · Ready to link"}
+																		{row.stale &&
+																			!row.candidates.length &&
+																			onLink &&
+																			" · Check again to link"}
+																		<ChevronRight
+																			aria-hidden
+																			className="absolute top-1/2 right-0 size-5 -translate-y-1/2 text-muted-foreground"
+																		/>
+																	</span>
+																</span>
+															</button>
+															{((onLink && row.suggestion) ||
+																(onOpenPage && destination) ||
+																(model.isAdmin &&
+																	!model.sample &&
+																	onViewLogs &&
+																	row.containerId)) && (
+																<div className="w-full text-sm">
+																	{link(row, true)}
+																</div>
+															)}
+														</div>
 													</li>
 												);
 											})}

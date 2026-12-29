@@ -1145,6 +1145,102 @@ it.each([
 	expect(observable).not.toContain(DOCKER_RESTART_TOKEN);
 });
 
+const CADDY_ROUTE_TOKEN = "synthetic-caddy-route-key-".padEnd(44, "c");
+
+it("guards the Caddy route token on plaintext save, re-save, open and poll", async () => {
+	const { call, rows, audits } = await setup();
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", undefined);
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+		token: CADDY_ROUTE_TOKEN,
+		identity: "admin",
+	});
+	expect(created.status).toBe(201);
+	const { provider } = (await created.json()) as { provider: { id: string } };
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", CADDY_ROUTE_TOKEN);
+
+	const refused = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Another Plaintext AdGuard",
+		baseUrl: "http://192.168.10.31:3000",
+		token: `Bearer ${CADDY_ROUTE_TOKEN}==`,
+		identity: "admin",
+	});
+	expect(refused.status).toBe(409);
+	expect(rows()).toHaveLength(1);
+	const { openSavedConnection } = await import("./registry.server");
+	expect(() => openSavedConnection(provider.id)).toThrow(/must differ/);
+	const renamed = await call("POST", "admin", {
+		action: "save",
+		id: provider.id,
+		driver: "adguard",
+		name: "Renamed Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+	});
+	expect(renamed.status).toBe(409);
+
+	const fetchImpl = vi.fn<typeof fetch>(() =>
+		Promise.reject(new Error("Should never contact a plaintext provider")),
+	);
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ fetchImpl },
+	);
+	expect(polled.status).toBe(200);
+	expect(JSON.stringify(await polled.json())).toContain("must differ");
+	expect(fetchImpl).not.toHaveBeenCalled();
+
+	const https = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "TLS AdGuard",
+		baseUrl: "https://192.168.10.32:3000",
+		token: CADDY_ROUTE_TOKEN,
+		identity: "admin",
+	});
+	expect(https.status).toBe(201);
+	const observable = JSON.stringify([
+		await refused.text(),
+		await renamed.text(),
+		rows(),
+		audits(),
+	]);
+	expect(observable).not.toContain(CADDY_ROUTE_TOKEN);
+});
+
+it("redacts the Caddy route token from provider poll errors", async () => {
+	const { call, ProviderError } = await setup();
+	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", CADDY_ROUTE_TOKEN);
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+		token: "distinct-password",
+		identity: "admin",
+	});
+	const { provider } = (await created.json()) as { provider: { id: string } };
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{
+			readInfra: async () => {
+				throw new ProviderError(500, `provider echoed ${CADDY_ROUTE_TOKEN}`);
+			},
+		},
+	);
+	const body = await polled.text();
+	expect(body).toContain("[redacted]");
+	expect(body).not.toContain(CADDY_ROUTE_TOKEN);
+});
+
 it("preserves normal Docker save and manual poll when read and restart tokens are distinct", async () => {
 	const { call } = await setup();
 	vi.stubEnv("ANCHARR_DOCKER_RESTART_TOKEN", DOCKER_RESTART_TOKEN);

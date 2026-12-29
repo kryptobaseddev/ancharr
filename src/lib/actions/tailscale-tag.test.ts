@@ -22,6 +22,7 @@ import {
 } from "#/lib/test-auth";
 
 const TOKEN = "tskey-api-synthetic-secret";
+const TAG_TOKEN = "tskey-api-synthetic-write-secret";
 const NODE = "n292kg92CNTRL";
 const NAME = "nas.tailfe8c.ts.net";
 
@@ -117,6 +118,7 @@ async function setup(options: { flag?: string | null; role?: string } = {}) {
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TAG_TOKEN);
 	if (options.flag !== null)
 		vi.stubEnv("ANCHARR_TAILSCALE_TAGGING", options.flag ?? "true");
 	writeFileSync(
@@ -302,9 +304,15 @@ it("previews, proposes and tags an untagged NAS node exactly once with verified 
 	expect(t.posts()).toEqual([
 		expect.objectContaining({
 			url: `https://api.tailscale.com/api/v2/device/${NODE}/tags`,
+			auth: `Bearer ${TAG_TOKEN}`,
 			body: '{"tags":["tag:nas"]}',
 		}),
 	]);
+	expect(
+		t.state.calls
+			.filter((call) => call.method === "GET")
+			.every((call) => call.auth === `Bearer ${TOKEN}`),
+	).toBe(true);
 	const replay = await (await t.call(approve)).json();
 	expect(replay.job).toMatchObject({
 		status: "succeeded",
@@ -338,6 +346,40 @@ it("previews, proposes and tags an untagged NAS node exactly once with verified 
 		reason: expect.stringContaining("never replaces tags"),
 	});
 	expect(t.everything()).not.toContain(TOKEN);
+});
+
+it("keeps tagging unavailable without a dedicated write token", async () => {
+	const t = await setup();
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", " ");
+	const listed = await (await t.call()).json();
+	expect(listed.tailscaleTagging).toEqual({ available: false });
+	expect((await t.call({ tailscaleTagPreview: t.pick })).status).toBe(404);
+	expect(t.state.calls).toEqual([]);
+});
+
+it("refuses a tagging token that reuses the saved read token", async () => {
+	const t = await setup();
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TOKEN);
+	expect((await t.call({ tailscaleTagPreview: t.pick })).status).toBe(409);
+});
+
+it("does not tag after the admin role is removed during the final read", async () => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	t.state.calls.length = 0;
+	let releaseRead: (() => void) | undefined;
+	t.state.getGate = new Promise<void>((resolve) => {
+		releaseRead = resolve;
+	});
+	const approval = t.call({ approve: job.id, planHash: job.planHash });
+	await vi.waitFor(() => {
+		expect(t.state.calls.some((call) => call.method === "GET")).toBe(true);
+	});
+	t.sqlite.exec(`UPDATE "user" SET role='user' WHERE id='u-admin'`);
+	releaseRead?.();
+	expect((await approval).status).toBe(403);
+	expect(t.posts()).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
 });
 
 it("is hidden and refused when the server flag is off", async () => {

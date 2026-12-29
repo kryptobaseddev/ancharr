@@ -334,5 +334,8 @@ it("starts each open part from the receipt and opens the page that shows the app
 	expect(onConnections).toHaveBeenCalledTimes(2);
 	empty("View services");
 	(await render([app([])]))("View queue");
-	expect(onView.mock.calls).toEqual([["services"], ["downloads"]]);
+	(await render([connection("plex", `http://${host.ip}:8990`, [])]))(
+		"View media",
+	);
+	expect(onView.mock.calls).toEqual([["services"], ["downloads"], ["media"]]);
 });

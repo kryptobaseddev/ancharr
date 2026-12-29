@@ -614,9 +614,9 @@ export function TailscaleTagging({
 			<section className="hub-card mt-5 space-y-3">
 				<h3 className="hub-heading">Tailscale tagging is off</h3>
 				<p className="hub-caption">
-					A server administrator must set ANCHARR_TAILSCALE_TAGGING=true and
-					configure ANCHARR_MASTER_KEY. It is off by default. No node was
-					contacted and no change was requested.
+					A server administrator must set ANCHARR_TAILSCALE_TAGGING=true,
+					ANCHARR_MASTER_KEY and a separate ANCHARR_TAILSCALE_TAG_TOKEN. It is
+					off by default. No node was contacted and no change was requested.
 				</p>
 				{cancel}
 			</section>

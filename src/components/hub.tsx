@@ -187,7 +187,7 @@ import { NetworkProfileForm, NetworkProfileSetup } from "./network-profile";
 import { ProxyQuestion } from "./proxy-question";
 import { ownerPrivateQueryKeys } from "./pwa-manager";
 import type { RouteTarget } from "./route-setup-plan";
-import { useRoutines } from "./routines";
+import { routinesQueryKey, useRoutines } from "./routines";
 import {
 	type SetupSnapshot,
 	setupQuery,
@@ -1739,6 +1739,8 @@ function SampleSetupHome({
 	inventory,
 	onSaved,
 	onView,
+	onOverview,
+	onCancel,
 	onUnauthorized,
 }: {
 	adding: boolean;
@@ -1746,7 +1748,9 @@ function SampleSetupHome({
 	wizard: RefObject<HTMLElement | null>;
 	inventory: KnowledgeArchive["inventory"];
 	onSaved: (host: HubHost) => Promise<void>;
-	onView: (host?: HubHost) => void;
+	onView: (host: HubHost) => void;
+	onOverview: () => void;
+	onCancel: () => void;
 	onUnauthorized: () => void;
 }) {
 	const opener = useRef<HTMLButtonElement>(null);
@@ -1766,6 +1770,8 @@ function SampleSetupHome({
 						sample
 						onSaved={onSaved}
 						onView={onView}
+						onOverview={onOverview}
+						onCancel={onCancel}
 						onUnauthorized={onUnauthorized}
 					/>
 				</SuspenseBoundary>
@@ -2688,10 +2694,13 @@ export function Workspace({
 			});
 		else await refreshArchive();
 	}
-	function viewSavedDevice(host?: HubHost) {
+	function viewSavedDevice(host: HubHost) {
 		setDeviceReceipt(undefined);
-		if (host) device(host, "onboarding");
-		else go("devices");
+		device(host, "onboarding");
+	}
+	function returnToOverview() {
+		setDeviceReceipt(undefined);
+		go("overview");
 	}
 	const trafficCard = <Traffic providers={connections.providers} />;
 	const networkCard = (
@@ -3137,6 +3146,8 @@ export function Workspace({
 							inventory={inventory}
 							onSaved={saveDevice}
 							onView={viewSavedDevice}
+							onOverview={returnToOverview}
+							onCancel={() => setSampleAdding(false)}
 							onUnauthorized={onUnauthorized}
 						/>
 					);
@@ -3156,9 +3167,12 @@ export function Workspace({
 						notice={
 							routines.notice ||
 							(routines.failed
-								? "The briefing could not load. It will retry shortly."
+								? routines.retrying
+									? "The briefing could not load. Trying again…"
+									: "The briefing could not load. It will retry shortly."
 								: "")
 						}
+						retrying={routines.retrying}
 						onAsk={canAsk ? ask : undefined}
 						onRun={() =>
 							routines.send(
@@ -3174,6 +3188,17 @@ export function Workspace({
 						}
 						onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
 						onRoutines={() => go("routines")}
+						onRetry={
+							routines.failed
+								? () =>
+										void queryClient.refetchQueries({
+											queryKey: routinesQueryKey(
+												session?.user.id ?? "anonymous",
+											),
+											exact: true,
+										})
+								: undefined
+						}
 						limit={2}
 					/>
 				);
@@ -4559,6 +4584,8 @@ export function Workspace({
 											: undefined
 									}
 									onView={viewSavedDevice}
+									onOverview={returnToOverview}
+									onCancel={closePanel}
 									onEnableAlerts={
 										!sample && session ? openNotifications : undefined
 									}
