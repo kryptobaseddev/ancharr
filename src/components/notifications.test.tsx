@@ -238,6 +238,25 @@ it("says when a connection's certificate is reported, with the numbers the check
 	);
 });
 
+it("puts push setup before the long lists and keeps both lists", () => {
+	for (const sample of [false, true]) {
+		const html = renderToStaticMarkup(
+			view(sample ? { sample, access: sampleAccess } : {}),
+		);
+		const order = [
+			"This device",
+			sample ? "Push alerts" : "Enable notifications",
+			"Keep in-app alerts only",
+			"Synthetic connection failed",
+			"Synthetic note",
+			"Alert rules",
+			"Every 15 minutes",
+		].map((text) => html.indexOf(text));
+		expect(order).not.toContain(-1);
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+	}
+});
+
 it("closes with Done", () => {
 	const onClose = vi.fn();
 	const tree = mount(view({ onClose }));
@@ -400,7 +419,11 @@ it("marks sample activity and never loads push state or sends finding text to it
 
 it("keeps finding text out of the push controls and preserves an empty activity state", () => {
 	const withFinding = renderToStaticMarkup(view());
-	const push = withFinding.slice(withFinding.indexOf("Push notifications"));
+	const push = withFinding.slice(
+		withFinding.indexOf("Push notifications"),
+		withFinding.indexOf('id="notification-activity"'),
+	);
+	expect(push).toContain("Enable notifications");
 	expect(push).not.toContain("Synthetic connection failed");
 	expect(push).not.toContain("Synthetic pool");
 

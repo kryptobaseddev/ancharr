@@ -131,6 +131,49 @@ export function NotificationCenter({
 					administrator can change rules.
 				</output>
 			)}
+			{/* Before the lists, which can be long, so a phone reaches push setup first. */}
+			<section
+				className="notification-section"
+				aria-labelledby="notification-device"
+			>
+				<h2 id="notification-device" className="hub-heading">
+					This device
+				</h2>
+				<div className="notification-device-state">
+					<CheckCircle2 aria-hidden />
+					<div>
+						<strong>In-app activity</strong>
+						<p className="hub-caption">Always on</p>
+					</div>
+				</div>
+				{sample && (
+					<>
+						<div className="notification-device-state">
+							<Bell aria-hidden />
+							<div>
+								<strong>Push alerts</strong>
+								<p className="hub-caption">
+									Enable push from your private hub on this device.
+								</p>
+							</div>
+						</div>
+						<Button
+							type="button"
+							variant="ghost"
+							className="h-11"
+							onClick={onClose}
+						>
+							Keep in-app alerts only
+						</Button>
+					</>
+				)}
+			</section>
+			{!sample && (
+				<PushSettings
+					isAdmin={!access.sample && access.signedIn && access.isAdmin}
+					onKeepInAppOnly={onClose}
+				/>
+			)}
 			<section
 				className="notification-section"
 				aria-labelledby="notification-activity"
@@ -274,52 +317,10 @@ export function NotificationCenter({
 					</ul>
 				</section>
 			)}
-			<section
-				className="notification-section"
-				aria-labelledby="notification-device"
-			>
-				<h2 id="notification-device" className="hub-heading">
-					This device
-				</h2>
-				<div className="notification-device-state">
-					<CheckCircle2 aria-hidden />
-					<div>
-						<strong>In-app activity</strong>
-						<p className="hub-caption">Always on</p>
-					</div>
-				</div>
-				{sample && (
-					<>
-						<div className="notification-device-state">
-							<Bell aria-hidden />
-							<div>
-								<strong>Push alerts</strong>
-								<p className="hub-caption">
-									Enable push from your private hub on this device.
-								</p>
-							</div>
-						</div>
-						<Button
-							type="button"
-							variant="ghost"
-							className="h-11"
-							onClick={onClose}
-						>
-							Keep in-app alerts only
-						</Button>
-					</>
-				)}
-			</section>
 			{!sample && (
-				<>
-					<PushSettings
-						isAdmin={!access.sample && access.signedIn && access.isAdmin}
-						onKeepInAppOnly={onClose}
-					/>
-					<Button type="button" className="h-12 w-full" onClick={onClose}>
-						Done
-					</Button>
-				</>
+				<Button type="button" className="h-12 w-full" onClick={onClose}>
+					Done
+				</Button>
 			)}
 		</div>
 	);

@@ -1038,6 +1038,55 @@ export function overviewSubtitle({
 		: `${countLabel(hosts, "device")}　·　${countLabel(services, "service")}　·　${countLabel(facts, "fact")}`;
 }
 
+const isOverviewNetworkDestination = (
+	service: HubService,
+	pattern: RegExp,
+): boolean =>
+	serviceNavigationPage(service) === "network" &&
+	[service.name, service.id, service.container].some((value) =>
+		pattern.test(
+			`${value ?? ""}`
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, " ")
+				.trim(),
+		),
+	);
+
+/**
+ * Select up to `limit` services for the Overview grid while keeping Technitium
+ * and Caddy reachable regardless of their position in the recorded inventory.
+ */
+export function overviewServices(
+	services: readonly HubService[],
+	limit = 6,
+): HubService[] {
+	if (services.length <= limit) return [...services];
+	const pinned: HubService[] = [];
+	for (const pattern of [/\btechnitium\b/, /\bcaddy\b/]) {
+		const match = services.find((item) =>
+			isOverviewNetworkDestination(item, pattern),
+		);
+		if (match && !pinned.some((existing) => existing.id === match.id)) {
+			pinned.push(match);
+		}
+	}
+	const initial = services.slice(0, limit);
+	const pinnedIds = new Set(pinned.map((item) => item.id));
+	const missing = pinned.filter(
+		(item) => !initial.some((shown) => shown.id === item.id),
+	);
+	if (!missing.length) return initial;
+	const kept = [...initial];
+	let drop = missing.length;
+	for (let i = kept.length - 1; i >= 0 && drop > 0; i -= 1) {
+		if (!pinnedIds.has(kept[i].id)) {
+			kept.splice(i, 1);
+			drop -= 1;
+		}
+	}
+	return [...kept, ...missing];
+}
+
 /** Preserve an intentional panel handoff only when navigation lands on its target route. */
 export function resolveNavigationPanel<P>(
 	hash: string,
@@ -2786,11 +2835,66 @@ export function Workspace({
 		model: connections,
 		manage: manageConnections,
 	};
-	const emptyOverview =
-		!sample &&
-		hosts.length === 0 &&
-		services.length === 0 &&
-		facts.length === 0;
+	const emptyOverview = !sample && hosts.length === 0 && services.length === 0;
+	const operationalNotesCard = (
+		<section className="hub-card">
+			<h2 className="hub-heading">Operational notes</h2>
+			{!facts.length && (
+				<p className="hub-caption">No operational notes recorded.</p>
+			)}
+			{facts.slice(0, 3).map((f) => (
+				<button
+					className="hub-row w-full justify-between border-b py-2 last:border-b-0"
+					key={f.slug}
+					type="button"
+					onClick={() =>
+						inspect(f.title, [
+							["Summary", f.summary],
+							["Details", f.content],
+							["Source", f.source],
+						])
+					}
+				>
+					{f.title}
+					<ChevronRight aria-hidden className="size-4 shrink-0" />
+				</button>
+			))}
+			<button
+				type="button"
+				className="hub-link"
+				{...intent(() => preloadPage("knowledge"))}
+				onClick={() => go("knowledge")}
+			>
+				Open knowledge base
+			</button>
+		</section>
+	);
+
+	// Overview's setup guide. Unfinished, it comes first: above the Ask bar, the briefing and the cards.
+	const setupGuide =
+		page === "overview" && !sample && session && isAdmin ? (
+			<GettingStarted
+				userId={session.user.id}
+				archive={privateArchive}
+				providers={connections.providers}
+				sample={sample}
+				isAdmin={isAdmin}
+				expanded={welcome}
+				saving={savingWizard || wizardLoading}
+				error={wizardError}
+				wizard={wizard}
+				wizardLoaded={!wizardLoading}
+				onWizardChange={setWizard}
+				onRetry={() => void loadWizard()}
+				onOpen={() => void resumeSetup()}
+				onNavigate={(destination) =>
+					go(destination, destination === "devices" ? "add" : undefined)
+				}
+				onSkip={() => void exitSetup("skipped")}
+				onFinish={() => void exitSetup("completed")}
+				onUnauthorized={onUnauthorized}
+			/>
+		) : null;
 
 	function content() {
 		if (knowledgeProblem && !pagesWithoutKnowledge.includes(page))
@@ -3036,30 +3140,6 @@ export function Workspace({
 							onUnauthorized={onUnauthorized}
 						/>
 					);
-				const setupGuide =
-					!sample && session && isAdmin ? (
-						<GettingStarted
-							userId={session.user.id}
-							archive={privateArchive}
-							providers={connections.providers}
-							sample={sample}
-							isAdmin={isAdmin}
-							expanded={welcome}
-							saving={savingWizard || wizardLoading}
-							error={wizardError}
-							wizard={wizard}
-							wizardLoaded={!wizardLoading}
-							onWizardChange={setWizard}
-							onRetry={() => void loadWizard()}
-							onOpen={() => void resumeSetup()}
-							onNavigate={(destination) =>
-								go(destination, destination === "devices" ? "add" : undefined)
-							}
-							onSkip={() => void exitSetup("skipped")}
-							onFinish={() => void exitSetup("completed")}
-							onUnauthorized={onUnauthorized}
-						/>
-					) : null;
 				if (welcome && setupGuide)
 					return (
 						<>
@@ -3067,76 +3147,85 @@ export function Workspace({
 							{setupGuide}
 						</>
 					);
+				const overviewBriefing = (
+					<Briefing
+						briefing={routines.data?.briefing}
+						sample={sample}
+						canManage={!sample && !!routines.data?.canManage}
+						busy={routines.busy}
+						notice={
+							routines.notice ||
+							(routines.failed
+								? "The briefing could not load. It will retry shortly."
+								: "")
+						}
+						onAsk={canAsk ? ask : undefined}
+						onRun={() =>
+							routines.send(
+								{ action: "run" },
+								"Checks ran. The briefing is up to date.",
+							)
+						}
+						onAcknowledge={(item) =>
+							routines.send({
+								action: "acknowledge",
+								fingerprints: [item.fingerprint],
+							})
+						}
+						onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
+						onRoutines={() => go("routines")}
+						limit={2}
+					/>
+				);
 				if (emptyOverview) {
 					return (
 						<>
-							{setupGuide}
-							<Briefing
-								briefing={routines.data?.briefing}
-								sample={sample}
-								canManage={!sample && !!routines.data?.canManage}
-								busy={routines.busy}
-								notice={
-									routines.notice ||
-									(routines.failed
-										? "The briefing could not load. It will retry shortly."
-										: "")
-								}
-								onAsk={canAsk ? ask : undefined}
-								onRun={() =>
-									routines.send(
-										{ action: "run" },
-										"Checks ran. The briefing is up to date.",
-									)
-								}
-								onAcknowledge={(item) =>
-									routines.send({
-										action: "acknowledge",
-										fingerprints: [item.fingerprint],
-									})
-								}
-								onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
-								onRoutines={() => go("routines")}
-							/>
-							{!setupOwns && (
-								<div className="hub-top">
+							{overviewBriefing}
+							<div className={setupOwns ? "hub-body" : "hub-top"}>
+								{!setupOwns && (
 									<section className="hub-card hub-empty-workspace">
 										<header className="space-y-1">
 											<h2 className="hub-heading">Start your inventory</h2>
 											<p className="hub-caption">
-												Manual-first setup · Record devices, services, and notes
-												at your own pace.
+												Manual-first setup · Nothing is scanned without
+												approval. Record devices, services, and notes at your
+												own pace.
 											</p>
 										</header>
-										<div className="hub-empty-actions">
-											<button
+										{isAdmin && (
+											<Button
 												type="button"
-												className="hub-row w-full border-b py-3"
-												{...intent(() =>
-													isAdmin
-														? AddDevice.preload()
-														: preloadPage("devices"),
-												)}
-												onClick={() =>
-													isAdmin ? setPanel("add") : go("devices")
-												}
+												className="mt-1 h-11 w-full"
+												{...intent(AddDevice)}
+												onClick={() => setPanel("add")}
 											>
-												<span className="hub-icon text-primary">
-													<Server aria-hidden="true" />
-												</span>
-												<span className="min-w-0 flex-1">
-													<strong className="block truncate">
-														{isAdmin ? "Add your first device" : "Devices"}
-													</strong>
-													<span className="hub-caption block truncate">
-														Record a server, NAS, router, or workstation
+												<Plus aria-hidden />
+												Add device
+											</Button>
+										)}
+										<div className="hub-empty-actions">
+											{!isAdmin && (
+												<button
+													type="button"
+													className="hub-row w-full border-b py-3"
+													{...intent(() => preloadPage("devices"))}
+													onClick={() => go("devices")}
+												>
+													<span className="hub-icon text-primary">
+														<Server aria-hidden="true" />
 													</span>
-												</span>
-												<ChevronRight
-													aria-hidden="true"
-													className="size-4 shrink-0 text-muted-foreground"
-												/>
-											</button>
+													<span className="min-w-0 flex-1">
+														<strong className="block truncate">Devices</strong>
+														<span className="hub-caption block truncate">
+															Record a server, NAS, router, or workstation
+														</span>
+													</span>
+													<ChevronRight
+														aria-hidden="true"
+														className="size-4 shrink-0 text-muted-foreground"
+													/>
+												</button>
+											)}
 											<button
 												type="button"
 												className="hub-row w-full border-b py-3"
@@ -3211,24 +3300,27 @@ export function Workspace({
 											)}
 										</div>
 									</section>
-									{networkCard}
-								</div>
-							)}
-							<SuspenseBoundary
-								fallback={
-									<p className="hub-caption" aria-busy="true">
-										Loading hub connections…
-									</p>
-								}
-							>
-								<NetworkAdapters
-									title="Hub connections"
-									model={connections}
-									manage={manageConnections}
-									showSchedule
-									link={{ label: "View network", open: () => go("network") }}
-								/>
-							</SuspenseBoundary>
+								)}
+								<SuspenseBoundary
+									fallback={
+										<section
+											className="hub-card"
+											aria-busy="true"
+											aria-live="polite"
+										>
+											<p className="hub-caption">Loading hub connections…</p>
+										</section>
+									}
+								>
+									<NetworkAdapters
+										title="Hub connections"
+										model={connections}
+										manage={manageConnections}
+										showSchedule
+										link={{ label: "View network", open: () => go("network") }}
+									/>
+								</SuspenseBoundary>
+							</div>
 							{connections.providers.some(({ driver }) =>
 								ALL_MEDIA_DRIVERS.includes(driver),
 							) && (
@@ -3237,6 +3329,8 @@ export function Workspace({
 									<QueueSummary {...mediaSummary} open={openDownloads} />
 								</>
 							)}
+							{facts.length > 0 && operationalNotesCard}
+							{!setupOwns && networkCard}
 							<ProviderReadings
 								view="overview"
 								model={connections}
@@ -3248,52 +3342,20 @@ export function Workspace({
 				}
 				return (
 					<>
-						{setupGuide}
-						<Briefing
-							briefing={routines.data?.briefing}
-							sample={sample}
-							canManage={!sample && !!routines.data?.canManage}
-							busy={routines.busy}
-							notice={
-								routines.notice ||
-								(routines.failed
-									? "The briefing could not load. It will retry shortly."
-									: "")
-							}
-							onAsk={canAsk ? ask : undefined}
-							onRun={() =>
-								routines.send(
-									{ action: "run" },
-									"Checks ran. The briefing is up to date.",
-								)
-							}
-							onAcknowledge={(item) =>
-								routines.send({
-									action: "acknowledge",
-									fingerprints: [item.fingerprint],
-								})
-							}
-							onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
-							onRoutines={() => go("routines")}
-						/>
-						<div className={setupOwns ? "hub-body" : "hub-top"}>
+						{overviewBriefing}
+						<div className="hub-top">
 							{storage}
 							{sample ? (
 								<SampleTraffic open={() => go("network")} />
 							) : (
-								!setupOwns && (
-									<div className="hub-body content-start">
-										<Traffic
-											providers={connections.providers}
-											open={() => go("network")}
-										/>
-										{networkCard}
-									</div>
-								)
+								<Traffic
+									providers={connections.providers}
+									open={() => go("network")}
+								/>
 							)}
 						</div>
 						<div className="hub-middle">
-							{serviceGrid(services.slice(0, 6), {
+							{serviceGrid(overviewServices(services), {
 								overview: true,
 								navigate: true,
 							})}
@@ -3306,41 +3368,12 @@ export function Workspace({
 						{sample ? (
 							<Queue {...queueProps} open={() => go("downloads")} />
 						) : (
+							<QueueSummary {...mediaSummary} open={openDownloads} />
+						)}
+						{!sample && (
 							<>
-								<QueueSummary {...mediaSummary} open={openDownloads} />
-								<section className="hub-card">
-									<h2 className="hub-heading">Operational notes</h2>
-									{!facts.length && (
-										<p className="hub-caption">
-											No operational notes recorded.
-										</p>
-									)}
-									{facts.slice(0, 3).map((f) => (
-										<button
-											className="hub-row w-full justify-between border-b py-2 last:border-b-0"
-											key={f.slug}
-											type="button"
-											onClick={() =>
-												inspect(f.title, [
-													["Summary", f.summary],
-													["Details", f.content],
-													["Source", f.source],
-												])
-											}
-										>
-											{f.title}
-											<ChevronRight aria-hidden className="size-4 shrink-0" />
-										</button>
-									))}
-									<button
-										type="button"
-										className="hub-link"
-										{...intent(() => preloadPage("knowledge"))}
-										onClick={() => go("knowledge")}
-									>
-										Open knowledge base
-									</button>
-								</section>
+								{!setupOwns && networkCard}
+								{operationalNotesCard}
 								<ProviderReadings
 									view="overview"
 									model={connections}
@@ -4303,6 +4336,10 @@ export function Workspace({
 							{backLabel(returnTo.panel)}
 						</Button>
 					</section>
+				)}
+				{!welcome && !knowledgeProblem && setupGuide && (
+					// A finished guide shows nothing, and then leaves no gap.
+					<div className="mb-4 empty:hidden">{setupGuide}</div>
 				)}
 				{canAsk &&
 					page !== "ai" &&

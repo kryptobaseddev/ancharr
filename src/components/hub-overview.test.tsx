@@ -14,7 +14,7 @@ import {
 } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider, Reading } from "#/lib/adapters/providers";
-import { Workspace } from "./hub";
+import { overviewServices, Workspace } from "./hub";
 import { sampleArchive } from "./hub-data";
 import { WorkspaceHotkeys } from "./workspace-hotkeys";
 
@@ -1232,4 +1232,484 @@ it("opens only the card that a direct Connections link names", async () => {
 	expect(cards.Series.scrollIntoView).toHaveBeenCalledOnce();
 	expect(cards.Hallway.details.open).toBe(false);
 	expect(cards.Hallway.focus).not.toHaveBeenCalled();
+});
+
+it("exposes saved Hub connections on signed-in empty Overview even with existing facts, preserving auth and no passive discovery", async () => {
+	const archive: Props["privateArchive"] = {
+		version: 1,
+		inventory: {
+			domain: "home.example",
+			hosts: [],
+			services: [],
+		},
+		facts: sampleArchive.facts,
+	};
+	const savedConnections = [
+		{
+			...connection("technitium", "Technitium DNS", {
+				items: [
+					{
+						id: "dns:nas.home.example",
+						name: "nas.home.example",
+						kind: "dns" as const,
+						status: "local",
+						detail: "192.168.1.10",
+					},
+				],
+			}),
+			schedule: {
+				intervalMinutes: 15 as const,
+				nextAt: new Date().toISOString(),
+				failures: 0,
+			},
+		},
+		connection("caddy", "Caddy", {
+			items: [
+				{
+					id: "route:nas.home.example",
+					name: "nas.home.example",
+					kind: "route" as const,
+					status: "enabled",
+					detail: "https://192.168.1.42:9443",
+				},
+			],
+		}),
+		connection("tailscale", "Tailscale", {
+			items: [
+				{
+					id: "device:nas",
+					name: "nas",
+					kind: "device" as const,
+					status: "online",
+				},
+			],
+		}),
+	];
+
+	const { sampleRoutines } = await import("./routines");
+	const routinesAnswer = {
+		...sampleRoutines(archive),
+		canManage: true,
+	};
+	const adminView = await overview(savedConnections, {
+		archive,
+		answers: { "/api/routines": routinesAnswer },
+	});
+	const hubConnectionsText = adminView.words("network-adapters");
+	expect(hubConnectionsText).toContain("Hub connections");
+	expect(hubConnectionsText).toContain("Technitium DNS");
+	expect(hubConnectionsText).toContain("Caddy");
+	expect(hubConnectionsText).toContain("Tailscale");
+	expect(hubConnectionsText).toContain("Connection checks · Every 15 minutes");
+	expect(hubConnectionsText).toContain("Automatic connection checks off");
+
+	// Existing facts stay visible and inspectable.
+	expect(adminView.pageText()).toContain("Operational notes");
+	expect(adminView.pageText()).toContain("Private media route");
+
+	// Admin links reach saved connection cards and View network opens #network.
+	const links = adminView
+		.card("network-adapters")
+		.findAllByType("a")
+		.map((anchor) => anchor.props.href);
+	expect(links).toEqual([
+		"#connections/technitium%20dns",
+		"#connections/caddy",
+		"#connections/tailscale",
+	]);
+
+	// No passive discovery probes or writes occurred.
+	for (const [url, init] of adminView.fetched.mock.calls) {
+		expect(init?.method ?? "GET").toBe("GET");
+		expect(String(url)).not.toMatch(/\/discover|\/scan/i);
+	}
+
+	// The shared Ask bar and the briefing lead; the empty-overview cards follow.
+	const sections = adminView.root.findAll(
+		({ type, props }) =>
+			(type === "section" &&
+				(String(props.className ?? "").includes("hub-empty-workspace") ||
+					props["aria-labelledby"] === "network-adapters" ||
+					props["aria-labelledby"] === "briefing-title")) ||
+			(type === "form" && props.className === "ask-bar"),
+	);
+	const order = sections.map((node) => {
+		if (String(node.props.className ?? "").includes("hub-empty-workspace"))
+			return "inventory";
+		if (node.props["aria-labelledby"] === "network-adapters")
+			return "connections";
+		if (node.type === "form") return "ask";
+		return "briefing";
+	});
+	expect(order).toEqual(["ask", "briefing", "inventory", "connections"]);
+
+	// In-card Add device button opens Add device dialog.
+	const emptyCard = adminView.root.find(
+		({ type, props }) =>
+			type === "section" &&
+			String(props.className ?? "").includes("hub-empty-workspace"),
+	);
+	const addBtn = emptyCard
+		.findAllByType("button")
+		.find((btn) => elementText(btn.props.children).trim() === "Add device");
+	if (!addBtn) throw new Error("Missing empty-overview Add device CTA");
+	await act(async () => addBtn.props.onClick());
+	await settled();
+	expect(dialogRoot(adminView).props.open).toBe(true);
+	expect(elementText(dialogRoot(adminView).props.children)).toContain(
+		"Add device",
+	);
+
+	// View network navigates to #network.
+	await adminView.press("network-adapters", /View network/);
+	expect(adminView.location.hash).toBe("#network");
+
+	// Non-admin member still sees saved Hub connections and existing facts, with no admin links or actions.
+	const memberView = await overview(savedConnections, {
+		archive,
+		role: "user",
+	});
+	expect(memberView.words("network-adapters")).toContain("Technitium DNS");
+	expect(memberView.words("network-adapters")).toContain("Caddy");
+	expect(memberView.card("network-adapters").findAllByType("a")).toEqual([]);
+	expect(memberView.pageText()).toContain("Private media route");
+	expect(memberView.buttonTexts()).not.toContain("Add device");
+	expect(memberView.buttonTexts()).not.toContain("Connect optional sources");
+});
+
+it("orders the one shared Ask bar and the briefing before the storage, network, services, playback and downloads cards on Overview", async () => {
+	const { sampleRoutines } = await import("./routines");
+	const routinesAnswer = {
+		...sampleRoutines(sampleArchive),
+		canManage: true,
+	};
+	const checkOrder = async (sample: boolean) => {
+		const view = await overview(
+			[
+				connection("plex", "Plex", { items: [film] }),
+				connection("sabnzbd", "Sab", { items: [transfer] }),
+			],
+			{ sample, answers: { "/api/routines": routinesAnswer } },
+		);
+		const markers = view.root.findAll(
+			({ type, props }) =>
+				(type === "section" &&
+					(String(props.className ?? "").includes("storage-panel") ||
+						String(props.className ?? "").includes("hub-traffic") ||
+						props["aria-labelledby"] === "traffic-heading" ||
+						String(props.className ?? "").includes("hub-services") ||
+						String(props.className ?? "").includes("hub-playing") ||
+						props["aria-labelledby"] === "overview-playing" ||
+						String(props.className ?? "").includes("hub-queue") ||
+						props["aria-labelledby"] === "overview-downloads" ||
+						props["aria-labelledby"] === "briefing-title")) ||
+				(type === "form" && props.className === "ask-bar"),
+		);
+		const labels = markers.map((node) => {
+			const cls = String(node.props.className ?? "");
+			const labelledBy = node.props["aria-labelledby"];
+			if (cls.includes("storage-panel")) return "storage";
+			if (cls.includes("hub-traffic") || labelledBy === "traffic-heading")
+				return "network";
+			if (cls.includes("hub-services")) return "services";
+			if (cls.includes("hub-playing") || labelledBy === "overview-playing")
+				return "playback";
+			if (cls.includes("hub-queue") || labelledBy === "overview-downloads")
+				return "downloads";
+			if (node.type === "form") return "ask";
+			return "briefing";
+		});
+		// One "ask" in the list: Overview mounts no second bar of its own.
+		expect(labels, sample ? "sample" : "signed-in").toEqual([
+			"ask",
+			"briefing",
+			"storage",
+			"network",
+			"services",
+			"playback",
+			"downloads",
+		]);
+		// The bar stays in its shared place above the page, outside .hub-body.
+		const body = view.root.find(
+			({ type, props }) => type === "div" && props.className === "hub-body",
+		);
+		expect(
+			body.findAll(
+				({ type, props }) => type === "form" && props.className === "ask-bar",
+			),
+		).toHaveLength(0);
+		expect(
+			view.root.findAll(
+				({ props }) => props["data-overview-ask"] !== undefined,
+			),
+		).toHaveLength(0);
+	};
+
+	await checkOrder(false);
+	await checkOrder(true);
+
+	// Other pages show the same single bar.
+	const devicesView = await overview([], { at: "#devices" });
+	expect(
+		devicesView.root.findAll(
+			({ type, props }) => type === "form" && props.className === "ask-bar",
+		),
+	).toHaveLength(1);
+});
+
+it("puts an unfinished setup guide first on Overview, above Ask and the briefing, with an empty and a filled inventory", async () => {
+	const { sampleRoutines } = await import("./routines");
+	const empty: Props["privateArchive"] = {
+		version: 1,
+		inventory: { domain: "home.example", hosts: [], services: [] },
+		facts: [],
+	};
+	for (const [archive, firstCard] of [
+		[empty, "inventory"],
+		[sampleArchive, "storage"],
+	] as const) {
+		const view = await overview([], {
+			archive,
+			answers: {
+				"/api/routines": { ...sampleRoutines(archive), canManage: true },
+				// Setup is off and has no outcome: unfinished, and it does not open by itself.
+				"/api/setup": {
+					enabled: false,
+					goals: [],
+					outcome: null,
+					updatedAt: null,
+				},
+			},
+		});
+		const labels = view.root
+			.findAll(({ type, props }) => {
+				const cls = String(props.className ?? "");
+				return (
+					(type === "section" &&
+						(props["aria-labelledby"] === "setup-summary" ||
+							props["aria-labelledby"] === "briefing-title" ||
+							cls.includes("hub-empty-workspace") ||
+							cls.includes("storage-panel"))) ||
+					(type === "form" && cls === "ask-bar")
+				);
+			})
+			.map((node) => {
+				const cls = String(node.props.className ?? "");
+				if (node.props["aria-labelledby"] === "setup-summary") return "guide";
+				if (node.type === "form") return "ask";
+				if (node.props["aria-labelledby"] === "briefing-title")
+					return "briefing";
+				return cls.includes("hub-empty-workspace") ? "inventory" : "storage";
+			});
+		expect(labels, firstCard).toEqual(["guide", "ask", "briefing", firstCard]);
+		expect(view.words("setup-summary"), firstCard).toContain(
+			"Finish connecting your hub",
+		);
+	}
+});
+
+it("limits the Overview briefing to two findings, most severe first, and keeps approvals and storage problems in view", async () => {
+	const { sampleRoutines } = await import("./routines");
+	const base = sampleRoutines(sampleArchive);
+	const finding = (
+		severity: "critical" | "warning" | "info",
+		title: string,
+		routine = "connection-health",
+	) => ({
+		fingerprint: `${routine}:item:${title}:synthetic`,
+		routine,
+		severity,
+		title,
+		detail: "",
+		subject: { type: "item" as const, id: title, name: title },
+		source: "Synthetic saved reading",
+		ask: `What about ${title}?`,
+	});
+	const shownFor = async (findings: ReturnType<typeof finding>[]) => {
+		const view = await overview([], {
+			answers: {
+				"/api/routines": {
+					...base,
+					canManage: true,
+					briefing: {
+						...base.briefing,
+						status: "critical",
+						headline: "Synthetic briefing",
+						findings,
+						storage: ["Volume 2: degraded"],
+						approvals: 1,
+					},
+				},
+			},
+		});
+		const titles = view.root
+			.findAll(
+				({ type, props }) =>
+					type === "p" && props.className === "finding-title",
+			)
+			// The title itself, without the severity that only a screen reader hears.
+			.map((node) =>
+				node.children.filter((child) => typeof child === "string").join(""),
+			);
+		return { titles, text: view.words("briefing-title") };
+	};
+
+	// The server sorts by severity, then title; Overview takes the first two.
+	const six = await shownFor([
+		finding("critical", "Volume 1 is 97% full", "storage-capacity"),
+		finding("critical", "Zigbee bridge is unreachable"),
+		finding("warning", "Backup is late"),
+		finding(
+			"warning",
+			"restart container waits for approval",
+			"pending-approvals",
+		),
+		finding("info", "A note"),
+		finding("info", "Another note"),
+	]);
+	expect(six.titles).toEqual([
+		"Volume 1 is 97% full",
+		"Zigbee bridge is unreachable",
+	]);
+	expect(six.text).toContain("4 more findings");
+	// Neither the approval inbox nor unhealthy storage depends on the two rows.
+	expect(six.text).toContain("1 proposed change waits for your approval");
+	expect(six.text).toContain("Volume 2: degraded");
+
+	const two = await shownFor([
+		finding("warning", "Backup is late"),
+		finding("info", "A note"),
+	]);
+	expect(two.titles).toEqual(["Backup is late", "A note"]);
+	expect(two.text).not.toMatch(/more finding/);
+
+	const none = await shownFor([]);
+	expect(none.titles).toEqual([]);
+	expect(none.text).toContain("1 proposed change waits for your approval");
+	expect(none.text).toContain("Volume 2: degraded");
+});
+
+it("keeps a half-typed Ask draft from Overview to Devices and back to Overview", async () => {
+	const view = await overview([]);
+	const draft = () =>
+		view.root.find(
+			({ type, props }) =>
+				type === "input" && props["aria-label"] === "Ask Ancharr",
+		);
+	await act(async () =>
+		draft().props.onChange({ target: { value: "Why is bay 3" } }),
+	);
+	expect(draft().props.value).toBe("Why is bay 3");
+
+	// Only Overview has the briefing, so it tells the two pages apart.
+	for (const [hash, briefings] of [
+		["#devices", 0],
+		["#overview", 1],
+	] as const) {
+		await act(async () => view.history.push(`/${hash}`));
+		await settled();
+		expect(
+			view.root.findAll(
+				({ type, props }) =>
+					type === "section" && props["aria-labelledby"] === "briefing-title",
+			),
+			hash,
+		).toHaveLength(briefings);
+		expect(draft().props.value, hash).toBe("Why is bay 3");
+	}
+	// Overview is where the second bar used to mount and lose the draft.
+	expect(
+		view.root.findAll(
+			({ type, props }) => type === "form" && props.className === "ask-bar",
+		),
+	).toHaveLength(1);
+});
+
+it("keeps Technitium and Caddy reachable from Overview regardless of inventory order and routes to Network", async () => {
+	const base = sampleArchive.inventory.services ?? [];
+	const byId = new Map(base.map((item) => [item.id, item]));
+	const technitium = byId.get("technitium");
+	const caddy = byId.get("caddy");
+	if (!technitium || !caddy)
+		throw new Error("Expected Technitium and Caddy in sampleArchive");
+	const others = base.filter(
+		(item) => item.id !== "technitium" && item.id !== "caddy",
+	);
+
+	// 1. Unit assertions across orderings and lookalike non-network services.
+	const tailOrder = [...others, technitium, caddy];
+	const tailPick = overviewServices(tailOrder, 6);
+	expect(tailPick).toHaveLength(6);
+	expect(tailPick.map((s) => s.id)).toContain("technitium");
+	expect(tailPick.map((s) => s.id)).toContain("caddy");
+
+	const reverseOrder = [...base].reverse();
+	const reversePick = overviewServices(reverseOrder, 6);
+	expect(reversePick).toHaveLength(6);
+	expect(reversePick.map((s) => s.id)).toContain("technitium");
+	expect(reversePick.map((s) => s.id)).toContain("caddy");
+
+	const splitOrder = [
+		...others.slice(0, 5),
+		technitium,
+		...others.slice(5),
+		caddy,
+	];
+	const splitPick = overviewServices(splitOrder, 6);
+	expect(splitPick).toHaveLength(6);
+	expect(splitPick.map((s) => s.id)).toContain("technitium");
+	expect(splitPick.map((s) => s.id)).toContain("caddy");
+
+	const lookalikeOrder = [
+		{
+			id: "caddy-wiki",
+			name: "Lab Wiki",
+			category: "Docs",
+			host: "nas",
+			ip: "192.168.1.42",
+			port: 8088,
+			container: "caddy-wiki",
+			url: "https://wiki.home.example",
+		},
+		...others,
+		{ ...technitium, name: "Technitium DNS" },
+		{ ...caddy, name: "Caddy Proxy" },
+	];
+	const lookalikePick = overviewServices(lookalikeOrder, 6);
+	expect(lookalikePick.map((s) => s.name)).toContain("Technitium DNS");
+	expect(lookalikePick.map((s) => s.name)).toContain("Caddy Proxy");
+
+	// 2. Focused Overview destination navigation when Technitium & Caddy are at the end of inventory.
+	const reorderedArchive: Props["privateArchive"] = {
+		...sampleArchive,
+		inventory: {
+			...sampleArchive.inventory,
+			services: [
+				...others,
+				{ ...technitium, name: "Technitium DNS" },
+				{ ...caddy, name: "Caddy Proxy" },
+			],
+		},
+	};
+
+	for (const label of ["Technitium DNS", "Caddy Proxy"] as const) {
+		const view = await overview([], { archive: reorderedArchive });
+		const servicesCard = view.root.find(
+			({ type, props }) =>
+				type === "section" &&
+				String(props.className ?? "").includes("hub-services"),
+		);
+		const tiles = servicesCard
+			.findAllByType("button")
+			.filter(
+				(button) => !String(button.props.className ?? "").includes("hub-link"),
+			);
+		expect(tiles).toHaveLength(6);
+		const target = tiles.find((button) =>
+			elementText(button.props.children).includes(label),
+		);
+		if (!target) throw new Error(`Missing reordered Overview tile ${label}`);
+		await act(async () => target.props.onClick());
+		expect(view.location.hash, label).toBe("#network");
+	}
 });

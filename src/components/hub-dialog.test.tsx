@@ -7,7 +7,7 @@ import { focusStep, HubDialogContent } from "./hub-dialog";
 
 const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
-it("keeps Close outside the part of the dialog that scrolls, and last in the tab order", () => {
+it("keeps the title and Close outside the part of the dialog that scrolls, and Close last in the tab order", () => {
 	const html = renderToStaticMarkup(
 		<Dialog.Root open>
 			<HubDialogContent className="wide">
@@ -17,10 +17,12 @@ it("keeps Close outside the part of the dialog that scrolls, and last in the tab
 			</HubDialogContent>
 		</Dialog.Root>,
 	);
-	expect(html).toMatch(/role="dialog"[^>]*class="hub-dialog framed wide"/);
-	// The scroller is closed before Close starts, so scrolling cannot move it.
 	expect(html).toMatch(
-		/<div class="hub-dialog-scroll">(?:(?!<\/?div).)*Continue<\/button><\/div><button[^>]*aria-label="Close"/,
+		/role="dialog"[^>]*class="hub-dialog framed flex-col wide"/,
+	);
+	// The title's own box ends before the scroller, and the scroller before Close.
+	expect(html).toMatch(
+		/<div class="shrink-0[^>]*><h2[^>]*>Add device<\/h2><\/div><div class="hub-dialog-scroll pt-0"><p[^>]*>Synthetic setup<\/p>(?:(?!<\/?div).)*Continue<\/button><\/div><button[^>]*aria-label="Close"/,
 	);
 	expect(html.match(/<button/g)).toHaveLength(2);
 });

@@ -104,51 +104,56 @@ export function NetworkAdapters({
 					</button>
 				)}
 			</header>
-			<ul>
-				{sources.map(({ provider, health }) => (
-					<li
-						key={provider.id}
-						className="hub-row border-b py-3 last:border-b-0"
-					>
-						<DriverIcon driver={provider.driver} />
-						<span className="min-w-0 flex-1">
-							{manage ? (
-								<a
-									className="hub-link"
-									href={`#${connectionHash(provider.id)}`}
-								>
-									{provider.name}
-								</a>
-							) : (
-								<strong className="block">{provider.name}</strong>
-							)}
-							<span className="hub-caption block">
-								{[appPages[provider.driver].job, heldBy(provider)]
-									.filter(Boolean)
-									.join(" · ")}
-							</span>
-							<span
-								className={
-									health.state === "failed"
-										? "block text-sm text-(--ancharr-warning)"
-										: "hub-caption block"
-								}
-							>
-								{health.state === "ok" && provider.reading
-									? `Checked ${relativeTime(provider.reading.checkedAt)}`
-									: health.label}
-								{showSchedule && (
-									<span className="hub-caption block" data-connection-schedule>
-										{provider.schedule
-											? `Connection checks · ${scheduleLabels[provider.schedule.intervalMinutes]}`
-											: "Automatic connection checks off"}
-									</span>
+			{sources.length > 0 && (
+				<ul>
+					{sources.map(({ provider, health }) => (
+						<li
+							key={provider.id}
+							className="hub-row border-b py-3 last:border-b-0"
+						>
+							<DriverIcon driver={provider.driver} />
+							<span className="min-w-0 flex-1">
+								{manage ? (
+									<a
+										className="hub-link"
+										href={`#${connectionHash(provider.id)}`}
+									>
+										{provider.name}
+									</a>
+								) : (
+									<strong className="block">{provider.name}</strong>
 								)}
+								<span className="hub-caption block">
+									{[appPages[provider.driver].job, heldBy(provider)]
+										.filter(Boolean)
+										.join(" · ")}
+								</span>
+								<span
+									className={
+										health.state === "failed"
+											? "block text-sm text-(--ancharr-warning)"
+											: "hub-caption block"
+									}
+								>
+									{health.state === "ok" && provider.reading
+										? `Checked ${relativeTime(provider.reading.checkedAt, now)}`
+										: health.label}
+									{showSchedule && (
+										<span
+											className="hub-caption block"
+											data-connection-schedule
+										>
+											{provider.schedule
+												? `Connection checks · ${scheduleLabels[provider.schedule.intervalMinutes]}`
+												: "Automatic connection checks off"}
+										</span>
+									)}
+								</span>
 							</span>
-						</span>
-					</li>
-				))}
-			</ul>
+						</li>
+					))}
+				</ul>
+			)}
 			{!sources.length && (
 				<SummaryState
 					model={model}
