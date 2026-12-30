@@ -147,7 +147,7 @@ it("announces the requested destination before showing a slow-load indicator", (
 	expect(renderToStaticMarkup(<ScreenStatus />)).not.toContain("Loading");
 });
 
-it("keeps sample and member Hub AI states outside the lazy boundary", () => {
+it("keeps the member state and the sample's own words outside the lazy boundary", () => {
 	const sample = renderToStaticMarkup(
 		<HubAIView {...props} sample isAdmin={false} signedIn={false} />,
 	);
@@ -156,10 +156,11 @@ it("keeps sample and member Hub AI states outside the lazy boundary", () => {
 	expect(sample).toContain("This sample contains example inventory only.");
 	expect(sample).toContain("Sign in to your hub");
 	expect(member).toContain("Administrator access is required.");
-	for (const html of [sample, member]) {
+	for (const html of [sample, member])
 		expect(html).not.toContain("Loading Hub AI");
-		expect(html).not.toContain("aria-busy");
-	}
+	expect(member).not.toContain("aria-busy");
+	// Only the sample's example conversation arrives later; the private Hub AI is never loaded for it.
+	expect(sample).toContain("Loading the example…");
 });
 
 it("renders an accessible Suspense fallback for the private admin Hub AI", () => {
@@ -188,6 +189,7 @@ it("defers off-Overview surfaces so they stay out of the first-load bundle", () 
 		"add-device",
 		"add-service",
 		"inline-ask",
+		"hub-ai-sample",
 		"device-inventory-db",
 		"workspace-hotkeys",
 		"inventory-table",
@@ -251,15 +253,25 @@ it("wraps each lazy page fallback in its own accessible SuspenseBoundary", () =>
 	}
 });
 
-function outerBoundary(start: string, end: string, resetKey: string) {
+function outerBoundary(
+	start: string,
+	end: string,
+	resetKey: string,
+	widgetLayout = false,
+) {
 	const region =
 		hubSource.split(start)[1]?.split(end)[0]?.trim().replace(/\s+/g, " ") ?? "";
 	expect(region.match(/<\/?(?:\w+\.)?Suspense\w*(?=[\s>])/g)).toEqual([
 		"<SuspenseBoundary",
 		"</SuspenseBoundary",
 	]);
+	const provider = widgetLayout
+		? "<WidgetLayoutProvider key={widgetUserScope} userScope={widgetUserScope} > "
+		: "";
 	expect(
-		region.startsWith(`<SuspenseBoundary key={${resetKey}} fallback={`),
+		region.startsWith(
+			`${provider}<SuspenseBoundary key={${resetKey}} fallback={`,
+		),
 	).toBe(true);
 	expect(region).toContain('aria-busy="true" aria-live="polite"');
 	expect(region).toContain("Loading…");
@@ -271,8 +283,11 @@ it("resets the hub body boundary when the workspace or destination changes", () 
 		'<div className="hub-body">',
 		"</main>",
 		`\`\${workspaceScope}:\${page}:\${welcome}:\${networkSetup}:\${selectedDeviceId ?? ""}\``,
+		true,
 	);
-	expect(body).toMatch(/> \{content\(\)\} <\/SuspenseBoundary> <\/div>$/);
+	expect(body).toMatch(
+		/> \{content\(\)\} <\/SuspenseBoundary> <\/WidgetLayoutProvider> <\/div> <\/PageFrame>$/,
+	);
 });
 
 it("keys the dialog boundary by panel and keeps Close outside the failed view", () => {

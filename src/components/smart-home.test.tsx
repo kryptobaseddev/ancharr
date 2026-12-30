@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, expect, it, vi } from "vitest";
 import {
 	SceneControlView,
 	type SceneJob,
@@ -64,6 +65,13 @@ const provider: Provider = {
 const callbacks = {
 	inspect: () => undefined,
 };
+
+let phoneTree: ReactTestRenderer | undefined;
+afterEach(() => {
+	if (phoneTree) act(() => phoneTree?.unmount());
+	phoneTree = undefined;
+	vi.unstubAllGlobals();
+});
 
 it("renders confirmed lights, rooms, scenes and timestamps with inspect selectors", () => {
 	const html = renderToStaticMarkup(
@@ -326,6 +334,10 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 		);
 	expect(view({})).toContain('aria-label="Turn on Movie night"');
 	const plan = view({ plan: job });
+	// A pending approval is marked, so a short widget keeps it in view.
+	expect(view({})).not.toContain("data-urgent");
+	expect(view({ jobs: [job] })).toContain("data-urgent");
+	expect(plan).toContain("data-urgent");
 	expect(plan).toContain("Front door (lock), Lamps (light), +2 more");
 	expect(plan).toContain("This scene operates a lock.");
 	expect(plan).toContain("It runs a group or a script");
@@ -359,4 +371,85 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 			<SmartHome providers={[provider]} sample={false} {...callbacks} />,
 		),
 	).not.toContain("Allow scenes");
+});
+
+it("gives every sample widget a height control and keeps its actions", () => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+	const values = new Map<string, string>();
+	vi.stubGlobal("window", {
+		addEventListener: () => undefined,
+		removeEventListener: () => undefined,
+		localStorage: {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => values.set(key, value),
+		},
+		matchMedia: () => ({
+			matches: true,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}),
+	});
+	const onMedia = vi.fn();
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<SmartHome providers={[]} sample {...callbacks} onMedia={onMedia} />,
+		);
+	});
+	if (!tree) throw new Error("Smart Home did not mount");
+	phoneTree = tree;
+	const root = tree.root;
+	const press = (text: string) =>
+		act(() =>
+			root
+				.find(
+					(node) =>
+						node.type === "button" &&
+						(node.children.includes(text) || node.props["aria-label"] === text),
+				)
+				.props.onClick(),
+		);
+
+	press("Edit layout");
+	for (const id of ["demo-scene", "demo-controls", "demo-media"]) {
+		expect(
+			root
+				.find((node) => node.props["data-widget-id"] === id)
+				.findAll((node) => node.props["data-height-option"] !== undefined)
+				.map((node) => node.props["aria-pressed"]),
+		).toEqual([false, false, false]);
+	}
+	act(() =>
+		root
+			.find(
+				(node) =>
+					node.props["aria-label"] ===
+					"Compact height for Simulated room controls",
+			)
+			.props.onClick(),
+	);
+	expect(
+		JSON.parse(values.get("ancharr:widget-layout:v1:sample") ?? "{}").screens
+			.smart,
+	).toEqual({
+		order: [],
+		sizes: {},
+		hidden: [],
+		heights: { "demo-controls": 1 },
+	});
+
+	press("Start movie night");
+	expect(JSON.stringify(tree.toJSON())).toContain(
+		"Simulated Movie night scene selected. No devices were contacted.",
+	);
+	act(() =>
+		root
+			.find(
+				(node) =>
+					node.type === "button" &&
+					node.props.className === "hub-card hub-row w-full",
+			)
+			.props.onClick(),
+	);
+	expect(onMedia).toHaveBeenCalledOnce();
 });

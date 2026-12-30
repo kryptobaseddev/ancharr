@@ -5,7 +5,6 @@ import {
 } from "@tanstack/react-query";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
-	ArrowLeft,
 	Bell,
 	BookOpen,
 	Box,
@@ -14,26 +13,34 @@ import {
 	ChevronsUpDown,
 	Cpu,
 	Download,
+	Ellipsis,
+	HardDrive,
 	House,
-	Layers,
+	Inbox,
+	LayoutGrid,
 	Lightbulb,
+	ListChecks,
 	LogIn,
-	Menu,
+	type LucideIcon,
 	MonitorPlay,
 	Network,
 	PanelLeftClose,
 	PanelLeftOpen,
 	Plug,
 	Plus,
+	Route as RouteIcon,
+	Router,
 	Search,
 	Server,
 	Settings,
-	ShieldCheck,
+	UserCog,
 	Workflow,
 } from "lucide-react";
 import { Dialog, DropdownMenu, Tooltip } from "radix-ui";
 import {
+	type MouseEvent,
 	type ReactElement,
+	type ReactNode,
 	type RefObject,
 	Suspense,
 	startTransition,
@@ -55,6 +62,7 @@ import {
 	workspaceSnapshotQuery,
 } from "#/lib/kb/workspace-query";
 import { matchNasProviders } from "#/lib/match-providers";
+import { useMediaQuery } from "#/lib/media-query";
 import { dropOAuthRequest, readOAuthRequest } from "#/lib/oauth-request";
 import {
 	clearPrivateOfflineSnapshot,
@@ -72,7 +80,6 @@ import {
 } from "#/lib/session-reauth";
 import type { DeviceFormState } from "./add-device";
 import { AuthScreen } from "./auth-screen";
-import { Briefing } from "./briefing";
 import { ProviderReadings, useConnections } from "./connections";
 import type {
 	ContainerLogTarget,
@@ -168,6 +175,7 @@ import {
 	storageTrouble,
 	Traffic,
 } from "./hub-panels";
+import { keepClear } from "./keep-clear";
 import { KnowledgeProblem } from "./knowledge-problem";
 import {
 	intent,
@@ -184,10 +192,12 @@ import {
 } from "./media-model";
 import { moreStatus } from "./more-status";
 import { NetworkProfileForm, NetworkProfileSetup } from "./network-profile";
+import { AddIcon, HeaderAction, PageFrame, PageHeader } from "./page-header";
 import { ProxyQuestion } from "./proxy-question";
 import { ownerPrivateQueryKeys } from "./pwa-manager";
+import { ReviewStrip } from "./review-strip";
 import type { RouteTarget } from "./route-setup-plan";
-import { routinesQueryKey, useRoutines } from "./routines";
+import { useRoutines } from "./routines";
 import {
 	type SetupSnapshot,
 	setupQuery,
@@ -200,35 +210,42 @@ import type {
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import {
+	type WidgetDefinition,
+	WidgetGrid,
+	WidgetLayoutProvider,
+} from "./widget-grid";
 
 type Page = HubPage;
-type IconComponent = typeof House;
 
-const PAGE_ICONS: Record<HubPage, IconComponent> = {
+const PAGE_ICONS: Record<HubPage, LucideIcon> = {
 	overview: House,
+	review: ListChecks,
 	routines: Workflow,
-	devices: Server,
+	devices: HardDrive,
 	network: Network,
 	containers: Box,
-	services: Layers,
+	services: LayoutGrid,
 	smart: Lightbulb,
 	media: MonitorPlay,
 	downloads: Download,
-	requests: Bell,
+	requests: Inbox,
 	knowledge: BookOpen,
 	connections: Plug,
 	ai: Cpu,
 	settings: Settings,
-	admin: ShieldCheck,
-	more: Menu,
+	admin: UserCog,
+	more: Ellipsis,
 };
 
-const GROUP_ICONS: Record<PrimaryGroupId, IconComponent> = {
+const GROUP_ICONS: Record<PrimaryGroupId, LucideIcon> = {
 	overview: House,
-	infrastructure: Server,
+	systems: Server,
 	smart: Lightbulb,
 	media: MonitorPlay,
+	routines: Workflow,
 	knowledge: BookOpen,
+	review: ListChecks,
 	connections: Plug,
 	ai: Cpu,
 };
@@ -284,7 +301,6 @@ export function HubAccountMenu({
 	open,
 	accountPages,
 	activePage,
-	placement,
 	compact = false,
 	onIntent,
 	onNavigate,
@@ -294,7 +310,6 @@ export function HubAccountMenu({
 	open?: boolean;
 	accountPages: readonly AccountPage[];
 	activePage: HubPage;
-	placement: "rail" | "toolbar";
 	compact?: boolean;
 	onIntent?: (page: Page) => void;
 	onNavigate: (page: AccountPage) => void;
@@ -319,42 +334,30 @@ export function HubAccountMenu({
 		onOpenChange?.(next);
 	}
 
-	const trigger =
-		placement === "rail" ? (
-			<button
-				type="button"
-				className="hub-row owner-control"
-				aria-label={triggerLabel}
-				data-active={accountActive ? "true" : undefined}
-			>
-				<span aria-hidden="true" className="hub-avatar-badge size-10 text-sm">
-					{initials}
-				</span>
-				<span className="hub-owner-text min-w-0 flex-1">
-					<strong className="block truncate">{owner}</strong>
-					<span className="hub-caption block truncate">{subtitle}</span>
-				</span>
-				<ChevronsUpDown
-					aria-hidden="true"
-					className="hub-owner-caret size-4 shrink-0 text-muted-foreground"
-				/>
-			</button>
-		) : (
-			<button
-				type="button"
-				className="hub-avatar-trigger md:hidden"
-				aria-label={triggerLabel}
-				data-active={accountActive ? "true" : undefined}
-			>
-				<span aria-hidden="true" className="hub-avatar-badge size-8 text-xs">
-					{initials}
-				</span>
-			</button>
-		);
+	const trigger = (
+		<button
+			type="button"
+			className="hub-row owner-control"
+			aria-label={triggerLabel}
+			data-active={accountActive ? "true" : undefined}
+		>
+			<span aria-hidden="true" className="hub-avatar-badge size-10 text-sm">
+				{initials}
+			</span>
+			<span className="hub-owner-text min-w-0 flex-1">
+				<strong className="block truncate">{owner}</strong>
+				<span className="hub-caption block truncate">{subtitle}</span>
+			</span>
+			<ChevronsUpDown
+				aria-hidden="true"
+				className="hub-owner-caret size-4 shrink-0 text-muted-foreground"
+			/>
+		</button>
+	);
 
 	return (
 		<DropdownMenu.Root open={menuOpen} onOpenChange={handleOpenChange}>
-			{placement === "rail" && compact ? (
+			{compact ? (
 				<Tooltip.Root
 					open={!menuOpen && tooltipOpen}
 					onOpenChange={(next) => setTooltipOpen(menuOpen ? false : next)}
@@ -379,8 +382,8 @@ export function HubAccountMenu({
 			<DropdownMenu.Portal>
 				<DropdownMenu.Content
 					className="hub-menu-content"
-					side={placement === "toolbar" ? "bottom" : compact ? "right" : "top"}
-					align={placement === "toolbar" ? "end" : compact ? "end" : "start"}
+					side={compact ? "right" : "top"}
+					align={compact ? "end" : "start"}
 					sideOffset={10}
 					collisionPadding={8}
 					onCloseAutoFocus={(event) => {
@@ -438,7 +441,7 @@ export function HubAccountMenu({
 	);
 }
 
-/** Adaptive side rail with up to seven primary destinations and pinned avatar menu. */
+/** Adaptive side rail with primary destinations and pinned avatar menu. */
 export function HubNavRail({
 	groups,
 	accountPages,
@@ -448,11 +451,15 @@ export function HubNavRail({
 	sample,
 	signedIn,
 	owner,
+	searchHint,
 	accountMenuOpen,
 	railRef,
 	toggleRef,
 	onIntent,
 	onNavigate,
+	onNotifications,
+	onNotificationsIntent,
+	onSearch,
 	onToggle,
 	onWorkspaceAction,
 	onAccountMenuOpenChange,
@@ -465,11 +472,16 @@ export function HubNavRail({
 	sample: boolean;
 	signedIn: boolean;
 	owner: string;
+	/** The key that opens search, as this computer writes it. */
+	searchHint?: string;
 	accountMenuOpen?: boolean;
 	railRef?: RefObject<HTMLElement | null>;
 	toggleRef?: RefObject<HTMLButtonElement | null>;
 	onIntent?: (page: Page) => void;
 	onNavigate: (page: Page) => void;
+	onNotifications: () => void;
+	onNotificationsIntent?: () => void;
+	onSearch: () => void;
 	onToggle: () => void;
 	onWorkspaceAction: () => void;
 	onAccountMenuOpenChange?: (open: boolean) => void;
@@ -543,6 +555,32 @@ export function HubNavRail({
 						</button>
 					</RailTooltip>
 				</div>
+				<div className="hub-rail-tools">
+					<RailTooltip label="Search dashboard" enabled={compact}>
+						<button
+							type="button"
+							className="hub-search"
+							aria-label="Search dashboard"
+							aria-keyshortcuts="Alt+K"
+							onClick={onSearch}
+						>
+							<Search aria-hidden="true" />
+							<span className="hub-nav-label">Search</span>
+							{searchHint && <kbd>{searchHint}</kbd>}
+						</button>
+					</RailTooltip>
+					<RailTooltip label="Notifications" enabled={compact}>
+						<button
+							type="button"
+							aria-label="Notifications"
+							{...intent(() => onNotificationsIntent?.())}
+							onClick={onNotifications}
+						>
+							<Bell aria-hidden="true" />
+							<span className="hub-nav-label">Notifications</span>
+						</button>
+					</RailTooltip>
+				</div>
 				<nav aria-label="Home lab">
 					{groups.map((group) => {
 						const Icon = GROUP_ICONS[group.id];
@@ -571,7 +609,6 @@ export function HubNavRail({
 							open={accountMenuOpen}
 							accountPages={accountPages}
 							activePage={activePage}
-							placement="rail"
 							compact={compact}
 							onIntent={onIntent}
 							onNavigate={onNavigate}
@@ -631,6 +668,7 @@ export function HubSubnav({
 			data-group={group.id}
 		>
 			{pages.map((name) => {
+				const Icon = PAGE_ICONS[name];
 				const active = activePage === name;
 				return (
 					<button
@@ -641,7 +679,8 @@ export function HubSubnav({
 						{...intent(() => onIntent?.(name))}
 						onClick={() => onNavigate(name)}
 					>
-						{PAGE_LABELS[name]}
+						<Icon aria-hidden="true" />
+						<span>{PAGE_LABELS[name]}</span>
 					</button>
 				);
 			})}
@@ -652,68 +691,94 @@ export function HubSubnav({
 /** Secondary navigation index rendered for the mobile More destination. */
 export function HubMoreView({
 	groups,
+	accountPages,
 	status = {},
 	onIntent,
 	onNavigate,
 	onNotifications,
+	onSearch,
 	onRestartSetupDemo,
 	setupActionLabel = "Open setup guide",
 	setupBusy = false,
 	setupError = false,
 }: {
 	groups: readonly PrimaryGroup[];
+	accountPages: readonly AccountPage[];
 	/** Known state per page; a page without one keeps its fixed description. */
 	status?: Partial<Record<Page, string>>;
 	onIntent?: (page: Page) => void;
 	onNavigate: (page: Page) => void;
 	onNotifications: () => void;
+	onSearch: () => void;
 	onRestartSetupDemo?: () => void;
 	setupActionLabel?: string;
 	setupBusy?: boolean;
 	setupError?: boolean;
 }): ReactElement {
-	const available = new Set<Page>(groups.flatMap((group) => group.pages));
-	const renderPage = (page: Page, label: string, description: string) => {
-		const Icon = PAGE_ICONS[page];
-		return (
-			<button
-				type="button"
-				className="hub-row w-full border-b py-3 last:border-b-0"
-				key={page}
-				{...intent(() => onIntent?.(page))}
-				onClick={() => onNavigate(page)}
-			>
-				<span className="hub-icon text-primary">
-					<Icon aria-hidden="true" />
-				</span>
-				<span className="min-w-0 flex-1">
-					<span className="block break-words font-medium">{label}</span>
-					<span className="hub-caption block break-words">
-						{status[page] ?? description}
-					</span>
-				</span>
-				<ChevronRight
-					aria-hidden="true"
-					className="ml-auto size-4 shrink-0 text-muted-foreground"
-				/>
-			</button>
+	const available = new Set<Page>([
+		...groups.flatMap((group) => group.pages),
+		...accountPages,
+	]);
+	const renderRow = (
+		label: string,
+		description: string,
+		Icon: LucideIcon,
+		onOpen: () => void,
+		onRowIntent?: () => void,
+	) => (
+		<button
+			type="button"
+			className="hub-row w-full border-b py-3 last:border-b-0"
+			key={label}
+			{...intent(() => onRowIntent?.())}
+			onClick={onOpen}
+		>
+			<span className="hub-icon text-primary">
+				<Icon aria-hidden="true" />
+			</span>
+			<span className="min-w-0 flex-1">
+				<span className="block break-words font-medium">{label}</span>
+				<span className="hub-caption block break-words">{description}</span>
+			</span>
+			<ChevronRight
+				aria-hidden="true"
+				className="ml-auto size-4 shrink-0 text-muted-foreground"
+			/>
+		</button>
+	);
+	const renderPage = (page: Page, label: string, description: string) =>
+		available.has(page) &&
+		renderRow(
+			label,
+			status[page] ?? description,
+			PAGE_ICONS[page],
+			() => onNavigate(page),
+			() => onIntent?.(page),
 		);
-	};
 	return (
 		<div className="hub-more-groups">
 			<section className="hub-card hub-more-group" aria-label="Home tools">
 				<div className="hub-more-list">
-					{[
-						["devices", "Devices", "Storage and device health"],
-						["services", "Services", "Players, managers and clients"],
-						["containers", "Containers", "Docker on your network"],
-						["smart", "Smart home", "Home Assistant devices and scenes"],
-						["routines", "Routines", "Checks that run on their own"],
-						["knowledge", "Knowledge", "What Ancharr knows about your network"],
-					].map(([page, label, description]) =>
-						available.has(page as Page)
-							? renderPage(page as Page, label, description)
-							: null,
+					{renderRow(
+						"Search dashboard",
+						"Find a device, an app or a note",
+						Search,
+						onSearch,
+					)}
+					{renderPage(
+						"smart",
+						"Smart home",
+						"Home Assistant devices and scenes",
+					)}
+					{renderPage(
+						"knowledge",
+						"Knowledge",
+						"What Ancharr knows about your network",
+					)}
+					{renderPage(
+						"review",
+						"Review",
+						"What needs you, and what was checked",
 					)}
 				</div>
 			</section>
@@ -723,41 +788,21 @@ export function HubMoreView({
 				</h2>
 				<div className="hub-card hub-more-group">
 					<div className="hub-more-list">
-						{available.has("connections") &&
-							renderPage(
-								"connections",
-								"Connections",
-								"DNS, proxy and telemetry",
-							)}
-						{available.has("ai") &&
-							renderPage("ai", "Hub AI and MCP", "AI chat and machine access")}
-						{available.has("requests") &&
-							renderPage(
-								"requests",
-								"Requests",
-								"Review incoming media requests",
-							)}
-						<button
-							type="button"
-							className="hub-row w-full py-3"
-							onClick={onNotifications}
-						>
-							<span className="hub-icon text-primary">
-								<Bell aria-hidden="true" />
-							</span>
-							<span className="min-w-0 flex-1">
-								<span className="block break-words font-medium">
-									Notifications
-								</span>
-								<span className="hub-caption block break-words">
-									Health and storage
-								</span>
-							</span>
-							<ChevronRight
-								aria-hidden="true"
-								className="ml-auto size-4 shrink-0 text-muted-foreground"
-							/>
-						</button>
+						{renderPage(
+							"connections",
+							"Connections",
+							"DNS, proxy and telemetry",
+						)}
+						{renderPage("ai", "Hub AI and MCP", "AI chat and machine access")}
+						{renderRow(
+							"Notifications",
+							"Health and storage",
+							Bell,
+							onNotifications,
+						)}
+						{accountPages.map((page) =>
+							renderPage(page, PAGE_LABELS[page], ACCOUNT_DESCRIPTIONS[page]),
+						)}
 					</div>
 				</div>
 			</section>
@@ -816,6 +861,9 @@ export function HubMobileTabs({
 }
 const Connections = lazyScreen(async () => ({
 	default: (await import("./connection-manager")).Connections,
+}));
+const ReviewPage = lazyScreen(async () => ({
+	default: (await import("./review-page")).ReviewPage,
 }));
 const Routines = lazyScreen(async () => ({
 	default: (await import("./routine-settings")).Routines,
@@ -898,6 +946,7 @@ const HubAI = lazyScreen(async () => ({
 const InlineAskPanel = lazyScreen(async () => ({
 	default: (await import("./inline-ask")).InlineAskPanel,
 }));
+const HubAISample = lazyScreen(() => import("./hub-ai-sample"));
 const KnowledgeExplorer = lazyScreen(async () => ({
 	default: (await import("./knowledge-explorer")).KnowledgeExplorer,
 }));
@@ -920,11 +969,31 @@ const SourceSuggestions = lazyScreen(async () => ({
 	default: (await import("./source-suggestions")).SourceSuggestions,
 }));
 
+const addLabels = {
+	add: "Add device",
+	"add-network": "Add network appliance",
+	"link-container": "Link container",
+	"add-service": "Add app",
+};
+type AddPanel = keyof typeof addLabels;
+/** What each add button shows: the thing it adds, with a plus. */
+const addIcons: Record<AddPanel, LucideIcon> = {
+	add: HardDrive,
+	"add-network": Router,
+	"link-container": Box,
+	"add-service": LayoutGrid,
+};
+const pageAddPanel: Partial<Record<Page, AddPanel>> = {
+	overview: "add",
+	devices: "add",
+	network: "add-network",
+	containers: "link-container",
+	services: "add-service",
+};
 type Panel =
 	| "search"
 	| "notifications"
-	| "add"
-	| "add-service"
+	| AddPanel
 	| { title: string; addDevice: DeviceSuggestionDraft }
 	| { title: string; addService: ServiceSuggestion }
 	| { title: string; addServiceDraft: ServiceSuggestionDraft }
@@ -972,6 +1041,8 @@ export function pageScreens(hash: string, access: NavAccess) {
 			return !sample && signedIn && isAdmin
 				? [UserAdmin, OAuthAdmin, OAuthClientsAdmin, AgentKeys]
 				: [];
+		case "review":
+			return [ReviewPage];
 		case "routines":
 			return [Routines];
 		case "devices":
@@ -992,8 +1063,14 @@ export function pageScreens(hash: string, access: NavAccess) {
 	}
 }
 
+const isDevicePanel = (panel: Panel | undefined) =>
+	panel === "add" ||
+	panel === "add-network" ||
+	(typeof panel === "object" && "addDevice" in panel);
+
 const isServicePanel = (panel: Panel | undefined) =>
 	panel === "add-service" ||
+	panel === "link-container" ||
 	(typeof panel === "object" &&
 		("addService" in panel ||
 			"addServiceDraft" in panel ||
@@ -1001,13 +1078,16 @@ const isServicePanel = (panel: Panel | undefined) =>
 
 /** Where a dialog that was started from a receipt goes back to. */
 const backLabel = (receipt: Panel) =>
-	`Back to ${isServicePanel(receipt) ? "service" : "device"} setup`;
+	receipt === "link-container"
+		? "Back to container setup"
+		: receipt === "add-network"
+			? "Back to network appliance setup"
+			: `Back to ${isServicePanel(receipt) ? "service" : "device"} setup`;
 
 function panelScreens(panel: Panel | undefined) {
 	if (!panel || panel === "search") return [];
 	if (panel === "notifications") return [NotificationCenter];
-	if (panel === "add" || (typeof panel === "object" && "addDevice" in panel))
-		return [AddDevice];
+	if (isDevicePanel(panel)) return [AddDevice];
 	if (isServicePanel(panel)) return [AddService];
 	if (typeof panel !== "object") return [];
 	if ("routeSetup" in panel) return [RouteSetup];
@@ -1093,18 +1173,6 @@ export function resolveNavigationPanel<P>(
 	pending: { hash: string; panel: P } | undefined,
 ): P | undefined {
 	return pending && pending.hash === hash ? pending.panel : undefined;
-}
-
-function Logo() {
-	return (
-		<img
-			src="/brand/ancharr-logo-inverse.svg"
-			alt="Ancharr"
-			width="136"
-			height="25"
-			className="w-[136px]"
-		/>
-	);
 }
 
 function AuthLoading({
@@ -1490,6 +1558,7 @@ const pagesWithoutKnowledge: Page[] = [
 	"ai",
 	"settings",
 	"admin",
+	"review",
 	"routines",
 	"more",
 ];
@@ -1508,6 +1577,7 @@ export function HubAIView({
 	onAdminKeys,
 	onConsumeHandoff,
 	onClearContext,
+	onAttachContext,
 	onApproved,
 	onUnauthorized,
 }: {
@@ -1525,36 +1595,61 @@ export function HubAIView({
 	onAdminKeys?: () => void;
 	onConsumeHandoff?: () => void;
 	onClearContext?: () => void;
+	onAttachContext?: () => void;
 	onApproved: () => Promise<void>;
 	onUnauthorized: () => void;
 }) {
-	const Title = embedded ? "h3" : "h1";
+	const header = <PageHeader title="Hub AI" embedded={embedded} />;
 	if (sample)
 		return (
-			<section className="hub-card max-w-2xl space-y-4">
-				<Title className={embedded ? "hub-heading" : "hub-title"}>Hub AI</Title>
+			<section className="max-w-2xl space-y-4">
+				{!embedded && header}
+				{/* The sample never reaches a model, a provider or the database. */}
+				<SuspenseBoundary
+					fallback={
+						<p className="hub-caption" aria-busy="true" aria-live="polite">
+							Loading the example…
+						</p>
+					}
+				>
+					<HubAISample
+						opened={!embedded}
+						context={handoff?.context}
+						onClearContext={onClearContext}
+						onAttachContext={onAttachContext}
+					/>
+				</SuspenseBoundary>
 				<p className="text-(--ancharr-secondary)">
 					Hub AI works with your private knowledge base and providers. This
 					sample contains example inventory only.
 				</p>
-				<Button className="h-11" onClick={() => onSample(false)}>
+				<Button
+					variant="outline"
+					className="h-11"
+					onClick={() => onSample(false)}
+				>
 					{signedIn ? "Return to my hub" : "Sign in to your hub"}
 				</Button>
 			</section>
 		);
 	if (!isAdmin)
 		return (
-			<section className="hub-card">
-				<Title className="hub-heading">Hub AI</Title>
-				<p className="hub-caption">Administrator access is required.</p>
-			</section>
+			<>
+				{header}
+				<section className="hub-card">
+					<p className="hub-caption">Administrator access is required.</p>
+				</section>
+			</>
 		);
 	return (
 		<SuspenseBoundary
 			fallback={
-				<section className="hub-card" aria-busy="true" aria-live="polite">
-					<p className="hub-caption">Loading Hub AI…</p>
-				</section>
+				<>
+					{header}
+					<section className="hub-card" aria-busy="true" aria-live="polite">
+						<p className="hub-caption">Loading Hub AI…</p>
+					</section>
+				</>
 			}
 		>
 			<HubAI
@@ -1569,6 +1664,7 @@ export function HubAIView({
 				onAdminKeys={onAdminKeys}
 				onConsumeHandoff={onConsumeHandoff}
 				onClearContext={onClearContext}
+				onAttachContext={onAttachContext}
 				onKnowledge={onKnowledge}
 				onApproved={onApproved}
 				onUnauthorized={onUnauthorized}
@@ -1906,18 +2002,32 @@ export function Workspace({
 	const [approved, setApproved] = useState(false);
 	const [assistantHandoff, setAssistantHandoff] = useState<AssistantHandoff>();
 	const [inlineAskOpen, setInlineAskOpen] = useState(false);
+	/** Collapsed, the open conversation is hidden behind the Ask button. */
+	const [askExpanded, setAskExpanded] = useState(true);
 	/** Read by the hash listener, which outlives the render that installed it. */
 	const askOpen = useRef(false);
 	askOpen.current = inlineAskOpen;
 	const askedFrom = useRef<Element | null>(null);
+	/** Below 1280 px the open conversation lies over the page; what leads elsewhere uncovers it first. */
+	const askCovers = useRef(false);
+	/** It was uncovered to show another page, which is where the keyboard goes on. */
+	const askMovedOn = useRef(false);
+	const uncoverPage = useCallback(() => {
+		if (!askCovers.current) return;
+		askMovedOn.current = true;
+		setAskExpanded(false);
+	}, []);
+	const router = useRouter();
 	const handoffSeq = useRef(0);
 	const [navViewport, setNavViewport] =
 		useState<NavViewport>(resolveNavViewport);
 	const { collapsed: desktopCollapsed, toggle: toggleDesktopNavigation } =
 		useDesktopNavigation();
+	/** Too narrow for the page and the conversation beside each other, as in the stylesheet. */
+	const askOverPage = useMediaQuery("(max-width: 1279.98px)");
 	const [tabletExpanded, setTabletExpanded] = useState(false);
 	const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-	const [toolbarAccountMenuOpen, setToolbarAccountMenuOpen] = useState(false);
+	const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
 	const main = useRef<HTMLElement>(null);
 	const railRef = useRef<HTMLElement>(null);
 	const railToggleRef = useRef<HTMLButtonElement>(null);
@@ -1988,6 +2098,8 @@ export function Workspace({
 		archive: sample ? sampleData : privateArchive,
 		onUnauthorized,
 	});
+	const acknowledge = ({ id }: { id: string }) =>
+		void routines.send({ action: "acknowledge", fingerprints: [id] });
 	// Hub AI is admin-only; the sample shows the bar so visitors see the flow.
 	const canAsk = sample || isAdmin;
 	const navAccess: NavAccess = { sample, signedIn: identified, isAdmin };
@@ -2001,6 +2113,19 @@ export function Workspace({
 	const sampleSetup = sample && route === "welcome";
 	const destination = resolveHashRoute(target, navAccess);
 	const activePage = destination.page;
+	askCovers.current =
+		inlineAskOpen &&
+		askExpanded &&
+		askOverPage &&
+		page !== "ai" &&
+		!welcome &&
+		!networkSetup;
+	// Runs after the Ask button took the focus that the collapsed panel lost.
+	useEffect(() => {
+		if (!askExpanded && askMovedOn.current)
+			main.current?.focus({ preventScroll: true });
+		askMovedOn.current = false;
+	}, [askExpanded]);
 	// The conversation opens in place once its code is here, as a page or dialog does.
 	const deferredAsk = useDeferredValue(inlineAskOpen);
 	const askShown = inlineAskOpen && deferredAsk;
@@ -2019,14 +2144,17 @@ export function Workspace({
 						: {
 								search: "Search",
 								notifications: "Notifications",
-								add: "Add device",
-								"add-service": "Add service",
+								...addLabels,
 							}[requestedPanel]
 					: undefined;
 	function preloadPage(hash: string) {
 		for (const screen of pageScreens(hash, navAccess)) void screen.preload();
 	}
-	const askScreens = [InlineAskPanel, ...pageScreens("ai", navAccess)];
+	const askScreens = [
+		InlineAskPanel,
+		...(sample ? [HubAISample] : []),
+		...pageScreens("ai", navAccess),
+	];
 	// Whatever is listed here may only change with a deferred value: a wait in an urgent render
 	// would blank the hub. So a knowledge problem, which can clear at any time, has no say.
 	useScreens([
@@ -2078,6 +2206,7 @@ export function Workspace({
 			? {
 					id: selectedHost.id,
 					name: selectedHost.name,
+					planned: selectedHost.status === "planned",
 					nasEligible: tagNasHostEligible(selectedHost),
 				}
 			: undefined,
@@ -2093,11 +2222,50 @@ export function Workspace({
 		if (inlineAskOpen) pendingHandoff.current = undefined;
 		else clearAssistantHandoff();
 	}
+	/** Uncovers the page for another one, which then takes over the panel's entry in the history. */
+	function replacesAsk() {
+		const replace =
+			askCovers.current && !!router.history.location.state.hubSurface;
+		uncoverPage();
+		return replace;
+	}
+	/** A link in a conversation that covers the page. */
+	function followAskLink(event: MouseEvent<HTMLElement>) {
+		if (
+			!askCovers.current ||
+			event.defaultPrevented ||
+			event.button ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey ||
+			!(event.target instanceof Element)
+		)
+			return;
+		const hash = event.target
+			.closest('a[href^="#"]')
+			?.getAttribute("href")
+			?.slice(1);
+		if (!hash) return;
+		event.preventDefault();
+		void routerNavigate({ to: "/", hash, search: {}, replace: replacesAsk() });
+	}
 	function closeInlineAsk() {
 		const opener = askedFrom.current;
-		clearAssistantHandoff();
-		if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-		else main.current?.focus({ preventScroll: true });
+		// The Ask button is hidden while the conversation is open, so it comes back first.
+		flushSync(() => clearAssistantHandoff());
+		// Safari leaves a clicked button without focus, so the opener can be the page itself.
+		if (
+			opener instanceof HTMLElement &&
+			opener.isConnected &&
+			opener !== main.current
+		)
+			opener.focus();
+		else
+			(
+				document.querySelector<HTMLElement>(".ask-launcher-open:enabled") ??
+				main.current
+			)?.focus({ preventScroll: true });
 	}
 	function openAssistantHandoff(handoff: Omit<AssistantHandoff, "id">) {
 		handoffSeq.current += 1;
@@ -2110,10 +2278,21 @@ export function Workspace({
 		handoffSeq.current += 1;
 		pendingHandoff.current = undefined;
 		askedFrom.current = askOpener(document.activeElement, () =>
-			document.querySelector(".ask-bar-trigger"),
+			document.querySelector(".ask-launcher-open"),
 		);
 		setAssistantHandoff({ ...handoff, id: handoffSeq.current });
 		setInlineAskOpen(true);
+		setAskExpanded(true);
+	}
+	/** The Ask button: back to the open conversation, or a new one about this page. */
+	function openAsk() {
+		if (inlineAskOpen) setAskExpanded(true);
+		else
+			openInlineAsk({
+				draft: "",
+				context: assistantContext,
+				initialView: "chat",
+			});
 	}
 	function ask(question: string) {
 		openInlineAsk({
@@ -2139,6 +2318,11 @@ export function Workspace({
 						draft: stripContextualPrefix(current.draft, current.context),
 					}
 				: undefined,
+		);
+	}
+	function attachAssistantContext() {
+		setAssistantHandoff(
+			(current) => current && { ...current, context: assistantContext },
 		);
 	}
 	function returnFromAssistant(target: AssistantReturnTarget) {
@@ -2178,10 +2362,16 @@ export function Workspace({
 				if (sample || isAdmin) setPanel("add");
 				break;
 			case "add-service":
-				if (sample || isAdmin) setPanel("add-service");
+			case "add-network":
+			case "link-container":
+				if (sample || isAdmin) setPanel(actionId);
 				break;
 			case "add-device-service":
-				if ((sample || isAdmin) && selectedHost) {
+				if (
+					(sample || isAdmin) &&
+					selectedHost &&
+					selectedHost.status !== "planned"
+				) {
 					setPanel({
 						title: `Add service on ${selectedHost.name}`,
 						addServiceHostId: selectedHost.id,
@@ -2232,7 +2422,6 @@ export function Workspace({
 	const primaryGroups = visiblePrimaryGroups(navAccess);
 	const accountPages = visibleAccountPages(navAccess);
 	const searchablePages = visibleDesktopPages(navAccess);
-	const activeGroup = groupForPage(page);
 	const subnav = localSubnavForPage(page, navAccess);
 	const mobileTabs = visibleMobileTabs();
 	const currentMobileTab = activeMobileTab(activePage, navAccess);
@@ -2244,10 +2433,10 @@ export function Workspace({
 	const otherOrganization =
 		opened && opened.id !== "home" ? opened.name : undefined;
 
-	const canAddDevice =
-		!sampleSetup &&
-		(sample || isAdmin) &&
-		(page === "overview" || page === "devices");
+	const addPanel =
+		sampleSetup || knowledgeProblem || (!sample && !isAdmin)
+			? undefined
+			: pageAddPanel[page];
 	useEffect(() => {
 		function onKey(event: KeyboardEvent) {
 			if (event.key === "Escape" && requestedPanel && !panel)
@@ -2283,13 +2472,14 @@ export function Workspace({
 			if (!askOpen.current) setAssistantHandoff(nextHandoff);
 			setPanel(nextPanel);
 			setSampleAdding(false);
+			uncoverPage();
 			window.scrollTo(0, 0);
 		}
 		syncRoute(routerRoute);
 		const onHashChange = () => syncRoute(currentRoute());
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
-	}, [isAdmin, sample, selectRoute, routerRoute]);
+	}, [isAdmin, sample, selectRoute, routerRoute, uncoverPage]);
 
 	const [wizard, setWizard] = useState<WizardSnapshot>();
 	const [wizardError, setWizardError] = useState(false);
@@ -2514,16 +2704,17 @@ export function Workspace({
 		if (closingOverlay) closeTabletOverlay("main");
 		const nextHash = `#${next}`;
 		if (!options?.keepHandoff) leaveAssistant();
+		const replace = replacesAsk();
 		pendingPanel.current =
 			initialPanel !== undefined && window.location.hash !== nextHash
 				? { hash: next, panel: initialPanel }
 				: undefined;
 		setPanel(initialPanel);
 		selectRoute(next);
-		if (routerPathname === "/") {
+		if (routerPathname === "/" && !replace) {
 			if (window.location.hash !== nextHash) window.location.hash = next;
 		} else {
-			void routerNavigate({ to: "/", hash: next, search: {} });
+			void routerNavigate({ to: "/", hash: next, search: {}, replace });
 		}
 		window.scrollTo(0, 0);
 		if (!closingOverlay) main.current?.focus({ preventScroll: true });
@@ -2543,7 +2734,10 @@ export function Workspace({
 		setPanel(undefined);
 		const hash = deviceDetailHash(h.id, source);
 		selectRoute(hash);
-		void routerNavigate(deviceDetailLinkOptions(h.id, source));
+		void routerNavigate({
+			...deviceDetailLinkOptions(h.id, source),
+			replace: replacesAsk(),
+		});
 		window.scrollTo(0, 0);
 		main.current?.focus({ preventScroll: true });
 	}
@@ -2573,10 +2767,9 @@ export function Workspace({
 		});
 	}
 
-	function openHotkeyPanel(next: "search" | "add") {
+	function openHotkeyPanel(next: "search" | AddPanel) {
 		if (requestedPanel) return;
 		setAccountMenuOpen(false);
-		setToolbarAccountMenuOpen(false);
 		if (tabletOverlayOpen) closeTabletOverlay("main");
 		hotkeyDialog.current = true;
 		if (next === "search") setQuery("");
@@ -2593,6 +2786,8 @@ export function Workspace({
 			...searchablePages.map((name) => ({
 				label: PAGE_LABELS[name],
 				type: "View",
+				// The name it had before, which people still type.
+				formerly: name === "services" ? "Services" : "",
 				preload: () => preloadPage(name),
 				action: () => go(name),
 			})),
@@ -2621,7 +2816,7 @@ export function Workspace({
 					]),
 			})),
 		].filter((entry) =>
-			`${entry.label} ${entry.type}`
+			`${entry.label} ${entry.type} ${"formerly" in entry ? entry.formerly : ""}`
 				.toLowerCase()
 				.includes(query.toLowerCase().trim()),
 		);
@@ -2660,16 +2855,34 @@ export function Workspace({
 		);
 	}
 
-	const addButton = (
-		<Button
-			className="hub-add"
-			aria-keyshortcuts="Alt+Shift+A"
-			{...intent(AddDevice)}
-			onClick={() => setPanel("add")}
-		>
-			<Plus aria-hidden />
-			Add device
-		</Button>
+	const setUpRoute = () =>
+		setPanel({ title: "Private route setup", routeSetup: undefined });
+	const openSearch = () => {
+		setPanel("search");
+		setQuery("");
+	};
+	// Overview has no add button of its own; every page of Systems adds what it lists.
+	const addActions = addPanel && page !== "overview" && (
+		<>
+			{page === "network" && !sample && (
+				<HeaderAction
+					variant="default"
+					icon={<AddIcon of={RouteIcon} />}
+					label="Add private address"
+					{...intent(RouteSetup)}
+					onClick={setUpRoute}
+				/>
+			)}
+			<HeaderAction
+				variant={page === "network" && !sample ? "outline" : "default"}
+				className="hub-add"
+				aria-keyshortcuts="Alt+Shift+A"
+				icon={<AddIcon of={addIcons[addPanel]} />}
+				label={addLabels[addPanel]}
+				{...intent(isDevicePanel(addPanel) ? AddDevice : AddService)}
+				onClick={() => setPanel(addPanel)}
+			/>
+		</>
 	);
 	const queueProps = {
 		approved,
@@ -2696,7 +2909,14 @@ export function Workspace({
 	}
 	function viewSavedDevice(host: HubHost) {
 		setDeviceReceipt(undefined);
-		device(host, "onboarding");
+		device(
+			host,
+			panel === "add-network"
+				? "network"
+				: page === "devices"
+					? "devices"
+					: "onboarding",
+		);
 	}
 	function returnToOverview() {
 		setDeviceReceipt(undefined);
@@ -2745,7 +2965,7 @@ export function Workspace({
 			<section className={overview ? "hub-card hub-services" : "hub-card"}>
 				<header className="flex items-center justify-between">
 					<h2 className="hub-heading">
-						{page === "containers" ? "Docker inventory" : "Services"}
+						{page === "containers" ? "Docker inventory" : "Apps"}
 					</h2>
 					{overview ? (
 						<button
@@ -2813,6 +3033,7 @@ export function Workspace({
 						</span>
 						<span
 							className={needsAttention(h) ? "hub-status warn" : "hub-status"}
+							data-urgent={needsAttention(h) || undefined}
 						>
 							{h.status ?? "Recorded"}
 						</span>
@@ -2905,6 +3126,32 @@ export function Workspace({
 			/>
 		) : null;
 
+	const widgetUserScope =
+		sample || !session
+			? "sample"
+			: `${session.access?.organization?.id ?? "personal"}:${session.user.id}`;
+	const renderSmartHome = (overviewPins = false) => (
+		<SmartHome
+			providers={connections.providers}
+			sample={sample}
+			inspect={inspect}
+			manage={manageConnections}
+			onMedia={() => go("media")}
+			busy={connections.busy}
+			failed={connections.failed}
+			userId={widgetUserScope}
+			overviewPins={overviewPins}
+			scenes={
+				!sample && connections.isAdmin ? (
+					<SceneControl
+						userId={session?.user.id}
+						onUnauthorized={onUnauthorized}
+					/>
+				) : undefined
+			}
+		/>
+	);
+
 	function content() {
 		if (knowledgeProblem && !pagesWithoutKnowledge.includes(page))
 			return (
@@ -2979,6 +3226,19 @@ export function Workspace({
 								</section>
 								{networkCard}
 							</>
+						)}
+						{!networkSetup && (
+							<Button
+								type="button"
+								variant="outline"
+								className="h-11 justify-self-start"
+								{...intent(() => preloadPage("network-setup"))}
+								onClick={() => {
+									window.location.hash = "network-setup";
+								}}
+							>
+								Run network setup again
+							</Button>
 						)}
 						<SuspenseBoundary
 							fallback={
@@ -3081,46 +3341,50 @@ export function Workspace({
 						}}
 					/>
 				) : (
-					<section className="hub-card space-y-3">
-						<h1 className="hub-title">Account</h1>
-						<p className="hub-caption">
-							{identified
-								? "Return to your private workspace to manage account security."
-								: "Sign in to manage your private account and security settings."}
-						</p>
-						<Button className="h-11" onClick={() => onSample(false)}>
-							{identified ? "Return to my hub" : "Sign in"}
-						</Button>
-					</section>
+					<>
+						<PageHeader title="Account" />
+						<section className="hub-card space-y-3">
+							<p className="hub-caption">
+								{identified
+									? "Return to your private workspace to manage account security."
+									: "Sign in to manage your private account and security settings."}
+							</p>
+							<Button className="h-11" onClick={() => onSample(false)}>
+								{identified ? "Return to my hub" : "Sign in"}
+							</Button>
+						</section>
+					</>
 				);
 			case "admin":
 				if (sample)
 					return (
-						<section className="hub-card space-y-3">
-							<h1 className="hub-title">Admin settings</h1>
-							<p className="hub-caption">
-								Administration is available in your private workspace.
-							</p>
-							<Button className="h-11" onClick={() => onSample(false)}>
-								Return to my hub
-							</Button>
-						</section>
+						<>
+							<PageHeader title="Admin settings" />
+							<section className="hub-card space-y-3">
+								<p className="hub-caption">
+									Administration is available in your private workspace.
+								</p>
+								<Button className="h-11" onClick={() => onSample(false)}>
+									Return to my hub
+								</Button>
+							</section>
+						</>
 					);
 				if (!session || !isAdmin)
 					return (
-						<section className="hub-card">
-							<h1 className="hub-heading">Admin settings</h1>
-							<p className="hub-caption">Administrator access is required.</p>
-						</section>
+						<>
+							<PageHeader title="Admin settings" />
+							<section className="hub-card">
+								<p className="hub-caption">Administrator access is required.</p>
+							</section>
+						</>
 					);
 				return (
 					<div className="space-y-5">
-						<div>
-							<h1 className="hub-title">Admin settings</h1>
-							<p className="mt-2 text-sm text-(--ancharr-secondary)">
-								Manage accounts and scoped agent access.
-							</p>
-						</div>
+						<PageHeader
+							title="Admin settings"
+							subtitle="Manage accounts and scoped agent access."
+						/>
 						<ProxyQuestion settled />
 						{runsServer(session) && (
 							<>
@@ -3132,9 +3396,31 @@ export function Workspace({
 						<AgentKeys />
 					</div>
 				);
+			case "review":
+				return (
+					<ReviewPage
+						model={routines}
+						sample={sample}
+						access={navAccess}
+						onAsk={canAsk ? ask : undefined}
+						onRun={() =>
+							void routines.send(
+								{ action: "run" },
+								"Checks ran. The review is up to date.",
+							)
+						}
+						onAcknowledge={acknowledge}
+					/>
+				);
 			case "routines":
 				return (
-					<Routines model={routines} sample={sample} onSample={onSample} />
+					<Routines
+						model={routines}
+						sample={sample}
+						onSample={onSample}
+						providers={sample ? undefined : connections.providers}
+						onOpenConnections={manageConnections}
+					/>
 				);
 			case "overview": {
 				if (sampleSetup)
@@ -3158,116 +3444,68 @@ export function Workspace({
 							{setupGuide}
 						</>
 					);
-				const overviewBriefing = (
-					<Briefing
-						briefing={routines.data?.briefing}
+				const strip = (
+					<ReviewStrip
+						review={routines.data?.review}
 						sample={sample}
 						canManage={!sample && !!routines.data?.canManage}
+						access={navAccess}
 						busy={routines.busy}
 						notice={
 							routines.notice ||
 							(routines.failed
 								? routines.retrying
-									? "The briefing could not load. Trying again…"
-									: "The briefing could not load. It will retry shortly."
+									? "What needs you could not load. Trying again…"
+									: "What needs you could not load. It will retry shortly."
 								: "")
 						}
 						retrying={routines.retrying}
-						onAsk={canAsk ? ask : undefined}
-						onRun={() =>
-							routines.send(
-								{ action: "run" },
-								"Checks ran. The briefing is up to date.",
-							)
-						}
-						onAcknowledge={(item) =>
-							routines.send({
-								action: "acknowledge",
-								fingerprints: [item.fingerprint],
-							})
-						}
-						onApprovals={isAdmin && !sample ? () => go("ai") : undefined}
-						onRoutines={() => go("routines")}
-						onRetry={
-							routines.failed
-								? () =>
-										void queryClient.refetchQueries({
-											queryKey: routinesQueryKey(
-												session?.user.id ?? "anonymous",
-											),
-											exact: true,
-										})
-								: undefined
-						}
-						limit={2}
+						onRetry={routines.failed ? routines.retry : undefined}
+						onAcknowledge={acknowledge}
 					/>
 				);
 				if (emptyOverview) {
-					return (
-						<>
-							{overviewBriefing}
-							<div className={setupOwns ? "hub-body" : "hub-top"}>
-								{!setupOwns && (
-									<section className="hub-card hub-empty-workspace">
-										<header className="space-y-1">
-											<h2 className="hub-heading">Start your inventory</h2>
-											<p className="hub-caption">
-												Manual-first setup · Nothing is scanned without
-												approval. Record devices, services, and notes at your
-												own pace.
-											</p>
-										</header>
-										{isAdmin && (
-											<Button
-												type="button"
-												className="mt-1 h-11 w-full"
-												{...intent(AddDevice)}
-												onClick={() => setPanel("add")}
-											>
-												<Plus aria-hidden />
-												Add device
-											</Button>
-										)}
-										<div className="hub-empty-actions">
-											{!isAdmin && (
-												<button
-													type="button"
-													className="hub-row w-full border-b py-3"
-													{...intent(() => preloadPage("devices"))}
-													onClick={() => go("devices")}
-												>
-													<span className="hub-icon text-primary">
-														<Server aria-hidden="true" />
-													</span>
-													<span className="min-w-0 flex-1">
-														<strong className="block truncate">Devices</strong>
-														<span className="hub-caption block truncate">
-															Record a server, NAS, router, or workstation
-														</span>
-													</span>
-													<ChevronRight
-														aria-hidden="true"
-														className="size-4 shrink-0 text-muted-foreground"
-													/>
-												</button>
-											)}
+					const emptyWidgets: WidgetDefinition[] = [];
+					if (!setupOwns)
+						emptyWidgets.push({
+							id: "inventory",
+							title: "Start your inventory",
+							defaultSize: 2,
+							content: (
+								<section className="hub-card hub-empty-workspace">
+									<header className="space-y-1">
+										<h2 className="hub-heading">Start your inventory</h2>
+										<p className="hub-caption">
+											Manual-first setup · Nothing is scanned without approval.
+											Record devices, services, and notes at your own pace.
+										</p>
+									</header>
+									{isAdmin && (
+										<Button
+											type="button"
+											className="mt-1 h-11 w-full"
+											{...intent(AddDevice)}
+											onClick={() => setPanel("add")}
+										>
+											<Plus aria-hidden />
+											Add device
+										</Button>
+									)}
+									<div className="hub-empty-actions">
+										{!isAdmin && (
 											<button
 												type="button"
 												className="hub-row w-full border-b py-3"
-												{...intent(() => isAdmin && AddService.preload())}
-												onClick={() =>
-													isAdmin ? setPanel("add-service") : go("services")
-												}
+												{...intent(() => preloadPage("devices"))}
+												onClick={() => go("devices")}
 											>
 												<span className="hub-icon text-primary">
-													<Layers aria-hidden="true" />
+													<Server aria-hidden="true" />
 												</span>
 												<span className="min-w-0 flex-1">
-													<strong className="block truncate">
-														{isAdmin ? "Add a local service" : "Services"}
-													</strong>
+													<strong className="block truncate">Devices</strong>
 													<span className="hub-caption block truncate">
-														Track apps, ports, containers, and local URLs
+														Record a server, NAS, router, or workstation
 													</span>
 												</span>
 												<ChevronRight
@@ -3275,21 +3513,71 @@ export function Workspace({
 													className="size-4 shrink-0 text-muted-foreground"
 												/>
 											</button>
+										)}
+										<button
+											type="button"
+											className="hub-row w-full border-b py-3"
+											{...intent(() => isAdmin && AddService.preload())}
+											onClick={() =>
+												isAdmin ? setPanel("add-service") : go("services")
+											}
+										>
+											<span className="hub-icon text-primary">
+												<LayoutGrid aria-hidden="true" />
+											</span>
+											<span className="min-w-0 flex-1">
+												<strong className="block truncate">
+													{isAdmin ? "Add a local app" : "Apps"}
+												</strong>
+												<span className="hub-caption block truncate">
+													Track apps, ports, containers, and local URLs
+												</span>
+											</span>
+											<ChevronRight
+												aria-hidden="true"
+												className="size-4 shrink-0 text-muted-foreground"
+											/>
+										</button>
+										<button
+											type="button"
+											className="hub-row w-full border-b py-3 last:border-b-0"
+											{...intent(() => preloadPage("knowledge"))}
+											onClick={() => go("knowledge")}
+										>
+											<span className="hub-icon text-primary">
+												<BookOpen aria-hidden="true" />
+											</span>
+											<span className="min-w-0 flex-1">
+												<strong className="block truncate">
+													Open knowledge base
+												</strong>
+												<span className="hub-caption block truncate">
+													Import a snapshot or write operational notes
+												</span>
+											</span>
+											<ChevronRight
+												aria-hidden="true"
+												className="size-4 shrink-0 text-muted-foreground"
+											/>
+										</button>
+										{isAdmin && (
 											<button
 												type="button"
-												className="hub-row w-full border-b py-3 last:border-b-0"
-												{...intent(() => preloadPage("knowledge"))}
-												onClick={() => go("knowledge")}
+												className="hub-row w-full py-3"
+												{...intent(() => preloadPage("connections"))}
+												onClick={() => go("connections")}
 											>
 												<span className="hub-icon text-primary">
-													<BookOpen aria-hidden="true" />
+													<Plug aria-hidden="true" />
 												</span>
 												<span className="min-w-0 flex-1">
 													<strong className="block truncate">
-														Open knowledge base
+														Connect optional sources
 													</strong>
 													<span className="hub-caption block truncate">
-														Import a snapshot or write operational notes
+														{connections.providers.length
+															? `${countLabel(connections.providers.length, "connection")} saved`
+															: "Pair read-only providers when you are ready"}
 													</span>
 												</span>
 												<ChevronRight
@@ -3297,118 +3585,191 @@ export function Workspace({
 													className="size-4 shrink-0 text-muted-foreground"
 												/>
 											</button>
-											{isAdmin && (
-												<button
-													type="button"
-													className="hub-row w-full py-3"
-													{...intent(() => preloadPage("connections"))}
-													onClick={() => go("connections")}
-												>
-													<span className="hub-icon text-primary">
-														<Plug aria-hidden="true" />
-													</span>
-													<span className="min-w-0 flex-1">
-														<strong className="block truncate">
-															Connect optional sources
-														</strong>
-														<span className="hub-caption block truncate">
-															{connections.providers.length
-																? `${countLabel(connections.providers.length, "connection")} saved`
-																: "Pair read-only providers when you are ready"}
-														</span>
-													</span>
-													<ChevronRight
-														aria-hidden="true"
-														className="size-4 shrink-0 text-muted-foreground"
-													/>
-												</button>
-											)}
-										</div>
+										)}
+									</div>
+								</section>
+							),
+						});
+					emptyWidgets.push({
+						id: "connections",
+						title: "Hub connections",
+						defaultSize: setupOwns ? 4 : 2,
+						content: (
+							<SuspenseBoundary
+								fallback={
+									<section
+										className="hub-card"
+										aria-busy="true"
+										aria-live="polite"
+									>
+										<p className="hub-caption">Loading hub connections…</p>
 									</section>
-								)}
-								<SuspenseBoundary
-									fallback={
-										<section
-											className="hub-card"
-											aria-busy="true"
-											aria-live="polite"
-										>
-											<p className="hub-caption">Loading hub connections…</p>
-										</section>
-									}
-								>
-									<NetworkAdapters
-										title="Hub connections"
-										model={connections}
-										manage={manageConnections}
-										showSchedule
-										link={{ label: "View network", open: () => go("network") }}
-									/>
-								</SuspenseBoundary>
-							</div>
-							{connections.providers.some(({ driver }) =>
-								ALL_MEDIA_DRIVERS.includes(driver),
-							) && (
-								<>
+								}
+							>
+								<NetworkAdapters
+									title="Hub connections"
+									model={connections}
+									manage={manageConnections}
+									showSchedule
+									link={{ label: "View network", open: () => go("network") }}
+								/>
+							</SuspenseBoundary>
+						),
+					});
+					if (
+						connections.providers.some(({ driver }) =>
+							ALL_MEDIA_DRIVERS.includes(driver),
+						)
+					) {
+						emptyWidgets.push(
+							{
+								id: "playing",
+								title: "Now playing",
+								defaultSize: 4,
+								content: (
 									<PlayingSummary {...mediaSummary} open={() => go("media")} />
+								),
+							},
+							{
+								id: "downloads",
+								title: "Downloads",
+								defaultSize: 4,
+								content: (
 									<QueueSummary {...mediaSummary} open={openDownloads} />
-								</>
-							)}
-							{facts.length > 0 && operationalNotesCard}
-							{!setupOwns && networkCard}
+								),
+							},
+						);
+					}
+					if (facts.length > 0)
+						emptyWidgets.push({
+							id: "notes",
+							title: "Operational notes",
+							defaultSize: 4,
+							content: operationalNotesCard,
+						});
+					if (!setupOwns)
+						emptyWidgets.push({
+							id: "network",
+							title: "Local network",
+							defaultSize: 4,
+							content: networkCard,
+						});
+					emptyWidgets.push({
+						id: "provider-readings",
+						title: "Provider readings",
+						defaultSize: 4,
+						content: (
 							<ProviderReadings
 								view="overview"
 								model={connections}
 								manage={manageConnections}
 								inspect={inspect}
 							/>
+						),
+					});
+					return (
+						<>
+							{strip}
+							<WidgetGrid
+								screen="overview"
+								label="Overview widgets"
+								definitions={emptyWidgets}
+							/>
+							{renderSmartHome(true)}
 						</>
 					);
 				}
-				return (
-					<>
-						{overviewBriefing}
-						<div className="hub-top">
-							{storage}
-							{sample ? (
-								<SampleTraffic open={() => go("network")} />
-							) : (
-								<Traffic
-									providers={connections.providers}
-									open={() => go("network")}
-								/>
-							)}
-						</div>
-						<div className="hub-middle">
-							{serviceGrid(overviewServices(services), {
-								overview: true,
-								navigate: true,
-							})}
-							{sample ? (
-								<NowPlaying inspect={inspect} open={() => go("media")} />
-							) : (
-								<PlayingSummary {...mediaSummary} open={() => go("media")} />
-							)}
-						</div>
-						{sample ? (
+				const overviewWidgets: WidgetDefinition[] = [
+					{ id: "storage", title: "Storage", defaultSize: 2, content: storage },
+					{
+						id: "traffic",
+						title: "Network traffic",
+						defaultSize: 2,
+						content: sample ? (
+							<SampleTraffic open={() => go("network")} />
+						) : (
+							<Traffic
+								providers={connections.providers}
+								open={() => go("network")}
+							/>
+						),
+					},
+					{
+						id: "services",
+						title: "Apps",
+						defaultSize: 2,
+						content: serviceGrid(overviewServices(services), {
+							overview: true,
+							navigate: true,
+						}),
+					},
+					{
+						id: "playing",
+						title: "Now playing",
+						defaultSize: 2,
+						content: sample ? (
+							<NowPlaying inspect={inspect} open={() => go("media")} />
+						) : (
+							<PlayingSummary {...mediaSummary} open={() => go("media")} />
+						),
+					},
+					{
+						id: "downloads",
+						title: "Downloads",
+						defaultSize: 4,
+						content: sample ? (
 							<Queue {...queueProps} open={() => go("downloads")} />
 						) : (
 							<QueueSummary {...mediaSummary} open={openDownloads} />
-						)}
-						{!sample && (
-							<>
-								{!setupOwns && networkCard}
-								{operationalNotesCard}
+						),
+					},
+				];
+				if (!sample) {
+					if (!setupOwns)
+						overviewWidgets.push({
+							id: "network",
+							title: "Local network",
+							defaultSize: 4,
+							content: networkCard,
+						});
+					overviewWidgets.push(
+						{
+							id: "notes",
+							title: "Operational notes",
+							defaultSize: 4,
+							content: operationalNotesCard,
+						},
+						{
+							id: "provider-readings",
+							title: "Provider readings",
+							defaultSize: 4,
+							content: (
 								<ProviderReadings
 									view="overview"
 									model={connections}
 									manage={manageConnections}
 									inspect={inspect}
 								/>
-								{/* Without a primary NAS, storage above already shows the device list. */}
-								{primary && devices()}
-							</>
-						)}
+							),
+						},
+					);
+					if (primary)
+						overviewWidgets.push({
+							id: "devices",
+							title: "Managed devices",
+							defaultSize: 4,
+							content: devices(),
+						});
+				}
+				return (
+					<>
+						{strip}
+						<WidgetGrid
+							screen="overview"
+							label="Overview widgets"
+							definitions={overviewWidgets}
+						/>
+						{renderSmartHome(true)}
 					</>
 				);
 			}
@@ -3553,30 +3914,6 @@ export function Workspace({
 			case "network":
 				return (
 					<>
-						{!sample && isAdmin && (
-							<section className="hub-card flex flex-wrap items-center justify-between gap-3">
-								<div>
-									<h2 className="hub-heading">Private route setup</h2>
-									<p className="hub-caption">
-										Optional · Recorded inventory and saved connections only ·
-										No device scan
-									</p>
-								</div>
-								<Button
-									type="button"
-									variant="outline"
-									{...intent(RouteSetup)}
-									onClick={() =>
-										setPanel({
-											title: "Private route setup",
-											routeSetup: undefined,
-										})
-									}
-								>
-									Set up private route
-								</Button>
-							</section>
-						)}
 						{sample ? <SampleTraffic /> : trafficCard}
 						{!sample && (
 							<SuspenseBoundary
@@ -3747,25 +4084,7 @@ export function Workspace({
 					</>
 				);
 			case "smart":
-				return (
-					<SmartHome
-						providers={connections.providers}
-						sample={sample}
-						inspect={inspect}
-						manage={manageConnections}
-						onMedia={() => go("media")}
-						busy={connections.busy}
-						failed={connections.failed}
-						scenes={
-							!sample && connections.isAdmin ? (
-								<SceneControl
-									userId={session?.user.id}
-									onUnauthorized={onUnauthorized}
-								/>
-							) : undefined
-						}
-					/>
-				);
+				return renderSmartHome();
 			case "media":
 				if (!sample)
 					return (
@@ -3854,18 +4173,16 @@ export function Workspace({
 				return (
 					<HubMoreView
 						groups={moreGroups}
+						accountPages={accountPages}
 						status={
-							sample
+							sample || connections.failed
 								? undefined
-								: moreStatus({
-										devices: hosts.length,
-										services: services.length,
-										providers: connections.failed ? [] : connections.providers,
-									})
+								: moreStatus(connections.providers)
 						}
 						onIntent={preloadPage}
 						onNavigate={go}
 						onNotifications={openNotifications}
+						onSearch={openSearch}
 						onRestartSetupDemo={
 							sample
 								? restartSample
@@ -3883,7 +4200,7 @@ export function Workspace({
 		}
 	}
 
-	const subtitle = sampleSetup
+	const overviewLine = sampleSetup
 		? "This sample shows how devices, services and alerts fit together."
 		: overviewSubtitle({
 				sample,
@@ -3892,6 +4209,60 @@ export function Workspace({
 				facts: facts.length,
 				containers: containers.length,
 			});
+	/** One plain line about the page, or what its readings say. */
+	function pageSubtitle(): ReactNode {
+		switch (page) {
+			case "overview":
+				return (
+					<p className={sampleSetup ? undefined : "hidden md:block"}>
+						{overviewLine}
+					</p>
+				);
+			case "devices":
+				return "The machines on your network";
+			case "network":
+				return (
+					<p data-network-subtitle>
+						How devices and apps are reached
+						{!sample && domain ? ` · ${domain}` : ""}
+					</p>
+				);
+			case "containers":
+				return "What runs your apps, and how it was set up";
+			case "services":
+				return "What you open and use";
+			case "review":
+				return "What needs you, and what was checked";
+			case "media":
+				return (
+					!sample &&
+					mediaHeaderSummary(
+						connections.providers,
+						connections.failed,
+						connections.busy,
+					)
+				);
+			case "downloads":
+				return (
+					!sample &&
+					downloadsHeaderSummary(
+						connections.providers,
+						connections.failed,
+						connections.busy,
+					)
+				);
+		}
+	}
+	const pageFrame = {
+		slot: actionSlot,
+		back:
+			backPage && !welcome && !networkSetup
+				? {
+						label: `Back to ${PAGE_LABELS[backPage]}`,
+						onClick: () => go(backPage),
+					}
+				: undefined,
+	};
 	const workspaceAction = () => {
 		if (sample) {
 			closeTabletOverlay("main");
@@ -3923,14 +4294,16 @@ export function Workspace({
 		panel && typeof panel === "object" && "addDevice" in panel
 			? panel.addDevice
 			: undefined;
-	const formKey = deviceDraft?.key ?? "blank";
+	const initialProfile = panel === "add-network" ? "network" : undefined;
+	const formKey = deviceDraft?.key ?? initialProfile ?? "blank";
 	// A form that waits for its return comes before the receipt of something saved meanwhile.
 	const formWaits =
 		returnTo?.form?.key === formKey && deviceReceipt?.key !== formKey;
 	const shownReceipt =
 		deviceReceipt &&
 		!formWaits &&
-		(!deviceDraft || deviceReceipt.key === formKey)
+		(deviceReceipt.key === formKey ||
+			(panel === "add" && deviceReceipt.key !== "network"))
 			? deviceReceipt
 			: undefined;
 	function connectionsFrom(from: Panel, form?: DeviceFormState) {
@@ -3952,7 +4325,7 @@ export function Workspace({
 			return;
 		}
 		// Closing another dialog leaves the typed form alone, and a receipt that may still get a result.
-		if (panel !== "add" && !deviceDraft) return;
+		if (!isDevicePanel(panel)) return;
 		forgetForm();
 		if (
 			shownReceipt &&
@@ -3972,27 +4345,33 @@ export function Workspace({
 			? requestedPanel.receipt
 			: undefined;
 	const inSampleWizard = sampleSetup && sampleAdding;
-	useSurfaceHistory<Panel | "sample-setup">({
-		surface: requestedPanel ?? (inSampleWizard ? "sample-setup" : undefined),
+	useSurfaceHistory<Panel | "sample-setup" | "ask">({
+		surface:
+			requestedPanel ??
+			(inSampleWizard ? "sample-setup" : askCovers.current ? "ask" : undefined),
 		levels: () =>
 			requestedPanel
-				? (inSampleWizard ? 1 + stepsBehind(sampleWizard.current) : 0) +
-					(startedFrom ? 2 : 1)
+				? (inSampleWizard
+						? 1 + stepsBehind(sampleWizard.current)
+						: Number(askCovers.current)) + (startedFrom ? 2 : 1)
 				: 1,
 		root: () => (requestedPanel ? dialogContent.current : sampleWizard.current),
 		onBack: () => {
 			if (startedFrom) setPanel(startedFrom);
 			else if (requestedPanel) closePanel();
-			else setSampleAdding(false);
+			else if (inSampleWizard) setSampleAdding(false);
+			else setAskExpanded(false);
 		},
 		onReopen: (surface) => {
 			if (surface === "sample-setup") setSampleAdding(true);
+			else if (surface === "ask") setAskExpanded(true);
 			else setPanel(surface);
 		},
 		onLeave: () => {
 			// A page that opens with its own dialog keeps it.
 			if (!pendingPanel.current) setPanel(undefined);
 			setSampleAdding(false);
+			uncoverPage();
 		},
 	});
 	const linkDraft =
@@ -4008,9 +4387,16 @@ export function Workspace({
 			? panel.addServiceHostId
 			: undefined;
 	const serviceKey =
-		linkDraft?.key ?? serviceDraft?.key ?? serviceHostId ?? "blank";
+		linkDraft?.key ??
+		serviceDraft?.key ??
+		(serviceHostId
+			? `host:${serviceHostId}`
+			: panel === "link-container"
+				? "container"
+				: "blank");
 	const shownServiceReceipt =
-		panel === "add-service" || serviceReceipt?.key === serviceKey
+		serviceReceipt?.key === serviceKey ||
+		(panel === "add-service" && serviceReceipt?.key !== "container")
 			? serviceReceipt
 			: undefined;
 	/** Undefined while they could not be read, and in the sample. */
@@ -4021,9 +4407,8 @@ export function Workspace({
 			? undefined
 			: connections.providers;
 	const widePanel =
-		panel === "add" ||
+		isDevicePanel(panel) ||
 		isServicePanel(panel) ||
-		!!deviceDraft ||
 		(panel && typeof panel === "object" && "routeSetup" in panel);
 	return (
 		<div
@@ -4062,11 +4447,17 @@ export function Workspace({
 				sample={sample}
 				signedIn={identified}
 				owner={owner}
+				searchHint={onMac ? "⌥ K" : "Alt K"}
 				accountMenuOpen={accountMenuOpen}
 				railRef={railRef}
 				toggleRef={railToggleRef}
 				onIntent={preloadPage}
 				onNavigate={go}
+				onNotifications={openNotifications}
+				onNotificationsIntent={() =>
+					(sample || session) && NotificationCenter.preload()
+				}
+				onSearch={openSearch}
 				onToggle={toggleRail}
 				onWorkspaceAction={workspaceAction}
 				onAccountMenuOpenChange={setAccountMenuOpen}
@@ -4077,381 +4468,195 @@ export function Workspace({
 				aria-busy={target !== route || undefined}
 				onFocus={(event) => {
 					lastFocus.current = event.target;
+					keepClear(event.target);
 				}}
 				tabIndex={-1}
 				className="hub-main"
 				inert={tabletOverlayOpen}
 				aria-hidden={tabletOverlayOpen || undefined}
 			>
-				<header className="hub-toolbar">
-					<button
-						type="button"
-						className="md:hidden"
-						aria-label="Ancharr — Overview"
-						onClick={() => go("overview")}
-					>
-						<Logo />
-					</button>
-					{otherOrganization && (
-						<span className="hub-caption ml-2 min-w-0 truncate md:hidden">
-							{otherOrganization}
-						</span>
-					)}
-					<div className="hidden min-w-0 items-center gap-2 text-[14px] md:flex">
-						<House
-							aria-hidden
-							className="size-4 shrink-0 text-(--ancharr-secondary)"
-						/>
-						<button
-							type="button"
-							className="shrink-0 font-medium hover:text-primary"
-							onClick={() => go("overview")}
-						>
-							<span className="block max-w-48 truncate">
-								{otherOrganization ?? "Home lab"}
+				<PageFrame value={pageFrame}>
+					{(sample || otherOrganization) && (
+						<div className="hub-context">
+							<span className="min-w-0 wrap-anywhere">
+								{sample ? "Sample data" : otherOrganization}
 							</span>
-						</button>
-						<span className="text-muted-foreground">/</span>
-						{activeGroup && activeGroup.label !== title && (
-							<>
+							{sample && (
 								<button
 									type="button"
-									className="shrink-0 text-(--ancharr-secondary) hover:text-primary"
-									{...intent(() => preloadPage(activeGroup.defaultPage))}
-									onClick={() => go(activeGroup.defaultPage)}
+									className="hub-workspace"
+									aria-label={
+										identified
+											? "Return to my private hub"
+											: "Sign in to your private hub"
+									}
+									onClick={workspaceAction}
 								>
-									{activeGroup.label}
+									<LogIn aria-hidden className="size-4 shrink-0" />
+									{identified ? "My hub" : "Sign in"}
 								</button>
-								<span className="text-muted-foreground">/</span>
-							</>
-						)}
-						{page === "devices" && selectedDeviceId !== undefined ? (
-							<>
-								<button
-									type="button"
-									className="shrink-0 text-(--ancharr-secondary) hover:text-primary"
-									{...intent(() => preloadPage("devices"))}
-									onClick={() => go("devices")}
-								>
-									{title}
-								</button>
-								<span className="text-muted-foreground">/</span>
-								<span className="truncate text-(--ancharr-secondary)">
-									{selectedHost?.name ?? "Device"}
-								</span>
-							</>
-						) : (
-							<span className="truncate text-(--ancharr-secondary)">
-								{title}
-							</span>
-						)}
-					</div>
-					<div className="hub-toolbar-actions ml-auto">
-						{sample && (
-							<button
-								type="button"
-								className="hub-workspace"
-								aria-label={
-									identified
-										? "Return to my private hub"
-										: "Sign in to your private hub"
-								}
-								title={
-									identified
-										? "Return to my private hub"
-										: "Sign in to your private hub"
-								}
-								onClick={workspaceAction}
-							>
-								<LogIn aria-hidden className="size-4 shrink-0" />
-								<span>
-									{identified ? "Sample · My hub" : "Sample · Sign in"}
-								</span>
-							</button>
-						)}
-						<button
-							type="button"
-							className="hub-search"
-							aria-label="Search dashboard"
-							aria-keyshortcuts="Alt+K"
-							onClick={() => {
-								setPanel("search");
-								setQuery("");
-							}}
-						>
-							<Search aria-hidden className="size-5" />
-							<span className="hidden text-sm md:inline">Search</span>
-							<kbd className="hidden text-xs text-muted-foreground md:inline">
-								{onMac ? "⌥ K" : "Alt K"}
-							</kbd>
-						</button>
-						<button
-							type="button"
-							aria-label="Notifications"
-							className="grid size-11 place-items-center rounded-lg hover:text-primary"
-							{...intent(
-								() => (sample || session) && NotificationCenter.preload(),
-							)}
-							onClick={openNotifications}
-						>
-							<Bell aria-hidden className="size-5" />
-						</button>
-						{!sample && session && accountPages.length > 0 && (
-							<HubAccountMenu
-								owner={owner}
-								open={toolbarAccountMenuOpen}
-								accountPages={accountPages}
-								activePage={activePage}
-								placement="toolbar"
-								onIntent={preloadPage}
-								onNavigate={go}
-								onOpenChange={setToolbarAccountMenuOpen}
-							/>
-						)}
-					</div>
-				</header>
-				{backPage &&
-					!welcome &&
-					!networkSetup &&
-					!(page === "devices" && selectedDeviceId !== undefined) && (
-						<button
-							type="button"
-							className="hub-row device-back md:hidden"
-							aria-label={`Back to ${PAGE_LABELS[backPage]}`}
-							onClick={() => go(backPage)}
-						>
-							<ArrowLeft aria-hidden className="size-5 shrink-0" />
-							<span>{PAGE_LABELS[backPage]}</span>
-						</button>
-					)}
-				{!(
-					welcome ||
-					networkSetup ||
-					["knowledge", "ai", "settings", "admin"].includes(page) ||
-					(page === "devices" && selectedDeviceId !== undefined)
-				) && (
-					<div className="hub-page-header">
-						<div className="hub-page-title">
-							<div className="min-w-0">
-								<h1 className="hub-title">{title}</h1>
-								{page === "overview" && (
-									<p
-										className={
-											sampleSetup
-												? "mt-1 text-[14px] text-(--ancharr-secondary)"
-												: "mt-1 hidden text-[14px] text-(--ancharr-secondary) md:block"
-										}
-									>
-										{subtitle}
-									</p>
-								)}
-								{page === "network" && !sample && (
-									<p
-										data-network-subtitle
-										className="mt-1 wrap-anywhere text-[14px] text-(--ancharr-secondary)"
-									>
-										Home network{domain ? ` · ${domain}` : ""}
-									</p>
-								)}
-								{page === "devices" && !sample && (
-									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
-										Storage, compute and network appliances
-									</p>
-								)}
-								{page === "services" && !sample && (
-									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
-										Media and infrastructure services
-									</p>
-								)}
-								{page === "media" && !sample && (
-									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
-										{mediaHeaderSummary(
-											connections.providers,
-											connections.failed,
-											connections.busy,
-										)}
-									</p>
-								)}
-								{page === "downloads" && !sample && (
-									<p className="mt-1 text-[14px] text-(--ancharr-secondary)">
-										{downloadsHeaderSummary(
-											connections.providers,
-											connections.failed,
-											connections.busy,
-										)}
-									</p>
-								)}
-							</div>
-							{canAddDevice && !knowledgeProblem && addButton}
-							{page === "media" && (
-								<Button
-									type="button"
-									className="hub-add"
-									{...intent(() => preloadPage("requests"))}
-									onClick={() => go("requests")}
-								>
-									Requests
-								</Button>
-							)}
-							{page === "downloads" && (
-								<Button
-									type="button"
-									className="hub-add"
-									onClick={() => go("media")}
-								>
-									View media
-								</Button>
-							)}
-							{(((page === "services" ||
-								page === "containers" ||
-								page === "network") &&
-								(sample || isAdmin)) ||
-								(page === "devices" && !sample && isAdmin)) &&
-								!knowledgeProblem && (
-									<Button
-										className="hub-add"
-										{...intent(AddService)}
-										onClick={() => setPanel("add-service")}
-									>
-										<Plus aria-hidden />
-										Add service
-									</Button>
-								)}
-							{page === "connections" && !sample && isAdmin && (
-								<Button
-									type="button"
-									variant="outline"
-									className="h-11 shrink-0"
-									{...intent(() => preloadPage("network-setup"))}
-									onClick={() => {
-										window.location.hash = "network-setup";
-									}}
-								>
-									Run network setup again
-								</Button>
 							)}
 						</div>
-						{subnav && (
-							<HubSubnav
-								group={subnav.group}
-								pages={subnav.pages}
-								activePage={activePage}
-								onIntent={preloadPage}
-								onNavigate={go}
+					)}
+					{!(
+						welcome ||
+						networkSetup ||
+						(page === "knowledge" && !knowledgeProblem) ||
+						["ai", "settings", "admin"].includes(page) ||
+						(page === "devices" && selectedDeviceId !== undefined)
+					) && (
+						<PageHeader
+							title={title}
+							subtitle={pageSubtitle()}
+							actions={addActions}
+							actionsRef={setActionSlot}
+						>
+							{subnav && (
+								<HubSubnav
+									group={subnav.group}
+									pages={subnav.pages}
+									activePage={activePage}
+									onIntent={preloadPage}
+									onNavigate={go}
+								/>
+							)}
+						</PageHeader>
+					)}
+					{returnTo && page === "connections" && (
+						<section
+							aria-label="Setup in progress"
+							className="hub-card mb-4 flex flex-wrap items-center justify-between gap-3"
+						>
+							<p className="hub-caption">
+								Your setup is kept until you are done here.
+							</p>
+							<Button
+								type="button"
+								className="h-11 w-full sm:w-auto"
+								{...intent(
+									isServicePanel(returnTo.panel) ? AddService : AddDevice,
+								)}
+								onClick={() => setPanel(returnTo.panel)}
+							>
+								{backLabel(returnTo.panel)}
+							</Button>
+						</section>
+					)}
+					{!welcome && !knowledgeProblem && setupGuide && (
+						// A finished guide shows nothing, and then leaves no gap.
+						<div className="mb-4 empty:hidden">{setupGuide}</div>
+					)}
+					{canAsk &&
+						page !== "ai" &&
+						!sampleSetup &&
+						!welcome &&
+						!networkSetup && (
+							<HubAssistantBar
+								count={routines.data?.review?.waiting}
+								expanded={inlineAskOpen && askExpanded}
+								conversationOpen={inlineAskOpen}
+								context={assistantContext}
+								manualActions={assistantManualActions}
+								setupPaths={assistantSetupPaths}
+								sample={sample}
+								signedIn={!!session}
+								onIntent={intent(...askScreens).onFocus}
+								onAsk={openAsk}
+								onDraftHandoff={openInlineAsk}
+								onRunAction={runAssistantAction}
+								onSetupPath={runAssistantSetupPath}
+								onSampleAction={sample ? workspaceAction : undefined}
 							/>
 						)}
-					</div>
-				)}
-				{returnTo && page === "connections" && (
-					<section
-						aria-label="Setup in progress"
-						className="hub-card mb-4 flex flex-wrap items-center justify-between gap-3"
-					>
-						<p className="hub-caption">
-							Your setup is kept until you are done here.
-						</p>
-						<Button
-							type="button"
-							className="h-11 w-full sm:w-auto"
-							{...intent(
-								isServicePanel(returnTo.panel) ? AddService : AddDevice,
-							)}
-							onClick={() => setPanel(returnTo.panel)}
-						>
-							{backLabel(returnTo.panel)}
-						</Button>
-					</section>
-				)}
-				{!welcome && !knowledgeProblem && setupGuide && (
-					// A finished guide shows nothing, and then leaves no gap.
-					<div className="mb-4 empty:hidden">{setupGuide}</div>
-				)}
-				{canAsk &&
-					page !== "ai" &&
-					!sampleSetup &&
-					!welcome &&
-					!networkSetup && (
-						<HubAssistantBar
-							context={assistantContext}
-							manualActions={assistantManualActions}
-							setupPaths={assistantSetupPaths}
-							sample={sample}
-							signedIn={!!session}
-							onIntent={intent(...askScreens).onFocus}
-							onDraftHandoff={openInlineAsk}
-							onRunAction={runAssistantAction}
-							onSetupPath={runAssistantSetupPath}
-							onSampleAction={sample ? workspaceAction : undefined}
-						/>
-					)}
-				{!welcome && !networkSetup && (
-					<SuspenseBoundary fallback={null}>
-						<WorkspaceHotkeys
-							canAddDevice={canAddDevice}
-							onSearch={() => openHotkeyPanel("search")}
-							onAddDevice={() => openHotkeyPanel("add")}
-							onHelp={() => openHotkeyPanel("search")}
-						/>
-					</SuspenseBoundary>
-				)}
-				{canAsk && askShown && assistantHandoff && (
-					// Another user or workspace gets a new panel by structure, never the old one for a frame.
-					<div key={workspaceScope} hidden={welcome || networkSetup}>
-						<SuspenseBoundary
-							fallback={
-								<section
-									className="hub-card"
-									aria-busy="true"
-									aria-live="polite"
-								>
-									<p className="hub-caption">Loading Ask…</p>
-								</section>
-							}
-						>
-							<InlineAskPanel
-								askId={assistantHandoff.id}
-								context={assistantHandoff.context}
-								fullPage={page === "ai"}
-								onClose={closeInlineAsk}
-							>
-								<HubAIView
-									embedded={page !== "ai"}
-									sample={sample}
-									userId={session?.user.id}
-									signedIn={!!session}
-									isAdmin={isAdmin}
-									handoff={assistantHandoff}
-									onSample={onSample}
-									onKnowledge={() => go("knowledge")}
-									onReturnToSource={
-										page === "ai" ? returnFromAssistant : undefined
-									}
-									onAdminKeys={
-										!sample && isAdmin && canAccessPage("admin", navAccess)
-											? () => go("admin")
-											: undefined
-									}
-									onConsumeHandoff={consumeAssistantHandoff}
-									onClearContext={clearAssistantContext}
-									onApproved={refreshArchive}
-									onUnauthorized={onUnauthorized}
-								/>
-							</InlineAskPanel>
+					{!welcome && !networkSetup && (
+						<SuspenseBoundary fallback={null}>
+							<WorkspaceHotkeys
+								addLabel={addPanel && addLabels[addPanel]}
+								onSearch={() => openHotkeyPanel("search")}
+								onAdd={() => addPanel && openHotkeyPanel(addPanel)}
+								onHelp={() => openHotkeyPanel("search")}
+							/>
 						</SuspenseBoundary>
+					)}
+					{canAsk && askShown && assistantHandoff && (
+						// Another user or workspace gets a new panel by structure, never the old one for a frame.
+						// biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: it only watches for links inside, which answer the keyboard themselves
+						<div
+							key={workspaceScope}
+							hidden={welcome || networkSetup}
+							onClick={followAskLink}
+						>
+							<SuspenseBoundary
+								fallback={
+									<section
+										className="hub-card"
+										aria-busy="true"
+										aria-live="polite"
+									>
+										<p className="hub-caption">Loading Ask…</p>
+									</section>
+								}
+							>
+								<InlineAskPanel
+									askId={assistantHandoff.id}
+									context={assistantHandoff.context}
+									fullPage={page === "ai"}
+									expanded={askExpanded}
+									modal={askOverPage}
+									onExpandedChange={setAskExpanded}
+									onClose={closeInlineAsk}
+								>
+									<HubAIView
+										embedded={page !== "ai"}
+										sample={sample}
+										userId={session?.user.id}
+										signedIn={!!session}
+										isAdmin={isAdmin}
+										handoff={assistantHandoff}
+										onSample={onSample}
+										onKnowledge={() => go("knowledge")}
+										onReturnToSource={
+											page === "ai" ? returnFromAssistant : undefined
+										}
+										onAdminKeys={
+											!sample && isAdmin && canAccessPage("admin", navAccess)
+												? () => go("admin")
+												: undefined
+										}
+										onConsumeHandoff={consumeAssistantHandoff}
+										onClearContext={clearAssistantContext}
+										onAttachContext={
+											page === "ai" ? undefined : attachAssistantContext
+										}
+										onApproved={refreshArchive}
+										onUnauthorized={onUnauthorized}
+									/>
+								</InlineAskPanel>
+							</SuspenseBoundary>
+						</div>
+					)}
+					<div className="hub-body">
+						<WidgetLayoutProvider
+							key={widgetUserScope}
+							userScope={widgetUserScope}
+						>
+							<SuspenseBoundary
+								key={`${workspaceScope}:${page}:${welcome}:${networkSetup}:${selectedDeviceId ?? ""}`}
+								fallback={
+									<section
+										className="hub-card"
+										aria-busy="true"
+										aria-live="polite"
+									>
+										<p className="hub-caption">Loading…</p>
+									</section>
+								}
+							>
+								{content()}
+							</SuspenseBoundary>
+						</WidgetLayoutProvider>
 					</div>
-				)}
-				<div className="hub-body">
-					<SuspenseBoundary
-						key={`${workspaceScope}:${page}:${welcome}:${networkSetup}:${selectedDeviceId ?? ""}`}
-						fallback={
-							<section className="hub-card" aria-busy="true" aria-live="polite">
-								<p className="hub-caption">Loading…</p>
-							</section>
-						}
-					>
-						{content()}
-					</SuspenseBoundary>
-				</div>
+				</PageFrame>
 			</main>
 			<HubMobileTabs
 				tabs={mobileTabs}
@@ -4513,11 +4718,9 @@ export function Workspace({
 								? "Notifications"
 								: panel === "search"
 									? "Search dashboard"
-									: panel === "add"
-										? "Add device"
-										: panel === "add-service"
-											? "Add service"
-											: panel?.title}
+									: typeof panel === "string"
+										? addLabels[panel]
+										: panel?.title}
 						</Dialog.Title>
 						<Dialog.Description className="hub-caption mt-1">
 							{panel === "notifications"
@@ -4527,6 +4730,8 @@ export function Workspace({
 								: sample
 									? "Sample data · Changes stay in this tab"
 									: "Signed-in workspace · Private knowledge base"}
+							{(isDevicePanel(panel) || isServicePanel(panel)) &&
+								` · Close to return to ${selectedHost?.name ?? title}`}
 						</Dialog.Description>
 						<SuspenseBoundary
 							key={typeof panel === "object" ? panel.title : panel}
@@ -4550,10 +4755,10 @@ export function Workspace({
 								/>
 							) : panel === "search" ? (
 								searchResults()
-							) : panel === "add" ||
-								(typeof panel === "object" && "addDevice" in panel) ? (
+							) : isDevicePanel(panel) ? (
 								<AddDevice
-									key={deviceDraft?.key ?? "blank"}
+									key={formKey}
+									initialProfile={initialProfile}
 									draft={deviceDraft}
 									inventory={inventory}
 									sample={sample}
@@ -4612,6 +4817,8 @@ export function Workspace({
 							) : isServicePanel(panel) ? (
 								<AddService
 									key={serviceKey}
+									receiptKey={serviceKey}
+									linkContainer={panel === "link-container"}
 									suggestion={linkDraft}
 									draft={serviceDraft}
 									hostId={serviceHostId}

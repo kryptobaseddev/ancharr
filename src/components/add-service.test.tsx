@@ -1,8 +1,12 @@
+import { StrictMode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { expect, it, vi } from "vitest";
 import { dxp8800Inventory as inventory } from "./add-device.fixture";
 import { AddService, ServiceReview } from "./add-service";
 import { previewService, serviceHosts } from "./add-service-plan";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const service = {
 	hostId: "nas",
@@ -133,6 +137,86 @@ it("prefills a Docker suggestion but still asks for the device", () => {
 	expect(html).toContain("Enter the host port");
 	expect(html).toContain("does not match the Docker connector address");
 	expect(html).not.toContain('aria-pressed="true"');
+});
+
+it("links an existing container only to a visible host after review and returns to Containers", async () => {
+	const onSaved = vi.fn(async () => {});
+	const onView = vi.fn();
+	const focus = vi.fn();
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(
+			<StrictMode>
+				<AddService
+					inventory={{
+						...inventory,
+						domain: undefined,
+						hosts: [
+							...(inventory.hosts ?? []),
+							{
+								id: "box",
+								name: "Workstation",
+								role: "Server",
+								ip: "192.0.2.20",
+							},
+						],
+					}}
+					sample
+					linkContainer
+					onSaved={onSaved}
+					onView={onView}
+					onUnauthorized={vi.fn()}
+				/>
+			</StrictMode>,
+			{ createNodeMock: ({ type }) => (type === "h3" ? { focus } : null) },
+		);
+	});
+	expect(focus).not.toHaveBeenCalled();
+	const submit = () =>
+		act(async () => {
+			tree.root
+				.findByType("form")
+				.props.onSubmit({ preventDefault() {}, stopPropagation() {} });
+		});
+	const change = (props: Record<string, string>, value: string) =>
+		act(() => {
+			tree.root.findByProps(props).props.onChange({ target: { value } });
+		});
+	const text = () => JSON.stringify(tree.toJSON());
+	expect(text()).toContain("Which host runs the container?");
+	expect(text()).not.toContain("UGREEN DXP8800");
+	change({ "aria-label": "Device role · hosts" }, "Server");
+	await submit();
+	expect(text()).toContain("Choose a host from the devices shown.");
+	change({ "aria-label": "Device role · hosts" }, "");
+	change({ "aria-label": "Search hosts" }, "192.0.2.43");
+	expect(text()).toContain("Media NAS");
+	expect(text()).not.toContain("Workstation");
+	await submit();
+	expect(focus).toHaveBeenCalledOnce();
+	expect(
+		tree.root.findByProps({ id: "service-container" }).props.required,
+	).toBe(true);
+	change({ id: "service-container" }, "");
+	await submit();
+	expect(text()).toContain("Enter the existing Docker container name.");
+	change({ id: "service-container" }, "media-stats");
+	await submit();
+	expect(text()).toContain("media-stats");
+	expect(onSaved).not.toHaveBeenCalled();
+	await submit();
+	expect(onSaved).toHaveBeenCalledWith(
+		expect.objectContaining({
+			host: "nas",
+			container: "media-stats",
+			port: 8181,
+		}),
+	);
+	act(() =>
+		tree.root.findByProps({ children: "View containers" }).props.onClick(),
+	);
+	expect(onView).toHaveBeenCalledWith("containers");
+	act(() => tree.unmount());
 });
 
 it("prefills safe observed values from a service draft and still confirms host choice on step one", () => {

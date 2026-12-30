@@ -1,5 +1,10 @@
 import { extractContainerId } from "#/lib/adapters/docker-logs";
 import type { Provider, Vitals } from "#/lib/adapters/providers";
+import {
+	type SearchList,
+	type SearchQuery,
+	searchRows,
+} from "#/lib/inventory-search";
 import type { HubService } from "./hub-data";
 
 /** The connector and the reading store both keep at most this many items per check. */
@@ -275,30 +280,88 @@ export function containerInventory(
 	return { sources, rows };
 }
 
+const conditions = (row: ContainerRow) => [
+	row.state === "running" ? "running" : row.state && "stopped",
+	(row.health === "unhealthy" ||
+		row.state === "restarting" ||
+		row.state === "dead") &&
+		"attention",
+];
+
+/** What the Containers page searches, filters and sorts by. /api/kb and the agent tools use it too. */
+export const containerSearch: SearchList<ContainerRow> = {
+	label: "Docker containers from the latest confirmed checks",
+	id: (row) => row.key,
+	fields: {
+		name: { label: "Container", type: "text", read: (row) => row.name },
+		image: { label: "Image", type: "text", read: (row) => row.image },
+		state: {
+			label: "State",
+			type: "choice",
+			values: states,
+			read: (row) => row.state,
+		},
+		health: {
+			label: "Healthcheck",
+			type: "choice",
+			values: healths,
+			read: (row) => row.health,
+		},
+		stack: { label: "Compose stack", type: "text", read: (row) => row.stack },
+		source: { label: "Source", type: "text", read: (row) => row.source },
+		port: {
+			label: "Published TCP",
+			type: "number",
+			read: (row) => row.ports.flatMap((p) => [p.host, p.internal]),
+		},
+		service: {
+			label: "Hub service",
+			type: "text",
+			read: (row) => row.candidates.map((s) => s.name),
+		},
+		cpu: {
+			label: "CPU",
+			type: "number",
+			unsearched: true,
+			read: (row) => row.cpu,
+		},
+		memory: {
+			label: "Memory",
+			type: "number",
+			unsearched: true,
+			read: (row) => row.memoryBytes,
+		},
+		condition: {
+			label: "Condition",
+			type: "choice",
+			values: ["running", "stopped", "attention"],
+			unsearched: true,
+			read: (row) => conditions(row).filter((value) => value !== false),
+		},
+	},
+};
+
+/**
+ * The Containers page's rows for a query. The shared search matches and orders them, as it does
+ * for /api/kb and the agent tools; the page then keeps each Compose stack together, so the order
+ * inside a stack is the order of that flat list.
+ */
+export function containerGroups(
+	rows: ContainerRow[],
+	query: SearchQuery,
+): ContainerStack[] {
+	return containerStacks(searchRows(containerSearch, rows, query).rows);
+}
+
 export function matchesFilter(row: ContainerRow, filter: ContainerFilter) {
-	if (filter === "running") return row.state === "running";
-	if (filter === "stopped")
-		return Boolean(row.state) && row.state !== "running";
-	if (filter === "attention")
-		return (
-			row.health === "unhealthy" ||
-			row.state === "restarting" ||
-			row.state === "dead"
-		);
-	return true;
+	return (
+		filter === "all" ||
+		searchRows(containerSearch, [row], {
+			filters: [{ field: "condition", op: "eq", value: filter }],
+		}).total === 1
+	);
 }
 
 export function matchesSearch(row: ContainerRow, query: string) {
-	const needle = query.trim().toLowerCase();
-	if (!needle) return true;
-	return [
-		row.name,
-		row.image,
-		row.state,
-		row.health,
-		row.stack,
-		row.source,
-		...row.ports.flatMap((p) => [String(p.host), String(p.internal)]),
-		...row.candidates.map((s) => s.name),
-	].some((value) => value?.toLowerCase().includes(needle));
+	return searchRows(containerSearch, [row], { search: query }).total === 1;
 }

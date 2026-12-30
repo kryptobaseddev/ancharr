@@ -258,7 +258,10 @@ export function StoragePanel({
 						{host.os ?? host.role}　·　{host.ip}
 					</p>
 				</div>
-				<span className={warning ? "hub-status warn" : "hub-status"}>
+				<span
+					className={warning ? "hub-status warn" : "hub-status"}
+					data-urgent={warning || undefined}
+				>
 					{warning
 						? "Check storage"
 						: example
@@ -293,6 +296,7 @@ export function StoragePanel({
 								key={id}
 								aria-label={`${label}, ${status ?? "status unknown"}${temp !== undefined ? `, ${temp} °C` : ""}`}
 								className={bayWarn ? "warn" : ""}
+								data-urgent={reportedWarn || saysTrouble(d.status) || undefined}
 								onClick={() =>
 									inspect(label, [
 										["Device", host.name],
@@ -338,6 +342,7 @@ export function StoragePanel({
 								key={disk.id}
 								aria-label={`Disk ${disk.name}, ${disk.status}${temp !== undefined ? `, ${temp} °C` : ""}`}
 								className={diskWarn ? "warn" : ""}
+								data-urgent={diskWarn || undefined}
 								onClick={() =>
 									inspect(disk.name, [
 										["Device", host.name],
@@ -390,6 +395,7 @@ export function StoragePanel({
 							<div
 								key={item.id}
 								data-storage-volume={item.name}
+								data-urgent={itemWarn || undefined}
 								className="space-y-2"
 							>
 								{reportedStorage.length > 1 && cap && (
@@ -429,7 +435,10 @@ export function StoragePanel({
 					})}
 				</div>
 			) : (
-				<p className="text-sm wrap-anywhere">
+				<p
+					className="text-sm wrap-anywhere"
+					data-urgent={saysTrouble(volume?.state) || undefined}
+				>
 					{[volume?.name, volume?.capacity, volume?.state]
 						.filter(Boolean)
 						.join(" · ") || host.ip}

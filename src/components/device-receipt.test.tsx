@@ -332,6 +332,20 @@ it("marks every sample part as an example or not wanted", () => {
 	);
 });
 
+it("does not attach a NAS reading to a dedicated bridge or a non-storage profile", () => {
+	for (const role of [
+		"Homebridge",
+		"Smart-home bridge",
+		"Peripheral",
+		"Network host",
+		"Network appliance",
+	]) {
+		const device = { ...saved, host: { ...host, role } };
+		expect(states(device, [nas({})]).monitoring).toBe("skipped");
+		expect(states(device, [], true).monitoring).toBe("skipped");
+	}
+});
+
 const text = (tree: ReactTestRenderer) => JSON.stringify(tree.toJSON());
 const button = (tree: ReactTestRenderer, label: string) =>
 	tree.root.find(

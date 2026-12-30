@@ -239,6 +239,22 @@ export const capabilityMatrix: CapabilityRow[] = [
 	},
 	{
 		area: "Routines",
+		setting: "Turn a custom check on or off",
+		surface: "POST /api/routines action=set-check-enabled",
+		status: owner(
+			"The owner's own switch on a check. The assistant proposes the whole check with custom_check_propose.",
+		),
+	},
+	{
+		area: "Routines",
+		setting: "Run one custom check now",
+		surface: "POST /api/routines action=run-check",
+		status: owner(
+			"The owner tries a single check by hand. The assistant proposes a run of the routines with routines_run_propose.",
+		),
+	},
+	{
+		area: "Routines",
 		setting: "Delete a custom check",
 		surface: "POST /api/routines action=delete-check",
 		status: tool("custom_check_delete_propose"),
@@ -330,6 +346,15 @@ export const capabilityMatrix: CapabilityRow[] = [
 			"POST /api/ai/settings?agent op=name, op=names, op=undo-names, op=confirm-service",
 		status: owner(
 			"Saved as the owner's own statement. The assistant uses kb_save.",
+		),
+	},
+	{
+		area: "AI",
+		setting:
+			"Scan a range for devices, or test one device's port, while adding a device",
+		surface: "POST /api/ai/settings?agent op=discover-devices, op=check-bridge",
+		status: owner(
+			"The owner starts these from Add device, as an administrator. The assistant reads what is recorded.",
 		),
 	},
 	{
@@ -527,6 +552,7 @@ export const readOnlyTools = [
 	"private_route_preview",
 	"tailscale_tag_preview",
 	"hub_briefing",
+	"hub_review",
 	"findings_list",
 	"finding_evidence",
 	"routines_list",
@@ -538,6 +564,7 @@ export const readOnlyTools = [
 	"kb_get_context_pack",
 	"kb_revision",
 	"kb_search",
+	"inventory_search",
 	"kb_list_hosts",
 	"kb_list_services",
 	"kb_list_facts",
@@ -550,6 +577,7 @@ export const readOnlyTools = [
 	"overseerr_list_requests",
 	"downloads_list_transfers",
 	"home_list_scenes",
+	"owner_form",
 ];
 
 /** Counts for the report. */

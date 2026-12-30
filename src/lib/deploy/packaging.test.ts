@@ -32,6 +32,20 @@ const root = process.cwd();
 const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
 const tempDirs: string[] = [];
 
+it("promises approval in the README only where Ancharr always waits for it", () => {
+	const readme = read("README.md");
+	const line = (start: string) =>
+		readme.split("\n").find((text) => text.startsWith(start)) ?? "";
+	for (const start of ["- **Hub AI** uses", "- **Hub AI only"]) {
+		expect(line(start), start).toMatch(/setup run/i);
+		expect(line(start), start).toMatch(/saves what it finds/);
+	}
+	expect(line("- **Hub AI** uses")).toMatch(/background.*unconfirmed records/);
+	expect(readme).not.toContain("Hub AI changes nothing by itself");
+	expect(line("**Whole-home checkup**")).toContain("under **Review**");
+	expect(line("In **Hub AI**, refresh activity")).toContain("30 minutes");
+});
+
 function createMockEnv(opts: {
 	contextHost?: string;
 	failOn?: string;
@@ -313,13 +327,23 @@ describe("T011 Docker packaging contract", () => {
 		expect(server).not.toMatch(/proxy_pass|listen 443|ssl_/);
 	});
 
-	it("vendors the akb-core tarball package.json names, matching vendor/SHA256SUMS", () => {
-		const [sum, name] = read("vendor/SHA256SUMS").trim().split(/\s+/);
-		const tarball = readFileSync(path.join(root, "vendor", name));
-		expect(createHash("sha256").update(tarball).digest("hex")).toBe(sum);
-		expect(
-			JSON.parse(read("package.json")).dependencies["@cleocode/akb-core"],
-		).toBe(`file:vendor/${name}`);
+	it("vendors every tarball package.json names, matching vendor/SHA256SUMS", () => {
+		const names = read("vendor/SHA256SUMS")
+			.trim()
+			.split("\n")
+			.map((line) => {
+				const [sum, name] = line.split(/\s+/);
+				const tarball = readFileSync(path.join(root, "vendor", name));
+				expect(createHash("sha256").update(tarball).digest("hex")).toBe(sum);
+				return `file:vendor/${name}`;
+			});
+		const { dependencies } = JSON.parse(read("package.json"));
+		expect(names.sort()).toEqual(
+			[
+				dependencies["@cleocode/akb-core"],
+				dependencies["@kryptobaseddev/relay-ui"],
+			].sort(),
+		);
 	});
 
 	it("uses a strict allowlist .dockerignore that blocks secrets, local state, and tests", () => {

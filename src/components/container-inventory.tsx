@@ -1,8 +1,7 @@
 import {
 	createColumnHelper,
-	createSortedRowModel,
 	rowSortingFeature,
-	sortFns,
+	type SortingState,
 	tableFeatures,
 	useTable,
 } from "@tanstack/react-table";
@@ -17,15 +16,15 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Provider } from "#/lib/adapters/providers";
+import { searchLimits } from "#/lib/inventory-search";
 import {
 	type ContainerFilter,
 	type ContainerLogTarget,
 	type ContainerRow,
+	containerGroups,
 	containerInventory,
-	containerStacks,
+	containerSearch,
 	dockerHostVitals,
-	matchesFilter,
-	matchesSearch,
 	portSummary,
 	type ServiceSuggestion,
 } from "./container-inventory-model";
@@ -38,34 +37,31 @@ import {
 import type { Fields, Inspect } from "./hub-panels";
 import { Input } from "./ui/input";
 
-const features = tableFeatures({
-	rowSortingFeature,
-	sortFns,
-	sortedRowModel: createSortedRowModel(),
-});
+const features = tableFeatures({ rowSortingFeature });
 const column = createColumnHelper<typeof features, ContainerRow>();
-const columns = column.columns([
-	column.accessor("name", { header: "Container" }),
-	column.accessor((row) => row.state ?? "", { id: "state", header: "State" }),
-	column.accessor((row) => row.health ?? "", {
-		id: "health",
-		header: "Healthcheck",
-	}),
-	column.accessor((row) => row.cpu ?? -1, { id: "cpu", header: "CPU" }),
-	column.accessor((row) => row.memoryBytes ?? -1, {
-		id: "memory",
-		header: "Memory",
-	}),
-	column.accessor((row) => row.ports[0]?.host ?? 0, {
-		id: "ports",
-		header: "Published TCP",
-	}),
-	column.accessor("source", { header: "Source" }),
-	column.accessor((row) => row.candidates[0]?.name ?? "", {
-		id: "hub",
-		header: "Hub service",
-	}),
-]);
+// Each column is a field of the shared search contract, which also does the sorting.
+const columns = column.columns(
+	(
+		[
+			"name",
+			"state",
+			"health",
+			"cpu",
+			"memory",
+			"port",
+			"source",
+			"service",
+		] as const
+	).map((id) =>
+		column.accessor(
+			(row) => {
+				const value = containerSearch.fields[id].read(row);
+				return Array.isArray(value) ? value[0] : value;
+			},
+			{ id, header: containerSearch.fields[id].label },
+		),
+	),
+);
 
 const filters: [ContainerFilter, string][] = [
 	["all", "All"],
@@ -175,12 +171,25 @@ export function ContainerInventory({
 				: containerInventory(model.providers, services, now),
 		[model.failed, model.providers, services, now],
 	);
-	const visible = useMemo(
+	const [sorting, setSorting] = useState<SortingState>([]);
+	const groups = useMemo(
 		() =>
-			rows.filter(
-				(row) => matchesFilter(row, filter) && matchesSearch(row, query),
-			),
-		[rows, filter, query],
+			containerGroups(rows, {
+				search: query,
+				filters:
+					filter === "all"
+						? []
+						: [{ field: "condition", op: "eq", value: filter }],
+				sort: sorting[0] && {
+					field: sorting[0].id,
+					direction: sorting[0].desc ? "desc" : "asc",
+				},
+			}),
+		[rows, filter, query, sorting],
+	);
+	const visible = useMemo(
+		() => groups.flatMap((group) => group.rows),
+		[groups],
 	);
 	const table = useTable({
 		key: "containers",
@@ -188,6 +197,10 @@ export function ContainerInventory({
 		columns,
 		data: visible,
 		getRowId: (row) => row.key,
+		// The shared contract orders the rows, so the page and the API agree.
+		manualSorting: true,
+		state: { sorting },
+		onSortingChange: setSorting,
 	});
 	const hostMetrics = model.providers.flatMap((provider) => {
 		const values = dockerHostVitals(provider);
@@ -407,6 +420,7 @@ export function ContainerInventory({
 										type="search"
 										value={query}
 										onChange={(event) => setQuery(event.target.value)}
+										maxLength={searchLimits.text}
 										placeholder="Search containers"
 										aria-describedby="container-filter-hint"
 										autoComplete="off"
@@ -421,7 +435,7 @@ export function ContainerInventory({
 											type="button"
 											aria-pressed={filter === value}
 											data-container-filter={value}
-											className="min-h-11 rounded-md border px-3 text-sm aria-pressed:border-primary aria-pressed:text-primary"
+											className="min-h-11 min-w-11 rounded-md border px-3 text-sm aria-pressed:border-primary aria-pressed:text-primary"
 											onClick={() => setFilter(value)}
 										>
 											{label}
@@ -479,9 +493,7 @@ export function ContainerInventory({
 											</tr>
 										))}
 									</thead>
-									{containerStacks(
-										table.getRowModel().rows.map(({ original }) => original),
-									).map((group) => (
+									{groups.map((group) => (
 										<tbody key={group.key} data-container-stack={group.name}>
 											<tr>
 												<th
@@ -568,7 +580,7 @@ export function ContainerInventory({
 								</table>
 							</div>
 							<ul data-container-list className="space-y-4 xl:hidden">
-								{containerStacks(visible).map((group) => (
+								{groups.map((group) => (
 									<li key={group.key} data-container-stack={group.name}>
 										<header className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
 											<h3 className="font-semibold">{group.name}</h3>

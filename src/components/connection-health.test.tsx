@@ -394,7 +394,7 @@ it("ends Connections with a touch-sized media services link with and without pro
 		expect(html.trim().endsWith("</a>")).toBe(true);
 	}
 	// Saved connections come first, so the way to the list of new ones is at the top.
-	const jump = /<\/svg>Add connection<\/button>/;
+	const jump = /aria-label="Add connection"/;
 	expect(show([provider])).toMatch(jump);
 	expect(show([])).not.toMatch(jump);
 });

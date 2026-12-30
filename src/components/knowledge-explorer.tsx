@@ -5,7 +5,6 @@ import {
 	Download,
 	FileText,
 	Network,
-	Plus,
 	Search,
 	Server,
 	Upload,
@@ -47,6 +46,7 @@ import {
 } from "./knowledge-import-review";
 import { KnowledgeNotices } from "./knowledge-notices";
 import { OfflineReadOnlyNotice } from "./offline-notice";
+import { AddIcon, HeaderAction, PageHeader } from "./page-header";
 import { ProxyQuestion } from "./proxy-question";
 
 const kindLabels: Record<KnowledgeIssueKind, string> = {
@@ -110,6 +110,7 @@ export function KnowledgeExplorer({
 	const busy = busyState || (!sample && !online);
 	const [notice, setNotice] = useState("");
 	const [addingNote, setAddingNote] = useState(false);
+	const notePanel = useId();
 	const [noteTitle, setNoteTitle] = useState("");
 	const [noteCategory, setNoteCategory] =
 		useState<keyof typeof noteCategories>("runbook");
@@ -412,12 +413,28 @@ export function KnowledgeExplorer({
 
 	return (
 		<section className="space-y-5" aria-busy={busy}>
-			<h1 className="hub-title">Knowledge base</h1>
-			<p className="text-sm text-(--ancharr-secondary)">
-				{sample
-					? "Sample inventory · Example records only"
-					: "Your private network inventory, storage notes and runbooks."}
-			</p>
+			<PageHeader
+				title="Knowledge"
+				subtitle={
+					sample
+						? "Sample inventory · Example records only"
+						: "Your private network inventory, storage notes and runbooks."
+				}
+				actions={
+					!sample &&
+					canManage && (
+						<HeaderAction
+							disabled={busy}
+							variant="default"
+							aria-expanded={addingNote}
+							aria-controls={addingNote ? notePanel : undefined}
+							onClick={() => setAddingNote((open) => !open)}
+							icon={<AddIcon of={FileText} />}
+							label="Add note"
+						/>
+					)
+				}
+			/>
 			<output className="block text-sm text-primary empty:hidden">
 				{busy ? "Working…" : notice}
 			</output>
@@ -454,15 +471,6 @@ export function KnowledgeExplorer({
 			)}
 			{!sample && canManage && (
 				<div className="flex flex-wrap gap-2">
-					<Button
-						className="h-11"
-						disabled={busy}
-						variant="default"
-						aria-expanded={addingNote}
-						onClick={() => setAddingNote((open) => !open)}
-					>
-						<Plus aria-hidden /> Add note
-					</Button>
 					<Button
 						className="h-11"
 						disabled={busy}
@@ -510,6 +518,7 @@ export function KnowledgeExplorer({
 			)}
 			{!sample && canManage && addingNote && (
 				<section
+					id={notePanel}
 					aria-labelledby="kb-add-note-heading"
 					className="hub-card space-y-3"
 				>

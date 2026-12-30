@@ -28,6 +28,7 @@ import { ActionFailure } from "#/lib/actions/journal.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
 import {
 	attemptsSince,
+	lastLookAt,
 	openQuestions,
 	readState,
 } from "#/lib/curator/store.server";
@@ -38,7 +39,11 @@ import {
 	isCuratorJob,
 	thresholds,
 } from "#/lib/curator/types";
-import { NOTES_PER_DAY, newNotesToday } from "#/lib/kb/akb/chat-saves.server";
+import { approvedRanges } from "#/lib/discovery/approved-scope.server";
+import {
+	PROPOSALS_PER_DAY,
+	proposedToday,
+} from "#/lib/kb/akb/chat-saves.server";
 import {
 	primaryArchive,
 	primaryCounts,
@@ -60,11 +65,16 @@ import {
 	type CustomCheck,
 	composeBriefing,
 	curatorRoutines,
+	customCheckPrerequisite,
 	evaluateAll,
+	evaluateCustomCheck,
 	type Finding,
 	type FindingSubject,
 	type HubState,
+	type NotChecked,
 	type RoutineId,
+	type RoutinePrerequisite,
+	routinePrerequisite,
 	type StorageProblem,
 	sortFindings,
 	storageProblems,
@@ -92,6 +102,13 @@ export interface RoutineStatus {
 	open: number;
 	/** Its last run ended with an error. */
 	failed: boolean;
+	/** External integration or scope prerequisite, when required. */
+	prerequisite?: RoutinePrerequisite;
+}
+
+export interface CustomCheckStatus extends CustomCheck {
+	prerequisite: RoutinePrerequisite;
+	open: number;
 }
 
 export interface StoredFinding extends Finding {
@@ -175,6 +192,29 @@ export function listChecks(): CustomCheck[] {
 		.orderBy(routineChecks.createdAt)
 		.all()
 		.map(toCheck);
+}
+
+/** Custom checks with their deterministic integration prerequisite and current open finding count. */
+export function listChecksWithStatus(): CustomCheckStatus[] {
+	const providers = listPublicProviders();
+	const customOpen = db
+		.select({ fingerprint: findingsTable.fingerprint })
+		.from(findingsTable)
+		.where(
+			and(eq(findingsTable.routine, CUSTOM), eq(findingsTable.status, "open")),
+		)
+		.all();
+	return listChecks().map((check) => {
+		const prefix = `custom:${check.id}:`;
+		const open = customOpen.filter((row) =>
+			row.fingerprint.startsWith(prefix),
+		).length;
+		return {
+			...check,
+			prerequisite: customCheckPrerequisite(check, providers),
+			open,
+		};
+	});
 }
 
 function toFinding(row: typeof findingsTable.$inferSelect): StoredFinding {
@@ -266,6 +306,8 @@ export function openFindings(limit: number): {
 
 export function listRoutines(): RoutineStatus[] {
 	const settings = settingsMap();
+	const providers = listPublicProviders();
+	const rangeCount = approvedRanges().length;
 	const open = new Map<string, number>();
 	const fingerprints = new Set<string>();
 	for (const row of db
@@ -282,6 +324,9 @@ export function listRoutines(): RoutineStatus[] {
 	return scheduleIds.map((id) => {
 		const base = defaults[id];
 		const row = settings.get(id);
+		const prerequisite = routinePrerequisite(id, providers, {
+			approvedRanges: rangeCount,
+		});
 		return {
 			id,
 			title: base.title,
@@ -294,6 +339,7 @@ export function listRoutines(): RoutineStatus[] {
 			nextAt: iso(row?.nextAt),
 			open: open.get(id) ?? 0,
 			failed: fingerprints.has(failedKey(id)),
+			...(prerequisite && { prerequisite }),
 		};
 	});
 }
@@ -307,6 +353,8 @@ export function pendingApprovals(now = new Date()) {
 			action: jobs.action,
 			target: jobs.target,
 			expiresAt: jobs.expiresAt,
+			/** The agent key that proposed it. */
+			issuer: jobs.agentKeyId,
 		})
 		.from(jobs)
 		.where(and(eq(jobs.status, "pending"), gt(jobs.expiresAt, now)))
@@ -423,8 +471,8 @@ function assistantReport(now = Date.now()): HubBriefing["assistant"] {
 		})),
 		total: rows.length,
 		limit:
-			newNotesToday(now) >= NOTES_PER_DAY
-				? `The assistant reached its limit of ${NOTES_PER_DAY} new notes a day.`
+			proposedToday(now) >= PROPOSALS_PER_DAY
+				? `The assistant reached its limit of ${PROPOSALS_PER_DAY} knowledge proposals a day. It can propose more tomorrow.`
 				: null,
 	};
 }
@@ -447,7 +495,87 @@ export async function readFindingEvidence(
 	);
 }
 
-export function readBriefing(): HubBriefing {
+/**
+ * When a check last came to its own end. One look settles the findings of all curator jobs at once,
+ * so for those the time of a run does not prove that this very job finished.
+ */
+export function finishedAt({
+	id,
+	lastRunAt,
+}: Pick<RoutineStatus, "id" | "lastRunAt">): Date | null {
+	if (id === "device-check") return lastLookAt();
+	const at =
+		id === "network-scan"
+			? readState("scanned", "")
+			: id === "knowledge-upkeep"
+				? readState("upkeep-done", "")
+				: lastRunAt;
+	return at ? new Date(at) : null;
+}
+
+/** A result older than this is no longer current: two missed runs, and never less than this kind needs. */
+export function resultLastsMs({
+	id,
+	intervalMinutes,
+}: Pick<RoutineStatus, "id" | "intervalMinutes">): number {
+	return Math.max(
+		id === "network-scan" || id === "knowledge-upkeep"
+			? thresholds.nextScanMs
+			: thresholds.stalledMs,
+		2 * intervalMinutes * 60_000,
+	);
+}
+
+/** Every enabled check without a current result, with the reason in plain words. */
+function checksWithoutResult(
+	routines: readonly RoutineStatus[],
+	now: Date,
+): NotChecked[] {
+	const own = listChecksWithStatus().filter(({ enabled }) => enabled);
+	const out: NotChecked[] = [];
+	for (const routine of routines) {
+		// With none of the owner's own checks turned on there is nothing it could run.
+		if (!routine.enabled || (routine.id === CUSTOM && !own.length)) continue;
+		const at = finishedAt(routine);
+		const age = at ? now.getTime() - at.getTime() : 0;
+		const why = routine.failed
+			? "It could not finish the last time."
+			: !at
+				? routine.prerequisite?.available === false && isCuratorJob(routine.id)
+					? `It has not run yet. ${routine.prerequisite.detail}`
+					: "It has not run yet."
+				: age > resultLastsMs(routine) || age < -5 * 60_000
+					? "Its last result is too old."
+					: undefined;
+		if (why) out.push({ id: routine.id, title: routine.title, why });
+	}
+	for (const { id, title, prerequisite } of own)
+		if (!prerequisite.available)
+			out.push({
+				id: `${CUSTOM}:${id}`,
+				title,
+				why: `It could not run. ${prerequisite.detail}`,
+			});
+	return out;
+}
+
+/** Open questions of a setup run that still takes answers. Counted in SQL, so nothing loads the setup agent. */
+export function openSetupQuestions(): number {
+	const exists = sqlite
+		.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'setup_questions'")
+		.get();
+	if (!exists) return 0;
+	const row = sqlite
+		.prepare(
+			`SELECT COUNT(*) AS open FROM setup_questions WHERE status = 'open' AND run_id =
+			 (SELECT id FROM setup_runs WHERE status IN ('running', 'paused', 'completed')
+			  AND rowid = (SELECT rowid FROM setup_runs ORDER BY created_at DESC, rowid DESC LIMIT 1))`,
+		)
+		.get() as { open: number };
+	return row.open;
+}
+
+export function readBriefing(now = new Date()): HubBriefing {
 	const open = listFindings({ status: "open" });
 	const routines = listRoutines();
 	const last = routines
@@ -456,19 +584,34 @@ export function readBriefing(): HubBriefing {
 		.sort()
 		.at(-1);
 	const storage = brokenStorage();
+	const approvals = pendingApprovals(now).length;
+	const nothingKnown = whyNothingIsKnown(last);
+	const down = !checksRun();
+	const composed = composeBriefing(
+		open,
+		storage,
+		[
+			...(down
+				? [{ id: "ancharr", title: "Automatic checks", why: checksDown }]
+				: []),
+			...(nothingKnown?.gap ? [nothingKnown.gap] : []),
+			...checksWithoutResult(routines, now),
+		],
+		approvals + openQuestions().length + openSetupQuestions(),
+	);
 	return {
-		...composeBriefing(open, storage),
-		...(open.length === 0 && !storage.length && uncheckedHeadline(last)),
-		...(!checksRun() && {
+		...composed,
+		...(composed.status === "unchecked" &&
+			nothingKnown &&
+			!open.length && { headline: nothingKnown.headline }),
+		...(down && {
 			headline: storage.length
 				? `${checksDown} · storage needs attention`
 				: checksDown,
-			...(open.length === 0 &&
-				!storage.length && { status: "unchecked" as const }),
 		}),
 		findings: open,
 		lastRunAt: last ?? null,
-		approvals: pendingApprovals().length,
+		approvals,
 		routines: {
 			enabled: routines.filter((routine) => routine.enabled).length,
 			total: routines.length,
@@ -496,28 +639,39 @@ function brokenStorage(): StorageProblem[] {
 	return storageProblems(listPublicProviders(), archive);
 }
 
-/** With no findings, "All clear" needs a run over something real: a reading or the inventory. */
-function uncheckedHeadline(
+/** "All clear" needs a run over something real: a reading or the inventory. */
+function whyNothingIsKnown(
 	lastRunAt: string | undefined,
-): Pick<HubBriefing, "status" | "headline"> | undefined {
+): { headline: string; gap?: NotChecked } | undefined {
 	let hasInventory: boolean;
 	try {
 		const { hostsCount, servicesCount } = primaryCounts();
 		hasInventory = hostsCount > 0 || servicesCount > 0;
 	} catch {
 		// Unread knowledge has no verified counts.
-		return { status: "unchecked", headline: "Knowledge base is unavailable" };
+		return {
+			headline: "Knowledge base is unavailable",
+			gap: {
+				id: "knowledge",
+				title: "Knowledge base",
+				why: "It could not be opened.",
+			},
+		};
 	}
 	const hasReading = listPublicProviders().some(
 		(provider) => provider.reading?.ok === true,
 	);
 	if (!hasInventory && !hasReading)
 		return {
-			status: "unchecked",
 			headline: "Nothing checked yet · connect a source or add a device",
+			gap: {
+				id: "home",
+				title: "Your home",
+				why: "Nothing is connected or recorded yet, so there is nothing to check.",
+			},
 		};
-	if (!lastRunAt)
-		return { status: "unchecked", headline: "Routines have not run yet" };
+	// Each of them is listed by itself.
+	if (!lastRunAt) return { headline: "Routines have not run yet" };
 	return undefined;
 }
 
@@ -527,6 +681,8 @@ function settle(
 	now: Date,
 	/** The routine failed, so what it found before is neither confirmed nor over. */
 	keep = false,
+	/** Prior open findings that must stay untouched (e.g. skipped unavailable custom checks). */
+	preserve?: (fingerprint: string) => boolean,
 ): { opened: number; resolved: number } {
 	let opened = 0;
 	let resolved = 0;
@@ -580,7 +736,13 @@ function settle(
 			.run();
 	}
 	for (const [fingerprint, row] of existing) {
-		if (keep || row.status !== "open" || seen.has(fingerprint)) continue;
+		if (
+			keep ||
+			row.status !== "open" ||
+			seen.has(fingerprint) ||
+			preserve?.(fingerprint)
+		)
+			continue;
 		resolved++;
 		db.update(findingsTable)
 			.set({ status: "resolved", resolvedAt: now })
@@ -649,6 +811,8 @@ export function settleFindings(
 		findings: Finding[];
 		/** It ended with an error. */
 		failed?: true;
+		/** Prior open findings to leave unsettled (e.g. skipped unavailable checks). */
+		preserve?: (fingerprint: string) => boolean;
 	}[],
 	trigger: RunTrigger,
 	now: Date,
@@ -659,9 +823,9 @@ export function settleFindings(
 		() => {
 			// Read here again: the owner may have turned one off while it was evaluated.
 			const enabled = enabledIds();
-			for (const { routine: id, findings, failed } of results) {
+			for (const { routine: id, findings, failed, preserve } of results) {
 				if (!enabled.has(id)) continue;
-				const change = settle(id, findings, now, failed);
+				const change = settle(id, findings, now, failed, preserve);
 				total.found += findings.length;
 				total.opened += change.opened;
 				total.resolved += change.resolved;
@@ -721,12 +885,62 @@ function runOne(
 	state: HubState,
 	trigger: RunTrigger,
 	now: Date,
-) {
+): {
+	routine: Exclude<ScheduleId, CuratorJob>;
+	findings: Finding[];
+	found: number;
+	opened: number;
+	resolved: number;
+	skipped?: true;
+} {
 	const started = Date.now();
 	try {
+		if (id === CUSTOM) {
+			const allChecks = listChecks().slice(0, MAX_CHECKS);
+			const runnableChecks: CustomCheck[] = [];
+			const skippedPrefixes: string[] = [];
+			for (const check of allChecks) {
+				if (!check.enabled) continue;
+				if (customCheckPrerequisite(check, state.providers).available) {
+					runnableChecks.push(check);
+				} else {
+					skippedPrefixes.push(`custom:${check.id}:`);
+				}
+			}
+			// Fail closed when every enabled custom check lacks its required integration:
+			// leave prior findings untouched and record no false clear run.
+			if (runnableChecks.length === 0 && skippedPrefixes.length > 0) {
+				return {
+					routine: id,
+					findings: [],
+					found: 0,
+					opened: 0,
+					resolved: 0,
+					skipped: true,
+				};
+			}
+			const findings = evaluateAll(state, {
+				enabled: () => false,
+				checks: runnableChecks,
+			}).flatMap((result) => result.findings);
+			const preserve = skippedPrefixes.length
+				? (fingerprint: string) =>
+						skippedPrefixes.some((prefix) => fingerprint.startsWith(prefix))
+				: undefined;
+			return {
+				routine: id,
+				findings,
+				...settleFindings(
+					[{ routine: id, findings, preserve }],
+					trigger,
+					now,
+					started,
+				),
+			};
+		}
 		const findings = evaluateAll(state, {
 			enabled: (other) => other === id,
-			checks: id === CUSTOM ? listChecks().slice(0, MAX_CHECKS) : [],
+			checks: [],
 		}).flatMap((result) => result.findings);
 		return {
 			routine: id,
@@ -916,7 +1130,12 @@ export async function runRoutines(
 		)
 			scheduleRoutine("device-check", now, 0, true);
 		return {
-			ran: [...settled.map(({ routine }) => routine), ...handed],
+			ran: [
+				...settled
+					.filter((entry) => !entry.skipped)
+					.map(({ routine }) => routine),
+				...handed,
+			],
 			...total,
 			briefing: readBriefing(),
 		};
@@ -979,9 +1198,29 @@ export function configureRoutine(
 	return listRoutines().find((routine) => routine.id === id);
 }
 
+function resolveCheckFindings(id: string, now: Date): number {
+	const prefix = `custom:${id}:`;
+	const matches = db
+		.select({ fingerprint: findingsTable.fingerprint })
+		.from(findingsTable)
+		.where(
+			and(eq(findingsTable.routine, CUSTOM), eq(findingsTable.status, "open")),
+		)
+		.all()
+		.map((row) => row.fingerprint)
+		.filter((fp) => fp.startsWith(prefix));
+	if (!matches.length) return 0;
+	return db
+		.update(findingsTable)
+		.set({ status: "resolved", resolvedAt: now })
+		.where(inArray(findingsTable.fingerprint, matches))
+		.run().changes;
+}
+
 export function saveCheck(
 	check: Omit<CustomCheck, "id"> & { id?: string },
 	createdBy: string,
+	now = new Date(),
 ): CustomCheck {
 	const id = check.id ?? randomUUID();
 	const values = {
@@ -1011,9 +1250,10 @@ export function saveCheck(
 					.run();
 			else
 				db.insert(routineChecks)
-					.values({ ...values, id, createdBy, createdAt: new Date() })
+					.values({ ...values, id, createdBy, createdAt: now })
 					.run();
-			upsertSettings(CUSTOM, { nextAt: new Date() });
+			if (!check.enabled) resolveCheckFindings(id, now);
+			upsertSettings(CUSTOM, { nextAt: now });
 			const saved = db
 				.select()
 				.from(routineChecks)
@@ -1024,6 +1264,181 @@ export function saveCheck(
 		},
 		{ behavior: "immediate" },
 	);
+}
+
+/** Enable or disable one custom check. Disabling immediately resolves its open findings. */
+export function setCheckEnabled(
+	id: string,
+	enabled: boolean,
+	now = new Date(),
+): CustomCheck {
+	return db.transaction(
+		() => {
+			const existing = db
+				.select()
+				.from(routineChecks)
+				.where(eq(routineChecks.id, id))
+				.get();
+			if (!existing) throw new ActionFailure(404, "Check not found");
+			db.update(routineChecks)
+				.set({ enabled })
+				.where(eq(routineChecks.id, id))
+				.run();
+			if (!enabled) resolveCheckFindings(id, now);
+			else upsertSettings(CUSTOM, { nextAt: now });
+			const updated = db
+				.select()
+				.from(routineChecks)
+				.where(eq(routineChecks.id, id))
+				.get();
+			if (!updated) throw new Error("Custom check read-back failed");
+			return toCheck(updated);
+		},
+		{ behavior: "immediate" },
+	);
+}
+
+/**
+ * Run one custom reading check on demand over saved readings only.
+ * Fails closed when the check is disabled or its required integration is unavailable.
+ */
+export async function runSingleCheck(
+	id: string,
+	trigger: RunTrigger = "manual",
+	now = new Date(),
+): Promise<{
+	check: CustomCheck;
+	found: number;
+	opened: number;
+	resolved: number;
+	briefing: HubBriefing;
+}> {
+	const organization = currentOrganization();
+	for (
+		let busy = passes.get(organization);
+		busy;
+		busy = passes.get(organization)
+	)
+		await busy.catch(() => undefined);
+
+	const row = db
+		.select()
+		.from(routineChecks)
+		.where(eq(routineChecks.id, id))
+		.get();
+	if (!row) throw new ActionFailure(404, "Check not found");
+	const check = toCheck(row);
+	if (!check.enabled) {
+		throw new ActionFailure(
+			409,
+			`${check.title} is turned off. Turn it on before running it.`,
+		);
+	}
+	const prerequisite = customCheckPrerequisite(check, listPublicProviders());
+	if (!prerequisite.available) {
+		throw new ActionFailure(
+			409,
+			`${check.title} cannot run: ${prerequisite.detail}`,
+		);
+	}
+
+	const started = Date.now();
+	const state = await inTime(gatherState(now));
+	const current = evaluateCustomCheck(check, state);
+	const prefix = `custom:${check.id}:`;
+	const change = db.transaction(
+		() => {
+			// Re-verify the check still exists and is enabled before settling.
+			const latest = db
+				.select()
+				.from(routineChecks)
+				.where(eq(routineChecks.id, id))
+				.get();
+			if (!latest || !latest.enabled) return { opened: 0, resolved: 0 };
+
+			let opened = 0;
+			let resolved = 0;
+			const existing = new Map(
+				db
+					.select()
+					.from(findingsTable)
+					.where(eq(findingsTable.routine, CUSTOM))
+					.all()
+					.filter((entry) => entry.fingerprint.startsWith(prefix))
+					.map((entry) => [entry.fingerprint, entry]),
+			);
+			const seen = new Set<string>();
+			for (const item of current) {
+				if (seen.has(item.fingerprint)) continue;
+				seen.add(item.fingerprint);
+				const values = {
+					routine: item.routine,
+					severity: item.severity,
+					title: item.title.slice(0, 240),
+					detail: item.detail.slice(0, 480),
+					subjectJson: JSON.stringify(item.subject),
+					source: item.source.slice(0, 240),
+					ask: item.ask.slice(0, 480),
+					lastSeen: now,
+				};
+				const prev = existing.get(item.fingerprint);
+				if (!prev) {
+					opened++;
+					db.insert(findingsTable)
+						.values({
+							...values,
+							fingerprint: item.fingerprint,
+							status: "open",
+							firstSeen: now,
+						})
+						.run();
+					continue;
+				}
+				const reopened = prev.status === "resolved";
+				const escalated = rank(item.severity) < rank(prev.severity);
+				if (reopened) opened++;
+				db.update(findingsTable)
+					.set({
+						...values,
+						status: "open",
+						resolvedAt: null,
+						...(reopened && { firstSeen: now }),
+						...((reopened || escalated) && { acknowledgedAt: null }),
+					})
+					.where(eq(findingsTable.fingerprint, item.fingerprint))
+					.run();
+			}
+			for (const [fingerprint, prev] of existing) {
+				if (prev.status !== "open" || seen.has(fingerprint)) continue;
+				resolved++;
+				db.update(findingsTable)
+					.set({ status: "resolved", resolvedAt: now })
+					.where(eq(findingsTable.fingerprint, fingerprint))
+					.run();
+			}
+			upsertSettings(CUSTOM, { lastRunAt: now });
+			db.insert(routineRuns)
+				.values({
+					routine: CUSTOM,
+					trigger,
+					startedAt: now,
+					durationMs: Date.now() - started,
+					found: current.length,
+					opened,
+					resolved,
+					ok: true,
+				})
+				.run();
+			return { opened, resolved };
+		},
+		{ behavior: "immediate" },
+	);
+	return {
+		check,
+		found: current.length,
+		...change,
+		briefing: readBriefing(),
+	};
 }
 
 /**
@@ -1065,18 +1480,7 @@ export function deleteCheck(id: string, now = new Date()): boolean {
 			const removed =
 				db.delete(routineChecks).where(eq(routineChecks.id, id)).run().changes >
 				0;
-			db.update(findingsTable)
-				.set({ status: "resolved", resolvedAt: now })
-				.where(
-					and(
-						like(
-							findingsTable.fingerprint,
-							`custom:${id.replace(/[%_]/g, "")}:%`,
-						),
-						eq(findingsTable.status, "open"),
-					),
-				)
-				.run();
+			resolveCheckFindings(id, now);
 			return removed;
 		},
 		{ behavior: "immediate" },

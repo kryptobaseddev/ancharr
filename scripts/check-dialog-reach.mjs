@@ -125,6 +125,9 @@ async function recordNas(page) {
 	await page.goto(base + "/#welcome");
 	await page.reload();
 	await page.getByRole("button", { name: "Skip for now" }).click();
+	// Each page of Systems has its own add button; Overview has none.
+	await page.locator(".hub-page-header").waitFor();
+	await page.goto(base + "/#devices");
 	await page.locator("button.hub-add:visible").first().click();
 	await page.getByRole("radio", { name: /Synology DSM/ }).check();
 	await page.locator("#device-name").fill(NAS);
@@ -296,13 +299,13 @@ async function check(browser, name) {
 	const page = await context.newPage();
 	page.on("pageerror", (error) => errors.push(String(error)));
 	if (await signIn(page)) await recordNas(page);
-	await page.goto(base + "/#overview");
+	await page.goto(base + "/#more");
 	await page.reload();
-	await page.locator("button.hub-add:visible").first().waitFor();
 	const passed = (step) => console.log("PASS " + name + " 402x874 · " + step);
 
-	const bell = page.locator('button[aria-label^="Notifications"]:visible');
-	await input.press(page, bell.first());
+	const bell = page.locator("main").getByRole("button", { name: /^Notifications/ });
+	await bell.waitFor();
+	await input.press(page, bell);
 	const enable = page.getByRole("button", { name: "Enable notifications" });
 	await enable.and(page.locator(":enabled")).waitFor();
 	const order = await page.evaluate(() => {
@@ -334,6 +337,9 @@ async function check(browser, name) {
 	await staysInPlace(page, input, "Notifications");
 	passed("Notifications keeps its title and Close");
 
+	await page.goto(base + "/#devices");
+	await page.reload();
+	await page.locator("button.hub-add:visible").first().waitFor();
 	await input.press(page, page.locator("button.hub-add:visible").first());
 	await page.locator("#device-name").waitFor();
 	await staysInPlace(page, input, "Add device");

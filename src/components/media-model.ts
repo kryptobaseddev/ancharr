@@ -11,6 +11,7 @@ import {
 	type Provider,
 	type ReadingItem,
 } from "#/lib/adapters/providers";
+import type { SearchList } from "#/lib/inventory-search";
 import { type ConnectionHealth, connectionHealth } from "./connection-health";
 
 export const mediaRequestsQueryRoot = ["media-requests"] as const;
@@ -331,6 +332,63 @@ export function collectDownloads(
 	for (const transfer of transfers) counts[transfer.transferState] += 1;
 	return { sources, transfers, reported, queueSummaries, counts };
 }
+
+/** Every state a transfer can be in, in the order the queue offers them as filters. */
+export const transferStates = [
+	"active",
+	"paused",
+	"queued",
+	"warning",
+	"unknown",
+] as const satisfies readonly TransferState[];
+
+/** A transfer as the Downloads queue lists, searches and filters it. */
+export interface DownloadQueueRow {
+	id: string;
+	name: string;
+	source: string;
+	status: string;
+	state: TransferState;
+}
+
+export function downloadQueueRow(entry: TransferEntry): DownloadQueueRow {
+	return {
+		id: entry.id,
+		name: entry.item.name,
+		source: `${entry.provider.name} ${driverLabels[entry.provider.driver]}`,
+		// What the queue shows beside a transfer: its status, the time left and the app's own note.
+		status: [entry.item.status, entry.item.labels?.timeLeft, entry.item.detail]
+			.filter(Boolean)
+			.join(" "),
+		state: entry.transferState,
+	};
+}
+
+/** The Downloads queue, one row per download, in the order the page lists them. */
+export function downloadQueueRows(
+	providers: readonly Provider[],
+	now = Date.now(),
+): DownloadQueueRow[] {
+	return collectDownloads(providers, now).transfers.map(downloadQueueRow);
+}
+
+/** What the Downloads queue searches and filters by. /api/kb and the agent tools use it too. */
+export const downloadSearch: SearchList<DownloadQueueRow> = {
+	label: "Download queue from the latest confirmed checks",
+	id: (row) => row.id,
+	fields: {
+		name: { label: "Title", type: "text", read: (row) => row.name },
+		source: { label: "Source", type: "text", read: (row) => row.source },
+		status: { label: "Status", type: "text", read: (row) => row.status },
+		state: {
+			label: "State",
+			type: "choice",
+			values: transferStates,
+			unsearched: true,
+			read: (row) => row.state,
+		},
+	},
+};
 
 /** Download starts and completed library imports reported by Radarr, Sonarr or Lidarr. */
 export function collectQueueHistory(

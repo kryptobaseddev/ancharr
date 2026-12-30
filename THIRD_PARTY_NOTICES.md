@@ -22,6 +22,12 @@ Ancharr's original code uses [PolyForm-Noncommercial-1.0.0](LICENSE). Third-part
 - License source revision: `4f11155bd6e72462225af12771befb0b81a56e77`.
 - Project license: Apache License 2.0. The upstream license text is in `public/drizzle-LICENSE.txt`.
 
+## Relay UI
+
+- Vendored package: `vendor/kryptobaseddev-relay-ui-1.2.1.tgz` (SHA-256 `e204cfcb1b92980c640bc7257225b422188294098ac99b163ea292784e636dcc`, also recorded in `vendor/SHA256SUMS`).
+- Source: <https://github.com/kryptobaseddev/relay-ui> (release v1.2.1).
+- License: PolyForm Noncommercial 1.0.0. The notice is inside the package.
+
 ## akb-core
 
 - Vendored package: `vendor/cleocode-akb-core-0.8.1.tgz` (SHA-256 `59fb99050ac5e7af36cfd50f7d4bb07a1200b03db17ba444a713c97c2cfdeaee`, also recorded in `vendor/SHA256SUMS`).

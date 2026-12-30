@@ -23,6 +23,7 @@ import {
 	portSummary,
 	type ServiceSuggestion,
 } from "./container-inventory-model";
+import { useDeviceFilter } from "./device-filter";
 import {
 	type ReceiptLine,
 	routeParts,
@@ -86,6 +87,10 @@ const serviceSchema = object({
 				!value || /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(value),
 			"Use letters, numbers and interior hyphens only.",
 		),
+});
+const containerSchema = serviceSchema.superRefine((values, add) => {
+	if (!values.container)
+		add(["container"], "Enter the existing Docker container name.");
 });
 type ServiceForm = Infer<typeof serviceSchema>;
 
@@ -168,6 +173,8 @@ export function AddService({
 	inventory,
 	sample,
 	hostId = "",
+	linkContainer = false,
+	receiptKey = "blank",
 	suggestion,
 	draft,
 	onSaved,
@@ -184,6 +191,9 @@ export function AddService({
 	sample: boolean;
 	/** Preselect the device whose panel opened the wizard. */
 	hostId?: string;
+	/** Link an existing container by recording the service it publishes. */
+	linkContainer?: boolean;
+	receiptKey?: string;
 	/** Validated values from a confirmed Docker reading; the device is always chosen by the admin. */
 	suggestion?: ServiceSuggestion;
 	/** Strictly observed values from a fresh saved provider reading; never inferred. */
@@ -205,12 +215,16 @@ export function AddService({
 }) {
 	const { domain } = inventory;
 	const hosts = serviceHosts(inventory);
+	const { filtered, controls } = useDeviceFilter(hosts, { scope: "hosts" });
+	const schema = linkContainer ? containerSchema : serviceSchema;
 	const safeDraftHostId =
 		!sample && draft?.hostId && hosts.some((host) => host.id === draft.hostId)
 			? draft.hostId
 			: "";
 	const [formStep, setStep] = useState<Exclude<Step, "done">>(
-		hostId && !suggestion && !draft ? "service" : "host",
+		hosts.some((host) => host.id === hostId) && !suggestion && !draft
+			? "service"
+			: "host",
 	);
 	const [job, setJob] = useState<Job>();
 	const [ownReceipt, setOwnReceipt] = useState<ServiceReceipt>();
@@ -221,7 +235,7 @@ export function AddService({
 	const [wish, setWish] = useState(() => firstWish());
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
-	const moved = useRef(false);
+	const previousStep = useRef(step);
 	// The sample prefill avoids the services and ports the sample already records.
 	const form = useForm({
 		defaultValues: (suggestion
@@ -250,11 +264,11 @@ export function AddService({
 						category: sample ? "Media" : "",
 						port: sample ? "8181" : "",
 						scheme: "http",
-						container: sample ? "tautulli" : "",
+						container: sample && linkContainer ? "tautulli" : "",
 						label: sample ? "stats" : "",
 					}) as ServiceForm,
-		validators: { onSubmit: serviceSchema },
-		onSubmit: async ({ value }) => advance(serviceSchema.parse(value)),
+		validators: { onSubmit: schema },
+		onSubmit: async ({ value }) => advance(schema.parse(value)),
 	});
 	const values = useSelector(form.store, (state) => state.values);
 	const submitting = useSelector(form.store, (state) => state.isSubmitting);
@@ -287,10 +301,9 @@ export function AddService({
 		: [];
 	const checks = needsCheck(connected);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
-		if (moved.current) focusStep(heading.current);
-		moved.current = true;
+		if (step !== previousStep.current) focusStep(heading.current);
+		previousStep.current = step;
 	}, [step]);
 
 	function back(to: Exclude<Step, "done">) {
@@ -385,7 +398,7 @@ export function AddService({
 		}
 		const service: HubService = current.kb;
 		setSaved({
-			key: suggestion?.key ?? draft?.key ?? (hostId || "blank"),
+			key: receiptKey,
 			service,
 			at: done?.steps?.find(
 				({ name, status }) => name === "verify" && status === "succeeded",
@@ -436,6 +449,9 @@ export function AddService({
 		savedService && !sample
 			? appConnections(savedService, savedOn, providers)
 			: [];
+	const destination = linkContainer
+		? appPages.docker
+		: app && appPages[app.driver];
 	const lines =
 		saved &&
 		serviceReceiptLines({
@@ -525,17 +541,29 @@ export function AddService({
 				if (busy || step === "done") return;
 				// The device step checks only its own choice; later fields are still empty.
 				if (step === "host") {
-					if (preview.hostName) setStep("service");
-					else setMessage("Choose the device that runs this service.");
+					if (filtered.some((host) => host.id === values.hostId)) {
+						setMessage("");
+						setStep("service");
+					} else setMessage("Choose a host from the devices shown.");
 					return;
 				}
 				void form.handleSubmit();
 			}}
 		>
 			<StepBar
-				steps={visibleSteps.map((s) => [s, stepTitles[s]])}
+				steps={visibleSteps.map((s) => [
+					s,
+					s === "service" && linkContainer ? "Container" : stepTitles[s],
+				])}
 				current={step}
 			/>
+			{linkContainer && (step === "host" || step === "service") && (
+				<p className="hub-caption">
+					Link an existing Docker container to its host by recording its HTTP or
+					HTTPS service. This adds an inventory entry without deploying or
+					changing the container.
+				</p>
+			)}
 			{suggestion && (step === "host" || step === "service") && (
 				<p id="service-suggestion" className="hub-caption">
 					From the latest confirmed check of {suggestion.sourceName}: container{" "}
@@ -574,8 +602,12 @@ export function AddService({
 				tabIndex={-1}
 				className="flex items-center gap-2 rounded-sm font-semibold outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
 			>
-				{step === "host" && "Where does it run?"}
-				{step === "service" && "Service details"}
+				{step === "host" &&
+					(linkContainer
+						? "Which host runs the container?"
+						: "Where does it run?")}
+				{step === "service" &&
+					(linkContainer ? "Container and service details" : "Service details")}
 				{step === "hostname" && "Choose a hostname"}
 				{step === "review" && (
 					<>
@@ -603,7 +635,8 @@ export function AddService({
 								Choose a recorded device. Planned devices are not listed because
 								nothing runs on them yet.
 							</legend>
-							{hosts.map((h) => (
+							{hosts.length > 0 && controls}
+							{filtered.map((h) => (
 								<button
 									key={h.id}
 									type="button"
@@ -625,6 +658,11 @@ export function AddService({
 									</span>
 								</button>
 							))}
+							{hosts.length > 0 && !filtered.length && (
+								<output className="hub-caption">
+									No devices match these filters.
+								</output>
+							)}
 							{!hosts.length && (
 								<p className="hub-caption">
 									Add the device first, then record its services.
@@ -722,7 +760,9 @@ export function AddService({
 						<form.Field name="port">
 							{(field) => (
 								<div>
-									<Label htmlFor="service-port">Port</Label>
+									<Label htmlFor="service-port">
+										{linkContainer ? "Published host port" : "Port"}
+									</Label>
 									<Input
 										id="service-port"
 										name={field.name}
@@ -751,7 +791,10 @@ export function AddService({
 						{(field) => (
 							<>
 								<Label htmlFor="service-container">
-									Container name <span className="hub-caption">(optional)</span>
+									Container name{" "}
+									{!linkContainer && (
+										<span className="hub-caption">(optional)</span>
+									)}
 								</Label>
 								<Input
 									id="service-container"
@@ -763,6 +806,7 @@ export function AddService({
 										field.handleChange(event.target.value.trim())
 									}
 									placeholder="tautulli"
+									required={linkContainer}
 									autoComplete="off"
 									maxLength={128}
 									aria-invalid={!field.state.meta.isValid}
@@ -885,11 +929,9 @@ export function AddService({
 						<Button
 							type="button"
 							className="h-12 w-full"
-							onClick={() =>
-								onView(app ? appPages[app.driver].page : "services")
-							}
+							onClick={() => onView(destination?.page ?? "services")}
 						>
-							{app ? appPages[app.driver].open : "View services"}
+							{destination?.open ?? "View services"}
 						</Button>
 						<Button
 							type="button"
@@ -897,7 +939,7 @@ export function AddService({
 							className="h-11 w-full"
 							onClick={another}
 						>
-							Add another service
+							{linkContainer ? "Link another container" : "Add another service"}
 						</Button>
 					</div>
 				</div>
@@ -913,7 +955,7 @@ export function AddService({
 				<div className="space-y-2">
 					<Button
 						type="submit"
-						disabled={busy || (step === "host" && !hosts.length)}
+						disabled={busy || (step === "host" && !filtered.length)}
 						className="h-12 w-full"
 					>
 						{busy ? "Working…" : nextLabel}

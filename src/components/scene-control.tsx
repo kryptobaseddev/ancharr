@@ -328,7 +328,11 @@ export function SceneControlView({
 		// Never a confirmation without what is confirmed: a failed check leaves no scene to show.
 		const ready = !failed && scene?.known && scene.reachable;
 		return (
-			<section className="hub-card space-y-4" aria-label="Confirm scene">
+			<section
+				className="hub-card space-y-4"
+				aria-label="Confirm scene"
+				data-urgent
+			>
 				<h3 ref={heading} tabIndex={-1} className="hub-heading outline-hidden">
 					Turn on {nameOf(plan)}?
 				</h3>
@@ -435,6 +439,7 @@ export function SceneControlView({
 				.map((job) => (
 					<div
 						key={job.id}
+						data-urgent
 						className="flex flex-wrap items-center justify-between gap-3"
 					>
 						<span className="min-w-0">

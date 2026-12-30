@@ -1,5 +1,11 @@
 import { Plus, Search } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useState } from "react";
+import {
+	type ReactElement,
+	useCallback,
+	useEffect,
+	useId,
+	useState,
+} from "react";
 import type { MemoryItem } from "#/lib/kb/akb/memory.server";
 import { UNCONFIRMED } from "#/lib/kb/unconfirmed";
 import { useOnlineStatus } from "#/lib/offline-status";
@@ -192,6 +198,7 @@ export function AssistantMemory({
 	const [query, setQuery] = useState("");
 	const [serverQuery, setServerQuery] = useState("");
 	const [adding, setAdding] = useState(false);
+	const addPanel = useId();
 	const [newTopic, setNewTopic] = useState("");
 	const [newValue, setNewValue] = useState("");
 
@@ -292,13 +299,17 @@ export function AssistantMemory({
 						className="h-11 shrink-0"
 						disabled={busy || !online}
 						aria-expanded={adding}
+						aria-controls={adding ? addPanel : undefined}
 						onClick={() => setAdding((open) => !open)}
 					>
 						<Plus aria-hidden className="size-4" /> Add preference
 					</Button>
 				</div>
 				{adding && (
-					<div className="space-y-3 rounded-xl border bg-background p-4">
+					<div
+						id={addPanel}
+						className="space-y-3 rounded-xl border bg-background p-4"
+					>
 						<div className="space-y-1">
 							<label
 								htmlFor="memory-new-topic"

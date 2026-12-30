@@ -1,11 +1,14 @@
 import { type ReactElement, useState } from "react";
-import { assistantChangeNames } from "#/lib/actions/assistant-changes";
+import {
+	assistantChangeNames,
+	planName,
+} from "#/lib/actions/assistant-changes";
 import type { Job } from "./action-journal";
 import { Button } from "./ui/button";
 
 const shown = 10;
 
-/** What the assistant changed at once, each with its undo. */
+/** What the assistant proposed and an administrator applied, each with its undo. */
 export function AssistantChanges({
 	jobs,
 	busy,
@@ -55,7 +58,8 @@ export function AssistantChanges({
 						className="flex flex-wrap items-center justify-between gap-3 py-3"
 					>
 						<span className="min-w-0 wrap-anywhere">
-							{assistantChangeNames[job.action] ?? job.action} · {job.target}
+							{assistantChangeNames[job.action] ?? planName(job.action)} ·{" "}
+							{job.target}
 							<span className="block text-muted-foreground">
 								{new Date(job.createdAt).toLocaleString()}
 							</span>
@@ -64,7 +68,7 @@ export function AssistantChanges({
 							type="button"
 							variant="outline"
 							className="min-h-11"
-							aria-label={`Undo: ${assistantChangeNames[job.action] ?? job.action}, ${job.target}`}
+							aria-label={`Undo: ${assistantChangeNames[job.action] ?? planName(job.action)}, ${job.target}`}
 							disabled={busy}
 							onClick={() => void undo(job)}
 						>

@@ -22,6 +22,8 @@ const context = new AsyncLocalStorage<{
 	request: SignedInRequest;
 	/** An assistant is acting for this user, who is not doing it themselves. */
 	assistant?: true;
+	/** The plan is the assistant's, but this person filled in its form and sent it themselves. */
+	form?: true;
 }>();
 
 const organizations = new WeakMap<object, string>();
@@ -95,6 +97,23 @@ export function runAsAssistant<T>(fn: () => T): T {
 	return current
 		? context.run({ request: current.request, assistant: true }, fn)
 		: fn();
+}
+
+/**
+ * File a form the signed-in person filled in and sent themselves. The plan is the assistant's, as
+ * if a tool call had made it; the asking is theirs.
+ */
+export function runAsOwnerForm<T>(fn: () => T): T {
+	const current = context.getStore();
+	return current
+		? context.run({ request: current.request, assistant: true, form: true }, fn)
+		: fn();
+}
+
+/** Whether a signed-in person is filing a form themselves right now. */
+export function inOwnerForm(): boolean {
+	const store = context.getStore();
+	return Boolean(store?.form && !store.request.ended);
 }
 
 /** Run fn with no signed-in user, for background work that must not act as the person who started it. */

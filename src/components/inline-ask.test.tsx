@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { expect, it, vi } from "vitest";
 import { HubAIView } from "./hub";
 import { ProviderChangedNotice, providerChanged, sameModel } from "./hub-ai";
 import {
@@ -11,6 +12,8 @@ import {
 	followPage,
 } from "./hub-assistant";
 import { escapeCollapses, InlineAskPanel } from "./inline-ask";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const hubSource = readFileSync(
 	resolve(process.cwd(), "src/components/hub.tsx"),
@@ -45,6 +48,222 @@ it("opens a collapsible Ask panel with the current page context", () => {
 	expect(inlineSource).toContain("hidden={!open}");
 });
 
+it("is a workspace that collapses out of the way and comes back as it was", async () => {
+	const changes: boolean[] = [];
+	const focused: string[] = [];
+	const workspace = (expanded: boolean, askId = 1) => (
+		<InlineAskPanel
+			askId={askId}
+			expanded={expanded}
+			onExpandedChange={(next) => changes.push(next)}
+			onClose={() => {}}
+		>
+			<input aria-label="Draft" defaultValue="half a question" />
+		</InlineAskPanel>
+	);
+	const collapsedHtml = renderToStaticMarkup(workspace(false));
+	// Collapsed, it is hidden, not removed: the draft is still in the page.
+	expect(collapsedHtml).toMatch(
+		/<section[^>]*class="ask-drawer"[^>]*hidden=""/,
+	);
+	expect(collapsedHtml).toContain('value="half a question"');
+	expect(renderToStaticMarkup(workspace(true))).not.toContain('hidden=""');
+
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(workspace(true), {
+			createNodeMock: ({ type }) => ({
+				focus: () => focused.push(String(type)),
+			}),
+		});
+	});
+	// Opening moves focus to the heading.
+	expect(focused).toEqual(["h2"]);
+	const section = () => tree.root.findByType("section");
+	const draft = tree.root.findByType("input");
+	const press = (over: object = {}) => ({
+		key: "Escape",
+		defaultPrevented: false,
+		nativeEvent: { isComposing: false },
+		currentTarget: { contains: () => true, querySelector: () => null },
+		target: {},
+		preventDefault: () => undefined,
+		...over,
+	});
+	vi.stubGlobal("Node", Object);
+	// Escape while composing text belongs to the keyboard.
+	await act(async () =>
+		section().props.onKeyDown(press({ nativeEvent: { isComposing: true } })),
+	);
+	expect(changes).toEqual([]);
+	await act(async () => section().props.onKeyDown(press()));
+	const collapse = tree.root
+		.findAllByType("button")
+		.find((node) => node.props["aria-expanded"] === true);
+	await act(async () => collapse?.props.onClick());
+	expect(changes).toEqual([false, false]);
+
+	await act(async () => tree.update(workspace(false)));
+	expect(section().props.hidden).toBe(true);
+	// The same input, not a new one: what was typed is still there.
+	expect(tree.root.findByType("input")).toBe(draft);
+	await act(async () => tree.update(workspace(true)));
+	expect(section().props.hidden).toBe(false);
+	expect(tree.root.findByType("input")).toBe(draft);
+	// Coming back moves focus to the heading again.
+	expect(focused).toEqual(["h2", "h2"]);
+	vi.unstubAllGlobals();
+	await act(async () => tree.unmount());
+});
+
+it("keeps Tab inside the workspace while it covers the page, as on a phone", async () => {
+	const panel = (props: { modal?: boolean; fullPage?: boolean }) => (
+		<InlineAskPanel askId={1} onClose={() => {}} {...props}>
+			<p>Conversation</p>
+		</InlineAskPanel>
+	);
+	expect(renderToStaticMarkup(panel({ modal: true }))).toMatch(
+		/<section[^>]*role="dialog"[^>]*aria-modal="true"/,
+	);
+	// Beside the page it is a region of it, and as the Hub AI page it is the page.
+	for (const props of [{}, { modal: true, fullPage: true }])
+		expect(renderToStaticMarkup(panel(props))).not.toContain("aria-modal");
+
+	const focused: string[] = [];
+	const stop = (name: string) => ({
+		checkVisibility: () => true,
+		focus: () => focused.push(name),
+	});
+	const first = stop("first");
+	const last = stop("last");
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(panel({ modal: true }));
+	});
+	const section = tree.root.findByType("section");
+	const press = (at: unknown, shiftKey = false, inside = true) => {
+		let prevented = false;
+		vi.stubGlobal("Node", Object);
+		vi.stubGlobal("document", { activeElement: at });
+		section.props.onKeyDown({
+			key: "Tab",
+			shiftKey,
+			target: {},
+			currentTarget: {
+				contains: () => inside,
+				querySelectorAll: () => [first, last],
+			},
+			preventDefault: () => {
+				prevented = true;
+			},
+		});
+		vi.unstubAllGlobals();
+		return prevented;
+	};
+	// From the last control Tab comes round to the first, and back the other way.
+	expect(press(last)).toBe(true);
+	expect(press(first, true)).toBe(true);
+	expect(focused).toEqual(["first", "last"]);
+	// Anywhere else Tab is the browser's own, and a dialog opened from here keeps its order.
+	expect(press(first)).toBe(false);
+	expect(press(last, true)).toBe(false);
+	expect(press(last, false, false)).toBe(false);
+	expect(focused).toEqual(["first", "last"]);
+	// A click on plain text leaves focus on the panel itself; Tab goes on inside from there.
+	const { props } = section;
+	vi.stubGlobal("Node", Object);
+	const panelNode = {
+		contains: () => true,
+		querySelectorAll: () => [first, last],
+	};
+	vi.stubGlobal("document", { activeElement: panelNode });
+	for (const shiftKey of [false, true])
+		props.onKeyDown({
+			key: "Tab",
+			shiftKey,
+			target: {},
+			currentTarget: panelNode,
+			preventDefault: () => undefined,
+		});
+	vi.unstubAllGlobals();
+	expect(focused).toEqual(["first", "last", "first", "last"]);
+	await act(async () => tree.unmount());
+});
+
+it("takes focus back when Tab lands on the page behind it", async () => {
+	class TestElement {
+		constructor(readonly inPage: boolean) {}
+		closest = () => (this.inPage ? {} : null);
+	}
+	vi.stubGlobal("Element", TestElement);
+	const heard = new Map<string, (event: { target: unknown }) => void>();
+	const focused = vi.fn();
+	const inside = new TestElement(true);
+	let tree!: ReactTestRenderer;
+	const panel = (modal: boolean) => (
+		<InlineAskPanel askId={1} modal={modal} onClose={() => {}}>
+			<p>Conversation</p>
+		</InlineAskPanel>
+	);
+	await act(async () => {
+		tree = create(panel(true), {
+			createNodeMock: ({ type }) =>
+				type === "section"
+					? {
+							ownerDocument: {
+								addEventListener: (name: string, listener: () => void) =>
+									heard.set(name, listener),
+								removeEventListener: (name: string) => heard.delete(name),
+							},
+							contains: (node: unknown) => node === inside,
+							querySelectorAll: () => [
+								{ checkVisibility: () => true, focus: focused },
+							],
+						}
+					: { focus: () => undefined },
+		});
+	});
+	const land = (target: unknown) => heard.get("focusin")?.({ target });
+	land(inside);
+	// A dialog or menu opened from the panel stands outside the hub's page.
+	land(new TestElement(false));
+	expect(focused).not.toHaveBeenCalled();
+	land(new TestElement(true));
+	expect(focused).toHaveBeenCalledOnce();
+	await act(async () => tree.update(panel(false)));
+	expect(heard.size).toBe(0);
+	await act(async () => tree.unmount());
+	vi.unstubAllGlobals();
+});
+
+it("covers the page behind it while it is modal, and a click there collapses it", async () => {
+	const changes: boolean[] = [];
+	let tree!: ReactTestRenderer;
+	const panel = (modal: boolean, expanded = true) => (
+		<InlineAskPanel
+			askId={1}
+			modal={modal}
+			expanded={expanded}
+			onExpandedChange={(next) => changes.push(next)}
+			onClose={() => {}}
+		>
+			<p>Conversation</p>
+		</InlineAskPanel>
+	);
+	await act(async () => {
+		tree = create(panel(true));
+	});
+	const covers = () => tree.root.findAllByProps({ className: "ask-cover" });
+	expect(covers()).toHaveLength(1);
+	await act(async () => covers()[0].props.onClick());
+	expect(changes).toEqual([false]);
+	await act(async () => tree.update(panel(true, false)));
+	expect(covers()).toHaveLength(0);
+	await act(async () => tree.update(panel(false)));
+	expect(covers()).toHaveLength(0);
+	await act(async () => tree.unmount());
+});
+
 it("stops naming the page once its context is cleared", () => {
 	const html = renderToStaticMarkup(
 		<InlineAskPanel askId={1} onClose={() => {}}>
@@ -68,8 +287,9 @@ it("nests its headings below the page instead of adding a second page title", ()
 			onUnauthorized={() => {}}
 		/>,
 	);
-	expect(html).toContain("<h3");
-	expect(html).not.toContain("<h1");
+	// The panel around it has the heading; the example adds none of the page's own.
+	expect(html).toContain("example inventory only");
+	expect(html).not.toMatch(/<h[12]/);
 });
 
 it("keeps Ask inline while reusing preview and explicit approval controls", () => {
@@ -83,7 +303,9 @@ it("keeps Ask inline while reusing preview and explicit approval controls", () =
 	expect(hubSource).toContain("onDraftHandoff={openInlineAsk}");
 	expect(hubSource).toContain("<InlineAskPanel");
 	expect(hubSource).toContain("handoff={assistantHandoff}");
-	expect(hubAiSource).toContain("JSON.stringify(job.input, null, 2)");
+	// The plan's values by name, not the raw record.
+	expect(hubAiSource).toContain("<PlanValues value={job.input} />");
+	expect(hubAiSource).not.toContain("JSON.stringify(job.input");
 	expect(hubAiSource).toContain("Approve and apply");
 });
 
@@ -210,7 +432,7 @@ it("recognizes a turn the hub refused because the provider changed", async () =>
 
 it("gives another user or workspace a new panel instead of the open one", () => {
 	const panel = hubSource.indexOf("<InlineAskPanel");
-	const wrapper = hubSource.lastIndexOf("<div key={workspaceScope}", panel);
+	const wrapper = hubSource.lastIndexOf("key={workspaceScope}", panel);
 	expect(wrapper).toBeGreaterThan(-1);
 	expect(hubSource.slice(wrapper, panel)).not.toContain("</div>");
 });

@@ -4,7 +4,6 @@ import {
 	collectionOptions,
 	DbClient,
 	DbProvider,
-	eq,
 	useDbClient,
 	useLiveQuery,
 } from "@tanstack/react-db";
@@ -74,7 +73,6 @@ function DeviceCollectionView(props: Props) {
 		props;
 	const online = useOnlineStatus();
 	const effectiveCanEdit = canEdit && online;
-	const [kind, setKind] = useState("all");
 	const [notice, setNotice] = useState("");
 	const [jobs, setJobs] = useState<Record<string, string>>({});
 	const descriptor = useMemo(
@@ -89,17 +87,11 @@ function DeviceCollectionView(props: Props) {
 	}, [collection, props.hosts]);
 	const { data } = useLiveQuery({
 		query: (q) =>
-			kind === "all"
-				? q.from({ host: descriptor }).orderBy(({ host }) => host.name, "asc")
-				: q
-						.from({ host: descriptor })
-						.where(({ host }) => eq(host.role, kind))
-						.orderBy(({ host }) => host.name, "asc"),
+			q.from({ host: descriptor }).orderBy(({ host }) => host.name, "asc"),
 	});
 
 	// Until the collection has read them, or when it cannot, the page's own devices count.
 	const hosts = data && collection.size ? data : props.hosts;
-	const kinds = [...new Set(props.hosts.map(({ role }) => role))].sort();
 	const say = (error: unknown, otherwise: string) =>
 		setNotice((error instanceof KindProblem && error.text) || otherwise);
 
@@ -143,21 +135,6 @@ function DeviceCollectionView(props: Props) {
 
 	return (
 		<div className="space-y-3">
-			<label className="hub-caption flex max-w-md flex-col gap-1">
-				Filter devices by kind
-				<select
-					className="h-11 rounded-md border bg-card px-3 text-sm text-foreground"
-					value={kind}
-					onChange={(event) => setKind(event.target.value)}
-				>
-					<option value="all">All kinds</option>
-					{kinds.map((item) => (
-						<option value={item} key={item}>
-							{item}
-						</option>
-					))}
-				</select>
-			</label>
 			<output
 				className="block text-sm text-primary empty:hidden"
 				aria-live="polite"

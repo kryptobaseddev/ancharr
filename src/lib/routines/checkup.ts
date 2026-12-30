@@ -121,6 +121,10 @@ export interface CheckupInput {
 	/** When a current look last saw the recorded port of a service open. */
 	seenOpenAt: (ip: string, port: number) => string | undefined;
 	setup: { status: string; at: Date } | null;
+	/** When each check last ran. Left out for a checkup, which has just run them all. */
+	lastRunAt?: (routine: Finding["routine"]) => Date | null;
+	/** The oldest result among the checks that finished. Left out for a checkup. */
+	checksAt?: Date;
 }
 
 interface BackgroundJob {
@@ -257,7 +261,7 @@ function coverageOf(
 				? "No network range is approved, so none was looked at."
 				: !look
 					? "The device check has not finished a look yet."
-					: "The last look was at recorded devices or at part of the approved ranges. This checkup did not look again.",
+					: "The last look was at recorded devices or at part of the approved ranges. Nothing looked again for this.",
 	});
 
 	const scanned = jobState(scan, now);
@@ -283,7 +287,7 @@ function coverageOf(
 					? "The network scan has not finished a full round yet, so unknown devices may be missing."
 					: isNewer
 						? "A range was approved after the last full scan, so it may not be covered yet."
-						: `The last full scan covered ${plural(network.ranges, "approved range")}. This checkup did not scan again.`,
+						: `The last full scan covered ${plural(network.ranges, "approved range")}. Nothing scanned again for this.`,
 	});
 
 	const { hosts = [], services = [] } = archive.inventory;
@@ -405,7 +409,7 @@ function coverageOf(
 				: missing.length
 					? "partial"
 					: "current",
-		checkedAt: finished ? at : null,
+		checkedAt: finished ? (input.checksAt?.toISOString() ?? at) : null,
 		detail: missing.length
 			? `${finished} of ${checks.length} finished. Without a result: ${missing.map(({ title, enabled }) => (enabled ? title : `${title} (off)`)).join(", ")}.`
 			: `All ${checks.length} finished.`,
@@ -418,7 +422,7 @@ function coverageOf(
 		detail: !upkeep.enabled
 			? "Knowledge upkeep is turned off, so duplicate records may go unnoticed."
 			: upkeep.doneAt
-				? "The last full upkeep of the records. This checkup did not start another."
+				? "The last full upkeep of the records. No other one was started for this."
 				: "No finished upkeep of the records is known yet.",
 	});
 	return out;
@@ -486,9 +490,13 @@ function describe(
 	const look = ["device-check", "network-scan", "knowledge-upkeep"].includes(
 		finding.routine,
 	);
-	if (!look && Date.parse(finding.lastSeen) < now.getTime()) {
+	if (
+		!look &&
+		Date.parse(finding.lastSeen) <
+			(input.lastRunAt?.(finding.routine) ?? now).getTime()
+	) {
 		sure = false;
-		unknowns.push("This checkup could not confirm whether it still holds.");
+		unknowns.push("The last check could not confirm whether it still holds.");
 	}
 	if (evidence.some(({ checkedAt }) => checkedAt === null))
 		unknowns.push("The time of its evidence is not known.");

@@ -2141,13 +2141,16 @@ describe("T240 offline write suppression (transport + UI)", () => {
 				setupPaths={[]}
 				sample={false}
 				signedIn
+				onAsk={() => {}}
 				onDraftHandoff={() => {}}
 				onRunAction={() => {}}
 				onSetupPath={() => {}}
 			/>,
 		);
-		expect(askBarHtml).toContain("Offline · Read-only");
-		expect(askBarHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+		expect(askBarHtml).toContain('aria-label="Ask Ancharr is offline"');
+		expect(askBarHtml).toMatch(
+			/<button[^>]*class="ask-launcher-open"[^>]*disabled=""/,
+		);
 
 		const kbHtml = render(
 			<KnowledgeExplorer

@@ -458,7 +458,7 @@ describe("what a checkup says", () => {
 		expect(report.findings[0]).toMatchObject({
 			confidence: "low",
 			unknowns: expect.arrayContaining([
-				"This checkup could not confirm whether it still holds.",
+				"The last check could not confirm whether it still holds.",
 			]),
 		});
 	});
@@ -601,7 +601,7 @@ it("keeps each checkup under its date and lets Hub AI open it again, but not sta
 	expect((await call("member", `?checkup=${first.id}`)).body.checkup).toEqual(
 		reopened,
 	);
-	expect((await call("member")).body.checkups).toHaveLength(2);
+	expect((await call("member")).body.review.checkups).toHaveLength(2);
 	expect((await call("member", "?checkup=nope")).status).toBe(404);
 	await expect(read("checkup_read", { id: "nope" })).rejects.toMatchObject({
 		status: 404,

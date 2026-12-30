@@ -74,7 +74,7 @@ it("shows evidence, confidence, gaps and a next step for the owner to review", (
 it("offers the run to an administrator only and lists dated checkups", () => {
 	const { id, startedAt, status, headline } = checkup;
 	const model = {
-		data: { checkups: [{ id, startedAt, status, headline }] },
+		data: { review: { checkups: [{ id, startedAt, status, headline }] } },
 		busy: false,
 	} as unknown as Parameters<typeof Checkups>[0]["model"];
 	const admin = renderToStaticMarkup(<Checkups model={model} manage />);
@@ -92,13 +92,17 @@ it("offers the run to an administrator only and lists dated checkups", () => {
 	).not.toContain("Run a checkup");
 });
 
-it("opens an older linked checkup with a way to close it", () => {
-	vi.stubGlobal("window", { location: { hash: "#routines/old" } });
+// Links saved before the Review page existed say "routines/".
+it.each([
+	"#review/old",
+	"#routines/old",
+])("opens the older checkup that %s names, with a way to close it", (hash) => {
+	vi.stubGlobal("window", { location: { hash } });
 	onTestFinished(() => {
 		vi.unstubAllGlobals();
 	});
 	const model = {
-		data: { checkups: [] },
+		data: { review: { checkups: [] } },
 		busy: false,
 	} as unknown as Parameters<typeof Checkups>[0]["model"];
 	const html = renderToStaticMarkup(<Checkups model={model} manage={false} />);

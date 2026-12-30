@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -353,6 +354,133 @@ it("lets the assistant propose a previewed route that only the owner's approval 
 		status: "succeeded",
 		result: { fqdn: preview.fqdn, kbRecorded: true },
 	});
+});
+
+it("says on the assistant's card what the stored preview found, without contacting anything", async () => {
+	const t = await setup();
+	const { proposePrivateRoute } = await import("./private-route.server");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const { inForceNow } = await import("#/lib/mcp/tools");
+	const file = async () => {
+		const { preview } = await t.preview({
+			...t.serviceRoute,
+			proxy: { providerId: "npm-1", accessListId: 1, certificateId: 1 },
+		});
+		const { job } = await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			proposePrivateRoute(
+				{ ...preview.input, revision: preview.revision },
+				"hub-ai",
+				{ inspectRoute: t.inspectRoute, applyRoute: t.applyRoute },
+			),
+		);
+		const reads = t.state.inspected.length;
+		const { jobs } = await (await t.call()).json();
+		expect(t.state.inspected).toHaveLength(reads);
+		return jobs.find(({ id }: { id: string }) => id === job.id);
+	};
+	// It only creates, so there is nothing to replace and nothing to warn about.
+	const fresh = await file();
+	expect(fresh.current).toBeNull();
+	expect(fresh).not.toHaveProperty("currentUnread");
+	// One half is there already: the card says which, and when that was seen.
+	t.state.dns = "matching";
+	const half = await file();
+	expect(half).not.toHaveProperty("currentUnread");
+	expect(half.current).toEqual({
+		addressRecord: "192.168.1.8, as planned",
+		proxyHost: "None",
+		seenAt: half.createdAt,
+	});
+	// A plan without its preview, or with an old one, says that the hub cannot tell.
+	const plan = {
+		action: "provision_private_route",
+		actor: "hub-ai" as const,
+		input: half.input,
+		createdAt: new Date(),
+	};
+	expect(await inForceNow(plan)).toHaveProperty("current");
+	const { shown: _shown, ...bare } = half.input;
+	for (const unknown of [
+		{ ...plan, input: bare },
+		{ ...plan, createdAt: undefined },
+		{ ...plan, createdAt: new Date(Date.now() - 6 * 60_000) },
+	])
+		expect(await inForceNow(unknown)).toEqual({ currentUnread: true });
+});
+
+/** The same waiting plan as Ancharr filed it before a form's plan carried its preview. */
+function asFiledBefore(
+	t: Awaited<ReturnType<typeof setup>>,
+	id: string,
+): { approve: string; planHash: string } {
+	const digest = (value: unknown) =>
+		createHash("sha256").update(JSON.stringify(value)).digest("hex");
+	const row = t.jobs().find((job) => job.id === id);
+	if (!row) throw new Error("Expected a waiting plan");
+	const { shown, ...input } = JSON.parse(row.inputJson);
+	expect(shown).toBeDefined();
+	const { action, version, actor, target, revision, expiresAt } = row;
+	const inputJson = JSON.stringify(input);
+	const operation = { action, version, actor, target, inputJson, revision };
+	const planHash = digest({ id, operation, expiresAt });
+	t.sqlite
+		.prepare(
+			"UPDATE jobs SET input_json = ?, idempotency_key = ?, plan_hash = ? WHERE id = ?",
+		)
+		.run(inputJson, digest(operation), planHash, id);
+	return { approve: id, planHash };
+}
+
+it("keeps in the form's own plan what the server read for it, and shows that on the card", async () => {
+	const t = await setup();
+	t.state.dns = "matching";
+	const input = {
+		...t.serviceRoute,
+		proxy: { providerId: "npm-1", accessListId: 1, certificateId: 1 },
+	};
+	const { preview } = await t.preview(input);
+	const command = {
+		action: "provision_private_route",
+		input: { ...preview.input, revision: preview.revision },
+	};
+	const shown = {
+		name: preview.fqdn,
+		recordIp: preview.recordIp,
+		upstream: preview.upstream,
+		dns: "matching",
+		proxy: "create",
+	};
+	// What a browser says it saw is refused, true or not.
+	for (const claimed of [shown, { ...shown, dns: "create" }])
+		expect(
+			(
+				await t.call({
+					...command,
+					input: { ...command.input, shown: claimed },
+				})
+			).status,
+		).toBe(400);
+	const { job } = await (await t.call(command)).json();
+	expect(job).toMatchObject({ actor: "ui", input: { shown } });
+	const reads = t.state.inspected.length;
+	const card = async () => (await (await t.call()).json()).jobs[0];
+	const listed = await card();
+	expect(listed.current).toEqual({
+		addressRecord: "192.168.1.8, as planned",
+		proxyHost: "None",
+		seenAt: job.createdAt,
+	});
+	expect(listed).not.toHaveProperty("currentUnread");
+	expect(t.state.inspected).toHaveLength(reads);
+	// One that waited since before an update has no preview: it says so, and is approved as before.
+	const old = asFiledBefore(t, job.id);
+	expect(await card()).toMatchObject({
+		status: "pending",
+		currentUnread: true,
+	});
+	const done = await (await t.call(old)).json();
+	expect(done.job.status).toBe("succeeded");
+	expect(t.state.applied).toHaveLength(1);
 });
 
 it("keeps the action out of MCP, and rejects members and extra input", async () => {

@@ -2,8 +2,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
+import { type SearchQuery, searchRows } from "#/lib/inventory-search";
 import { ContainerInventory, containerFields } from "./container-inventory";
-import { containerInventory } from "./container-inventory-model";
+import {
+	containerInventory,
+	containerSearch,
+} from "./container-inventory-model";
 import { ContainerLogsPanel, ContainerLogsView } from "./container-logs";
 import type { HubService } from "./hub-data";
 
@@ -162,6 +166,108 @@ it("keeps touch-sized filters and search connected to the responsive rows", () =
 	expect(
 		tree.root.findAllByProps({ "data-container-row": "dock:container:abc" }),
 	).toHaveLength(0);
+});
+
+it("searches, filters and sorts the table and the list with the shared contract", () => {
+	const reading = providers[0].reading;
+	if (!reading) throw new Error("Expected a reading");
+	const item = (name: string, state: string, port: number, cpu?: string) => ({
+		id: `container:${name}`,
+		name,
+		kind: "container" as const,
+		status: state,
+		labels: {
+			state,
+			ports: `${port}:${port}`,
+			image: `example/${name}`,
+			...(cpu && { cpu }),
+		},
+	});
+	const several: Provider[] = [
+		{
+			...providers[0],
+			reading: {
+				...reading,
+				items: [
+					item("sonarr", "running", 8989, "3"),
+					item("bazarr", "exited", 6767),
+					item("radarr", "restarting", 7878, "40.5"),
+					item("plex", "running", 32400, "12"),
+				],
+			},
+		},
+	];
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<ContainerInventory
+				model={{ ...base, providers: several, isAdmin: true }}
+				services={[]}
+				inspect={() => {}}
+				now={now}
+			/>,
+		);
+	});
+	if (!tree) throw new Error("Expected ContainerInventory to mount");
+	mounted.push(tree);
+	const root = tree.root;
+	const rows = containerInventory(several, [], now).rows;
+	const expected = (query: SearchQuery) =>
+		searchRows(containerSearch, rows, query).rows.map(({ key }) => key);
+	/** Row keys in the desktop table and in the list phones and tablets get. */
+	const shown = (layout: "data-container-table" | "data-container-list") =>
+		root
+			.findByProps({ [layout]: true })
+			.findAll((node) => typeof node.type === "string")
+			.flatMap((node) => node.props["data-container-row"] ?? []);
+	const both = (query: SearchQuery) => {
+		expect(shown("data-container-table")).toEqual(expected(query));
+		expect(shown("data-container-list")).toEqual(expected(query));
+		return shown("data-container-list");
+	};
+	const header = (index: number) =>
+		act(() =>
+			root.findByType("thead").findAllByType("button")[index].props.onClick({}),
+		);
+	const name = (key: string) => key.replace("dock:container:", "");
+
+	expect(both({}).map(name)).toEqual(["bazarr", "plex", "radarr", "sonarr"]);
+	act(() =>
+		root.findByProps({ "data-container-filter": "attention" }).props.onClick(),
+	);
+	const attention = {
+		field: "condition",
+		op: "eq",
+		value: "attention",
+	} as const;
+	expect(both({ filters: [attention] }).map(name)).toEqual(["radarr"]);
+	act(() =>
+		root.findByProps({ "data-container-filter": "all" }).props.onClick(),
+	);
+	// CPU: numbers sort as numbers, and a container nobody measured goes last both ways.
+	header(3);
+	const sorted = root.findByType("thead").findAllByType("th")[3];
+	const direction = sorted.props["aria-sort"] === "ascending" ? "asc" : "desc";
+	const cpu = (way: "asc" | "desc") => ({ field: "cpu", direction: way });
+	expect(
+		both({ sort: cpu(direction) })
+			.map(name)
+			.at(-1),
+	).toBe("bazarr");
+	header(3);
+	const other = direction === "asc" ? "desc" : "asc";
+	expect(both({ sort: cpu(other) }).map(name)).toEqual(
+		other === "asc"
+			? ["sonarr", "plex", "radarr", "bazarr"]
+			: ["radarr", "plex", "sonarr", "bazarr"],
+	);
+	const search = root.findByProps({ id: "container-filter" });
+	act(() => search.props.onChange({ target: { value: "example 8" } }));
+	expect(
+		both({ search: "example 8", sort: cpu(other) })
+			.map(name)
+			.sort(),
+	).toEqual(["radarr", "sonarr"]);
 });
 
 it("keeps read-only access visible without inventing host metrics or stack groups", () => {
@@ -375,8 +481,8 @@ it("routes linked container rows at both desktop and mobile layouts while keepin
 	const desktop = tree.root.findByProps({ "data-container-table": true });
 	const mobile = tree.root.findByProps({ "data-container-list": true });
 	const expectedLinked = [
-		["sonarr", "services", "sonarr — Open Services"],
-		["radarr", "services", "radarr — Open Services"],
+		["sonarr", "services", "sonarr — Open Apps"],
+		["radarr", "services", "radarr — Open Apps"],
 		["sabnzbd", "downloads", "sabnzbd — Open Downloads"],
 		["jellyfin", "media", "jellyfin — Open Media"],
 	] as const;

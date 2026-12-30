@@ -50,6 +50,7 @@ import {
 	auditAction,
 	checkApproval,
 	claimAction,
+	previewSeenAt,
 	proposeAction,
 	recordRunningStep,
 	settleAction,
@@ -88,8 +89,8 @@ export const provisionRouteInputSchema = z.strictObject({
 	revision: z.string().regex(/^[0-9a-f]{64}$/),
 });
 /**
- * What a proposal stores. The assistant's proposals also carry the server's own preview, because
- * the owner approves them from the review list instead of the route form.
+ * What a proposal stores: also what the server itself read for it, which the review list shows.
+ * Plans filed from the form before that was kept have none.
  */
 const storedRouteSchema = provisionRouteInputSchema.extend({
 	shown: z
@@ -907,10 +908,10 @@ export async function proposePrivateRoute(
 		if (!preview.canApply)
 			throw new ActionFailure(409, preview.reason ?? "Route cannot be applied");
 		const { fqdn: name, recordIp, upstream, dns, proxy } = preview;
-		const stored =
-			actor === "ui"
-				? input
-				: { ...input, shown: { name, recordIp, upstream, dns, proxy } };
+		const stored = {
+			...input,
+			shown: { name, recordIp, upstream, dns, proxy },
+		};
 		const job = proposeAction(plan(stored, d, inspection, actor));
 		// The action registry records the assistant's own calls.
 		if (actor === "ui") auditAction(actor, PRIVATE_ROUTE_ACTION, "ok", job.id);
@@ -919,6 +920,25 @@ export async function proposePrivateRoute(
 		if (actor === "ui") auditAction(actor, PRIVATE_ROUTE_ACTION, "denied");
 		throw error;
 	}
+}
+
+/**
+ * What the plan's stored preview found in place, for its approval card. It contacts nothing;
+ * approval checks the providers again. Null when the route only creates.
+ */
+export function routeInForce(raw: unknown, proposedAt?: Date) {
+	const { shown } = parse(storedRouteSchema, raw);
+	const seenAt = previewSeenAt(proposedAt);
+	if (!shown) throw new ActionFailure(409, "The plan holds no preview");
+	const { dns, proxy, recordIp, upstream } = shown;
+	if (dns !== "matching" && proxy !== "matching") return null;
+	const found = (state: string, value: string) =>
+		state === "matching" ? `${value}, as planned` : "None";
+	return {
+		addressRecord: found(dns, recordIp),
+		...(proxy !== "off" && { proxyHost: found(proxy, upstream) }),
+		seenAt,
+	};
 }
 
 function refuse(): never {

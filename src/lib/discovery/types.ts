@@ -296,6 +296,8 @@ export interface RunDiscoveryOptions {
 	budget?: Partial<DiscoveryBudget>;
 	/** Defaults to {@link discoveryPorts}. */
 	ports?: readonly number[];
+	/** Stop at liveness and direct device descriptions. No service checks, leads or DNS lookups. */
+	devicesOnly?: boolean;
 	/** Asked first, before the sweep; its going quiet is the intrusion-prevention signal. */
 	gateway?: string;
 	/** Configured DNS servers; only those inside the scope are queried, on port 53. */

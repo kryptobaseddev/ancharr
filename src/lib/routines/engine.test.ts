@@ -143,6 +143,7 @@ it("says that storage is degraded before any run and with the check turned off",
 
 it("reports inventory-only degraded drive and host status without providers and clears on recovery", async () => {
 	const { engine, call } = await setup();
+	turnOffLooks(engine);
 	const clear = { status: "clear", headline: "All clear", storage: [] };
 	const degradedFor = (name: string) => ({
 		status: "attention",
@@ -556,6 +557,50 @@ it("keeps agent reads side-effect free and leaves running routines to signed-in 
 	expect(engine.listRuns()[0]).toMatchObject({ trigger: "manual" });
 });
 
+/** A local run starts none of the checks that look at the network, so they are not expected here. */
+function turnOffLooks(engine: Awaited<ReturnType<typeof setup>>["engine"]) {
+	for (const id of [
+		"device-check",
+		"network-scan",
+		"knowledge-upkeep",
+	] as const)
+		engine.configureRoutine(id, { enabled: false });
+}
+
+it("never says all clear while an open note stands beside enabled checks that did not run", async () => {
+	const { engine, saveReading } = await setup();
+	// Checked two days ago without a schedule: that is one note, and nothing is wrong.
+	saveReading("nas", "ugreen", {
+		...volume(40),
+		checkedAt: new Date(Date.now() - 48 * 3_600_000).toISOString(),
+	});
+	await engine.runRoutines(["stale-checks"], "manual");
+	expect(engine.listFindings()).toMatchObject([{ severity: "info" }]);
+	const briefing = engine.readBriefing();
+	expect(briefing.headline).not.toMatch(/all clear/i);
+	expect(briefing.status).toBe("unchecked");
+	expect(briefing.notChecked?.map(({ id }) => id)).toEqual(
+		expect.arrayContaining(["connection-health", "storage-capacity"]),
+	);
+	expect(briefing.notChecked?.map(({ id }) => id)).not.toContain(
+		"stale-checks",
+	);
+
+	// All of them ran, but the note is still open: that is not all clear either.
+	turnOffLooks(engine);
+	await engine.runRoutines("all", "manual");
+	expect(engine.readBriefing()).toMatchObject({
+		status: "attention",
+		headline: "1 note to read",
+		notChecked: [],
+	});
+	engine.configureRoutine("stale-checks", { enabled: false });
+	expect(engine.readBriefing()).toMatchObject({
+		status: "clear",
+		headline: "All clear",
+	});
+});
+
 it("does not claim the hub is healthy before anything real has been checked", async () => {
 	const { engine, tools, saveReading } = await setup();
 	expect(engine.readBriefing()).toMatchObject({
@@ -568,6 +613,12 @@ it("does not claim the hub is healthy before anything real has been checked", as
 	expect(empty.status).toBe("unchecked");
 
 	saveReading("nas", "ugreen", volume(40));
+	// The checks that look at the network are on, and none of them ever ran.
+	expect(engine.readBriefing()).toMatchObject({
+		status: "unchecked",
+		headline: "No problems found, but 3 checks have no current result",
+	});
+	turnOffLooks(engine);
 	expect(engine.readBriefing().status).toBe("clear");
 });
 
@@ -578,8 +629,46 @@ it("waits for a first run before calling a hub with readings clear", async () =>
 		status: "unchecked",
 		headline: "Routines have not run yet",
 	});
+	turnOffLooks(engine);
 	await engine.runRoutines("all", "manual");
 	expect(engine.readBriefing()).toMatchObject({ status: "clear" });
+
+	// One of them failed: what it would have found is not known.
+	const { findRoutine } = await import("./catalog");
+	const health = findRoutine("connection-health");
+	if (!health) throw new Error("Expected the routine");
+	vi.spyOn(health, "evaluate").mockImplementationOnce(() => {
+		throw new Error("synthetic");
+	});
+	vi.spyOn(console, "error").mockImplementation(() => undefined);
+	await engine.runRoutines(["connection-health"], "manual");
+	expect(engine.readBriefing()).toMatchObject({
+		status: "attention",
+		notChecked: [
+			{
+				id: "connection-health",
+				title: "Connection health",
+				why: "It could not finish the last time.",
+			},
+		],
+	});
+	await engine.runRoutines("all", "manual");
+	expect(engine.readBriefing()).toMatchObject({ status: "clear" });
+
+	// Two days later the same results say nothing about now.
+	const later = engine.readBriefing(new Date(Date.now() + 48 * 3_600_000));
+	expect(later.status).toBe("unchecked");
+	expect(later.notChecked?.length).toBeGreaterThan(5);
+	// A look that settled every network finding is no proof that the full scan ran.
+	engine.configureRoutine("network-scan", { enabled: true });
+	engine.settleFindings(
+		[{ routine: "network-scan", findings: [] }],
+		"scheduled",
+		new Date(),
+	);
+	expect(engine.readBriefing().notChecked).toMatchObject([
+		{ id: "network-scan" },
+	]);
 });
 
 it("keeps every other check running and says why when knowledge cannot be opened", async () => {
@@ -768,4 +857,443 @@ it.each([
 	expect(open().map(({ title }) => title)).not.toContain(failure);
 	expect(open().map(({ title }) => title)).toContain(full.title);
 	expect(await failed()).toEqual([]);
+});
+
+it("supports admin-only create, edit, enable, disable, single-check run, and delete with member 403 enforcement", async () => {
+	const { call, saveReading } = await setup();
+	saveReading("docker-1", "docker", {
+		ok: true,
+		checkedAt: new Date().toISOString(),
+		detail: "ok",
+		items: [
+			{ id: "c1", name: "plex", kind: "container", status: "exited (1)" },
+			{ id: "c2", name: "sonarr", kind: "container", status: "running" },
+		],
+	});
+
+	// Create
+	const created = await call("POST", "admin", {
+		action: "save-check",
+		check: {
+			title: "Plex stopped",
+			severity: "warning",
+			enabled: true,
+			match: { driver: "docker", kind: "container", name: "plex" },
+			when: { field: "status", op: "not-equals", value: "running" },
+		},
+	});
+	expect(created.status).toBe(200);
+	const checkId = created.body.check.id as string;
+
+	// Member cannot edit, toggle, run, or delete
+	for (const payload of [
+		{
+			action: "save-check",
+			id: checkId,
+			check: {
+				title: "Member attempt",
+				severity: "info",
+				enabled: true,
+				match: { driver: "docker" },
+				when: { field: "status", op: "equals", value: "running" },
+			},
+		},
+		{ action: "set-check-enabled", id: checkId, enabled: false },
+		{ action: "run-check", id: checkId },
+		{ action: "delete-check", id: checkId },
+	]) {
+		expect((await call("POST", "member", payload)).status).toBe(403);
+	}
+
+	// Single-check run opens finding and records run history
+	const ran = await call("POST", "admin", { action: "run-check", id: checkId });
+	expect(ran.status).toBe(200);
+	expect(ran.body).toMatchObject({ found: 1, opened: 1, resolved: 0 });
+	const afterRun = await call("GET", "member");
+	expect(afterRun.body.canManage).toBe(false);
+	expect(afterRun.body.checks[0]).toMatchObject({
+		id: checkId,
+		title: "Plex stopped",
+		open: 1,
+		prerequisite: { label: "Docker connector", available: true },
+	});
+	expect(afterRun.body.runs[0]).toMatchObject({
+		routine: "custom",
+		trigger: "manual",
+		found: 1,
+		opened: 1,
+		ok: true,
+	});
+
+	// Edit updates rule & severity cleanly
+	const edited = await call("POST", "admin", {
+		action: "save-check",
+		id: checkId,
+		check: {
+			title: "Plex container critical",
+			severity: "critical",
+			enabled: true,
+			match: { driver: "docker", kind: "container", name: "plex" },
+			when: { field: "status", op: "not-equals", value: "running" },
+		},
+	});
+	expect(edited.status).toBe(200);
+	expect(edited.body.check).toMatchObject({
+		id: checkId,
+		title: "Plex container critical",
+		severity: "critical",
+	});
+	const rerun = await call("POST", "admin", {
+		action: "run-check",
+		id: checkId,
+	});
+	expect(rerun.status).toBe(200);
+	expect(rerun.body.briefing.findings[0]).toMatchObject({
+		severity: "critical",
+		title: "Plex container critical: plex",
+	});
+
+	// Disable resolves open findings immediately and blocks running until re-enabled
+	const disabled = await call("POST", "admin", {
+		action: "set-check-enabled",
+		id: checkId,
+		enabled: false,
+	});
+	expect(disabled.status).toBe(200);
+	expect(disabled.body.check.enabled).toBe(false);
+	expect((await call("GET", "member")).body.briefing.findings).toEqual([]);
+	const blockedDisabled = await call("POST", "admin", {
+		action: "run-check",
+		id: checkId,
+	});
+	expect(blockedDisabled.status).toBe(409);
+	expect(blockedDisabled.body.error).toContain("turned off");
+
+	// Re-enable and run again
+	const enabled = await call("POST", "admin", {
+		action: "set-check-enabled",
+		id: checkId,
+		enabled: true,
+	});
+	expect(enabled.status).toBe(200);
+	expect(enabled.body.check.enabled).toBe(true);
+	expect(
+		(await call("POST", "admin", { action: "run-check", id: checkId })).body
+			.opened,
+	).toBe(1);
+
+	// Delete removes check and resolves findings
+	expect(
+		(await call("POST", "admin", { action: "delete-check", id: checkId }))
+			.status,
+	).toBe(200);
+	const finalState = await call("GET", "admin");
+	expect(finalState.body.checks).toEqual([]);
+	expect(finalState.body.briefing.findings).toEqual([]);
+});
+
+it("states integration prerequisites and fails closed when Home Assistant or Docker is unavailable, while deterministic built-ins stay available", async () => {
+	const { call, db, schema, saveReading } = await setup();
+
+	// Without AI or smart-home hub, deterministic built-ins with local state stay available and runnable.
+	const initial = await call("GET", "admin");
+	const hygiene = initial.body.routines.find(
+		(r: { id: string }) => r.id === "inventory-hygiene",
+	);
+	const approvals = initial.body.routines.find(
+		(r: { id: string }) => r.id === "pending-approvals",
+	);
+	const drift = initial.body.routines.find(
+		(r: { id: string }) => r.id === "inventory-drift",
+	);
+	expect(hygiene.prerequisite).toBeUndefined();
+	expect(approvals.prerequisite).toBeUndefined();
+	expect(drift.prerequisite).toMatchObject({
+		label: "Docker connector",
+		available: false,
+	});
+
+	// Deterministic local built-in runs without AI or smart-home hub.
+	expect(
+		(
+			await call("POST", "admin", {
+				action: "run",
+				ids: ["inventory-hygiene"],
+			})
+		).status,
+	).toBe(200);
+
+	// Integration-dependent built-in fails closed when Docker is unavailable.
+	const driftBlocked = await call("POST", "admin", {
+		action: "run",
+		ids: ["inventory-drift"],
+	});
+	expect(driftBlocked.status).toBe(409);
+	expect(driftBlocked.body.error).toContain("Docker");
+	expect(driftBlocked.body.prerequisite).toMatchObject({
+		label: "Docker connector",
+		available: false,
+	});
+
+	// Create a Home Assistant scene check while Home Assistant is not connected.
+	const haCheck = await call("POST", "admin", {
+		action: "save-check",
+		check: {
+			title: "Evening scene ready",
+			severity: "warning",
+			enabled: true,
+			match: { driver: "home-assistant", kind: "scene" },
+			when: { field: "status", op: "not-equals", value: "available" },
+		},
+	});
+	expect(haCheck.status).toBe(200);
+	const haId = haCheck.body.check.id as string;
+
+	const beforeHa = await call("GET", "admin");
+	expect(beforeHa.body.checks[0].prerequisite).toMatchObject({
+		label: "Home Assistant connection",
+		available: false,
+	});
+
+	// Both single-check run and custom-group run fail closed when Home Assistant is missing.
+	const haBlockedSingle = await call("POST", "admin", {
+		action: "run-check",
+		id: haId,
+	});
+	expect(haBlockedSingle.status).toBe(409);
+	expect(haBlockedSingle.body.error).toContain("Home Assistant");
+	const haBlockedGroup = await call("POST", "admin", {
+		action: "run",
+		ids: ["custom"],
+	});
+	expect(haBlockedGroup.status).toBe(409);
+	expect(haBlockedGroup.body.error).toContain("Home Assistant");
+
+	// Room check also fails closed if Home Assistant is connected with failed reading or without rooms.
+	db.insert(schema.providers)
+		.values({
+			id: "ha-1",
+			kind: "home-assistant",
+			driver: "home-assistant",
+			name: "Home Assistant",
+			baseUrl: "https://ha.example.test",
+			configJson: JSON.stringify({
+				homeRooms: false,
+				reading: {
+					ok: true,
+					checkedAt: new Date().toISOString(),
+					detail: "ok",
+					items: [
+						{
+							id: "scene.evening",
+							name: "Evening",
+							kind: "scene",
+							status: "unavailable",
+						},
+					],
+				},
+			}),
+		})
+		.run();
+	const roomCheck = await call("POST", "admin", {
+		action: "save-check",
+		check: {
+			title: "Kitchen room offline",
+			severity: "info",
+			enabled: true,
+			match: { kind: "room" },
+			when: { field: "status", op: "equals", value: "offline" },
+		},
+	});
+	const roomRun = await call("POST", "admin", {
+		action: "run-check",
+		id: roomCheck.body.check.id,
+	});
+	expect(roomRun.status).toBe(409);
+	expect(roomRun.body.error).toContain("room readings are disabled");
+
+	// Once Home Assistant has a valid reading, the scene check runs deterministically over saved state.
+	const haRan = await call("POST", "admin", { action: "run-check", id: haId });
+	expect(haRan.status).toBe(200);
+	expect(haRan.body).toMatchObject({ found: 1, opened: 1 });
+	expect(haRan.body.briefing.findings[0]).toMatchObject({
+		title: "Evening scene ready: Evening",
+	});
+
+	// And once Docker has a healthy reading, inventory-drift prerequisite becomes available and runs.
+	saveReading("docker-1", "docker", {
+		ok: true,
+		checkedAt: new Date().toISOString(),
+		detail: "ok",
+		items: [{ id: "c1", name: "plex", kind: "container", status: "running" }],
+	});
+	const driftReady = await call("POST", "admin", {
+		action: "run",
+		ids: ["inventory-drift"],
+	});
+	expect(driftReady.status).toBe(200);
+});
+
+it("skips unavailable custom checks without settling or resolving their prior findings during bulk and scheduled runs", async () => {
+	const { call, engine, saveReading } = await setup();
+	const t0 = new Date("2026-06-01T12:00:00.000Z");
+	const t1 = new Date("2026-06-01T12:20:00.000Z");
+	const t2 = new Date("2026-06-01T12:40:00.000Z");
+	const t3 = new Date("2026-06-01T13:00:00.000Z");
+
+	// Start with both Docker and Home Assistant healthy, each producing one finding.
+	saveReading("docker-1", "docker", {
+		ok: true,
+		checkedAt: t0.toISOString(),
+		detail: "ok",
+		items: [
+			{ id: "c1", name: "plex", kind: "container", status: "exited (1)" },
+			{ id: "c2", name: "bazarr", kind: "container", status: "running" },
+		],
+	});
+	saveReading("ha-1", "home-assistant", {
+		ok: true,
+		checkedAt: t0.toISOString(),
+		detail: "ok",
+		items: [
+			{
+				id: "scene.evening",
+				name: "Evening",
+				kind: "scene",
+				status: "unavailable",
+			},
+		],
+	});
+
+	const dockerCheck = await call("POST", "admin", {
+		action: "save-check",
+		check: {
+			title: "Stopped container",
+			severity: "warning",
+			enabled: true,
+			match: { driver: "docker", kind: "container" },
+			when: { field: "status", op: "not-equals", value: "running" },
+		},
+	});
+	const haCheck = await call("POST", "admin", {
+		action: "save-check",
+		check: {
+			title: "Evening scene ready",
+			severity: "warning",
+			enabled: true,
+			match: { driver: "home-assistant", kind: "scene" },
+			when: { field: "status", op: "not-equals", value: "available" },
+		},
+	});
+	const dockerCheckId = dockerCheck.body.check.id as string;
+	const haCheckId = haCheck.body.check.id as string;
+
+	await engine.runRoutines(["custom"], "manual", t0);
+	const initialHaFinding = engine
+		.listFindings()
+		.find((f) => f.fingerprint === `custom:${haCheckId}:scene.evening`);
+	expect(initialHaFinding).toMatchObject({
+		status: "open",
+		lastSeen: t0.toISOString(),
+	});
+	expect(
+		engine
+			.listFindings()
+			.find((f) => f.fingerprint === `custom:${dockerCheckId}:c1`),
+	).toMatchObject({ status: "open" });
+
+	// Home Assistant becomes unavailable (ok: false) while Docker changes (plex recovers, bazarr stops).
+	saveReading("ha-1", "home-assistant", {
+		ok: false,
+		checkedAt: t1.toISOString(),
+		detail: "Connection refused",
+		items: [],
+	});
+	saveReading("docker-1", "docker", {
+		ok: true,
+		checkedAt: t1.toISOString(),
+		detail: "ok",
+		items: [
+			{ id: "c1", name: "plex", kind: "container", status: "running" },
+			{ id: "c2", name: "bazarr", kind: "container", status: "exited (1)" },
+		],
+	});
+
+	// 1. Bulk POST /api/routines { action: "run", ids: ["custom"] } settles Docker only and preserves HA.
+	const mixedBulk = await call("POST", "admin", {
+		action: "run",
+		ids: ["custom"],
+	});
+	expect(mixedBulk.status).toBe(200);
+	expect(mixedBulk.body).toMatchObject({ found: 1, opened: 1, resolved: 1 });
+
+	const afterMixed = engine.listFindings();
+	expect(afterMixed.map((f) => f.fingerprint).sort()).toEqual(
+		[`custom:${dockerCheckId}:c2`, `custom:${haCheckId}:scene.evening`].sort(),
+	);
+	// Unavailable HA check finding was neither resolved nor re-stamped.
+	expect(
+		afterMixed.find(
+			(f) => f.fingerprint === `custom:${haCheckId}:scene.evening`,
+		),
+	).toEqual(initialHaFinding);
+
+	// 2. Scheduled bulk pass also skips unavailable HA check without settling or resolving its finding.
+	const scheduledPass = await engine.runRoutines(["custom"], "scheduled", t1);
+	expect(scheduledPass).toMatchObject({ found: 1, opened: 0, resolved: 0 });
+	expect(
+		engine
+			.listFindings()
+			.find((f) => f.fingerprint === `custom:${haCheckId}:scene.evening`),
+	).toEqual(initialHaFinding);
+
+	// 3. When all enabled custom checks become unavailable, bulk/scheduled pass skips custom completely.
+	saveReading("docker-1", "docker", {
+		ok: false,
+		checkedAt: t2.toISOString(),
+		detail: "Docker unreachable",
+		items: [],
+	});
+	const runsBeforeAllDown = engine.listRuns().length;
+	const allDownPass = await engine.runRoutines(["custom"], "scheduled", t2);
+	expect(allDownPass.ran).not.toContain("custom");
+	expect(allDownPass).toMatchObject({ found: 0, opened: 0, resolved: 0 });
+	expect(engine.listRuns()).toHaveLength(runsBeforeAllDown);
+	expect(
+		engine
+			.listFindings()
+			.filter((f) => f.routine === "custom")
+			.map((f) => f.fingerprint)
+			.sort(),
+	).toEqual(
+		[`custom:${dockerCheckId}:c2`, `custom:${haCheckId}:scene.evening`].sort(),
+	);
+
+	// 4. Once Home Assistant recovers and reports the scene available, the HA finding resolves cleanly.
+	saveReading("ha-1", "home-assistant", {
+		ok: true,
+		checkedAt: t3.toISOString(),
+		detail: "ok",
+		items: [
+			{
+				id: "scene.evening",
+				name: "Evening",
+				kind: "scene",
+				status: "available",
+			},
+		],
+	});
+	const haRecovered = await call("POST", "admin", {
+		action: "run",
+		ids: ["custom"],
+	});
+	expect(haRecovered.status).toBe(200);
+	expect(haRecovered.body).toMatchObject({ found: 0, opened: 0, resolved: 1 });
+	// Docker is still unavailable, so its prior finding stays open while HA's resolved.
+	expect(
+		engine
+			.listFindings()
+			.filter((f) => f.routine === "custom")
+			.map((f) => f.fingerprint),
+	).toEqual([`custom:${dockerCheckId}:c2`]);
 });

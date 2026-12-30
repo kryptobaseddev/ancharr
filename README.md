@@ -6,14 +6,14 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 - **Living Homelab Knowledge Base (KB):** Stores your network topology, static IPs, NAS RAID pools, physical drive bays, Docker containers, `*arr` stack, safety caveats, and runbooks in one versioned knowledge base with history, sources and undo. An AI agent you connect can read the setup recorded there, so you do not have to explain it again.
 - **Authenticated MCP Server (`POST /mcp`):** Exposes `ancharr://kb/*` resources and typed homelab tools to Claude, Antigravity, Cursor, Codex, or custom agents over JSON-RPC, authenticated with revocable per-agent keys.
-- **Hub AI** uses TanStack AI to stream replies from local Ollama or an explicitly authorized remote provider. Hub AI applies small changes to Ancharr itself at once, each with an undo, and asks before anything else. Outside agents can read the inventory and propose changes for owner review.
+- **Hub AI** uses TanStack AI to stream replies from local Ollama or an explicitly authorized remote provider. In its chat, over MCP and in the CLI, every change is a plan that an admin approves in Ancharr. Two things work differently: an admin approves the start of a setup run, which then saves what it finds in Ancharr by itself, and background upkeep adds unconfirmed records without asking. Outside agents can read the inventory and propose changes for owner review.
 - **Inventory and provider checks** record approved devices and existing services as unverified KB entries. Admins can run read-only provider checks on demand or at an interval they pick; new connections of the types that seldom notify are checked from the start, most of them every hour. Admins can also create a private DNS and proxy route after reviewing an exact plan. Health-check plans remain previews, and Ancharr does not control transfers.
 
 ---
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.32.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.33.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -60,9 +60,10 @@ KB, action, AI, provider and push endpoints require a signed-in session cookie; 
 
 Ancharr organizes the workspace into a compact shell so every view stays reachable in at most two choices on desktop, tablet, and phone:
 
-- **Desktop and tablet rail (up to 7 primary groups):** **Overview** (with local subnavigation for **Routines**), **Infrastructure** (**Devices**, **Network**, **Containers**, **Services**), **Smart home**, **Media** (**Media**, **Downloads**, **Requests**), **Knowledge**, **Connections** (admin only), and **Hub AI** (admin or sample). Desktop remembers whether the rail is collapsed; tablet defaults to a compact icon rail with a keyboard-accessible overlay.
-- **Account and admin menu:** Open the avatar menu (sidebar footer on desktop/tablet, top toolbar on phone) for **Account** (passkeys, authenticator, sessions) and, for admins, **Admin settings** (people and scoped MCP keys).
-- **Phone bottom tabs:** Mirrors desktop with **Home**, **Devices**, **Media**, **Hub AI** (admin or sample only), and **More**. Local segments switch between **Overview/Routines**, **Devices/Network/Containers/Services**, and **Media/Downloads/Requests**, while **More** lists only the remaining distinct groups (**Smart home**, **Knowledge**, and for admins **Connections**).
+- **Desktop and tablet rail:** Search and Notifications, then **Overview**, **Systems** (**Devices**, **Network**, **Containers**, **Apps**), **Smart home**, **Media** (**Media**, **Downloads**, **Requests**), **Routines**, **Knowledge**, **Review**, **Connections** (admin only), and **Hub AI** (admin or sample). Desktop remembers whether the rail is collapsed; tablet defaults to an icon rail that says each name on focus and hover, with a keyboard-accessible overlay.
+- **Account and admin menu:** Open the avatar menu in the sidebar footer for **Account** (passkeys, authenticator, sessions) and, for admins, **Admin settings** (people and scoped MCP keys). On a phone both are under **More**.
+- **Phone bottom tabs:** **Home**, **Systems**, **Media**, **Routines**, and **More**, which lists search, notifications and every page without a tab of its own.
+- **Page header:** Every page has one header with its title on the left and its actions on the right, as icons on phones and tablets and with text on wide screens. The **Ask Ancharr** button is at the lower right.
 - **Role boundaries:** Signed-in **members** never see **Connections**, **Hub AI**, or **Admin settings** in desktop, mobile, or search navigation.
 
 ### Accounts and roles
@@ -96,11 +97,11 @@ Read-only connections cover nine hub areas (every driver maps to one area in `hu
 
 Three of them can also change something, each off until an administrator allows it for that connection and confirmed one at a time: approve or decline an Overseerr request, pause or resume a SABnzbd or NZBGet download, and turn on a Home Assistant scene.
 
-Two kinds of agent work with Ancharr, with different rights. Hub AI, in the chat of a signed-in administrator, applies small changes at once, each with an undo: Ancharr's own settings, and notes nobody has confirmed. What makes Ancharr watch less, and any change to another system, waits for an admin's approval. Outside agents (MCP and the CLI) can only read and propose. Both use one versioned action registry, whose tools fall into four groups:
+Two kinds of agent work with Ancharr, with different rights. Hub AI, in the chat of a signed-in administrator, proposes changes and asks for missing details in a form; each proposal is an exact plan that waits for an admin's approval, and a change to Ancharr's own settings can be undone afterwards. Outside agents (MCP and the CLI) can only read and propose. Both use one versioned action registry, whose tools fall into four groups:
 
-- **Read & status lookup (`read` or `propose` scope):** `hub_briefing`, `findings_list`, `finding_evidence`, `routines_list`, `checkups_list`, `checkup_read`, `hub_domain_status`, `connections_readings` (paged with `offset`, `limit`, `totalItems` and `nextOffset`), `kb_get_context_pack`, `kb_revision`, `kb_search`, `kb_list_hosts`, `kb_list_services`, `kb_list_facts`, `onboard_device_plan`, `dns_list_records`, `proxy_list_routes`, `arr_list_services`, `overseerr_list_requests`, and `proposals_status` (answers only the proposal IDs you pass, scoped to the issuing MCP key or Hub AI surface). Saved readings always report their age and are never treated as live probes.
+- **Read & status lookup (`read` or `propose` scope):** `hub_briefing`, `hub_review`, `findings_list`, `finding_evidence`, `routines_list`, `checkups_list`, `checkup_read`, `hub_domain_status`, `connections_readings` (paged with `offset`, `limit`, `totalItems` and `nextOffset`), `kb_get_context_pack`, `kb_revision`, `kb_search`, `inventory_search` (the same fields, operators, ordering and paging as the Devices, Containers and Downloads pages and `GET /api/kb?format=search`, with `list` set to `inventory`, `containers` or `downloads`; paged with `offset`, `limit`, `totalItems` and `nextOffset`), `kb_list_hosts`, `kb_list_services`, `kb_list_facts`, `onboard_device_plan`, `dns_list_records`, `proxy_list_routes`, `arr_list_services`, `overseerr_list_requests`, and `proposals_status` (answers only the proposal IDs you pass, scoped to the issuing MCP key or Hub AI surface). Saved readings always report their age and are never treated as live probes.
 - **Proposal-only writes (`propose` scope):** `kb_record_fact`, `kb_add_device`, `kb_add_service`, `kb_set_network`, `custom_check_propose`, `routine_configure_propose`, `findings_acknowledge_propose`, `routines_run_propose`, and `overseerr_review_request`. Each returns a pending proposal ID that an admin must approve in **Hub AI** before any change takes effect.
-- **Hub AI only (never MCP or the CLI):** connections without their keys, connection checks and their schedule, notification choices, the setup guide, setup runs, its own notes and preferences, removals, knowledge imports, private routes and Tailscale tags. New connections that need no key, more frequent checks, routines turned on, new custom checks and unconfirmed notes apply at once. What makes Ancharr watch less, look elsewhere, remove or import records, or change another system waits for an admin's approval.
+- **Hub AI only (never MCP or the CLI):** connections without their keys, connection checks and their schedule, notification choices, the setup guide, setup runs, its own notes and preferences, removals, knowledge imports, private routes and Tailscale tags. Every change asked for in the chat waits for an admin's approval. For a setup run, that approval is for the start: the run then saves what it finds in Ancharr by itself.
 - **Human-only in Ancharr (never exposed to Hub AI, MCP, or the CLI):** first-run setup, entering credentials, user and role management, issuing/revoking MCP keys, AI provider and BYOK key settings, and approving proposals.
 
 ### Set up your network
@@ -133,7 +134,7 @@ Three routines keep the records true, only inside the networks you approved. You
 
 For a service known only by a name behind a proxy, without a saved connection, Ancharr watches the proxy, not the app.
 
-**Whole-home checkup** (only when an administrator starts one, under **Routines**) runs the local checks over what is already saved and keeps the result under its date. It lists up to 200 findings, the most severe first, each with its evidence, how sure it is and a next step for you to review, and counts the rest. It also names each source that was out of date, unavailable or not covered. It contacts no device and changes nothing on your network. Hub AI can open earlier checkups again, but cannot start one.
+**Whole-home checkup** (only when an administrator starts one, under **Review**) runs the local checks over what is already saved and keeps the result under its date. It lists up to 200 findings, the most severe first, each with its evidence, how sure it is and a next step for you to review, and counts the rest. It also names each source that was out of date, unavailable or not covered. It contacts no device and changes nothing on your network. Hub AI can open earlier checkups again, but cannot start one.
 
 Entries you confirmed are not overwritten; Ancharr asks you. A model only explains what changed, within a daily token limit you set (20,000 by default).
 
@@ -375,7 +376,7 @@ Built-in routines, evidence inspection, and quick manual actions work locally wi
 
 ### Review changes
 
-In **Hub AI**, refresh activity and expand a pending proposal to review its actor, target and exact input. **Approve and apply** authorizes that plan, usually for five minutes from creation; knowledge changes that Ancharr's own setup holds back for you wait up to seven days. Changed targets or expired plans require a new proposal. After **Reject**, assistants and MCP clients cannot propose exactly the same again for a day; what an administrator asks for in the Hub AI chat is not held back. The hub records outcomes and steps in SQLite. AI and MCP clients cannot approve their own requests.
+In **Hub AI**, refresh activity and expand a pending proposal to review its actor, target and exact input. **Approve and apply** authorizes that plan, for 30 minutes from creation for most of what Hub AI proposes in its chat, and usually five minutes for anything else; knowledge changes that Ancharr's own setup holds back for you wait up to seven days. Changed targets or expired plans require a new proposal. After **Reject**, assistants and MCP clients cannot propose exactly the same again for a day; what an administrator asks for in the Hub AI chat is not held back. The hub records outcomes and steps in SQLite. AI and MCP clients cannot approve their own requests.
 
 ### Transfer a knowledge base
 

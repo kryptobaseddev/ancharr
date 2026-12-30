@@ -272,6 +272,40 @@ const synologyFailed: Provider = {
 	},
 };
 
+it("keeps a Homebridge address distinct from NAS and compute readings", () => {
+	const model = deriveDeviceDetailModel({
+		host: {
+			id: "bridge",
+			name: "Lights",
+			role: "Homebridge",
+			ip: "192.0.2.61",
+			url: "https://lights.lab.example",
+		},
+		inventory: {},
+		sample: false,
+		providers: [
+			synologyFresh,
+			{
+				...synologyFresh,
+				driver: "docker",
+				reading: {
+					ok: true,
+					checkedAt: at(1),
+					detail: "",
+					items: [],
+					vitals: { cpu: 45 },
+				},
+			},
+		],
+		now,
+	});
+	expect(model.matchedNasProviders).toEqual([]);
+	expect(model.hasStorage).toBe(false);
+	expect(model.connector).toBeUndefined();
+	expect(model.vitals).toBeUndefined();
+	expect(model.variant).toBe("direct");
+});
+
 it("shows processor, memory and temperature only from a connection at the device's own address", () => {
 	const host = {
 		id: "box",
@@ -540,7 +574,6 @@ describe("device detail hash helpers", () => {
 		);
 		expect(synoFromWizard).toContain('data-device-return="overview"');
 		expect(synoFromWizard).toContain('aria-label="Back to home lab"');
-		expect(synoFromWizard).toContain("<span>Home lab</span>");
 
 		const directFromWizard = renderToStaticMarkup(
 			<DeviceDetail
@@ -1123,7 +1156,7 @@ describe("a device shows only what fits it", () => {
 	it("calls only a storage problem a storage problem", () => {
 		const html = page({ role: "Printer", status: "offline" });
 		expect(html).toContain('data-device-state="warning"');
-		expect(html).toContain('class="hub-status warn">offline<');
+		expect(html).toMatch(/class="hub-status warn[^"]*">offline</);
 		expect(html).not.toMatch(/storage/i);
 	});
 });

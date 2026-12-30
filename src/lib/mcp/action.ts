@@ -52,6 +52,12 @@ export interface Action {
 		owner: OwnerInput & { acting: ActingOwner },
 		deps?: ActionDeps,
 	) => Promise<Job>;
+	/**
+	 * What a waiting plan would replace, read now for its approval card, when the plan cannot say
+	 * or says it in a shape nobody reads. Null when it replaces nothing; throws when it cannot tell.
+	 * A plan for another system answers from its stored preview, which is as old as the plan.
+	 */
+	inForce?: (input: unknown, proposedAt?: Date) => unknown;
 	/** For Ancharr's built-in assistant and the owner. Never an MCP tool, whatever a key's scope. */
 	hubOnly?: boolean;
 	/** Signed-in admin UI only: never an AI tool, MCP tool or machine-key action. */

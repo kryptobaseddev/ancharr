@@ -5,14 +5,14 @@ import {
 } from "@tanstack/react-hotkeys";
 /** Workspace shortcuts with registration-driven help and typing-safe defaults. */
 export function WorkspaceHotkeys({
-	canAddDevice,
+	addLabel,
 	onSearch,
-	onAddDevice,
+	onAdd,
 	onHelp,
 }: {
-	canAddDevice: boolean;
+	addLabel?: string;
 	onSearch: () => void;
-	onAddDevice: () => void;
+	onAdd: () => void;
 	onHelp: () => void;
 }) {
 	useHotkey("Alt+K", onSearch, {
@@ -20,11 +20,11 @@ export function WorkspaceHotkeys({
 		requireReset: true,
 		meta: { name: "Search dashboard", group: "Workspace" },
 	});
-	useHotkey("Alt+Shift+A", onAddDevice, {
-		enabled: canAddDevice,
+	useHotkey("Alt+Shift+A", onAdd, {
+		enabled: !!addLabel,
 		ignoreInputs: true,
 		requireReset: true,
-		meta: { name: "Add device", group: "Workspace" },
+		meta: { name: addLabel, group: "Workspace" },
 	});
 	useHotkey("Alt+/", onHelp, {
 		ignoreInputs: true,
@@ -43,15 +43,17 @@ export function ShortcutHelp() {
 			<h3 className="text-sm font-medium">Keyboard shortcuts</h3>
 			<p className="hub-caption mt-2">Shortcuts are off while you type.</p>
 			<ul className="mt-3 space-y-2">
-				{hotkeys.map((registration) => (
-					<li
-						className="flex flex-wrap items-center justify-between gap-2 text-sm"
-						key={registration.id}
-					>
-						<span>{registration.options.meta?.name}</span>
-						<kbd>{formatForDisplay(registration.hotkey)}</kbd>
-					</li>
-				))}
+				{hotkeys
+					.filter((registration) => registration.options.meta?.name)
+					.map((registration) => (
+						<li
+							className="flex flex-wrap items-center justify-between gap-2 text-sm"
+							key={registration.id}
+						>
+							<span>{registration.options.meta?.name}</span>
+							<kbd>{formatForDisplay(registration.hotkey)}</kbd>
+						</li>
+					))}
 			</ul>
 		</section>
 	);

@@ -430,7 +430,7 @@ it("keeps finding text out of the push controls and preserves an empty activity 
 	const empty = renderToStaticMarkup(
 		view({ model: { data: data({ findings: [] }), failed: false } }),
 	);
-	expect(empty).toContain("Nothing needs you right now");
+	expect(empty).toContain("No finding is open.");
 	expect(empty).not.toContain('aria-label="Open findings"');
 });
 

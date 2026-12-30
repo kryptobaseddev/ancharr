@@ -14,15 +14,18 @@ import {
 	Pause,
 	Play,
 	RefreshCw,
+	Search,
 	Trash2,
 	X,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import {
 	driverLabels,
 	type Provider,
 	type Reading,
 } from "#/lib/adapters/providers";
+import { searchLimits, searchRows } from "#/lib/inventory-search";
+import { useMediaQuery } from "#/lib/media-query";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import { sampleDownloads } from "#/lib/routines/sample";
@@ -39,17 +42,23 @@ import {
 	collectQueueHistory,
 	collectStreams,
 	type DownloadOperation,
+	type DownloadQueueRow,
+	downloadQueueRow,
+	downloadSearch,
 	downloadsControlQueryKey,
 	downloadsControlQueryRoot,
 	extractDownloadTransferId,
 	type MediaReadingEntry,
 	type MediaSourceStatus,
 	type TransferEntry,
+	type TransferState,
 	transferControlCapability,
 	transferPath,
+	transferStates,
 } from "./media-model";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Switch } from "./ui/switch";
 
 export interface MediaConnectionsModel {
@@ -104,6 +113,179 @@ function transferMeterColor(entry: TransferEntry): string {
 		return "var(--ancharr-warning)";
 	if (entry.transferState === "queued") return "var(--ancharr-purple)";
 	return "var(--ancharr-blue)";
+}
+
+/** Phones and tablets list a queue as cards: its five columns need the width of a desktop. */
+const COMPACT_QUEUE = "(max-width: 1023.98px)";
+/** A queue longer than this gets search and state filters. A shorter one is read at a glance. */
+const QUEUE_SEARCH_FROM = 8;
+
+const stateLabels: Record<TransferState, string> = {
+	active: "Active",
+	paused: "Paused",
+	queued: "Queued",
+	warning: "Needs attention",
+	unknown: "Other",
+};
+
+/** Search and state filters of a long queue. The live and the sample queue both go through here. */
+function useQueueSearch(rows: DownloadQueueRow[]) {
+	const [search, setSearch] = useState("");
+	const [state, setState] = useState<TransferState | "all">("all");
+	const inputId = useId();
+	if (rows.length <= QUEUE_SEARCH_FROM)
+		return { shown: (_id: string) => true, controls: null, none: null };
+	const found = searchRows(downloadSearch, rows, {
+		search,
+		filters:
+			state === "all" ? [] : [{ field: "state", op: "eq", value: state }],
+	}).rows;
+	const ids = new Set(found.map(({ id }) => id));
+	const present = transferStates.filter((value) =>
+		rows.some((row) => row.state === value),
+	);
+	return {
+		shown: (id: string) => ids.has(id),
+		controls: (
+			<div data-queue-search className="mb-3 space-y-2">
+				<div className="flex flex-wrap items-center gap-2">
+					<label
+						htmlFor={inputId}
+						className="relative block min-w-0 flex-1 basis-60"
+					>
+						<span className="sr-only">Search downloads</span>
+						<Search
+							aria-hidden
+							className="pointer-events-none absolute top-3.5 left-3 size-4 text-muted-foreground"
+						/>
+						<Input
+							id={inputId}
+							type="search"
+							value={search}
+							onChange={(event) => setSearch(event.target.value)}
+							maxLength={searchLimits.text}
+							placeholder="Search by title, source or status"
+							autoComplete="off"
+							className="h-11 pl-9"
+						/>
+					</label>
+					<fieldset className="flex flex-wrap gap-1">
+						<legend className="sr-only">Filter by state</legend>
+						{(["all", ...present] as const).map((value) => (
+							<button
+								key={value}
+								type="button"
+								aria-pressed={state === value}
+								data-queue-state={value}
+								className="min-h-11 min-w-11 rounded-md border px-3 text-sm aria-pressed:border-primary aria-pressed:text-primary"
+								onClick={() => setState(value)}
+							>
+								{value === "all" ? "All" : stateLabels[value]}
+							</button>
+						))}
+					</fieldset>
+				</div>
+				<output className="hub-caption block" aria-live="polite">
+					Showing {found.length} of {rows.length}
+				</output>
+			</div>
+		),
+		none: found.length ? null : (
+			<div className="flex flex-wrap items-center gap-3 py-2">
+				<p className="hub-caption">No downloads match this search.</p>
+				<button
+					type="button"
+					className="hub-link"
+					onClick={() => {
+						setSearch("");
+						setState("all");
+					}}
+				>
+					Clear search and filters
+				</button>
+			</div>
+		),
+	};
+}
+
+interface QueueCard {
+	id: string;
+	name: string;
+	source: string;
+	progress?: number;
+	color: string;
+	status: string;
+	timeLeft?: string;
+	detail?: string;
+	warn: boolean;
+	stale?: boolean;
+	/** Set where a card selects its transfer; left out where it opens details elsewhere. */
+	pressed?: boolean;
+	open: () => void;
+	action?: ReactNode;
+}
+
+/** A queue below the desktop: one labelled card per transfer, with its details and its action. */
+function QueueCards({
+	cards,
+	...label
+}: {
+	cards: QueueCard[];
+	"aria-label"?: string;
+	"aria-labelledby"?: string;
+}) {
+	return (
+		<ul className="hub-list empty:hidden" data-queue-cards {...label}>
+			{cards.map((card) => (
+				<li
+					key={card.id}
+					className="queue-card"
+					data-queue-card={card.id}
+					data-selected={card.pressed ? "true" : undefined}
+				>
+					<button
+						type="button"
+						className="hub-row"
+						aria-pressed={card.pressed}
+						onClick={card.open}
+					>
+						<span className="min-w-0">
+							<strong className="block">{card.name}</strong>
+							<span className="hub-caption block">{card.source}</span>
+							{card.stale && (
+								<span className="hub-status warn mt-1">Out of date</span>
+							)}
+						</span>
+					</button>
+					<div className="queue-progress">
+						<span className="sr-only">Progress</span>
+						{card.progress === undefined ? (
+							<span className="hub-caption">Not reported</span>
+						) : (
+							<>
+								<Meter percent={card.progress} color={card.color} />
+								<span>{card.progress}%</span>
+							</>
+						)}
+					</div>
+					<div
+						className={`queue-status ${card.warn ? "text-(--ancharr-warning)" : ""}`}
+					>
+						<span className="sr-only">Status</span>
+						<span className="block">{card.status}</span>
+						{card.timeLeft && (
+							<span className="hub-caption block">{card.timeLeft}</span>
+						)}
+					</div>
+					{card.detail && (
+						<p className="queue-detail hub-caption">{card.detail}</p>
+					)}
+					{/* Last to be read, first row to the eye: the stylesheet places it beside the title. */}
+					{card.action && <div className="queue-action">{card.action}</div>}
+				</li>
+			))}
+		</ul>
+	);
 }
 
 function SourceStatusList({
@@ -1081,6 +1263,8 @@ function DownloadsViewBody({
 	const [selectedId, setSelectedId] = useState(initialId);
 	const selected =
 		transfers.find((entry) => entry.id === selectedId) ?? transfers[0];
+	const compact = useMediaQuery(COMPACT_QUEUE);
+	const queue = useQueueSearch(transfers.map(downloadQueueRow));
 
 	if (model.failed) {
 		return (
@@ -1350,6 +1534,40 @@ function DownloadsViewBody({
 		return { entry, transferId, capability, actionReady };
 	});
 	const hasControllableTransfers = transferRows.some((row) => row.actionReady);
+	const visibleRows = transferRows.filter(({ entry }) => queue.shown(entry.id));
+	/** Pause or Resume for one transfer, where the admin may propose it. */
+	const actionFor = ({
+		entry,
+		transferId,
+		capability,
+		actionReady,
+	}: (typeof transferRows)[number]) =>
+		actionReady && capability.supported && transferId ? (
+			<Button
+				type="button"
+				variant="secondary"
+				className="min-h-11 min-w-11"
+				disabled={Boolean(control?.busy)}
+				title={capability.reason}
+				aria-label={`${capability.operation === "resume" ? "Resume" : "Pause"} ${entry.item.name}`}
+				onClick={() => {
+					void control?.propose(
+						entry.provider.id,
+						transferId,
+						capability.operation,
+					);
+				}}
+			>
+				{capability.operation === "resume" ? (
+					<Play aria-hidden />
+				) : (
+					<Pause aria-hidden />
+				)}
+				<span className="hidden sm:inline">
+					{capability.operation === "resume" ? "Resume" : "Pause"}
+				</span>
+			</Button>
+		) : null;
 	const pendingJobs = (control?.jobs ?? []).filter(
 		(job) => job.status === "pending",
 	);
@@ -1527,128 +1745,133 @@ function DownloadsViewBody({
 						</p>
 					</div>
 				) : (
-					<table className="hub-list" aria-labelledby="downloads-queue-heading">
-						<thead className="contents">
-							<tr className="queue-line queue-head">
-								<th scope="col">Title</th>
-								<th scope="col">Source</th>
-								<th scope="col">Progress</th>
-								<th scope="col">Status</th>
-								<th scope="col">{hasControllableTransfers ? "Control" : ""}</th>
-							</tr>
-						</thead>
-						<tbody className="contents">
-							{transferRows.map(
-								({ entry, transferId, capability, actionReady }) => {
-									const isSelected = selected?.id === entry.id;
-									const isPaused = entry.transferState === "paused";
-									const color = transferMeterColor(entry);
-									return (
-										<tr
-											key={entry.id}
-											className="queue-line"
-											data-selected={isSelected ? "true" : undefined}
-										>
-											<td className="contents">
-												<button
-													type="button"
-													className="hub-row"
-													aria-pressed={isSelected}
-													onClick={() => setSelectedId(entry.id)}
-												>
-													<span
-														className="hub-icon hidden md:grid"
-														style={{ color }}
-													>
-														<Download aria-hidden />
-													</span>
-													<span className="min-w-0">
-														<strong className="block truncate">
-															{entry.item.name}
-														</strong>
-														<span className="hub-caption block truncate md:hidden">
-															{entry.provider.name} ·{" "}
-															{driverLabels[entry.provider.driver]}
-														</span>
-														{entry.stale && (
-															<span className="hub-status warn mt-1">
-																Out of date
-															</span>
-														)}
-													</span>
-												</button>
-											</td>
-											<td className="hidden truncate md:block">
-												{entry.provider.name}
-											</td>
-											<td className="queue-progress">
-												{entry.item.progress !== undefined ? (
-													<>
-														<Meter
-															percent={entry.item.progress}
-															color={color}
-														/>
-														<span>{entry.item.progress}%</span>
-													</>
-												) : (
-													<span className="hub-caption">Not reported</span>
-												)}
-											</td>
-											<td
-												className={
-													isPaused || entry.transferState === "warning"
-														? "text-(--ancharr-warning)"
-														: ""
-												}
+					<>
+						{queue.controls}
+						{compact ? (
+							<QueueCards
+								aria-labelledby="downloads-queue-heading"
+								cards={visibleRows.map((row) => {
+									const { entry } = row;
+									return {
+										id: entry.id,
+										name: entry.item.name,
+										source: `${entry.provider.name} · ${driverLabels[entry.provider.driver]}`,
+										progress: entry.item.progress,
+										color: transferMeterColor(entry),
+										status: entry.item.status,
+										timeLeft: entry.item.labels?.timeLeft,
+										detail: entry.item.detail,
+										warn:
+											entry.transferState === "paused" ||
+											entry.transferState === "warning",
+										stale: entry.stale,
+										pressed: selected?.id === entry.id,
+										open: () => setSelectedId(entry.id),
+										action: actionFor(row),
+									};
+								})}
+							/>
+						) : (
+							<table
+								className="hub-list"
+								aria-labelledby="downloads-queue-heading"
+							>
+								<thead className="contents">
+									<tr className="queue-line queue-head">
+										<th scope="col">Title</th>
+										<th scope="col">Source</th>
+										<th scope="col">Progress</th>
+										<th scope="col">Status</th>
+										<th scope="col">
+											{hasControllableTransfers ? "Control" : ""}
+										</th>
+									</tr>
+								</thead>
+								<tbody className="contents">
+									{visibleRows.map((row) => {
+										const { entry } = row;
+										const isSelected = selected?.id === entry.id;
+										const isPaused = entry.transferState === "paused";
+										const color = transferMeterColor(entry);
+										return (
+											<tr
+												key={entry.id}
+												className="queue-line"
+												data-selected={isSelected ? "true" : undefined}
 											>
-												<span className="block">{entry.item.status}</span>
-												{entry.item.labels?.timeLeft && (
-													<span className="hub-caption block">
-														{entry.item.labels.timeLeft}
-													</span>
-												)}
-												{entry.item.detail && (
-													<span className="hub-caption block truncate">
-														{entry.item.detail}
-													</span>
-												)}
-											</td>
-											<td className="contents">
-												{actionReady && capability.supported && transferId && (
-													<Button
+												<td className="contents">
+													<button
 														type="button"
-														variant="secondary"
-														className="min-h-11"
-														disabled={Boolean(control?.busy)}
-														title={capability.reason}
-														aria-label={`${capability.operation === "resume" ? "Resume" : "Pause"} ${entry.item.name}`}
-														onClick={() => {
-															void control?.propose(
-																entry.provider.id,
-																transferId,
-																capability.operation,
-															);
-														}}
+														className="hub-row"
+														aria-pressed={isSelected}
+														onClick={() => setSelectedId(entry.id)}
 													>
-														{capability.operation === "resume" ? (
-															<Play aria-hidden />
-														) : (
-															<Pause aria-hidden />
-														)}
-														<span className="hidden sm:inline">
-															{capability.operation === "resume"
-																? "Resume"
-																: "Pause"}
+														<span
+															className="hub-icon hidden md:grid"
+															style={{ color }}
+														>
+															<Download aria-hidden />
 														</span>
-													</Button>
-												)}
-											</td>
-										</tr>
-									);
-								},
-							)}
-						</tbody>
-					</table>
+														<span className="min-w-0">
+															<strong className="block truncate">
+																{entry.item.name}
+															</strong>
+															<span className="hub-caption block truncate md:hidden">
+																{entry.provider.name} ·{" "}
+																{driverLabels[entry.provider.driver]}
+															</span>
+															{entry.stale && (
+																<span className="hub-status warn mt-1">
+																	Out of date
+																</span>
+															)}
+														</span>
+													</button>
+												</td>
+												<td className="hidden truncate md:block">
+													{entry.provider.name}
+												</td>
+												<td className="queue-progress">
+													{entry.item.progress !== undefined ? (
+														<>
+															<Meter
+																percent={entry.item.progress}
+																color={color}
+															/>
+															<span>{entry.item.progress}%</span>
+														</>
+													) : (
+														<span className="hub-caption">Not reported</span>
+													)}
+												</td>
+												<td
+													className={
+														isPaused || entry.transferState === "warning"
+															? "text-(--ancharr-warning)"
+															: ""
+													}
+												>
+													<span className="block">{entry.item.status}</span>
+													{entry.item.labels?.timeLeft && (
+														<span className="hub-caption block">
+															{entry.item.labels.timeLeft}
+														</span>
+													)}
+													{entry.item.detail && (
+														<span className="hub-caption block truncate">
+															{entry.item.detail}
+														</span>
+													)}
+												</td>
+												<td className="contents">{actionFor(row)}</td>
+											</tr>
+										);
+									})}
+								</tbody>
+							</table>
+						)}
+						{queue.none}
+					</>
 				)}
 			</section>
 
@@ -2046,7 +2269,11 @@ export function NowPlaying({
 					<p className="hub-caption">Sample · Local to this tab</p>
 				</div>
 				{open && (
-					<button type="button" className="hub-link" onClick={open}>
+					<button
+						type="button"
+						className="hub-link min-w-11 justify-end"
+						onClick={open}
+					>
 						<span className="md:hidden">Media</span>
 						<span className="hidden md:inline">Open media</span>
 					</button>
@@ -2427,6 +2654,7 @@ export function Queue({
 	inspect: Inspect;
 }) {
 	const [changed, setChanged] = useState<string>();
+	const compact = useMediaQuery(COMPACT_QUEUE);
 	const rows = approved
 		? [
 				...sampleDownloads,
@@ -2439,6 +2667,65 @@ export function Queue({
 				},
 			]
 		: sampleDownloads;
+	const jobs = rows.map((job, i) => {
+		const stopped = paused.includes(job.name);
+		return {
+			...job,
+			i,
+			stopped,
+			color: stopped
+				? "var(--ancharr-warning)"
+				: i % 2
+					? "var(--primary)"
+					: "var(--ancharr-blue)",
+			remaining: stopped
+				? "Paused"
+				: job.percent
+					? `${job.minutes} min`
+					: "Queued",
+		};
+	});
+	type Job = (typeof jobs)[number];
+	const queue = useQueueSearch(
+		jobs.map((job) => ({
+			id: job.name,
+			name: job.name,
+			source: `${job.app} ${job.manager}`,
+			status: job.remaining,
+			state: job.stopped ? "paused" : job.percent ? "active" : "queued",
+		})),
+	);
+	const shownJobs = jobs.filter(({ name }) => queue.shown(name));
+	const details = (job: Job) =>
+		inspect(job.name, [
+			["Client", job.app],
+			["Manager", job.manager],
+			["Progress", `${job.percent}%`],
+			["Remaining", job.remaining],
+			["Source", "Sample data"],
+		]);
+	/** View queue on the overview, Pause or Resume on the queue's own page. */
+	const actionFor = (job: Job) =>
+		open ? (
+			<button type="button" onClick={open} className="hub-link">
+				View queue
+			</button>
+		) : (
+			<Button
+				variant="secondary"
+				className="min-h-11 min-w-11"
+				onClick={() => {
+					toggle(job.name);
+					setChanged(job.name);
+				}}
+				aria-label={`${job.stopped ? "Resume" : "Pause"} ${job.name}`}
+			>
+				{job.stopped ? <Play aria-hidden /> : <Pause aria-hidden />}
+				<span className="hidden sm:inline">
+					{job.stopped ? "Resume" : "Pause"}
+				</span>
+			</Button>
+		);
 	return (
 		<section className="hub-queue">
 			<header className="flex items-center justify-between gap-2">
@@ -2457,99 +2744,82 @@ export function Queue({
 					{rows.length} {rows.length === 1 ? "item" : "items"}
 				</span>
 			</header>
-			<table className="hub-list" aria-label="Transfers">
-				<thead className="contents">
-					<tr className="queue-line queue-head">
-						<th scope="col">Title</th>
-						<th scope="col">Client</th>
-						<th scope="col">Progress</th>
-						<th scope="col">Time left</th>
-						<th scope="col">Action</th>
-					</tr>
-				</thead>
-				<tbody className="contents">
-					{rows.map((job, i) => {
-						const stopped = paused.includes(job.name);
-						const color = stopped
-							? "var(--ancharr-warning)"
-							: i % 2
-								? "var(--primary)"
-								: "var(--ancharr-blue)";
-						const remaining = stopped
-							? "Paused"
-							: job.percent
-								? `${job.minutes} min`
-								: "Queued";
-						return (
-							<tr className="queue-line" key={job.name}>
-								<td className="contents">
-									<button
-										type="button"
-										className="hub-row"
-										onClick={() =>
-											inspect(job.name, [
-												["Client", job.app],
-												["Manager", job.manager],
-												["Progress", `${job.percent}%`],
-												["Remaining", remaining],
-												["Source", "Sample data"],
-											])
-										}
-									>
-										<span
-											className="hub-icon hidden md:grid"
-											style={{
-												color: i ? "var(--ancharr-blue)" : "var(--primary)",
-											}}
+			{queue.controls}
+			{compact ? (
+				<QueueCards
+					aria-label="Transfers"
+					cards={shownJobs.map((job) => ({
+						id: job.name,
+						name: job.name,
+						source: `${job.app}　·　${job.manager}`,
+						progress: job.percent,
+						color: job.color,
+						status:
+							!job.stopped && job.percent > 0
+								? `${job.remaining} left`
+								: job.remaining,
+						warn: job.stopped,
+						open: () => details(job),
+						action: actionFor(job),
+					}))}
+				/>
+			) : (
+				<table className="hub-list" aria-label="Transfers">
+					<thead className="contents">
+						<tr className="queue-line queue-head">
+							<th scope="col">Title</th>
+							<th scope="col">Client</th>
+							<th scope="col">Progress</th>
+							<th scope="col">Time left</th>
+							<th scope="col">Action</th>
+						</tr>
+					</thead>
+					<tbody className="contents">
+						{shownJobs.map((job) => {
+							const { i, stopped, color, remaining } = job;
+							return (
+								<tr className="queue-line" key={job.name}>
+									<td className="contents">
+										<button
+											type="button"
+											className="hub-row"
+											onClick={() => details(job)}
 										>
-											<Download aria-hidden />
-										</span>
-										<span>
-											<strong>{job.name}</strong>
-											<span className="hub-caption block md:hidden">
-												{job.app}　·　{job.manager}
+											<span
+												className="hub-icon hidden md:grid"
+												style={{
+													color: i ? "var(--ancharr-blue)" : "var(--primary)",
+												}}
+											>
+												<Download aria-hidden />
 											</span>
-										</span>
-									</button>
-								</td>
-								<td className="hidden md:block">{job.app}</td>
-								<td className="queue-progress">
-									<Meter percent={job.percent} color={color} />
-									<span>{job.percent}%</span>
-								</td>
-								<td className={stopped ? "text-(--ancharr-warning)" : ""}>
-									{remaining}
-									{!stopped && job.percent > 0 && (
-										<span className="md:hidden"> left</span>
-									)}
-								</td>
-								<td className="contents">
-									{open ? (
-										<button type="button" onClick={open} className="hub-link">
-											View queue
+											<span>
+												<strong>{job.name}</strong>
+												<span className="hub-caption block md:hidden">
+													{job.app}　·　{job.manager}
+												</span>
+											</span>
 										</button>
-									) : (
-										<Button
-											variant="secondary"
-											className="min-h-11"
-											onClick={() => {
-												toggle(job.name);
-												setChanged(job.name);
-											}}
-											aria-label={`${stopped ? "Resume" : "Pause"} ${job.name}`}
-										>
-											{stopped ? <Play aria-hidden /> : <Pause aria-hidden />}
-											<span className="hidden sm:inline">
-												{stopped ? "Resume" : "Pause"}
-											</span>
-										</Button>
-									)}
-								</td>
-							</tr>
-						);
-					})}
-				</tbody>
-			</table>
+									</td>
+									<td className="hidden md:block">{job.app}</td>
+									<td className="queue-progress">
+										<Meter percent={job.percent} color={color} />
+										<span>{job.percent}%</span>
+									</td>
+									<td className={stopped ? "text-(--ancharr-warning)" : ""}>
+										{remaining}
+										{!stopped && job.percent > 0 && (
+											<span className="md:hidden"> left</span>
+										)}
+									</td>
+									<td className="contents">{actionFor(job)}</td>
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
+			)}
+			{queue.none}
 			<output className="sr-only">
 				{changed &&
 					`${changed} ${paused.includes(changed) ? "paused" : "resumed"}`}

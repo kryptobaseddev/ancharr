@@ -46,6 +46,7 @@ import {
 	invokeAction,
 	kbRecordFactInputSchema,
 	kbSearchInputSchema,
+	searchLists,
 } from "#/lib/mcp/tools";
 import { canManageHub } from "#/lib/organization.server";
 import { proveOwner } from "#/lib/owner-proof.server";
@@ -106,8 +107,53 @@ function failure(status: number, error: string): Response {
 	return Response.json({ ok: false, error }, { status, headers: noStore });
 }
 
+/** ?list=&q=&filter=field:op:value&sort=field:direction&limit=&offset= as the search action's input. */
+function searchInput(params: URLSearchParams) {
+	const list = params.get("list") ?? "inventory";
+	const fields: Record<string, { type: string }> = Object.hasOwn(
+		searchLists,
+		list,
+	)
+		? searchLists[list as keyof typeof searchLists].fields
+		: {};
+	const count = (name: string) =>
+		params.has(name) ? Number(params.get(name) || Number.NaN) : undefined;
+	const [sortField, direction] = (params.get("sort") ?? "").split(":");
+	return {
+		list,
+		search: params.get("q") ?? "",
+		filters: params.getAll("filter").map((text) => {
+			// The value keeps its own colons, as an address has.
+			const [field, op, ...rest] = text.split(":");
+			const value = rest.join(":");
+			return {
+				field,
+				op,
+				value:
+					Object.hasOwn(fields, field) && fields[field].type === "number"
+						? Number(value || Number.NaN)
+						: value,
+			};
+		}),
+		...(sortField && {
+			sort: { field: sortField, ...(direction && { direction }) },
+		}),
+		limit: count("limit"),
+		offset: count("offset"),
+	};
+}
+
 async function readKnowledge(url: URL): Promise<Response> {
 	const format = url.searchParams.get("format") ?? "json";
+	if (format === "search") {
+		// The action Hub AI and MCP call, so one query means the same on every surface.
+		const { result } = await invokeAction(
+			"inventory_search",
+			searchInput(url.searchParams),
+			"ui",
+		);
+		return Response.json(result, { headers: noStore });
+	}
 	if (format === "notices")
 		return Response.json(
 			{ notices: listNotices(sqlite) },
@@ -292,7 +338,7 @@ export async function handleKbRequest(request: Request): Promise<Response> {
 	const viewer = await authorize(
 		request,
 		request.method === "GET" &&
-			["json", "workspace", "devices", "readings"].includes(format)
+			["json", "workspace", "devices", "readings", "search"].includes(format)
 			? "member"
 			: "admin",
 	);

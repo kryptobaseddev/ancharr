@@ -68,7 +68,7 @@ export function deviceDetailLinkOptions(
 	});
 }
 
-/** Map both the canonical device path and legacy hashes to the hub's internal route. */
+/** Map canonical top-level/device paths and legacy hashes to the hub's internal route. */
 export function resolveHubLocation({
 	pathname,
 	hash,
@@ -81,12 +81,15 @@ export function resolveHubLocation({
 	const legacyRoute = hash.replace(/^#/, "");
 	if (legacyRoute) return legacyRoute;
 	const devicePath = /^\/devices\/([^/]+)\/?$/.exec(pathname);
-	return devicePath ? `devices/${devicePath[1]}${search}` : "overview";
+	if (devicePath) return `devices/${devicePath[1]}${search}`;
+	if (/^\/routines\/?$/.test(pathname)) return "routines";
+	return "overview";
 }
 
 /** Every signed-in workspace destination, excluding the mobile More index. */
 export type DesktopPage =
 	| "overview"
+	| "review"
 	| "routines"
 	| "devices"
 	| "network"
@@ -108,13 +111,15 @@ export type HubPage = DesktopPage | "more";
 /** Account and administration destinations housed in the avatar menu. */
 export type AccountPage = "settings" | "admin";
 
-/** The seven primary navigation groups exposed in the compact shell. */
+/** The nine primary navigation groups exposed in the compact shell. */
 export type PrimaryGroupId =
 	| "overview"
-	| "infrastructure"
+	| "systems"
 	| "smart"
 	| "media"
+	| "routines"
 	| "knowledge"
+	| "review"
 	| "connections"
 	| "ai";
 
@@ -144,9 +149,19 @@ export function connectionHash(id: string): string {
 	return `connections/${encodeURIComponent(id)}`;
 }
 
-/** Hash route that opens Routines at one dated checkup. */
+/** Hash route that opens the Ancharr Review page at one dated checkup. */
 export function checkupHash(id: string): string {
-	return `routines/${encodeURIComponent(id)}`;
+	return `review/${encodeURIComponent(id)}`;
+}
+
+/** The dated checkup a hash route names. Links saved before the Review page say "routines/". */
+export function linkedCheckup(rawHash: string): string | undefined {
+	const id = /^#?(?:review|routines)\/(.+)$/.exec(rawHash)?.[1];
+	try {
+		return id && decodeURIComponent(id);
+	} catch {
+		return undefined;
+	}
 }
 
 /** Whether a hash route names one connection's card, which then scrolls itself into view. */
@@ -169,7 +184,7 @@ export function revealOnce(): (card: HTMLElement | null) => void {
 
 /** Whether a hash route names one item that scrolls itself into view. */
 export const opensItem = (hash: string): boolean =>
-	opensConnection(hash) || hash.startsWith("routines/");
+	opensConnection(hash) || linkedCheckup(hash) !== undefined;
 
 /** Parsed result for `window.location.hash` navigation. */
 export interface ResolvedHashRoute {
@@ -183,11 +198,12 @@ export interface ResolvedHashRoute {
 /** Canonical human-readable labels keyed by route slug. */
 export const PAGE_LABELS: Readonly<Record<HubPage, string>> = {
 	overview: "Overview",
+	review: "Ancharr Review",
 	routines: "Routines",
 	devices: "Devices",
 	network: "Network",
 	containers: "Containers",
-	services: "Services",
+	services: "Apps",
 	smart: "Smart home",
 	media: "Media",
 	downloads: "Downloads",
@@ -200,17 +216,17 @@ export const PAGE_LABELS: Readonly<Record<HubPage, string>> = {
 	more: "More",
 };
 
-/** Single source of truth for the seven primary navigation groups. */
+/** Single source of truth for the nine primary navigation groups. */
 export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
 	{
 		id: "overview",
 		label: "Overview",
 		defaultPage: "overview",
-		pages: ["overview", "routines"],
+		pages: ["overview"],
 	},
 	{
-		id: "infrastructure",
-		label: "Infrastructure",
+		id: "systems",
+		label: "Systems",
 		defaultPage: "devices",
 		pages: ["devices", "network", "containers", "services"],
 	},
@@ -227,10 +243,22 @@ export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
 		pages: ["media", "downloads", "requests"],
 	},
 	{
+		id: "routines",
+		label: "Routines",
+		defaultPage: "routines",
+		pages: ["routines"],
+	},
+	{
 		id: "knowledge",
 		label: "Knowledge",
 		defaultPage: "knowledge",
 		pages: ["knowledge"],
+	},
+	{
+		id: "review",
+		label: "Review",
+		defaultPage: "review",
+		pages: ["review"],
 	},
 	{
 		id: "connections",
@@ -247,25 +275,19 @@ export const PRIMARY_GROUPS: readonly PrimaryGroup[] = [
 ];
 
 const ACCOUNT_PAGES: readonly AccountPage[] = ["settings", "admin"];
-const MOBILE_MORE_PAGES = new Set<DesktopPage>([
-	"routines",
-	"devices",
-	"containers",
-	"services",
-	"smart",
-	"requests",
-	"knowledge",
-	"connections",
-	"ai",
-]);
-const MOBILE_TAB_PAGES = new Set<DesktopPage>([
-	"overview",
-	"media",
-	"downloads",
-	"network",
-]);
+/** The phone's tab bar: a page of each large group, and More for the rest. */
+const MOBILE_TABS: readonly MobileTab[] = [
+	{ id: "overview", label: "Home" },
+	{ id: "devices", label: "Systems" },
+	{ id: "media", label: "Media" },
+	{ id: "routines", label: "Routines" },
+	{ id: "more", label: "More" },
+];
 
-/** Canonical list of all 15 signed-in desktop routes, derived from groups and account views. */
+const hasOwnTab = (group: PrimaryGroup): boolean =>
+	MOBILE_TABS.some((tab) => tab.id === group.defaultPage);
+
+/** Canonical list of all 16 signed-in desktop routes, derived from groups and account views. */
 export const DESKTOP_PAGES: readonly DesktopPage[] = [
 	...PRIMARY_GROUPS.flatMap((group) => group.pages),
 	...ACCOUNT_PAGES,
@@ -334,65 +356,46 @@ export function localSubnavForPage(
 	return { group, pages };
 }
 
-/**
- * The fixed mobile destinations from the Figma handoff.
- */
-export function visibleMobileTabs(): MobileTab[] {
-	return [
-		{ id: "overview", label: "Home" },
-		{ id: "media", label: "Media" },
-		{ id: "downloads", label: "Queue" },
-		{ id: "network", label: "Network" },
-		{ id: "more", label: PAGE_LABELS.more },
-	];
+/** The fixed tabs of the phone's bottom bar. */
+export function visibleMobileTabs(): readonly MobileTab[] {
+	return MOBILE_TABS;
 }
 
-/**
- * Page shortcuts shown on the Figma More screen, filtered by workspace access.
- */
+/** The groups without a tab of their own, which More lists. */
 export function mobileMoreGroups(access: NavAccess): PrimaryGroup[] {
-	const groups: PrimaryGroup[] = [];
-	for (const group of visiblePrimaryGroups(access)) {
-		const pages = group.pages.filter((page) => MOBILE_MORE_PAGES.has(page));
-		const firstPage = pages[0];
-		if (!firstPage) continue;
-		groups.push({
-			...group,
-			defaultPage: pages.includes(group.defaultPage)
-				? group.defaultPage
-				: firstPage,
-			pages,
-		});
-	}
-	return groups;
+	return visiblePrimaryGroups(access).filter((group) => !hasOwnTab(group));
 }
 
 /**
- * Resolve which mobile bottom tab should carry `aria-current="page"`.
- * Mirrors desktop group highlighting and avoids falsely lighting up More on account or restricted views.
+ * Resolve which mobile bottom tab should carry `aria-current="page"`: the tab of the page's
+ * group, else More, which lists every other page. A page this account may not open has none.
  */
 export function activeMobileTab(
 	activePage: HubPage,
 	access: NavAccess,
 ): HubPage | undefined {
 	if (activePage === "more") return "more";
-	if (activePage === "settings" || activePage === "admin") return undefined;
 	if (!canAccessPage(activePage, access)) return undefined;
-	if (MOBILE_TAB_PAGES.has(activePage as DesktopPage)) return activePage;
-	return "more";
+	const group = groupForPage(activePage);
+	return group && hasOwnTab(group) ? group.defaultPage : "more";
 }
 
-/** Where a phone's Back leads from a page that has no bottom tab of its own. */
+/** Where a phone's Back leads from a page that More lists. */
 export function mobileBackPage(
 	activePage: HubPage,
 	access: NavAccess,
 ): HubPage | undefined {
-	if (activePage === "more") return undefined;
-	if (activePage === "requests") return "media";
-	// Account and Admin open from the avatar menu, on every page.
-	if (activePage === "settings" || activePage === "admin") return "overview";
-	return activeMobileTab(activePage, access) === "more" ? "more" : undefined;
+	return activePage !== "more" && activeMobileTab(activePage, access) === "more"
+		? "more"
+		: undefined;
 }
+
+/** The names of the group and the page people read, and the group's name before. */
+const PAGE_ALIASES: Readonly<Record<string, HubPage>> = {
+	systems: "devices",
+	infrastructure: "devices",
+	apps: "services",
+};
 
 /** Resolve legacy `#hash` routes, wizard deep links, and device detail hashes. */
 export function resolveHashRoute(
@@ -421,19 +424,13 @@ export function resolveHashRoute(
 			deviceSource: deviceRoute.from ?? "devices",
 		};
 	}
-	if (hash === "infrastructure") {
-		return {
-			page: "devices",
-			welcome: false,
-			networkSetup: false,
-			deviceSource: "devices",
-		};
-	}
 	const name = opensConnection(hash)
 		? "connections"
-		: hash.startsWith("routines/")
-			? "routines"
-			: hash;
+		: linkedCheckup(hash) !== undefined
+			? "review"
+			: Object.hasOwn(PAGE_ALIASES, hash)
+				? PAGE_ALIASES[hash]
+				: hash;
 	const matched = Object.hasOwn(PAGE_LABELS, name)
 		? (name as HubPage)
 		: ("overview" as HubPage);

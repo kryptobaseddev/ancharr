@@ -1,6 +1,6 @@
 import type { Provider } from "#/lib/adapters/providers";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
-import { matchNasProviders } from "#/lib/match-providers";
+import { acceptsNasReadings, matchNasProviders } from "#/lib/match-providers";
 import { saysTrouble } from "#/lib/routines/catalog";
 import type { HubHost, HubService } from "./hub-data";
 import { freshnessText, groupNasItems, nasFreshness } from "./nas-readings";
@@ -318,9 +318,11 @@ export function receiptLines({
 		{
 			id: "monitoring",
 			title: "Monitoring",
-			...(sample
-				? example("A NAS connection would show its first reading")
-				: monitoring(host ?? receipt.host, providers, now)),
+			...(!acceptsNasReadings((host ?? receipt.host).role)
+				? skipped("No monitoring configured for this device.")
+				: sample
+					? example("A NAS connection would show its first reading")
+					: monitoring(host ?? receipt.host, providers, now)),
 		},
 	];
 }

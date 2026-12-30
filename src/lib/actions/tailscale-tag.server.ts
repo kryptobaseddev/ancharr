@@ -26,6 +26,7 @@ import {
 	ActionFailure,
 	auditAction,
 	claimAction,
+	previewSeenAt,
 	proposeAction,
 	recordRunningStep,
 	settleAction,
@@ -80,17 +81,18 @@ export const tailscaleTagProposalSchema = z.strictObject({
 	...ids,
 	revision: z.string().regex(/^[0-9a-f]{64}$/),
 });
-/** What such a proposal stores: the server adds what the owner needs to see before approving. */
-const storedProposalSchema = tailscaleTagProposalSchema.extend({
-	shown: z.strictObject({
-		device: z.string(),
-		replacesUser: z.string(),
-		tag: z.literal(NAS_TAG),
-	}),
+/** What the server itself read when it made the plan, for the owner to see before approving. */
+const shownSchema = z.strictObject({
+	device: z.string(),
+	replacesUser: z.string(),
+	tag: z.literal(NAS_TAG),
 });
-type TagInput = z.output<
-	typeof tailscaleTagInputSchema | typeof storedProposalSchema
->;
+/** What a plan stores. Those filed from the form before the preview was kept have none. */
+const storedSchema = z.union([
+	tailscaleTagInputSchema.extend({ shown: shownSchema.optional() }),
+	tailscaleTagProposalSchema.extend({ shown: shownSchema }),
+]);
+type TagInput = z.output<typeof storedSchema>;
 
 /** The owner's typed confirmation of a proposal the assistant made. */
 export const tailscaleTagConfirmSchema = tailscaleTagInputSchema.pick({
@@ -494,10 +496,12 @@ export async function proposeTailscaleTag(
 			throw new ActionFailure(409, preview.reason ?? "Device cannot be tagged");
 		if (confirmed && confirmed.confirmName !== node.name)
 			throw new ActionFailure(409, "Typed device name does not match");
-		const stored: TagInput = confirmed ?? {
-			...input,
-			shown: { device: node.name, replacesUser: node.user, tag: NAS_TAG },
-		};
+		const shown = {
+			device: node.name,
+			replacesUser: node.user,
+			tag: NAS_TAG,
+		} as const;
+		const stored: TagInput = { ...input, shown };
 		const job = proposeAction(plan(stored, l, node, actor));
 		// The action registry records the assistant's own calls.
 		if (actor === "ui") auditAction(actor, TAILSCALE_TAG_ACTION, "ok", job.id);
@@ -506,6 +510,32 @@ export async function proposeTailscaleTag(
 		if (actor === "ui") auditAction(actor, TAILSCALE_TAG_ACTION, "denied");
 		throw error;
 	}
+}
+
+/**
+ * Whose device the plan's stored preview found, for its approval card. It contacts nothing;
+ * approval reads the device again. Only an untagged device can be proposed.
+ */
+export function tagInForce(raw: unknown, proposedAt?: Date) {
+	const { shown } = parse(storedSchema, raw);
+	if (!shown) throw new ActionFailure(409, "The plan holds no preview");
+	return {
+		user: shown.replacesUser,
+		tags: [],
+		seenAt: previewSeenAt(proposedAt),
+	};
+}
+
+/**
+ * A receipt for the tagging form, which accepts only a plan with exactly the values it sent. The
+ * stored preview stays in the plan and its hash, and the review list shows it.
+ */
+export function receiptForForm<
+	T extends { action: string; actor: ActionActor; input: unknown },
+>(job: T): T {
+	if (job.action !== TAILSCALE_TAG_ACTION || job.actor !== "ui") return job;
+	const { shown: _shown, ...input } = job.input as TagInput;
+	return { ...job, input };
 }
 
 function refuse(): never {
@@ -574,15 +604,13 @@ export async function approveTailscaleTag(
 		refuse();
 	}
 	requireEnabled();
-	const parsed = z
-		.union([tailscaleTagInputSchema, storedProposalSchema])
-		.safeParse(JSON.parse(job.inputJson));
+	const parsed = storedSchema.safeParse(JSON.parse(job.inputJson));
 	if (!parsed.success) throw new ActionFailure(409, "Approval does not match");
 	const input = parsed.data;
 	const confirmed = "confirmName" in input ? input : confirm;
 	if (
 		!confirmed?.acknowledgeOwnership ||
-		("shown" in input && confirmed.confirmName !== input.shown.device)
+		(input.shown && confirmed.confirmName !== input.shown.device)
 	)
 		throw new ActionFailure(400, "Type the device name to confirm this change");
 	const target = `tailscale-node:${input.nodeId}`;

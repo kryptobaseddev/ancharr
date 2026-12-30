@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setOnlineStatusForTests } from "#/lib/offline-status";
 import { askWithFinding } from "./briefing";
 import {
 	AssistantContextBanner,
@@ -17,7 +18,7 @@ import {
 	HubAssistantBar,
 	HubAssistantDialogContent,
 	isValidReturnTarget,
-	reconcileDialogDraft,
+	pageContextRef,
 	resolveAssistantHandoff,
 	setupPathsForAccess,
 	stripContextualPrefix,
@@ -47,8 +48,8 @@ afterEach(() => {
 });
 
 describe("contextual assistant model across all canonical pages and selected devices", () => {
-	it("covers all 15 canonical page identifiers with short visible labels, valid canonical hashes, and contextual drafts", () => {
-		expect(DESKTOP_PAGES).toHaveLength(15);
+	it("covers all 16 canonical page identifiers with short visible labels, valid canonical hashes, and contextual drafts", () => {
+		expect(DESKTOP_PAGES).toHaveLength(16);
 		for (const page of DESKTOP_PAGES) {
 			const ctx = buildAssistantContext({ page, access: adminAccess });
 			expect(ctx.page).toBe(page);
@@ -231,6 +232,32 @@ describe("keyless manual actions, setup paths, sample isolation, and member gate
 		expect(overviewMember.map((a) => a.id)).toEqual(["search"]);
 	});
 
+	it("offers the matching Systems action and excludes planned service hosts", () => {
+		const access = { sample: false, isAdmin: true, canManageRoutines: false };
+		for (const [page, action] of [
+			["network", "add-network"],
+			["containers", "link-container"],
+			["services", "add-service"],
+			["devices", "add-device"],
+		] as const) {
+			expect(
+				contextualManualActions({ page, ...access }).map((a) => a.id),
+			).toContain(action);
+			expect(
+				contextualManualActions({ page, ...access, isAdmin: false }).map(
+					(a) => a.id,
+				),
+			).toEqual(["search"]);
+		}
+		expect(
+			contextualManualActions({
+				page: "devices",
+				...access,
+				device: { id: "future", name: "Future host", planned: true },
+			}).map((a) => a.id),
+		).not.toContain("add-device-service");
+	});
+
 	it("exposes direct BYOK/local and scoped MCP key paths only for signed-in private admins", () => {
 		const adminPaths = setupPathsForAccess(adminAccess);
 		expect(adminPaths.map((item) => item.id)).toEqual([
@@ -247,7 +274,7 @@ describe("keyless manual actions, setup paths, sample isolation, and member gate
 });
 
 describe("accessible UI rendering, keyless flow, post-reply follow-through, and zero silent calls", () => {
-	it("renders one compact accessible AskBar entry point without a wall of pills or silent fetches", () => {
+	it("renders one Ask button that says how much waits, with the page's actions beside it, and no wide bar or silent fetch", () => {
 		const fetchSpy = vi.fn();
 		vi.stubGlobal("fetch", fetchSpy);
 
@@ -257,8 +284,15 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 			deviceSource: "devices",
 			access: adminAccess,
 		});
-		const html = renderToStaticMarkup(
+		const bar = (
+			state: {
+				count?: number;
+				expanded?: boolean;
+				conversationOpen?: boolean;
+			} = {},
+		) => (
 			<HubAssistantBar
+				{...state}
 				context={ctx}
 				manualActions={contextualManualActions({
 					page: "devices",
@@ -270,21 +304,66 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 				setupPaths={setupPathsForAccess(adminAccess)}
 				sample={false}
 				signedIn
+				onAsk={noop}
 				onDraftHandoff={noop}
 				onRunAction={noop}
 				onSetupPath={noop}
-			/>,
+			/>
 		);
+		const html = renderToStaticMarkup(bar());
 
-		expect(html).toContain('class="ask-bar"');
-		expect(html).toContain('aria-label="Ask Ancharr"');
-		expect(html).toContain('placeholder="Ask about Media NAS"');
+		expect(html).toContain('class="ask-launcher"');
+		expect(html).not.toContain("<input");
+		expect(html).not.toContain('class="ask-bar"');
+		expect(html).toMatch(
+			/<button[^>]*class="ask-launcher-open"[^>]*aria-label="Ask Ancharr"/,
+		);
 		expect(html).toContain('aria-haspopup="dialog"');
 		expect(html).toContain(
 			'aria-label="Context actions and drafts for Devices · Media NAS"',
 		);
-		expect(html).toContain('aria-label="Ask"');
 		expect(html).not.toContain("nas-1");
+
+		// With the workspace on screen the button is out of the way; collapsed, it leads back.
+		expect(renderToStaticMarkup(bar({ expanded: true }))).toContain(
+			'<div class="ask-launcher" hidden="">',
+		);
+		const collapsed = renderToStaticMarkup(bar({ conversationOpen: true }));
+		expect(collapsed).not.toContain('hidden=""');
+		expect(collapsed).toContain(
+			'aria-label="Ask Ancharr, back to the open conversation"',
+		);
+
+		// Zero and unknown show no number; an unknown number is never called zero.
+		for (const count of [undefined, 0])
+			expect(renderToStaticMarkup(bar({ count }))).not.toContain(
+				"ask-launcher-count",
+			);
+		expect(renderToStaticMarkup(bar({ count: 1 }))).toContain(
+			'aria-label="Ask Ancharr, 1 thing needs you"',
+		);
+		const three = renderToStaticMarkup(
+			bar({ count: 3, conversationOpen: true }),
+		);
+		expect(three).toContain(
+			'aria-label="Ask Ancharr, 3 things need you, back to the open conversation"',
+		);
+		expect(three).toContain('<span class="ask-launcher-count">3</span>');
+
+		// Offline nothing new can be asked, but an open conversation stays in reach.
+		const opener = (html: string) =>
+			/<button[^>]*class="ask-launcher-open"[^>]*>/.exec(html)?.[0] ?? "";
+		setOnlineStatusForTests(false);
+		try {
+			expect(opener(renderToStaticMarkup(bar()))).toContain('disabled=""');
+			const kept = opener(
+				renderToStaticMarkup(bar({ conversationOpen: true })),
+			);
+			expect(kept).not.toContain("disabled");
+			expect(kept).toContain("back to the open conversation");
+		} finally {
+			setOnlineStatusForTests(undefined);
+		}
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
@@ -369,13 +448,37 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 		const banner = renderToStaticMarkup(
 			<AssistantContextBanner
 				context={deviceCtx}
+				note="Read on the hub."
 				onReturnToSource={noop}
 				onClear={noop}
+				onAttach={noop}
 			/>,
 		);
-		expect(banner).toContain("Context · Devices · Media NAS");
+		// What is attached can be opened and read: the page and the one selected device, by name.
+		expect(banner).toContain("<summary");
+		expect(banner).toContain("Looking at: Devices · Media NAS");
+		expect(banner).toContain(">Devices</dd>");
+		expect(banner).toContain(">Media NAS</dd>");
+		expect(banner).toContain("Read on the hub.");
+		expect(banner).not.toContain("nas-01");
 		expect(banner).toContain("Back to Media NAS");
-		expect(banner).toContain("Clear");
+		expect(banner).toContain('aria-label="Clear page context"');
+		const cleared = renderToStaticMarkup(
+			<AssistantContextBanner note="Read on the hub." onAttach={noop} />,
+		);
+		expect(cleared).toContain("No page attached");
+		expect(cleared).toContain('aria-label="Attach this page"');
+		expect(cleared).not.toContain("<summary");
+		// A device goes to the hub as its id, a page as its own; never a label.
+		expect(pageContextRef(deviceCtx)).toEqual({
+			page: "devices",
+			deviceId: "nas-01",
+		});
+		expect(
+			pageContextRef(
+				buildAssistantContext({ page: "network", access: adminAccess }),
+			),
+		).toEqual({ page: "network" });
 
 		const beforeReply = renderToStaticMarkup(
 			<HubAIReplyFollowThrough
@@ -499,8 +602,10 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 		expect(deviceDialogHtml).not.toContain("truncate");
 
 		const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
-		expect(css).toContain(".ask-bar .ask-bar-trigger");
-		expect(css).toContain(".ask-bar-trigger-label { display: none; }");
+		expect(css).toContain(".ask-launcher .ask-bar-trigger");
+		// The button and the workspace keep clear of the notch and the home indicator.
+		expect(css).toMatch(/\.ask-launcher \{[^}]*var\(--safe-bottom\)/);
+		expect(css).toMatch(/\.ask-drawer \{[^}]*var\(--safe-top\)/);
 		expect(css).toContain(".assistant-context-bar");
 		expect(css).toContain(".assistant-actions-row");
 		expect(css).toContain("overflow-wrap: anywhere;");
@@ -608,7 +713,7 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 		expect(hubSource).toContain("[workspaceScope]");
 	});
 
-	it("preserves an in-progress dialog draft across polling rerenders and isolates edits by actual page or device change", () => {
+	it("gives the same page or device one key across polling rerenders, and another one its own", () => {
 		const devicePoll1 = buildAssistantContext({
 			page: "devices",
 			device: { id: "nas-01", name: "Media NAS" },
@@ -632,44 +737,16 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 			access: adminAccess,
 		});
 
-		// Fresh object instances for the same device/page share one stable key and preserve edits.
+		// Fresh object instances for the same device/page share one stable key.
 		expect(devicePoll1).not.toBe(devicePoll2);
 		expect(assistantContextKey(devicePoll1)).toBe(
 			assistantContextKey(devicePoll2),
 		);
-		expect(
-			reconcileDialogDraft({
-				draft: "On Devices · Media NAS: check bay 3 temp",
-				previousKey: assistantContextKey(devicePoll1),
-				nextKey: assistantContextKey(devicePoll2),
-			}),
-		).toBe("On Devices · Media NAS: check bay 3 temp");
-
-		// Switching to another device or page clears the prior draft so edits stay isolated.
-		expect(
-			reconcileDialogDraft({
-				draft: "On Devices · Media NAS: check bay 3 temp",
-				previousKey: assistantContextKey(devicePoll1),
-				nextKey: assistantContextKey(otherDevice),
-			}),
-		).toBe("");
-		expect(
-			reconcileDialogDraft({
-				draft: "On Devices · Media NAS: check bay 3 temp",
-				previousKey: assistantContextKey(devicePoll1),
-				nextKey: assistantContextKey(networkPage),
-			}),
-		).toBe("");
-
-		// HubAssistantBar initializes dialogDraft on open only and never depends on the context object in useEffect.
-		const assistantSource = readFileSync(
-			resolve(process.cwd(), "src/components/hub-assistant.tsx"),
-			"utf8",
+		expect(assistantContextKey(devicePoll1)).not.toBe(
+			assistantContextKey(otherDevice),
 		);
-		expect(assistantSource).toContain("if (nextOpen && !dialogOpen)");
-		expect(assistantSource).toContain("}, [contextKey]);");
-		expect(assistantSource).not.toContain(
-			"}, [dialogOpen, question, context]);",
+		expect(assistantContextKey(devicePoll1)).not.toBe(
+			assistantContextKey(networkPage),
 		);
 	});
 });

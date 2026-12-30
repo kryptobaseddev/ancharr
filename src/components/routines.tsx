@@ -8,10 +8,14 @@ import {
 	builtinRoutines,
 	type CustomCheck,
 	composeBriefing,
+	customCheckPrerequisite,
 	evaluateAll,
+	type RoutinePrerequisite,
+	routinePrerequisite,
 	storageProblems,
 } from "#/lib/routines/catalog";
-import type { CheckupSummary } from "#/lib/routines/checkup";
+import { buildCheckup, type Checkup } from "#/lib/routines/checkup";
+import { buildReview, type HubReview } from "#/lib/routines/review";
 import { sampleProviders } from "#/lib/routines/sample";
 import type { BriefingView } from "./briefing";
 
@@ -28,6 +32,15 @@ export interface RoutineRow {
 	open: number;
 	/** Its last run ended with an error. */
 	failed?: boolean;
+	/** External integration or scope prerequisite, when required. */
+	prerequisite?: RoutinePrerequisite;
+}
+
+export interface CustomCheckRow extends CustomCheck {
+	prerequisite?: RoutinePrerequisite;
+	open?: number;
+	/** Marks read-only fake sample checks in sample mode. */
+	sample?: boolean;
 }
 
 export interface RunRow {
@@ -35,18 +48,22 @@ export interface RunRow {
 	routine: string;
 	trigger: string;
 	startedAt: string;
+	durationMs?: number;
 	found: number;
 	opened: number;
 	resolved: number;
+	ok?: boolean;
 }
 
 export interface RoutinesData {
 	briefing: BriefingView;
 	routines: RoutineRow[];
-	checks: CustomCheck[];
+	checks: CustomCheckRow[];
 	runs: RunRow[];
-	/** Dated whole-home checkups, newest first. */
-	checkups?: CheckupSummary[];
+	/** What needs a person, for the strip on Overview and the Review page. */
+	review?: HubReview;
+	/** The checkup of the example data. */
+	exampleCheckup?: Checkup;
 	canManage: boolean;
 	/** For administrators: which devices are expected to be always on. */
 	devices?: WatchedDevice[];
@@ -76,6 +93,25 @@ export async function requestRoutines(
 	}
 }
 
+const sampleCustomChecks: readonly CustomCheck[] = [
+	{
+		id: "sample-check-containers",
+		title: "Example: Stopped media container",
+		severity: "warning",
+		enabled: true,
+		match: { driver: "docker", kind: "container" },
+		when: { field: "status", op: "not-equals", value: "running" },
+	},
+	{
+		id: "sample-check-home-assistant",
+		title: "Example: Living room scene check",
+		severity: "info",
+		enabled: true,
+		match: { driver: "home-assistant", kind: "scene" },
+		when: { field: "status", op: "not-equals", value: "available" },
+	},
+];
+
 /** Run the same routines in the browser over example data, so the sample briefing is real logic. */
 export function sampleRoutines(
 	archive: KnowledgeArchive,
@@ -97,30 +133,113 @@ export function sampleRoutines(
 	const results = evaluateAll(state);
 	const findings = results.flatMap((result) => result.findings);
 	const at = new Date(now.getTime() - 3 * 60_000).toISOString();
-	return {
-		briefing: {
-			...composeBriefing(findings, storageProblems(state.providers, archive)),
-			lastRunAt: at,
-			approvals: state.approvals.length,
-			routines: {
-				enabled: builtinRoutines.length,
-				total: builtinRoutines.length,
-			},
+	const runs: RunRow[] = results.map((result, index) => ({
+		id: index + 1,
+		routine: result.routine,
+		trigger: "scheduled",
+		startedAt: new Date(now.getTime() - (3 + index * 2) * 60_000).toISOString(),
+		durationMs: 12 + index * 3,
+		found: result.findings.length,
+		opened: result.findings.length,
+		resolved: 0,
+		ok: true,
+	}));
+	const briefing = {
+		...composeBriefing(
+			findings,
+			storageProblems(state.providers, archive),
+			[],
+			state.approvals.length,
+		),
+		lastRunAt: at,
+		approvals: state.approvals.length,
+		routines: {
+			enabled: builtinRoutines.length,
+			total: builtinRoutines.length,
 		},
-		routines: builtinRoutines.map((routine) => ({
-			id: routine.id,
-			title: routine.title,
-			description: routine.description,
-			category: routine.category,
-			enabled: true,
-			intervalMinutes: routine.defaultIntervalMinutes,
-			defaultIntervalMinutes: routine.defaultIntervalMinutes,
-			lastRunAt: at,
-			nextAt: null,
-			open: findings.filter((item) => item.routine === routine.id).length,
+	};
+	// The same builders as on the server, over the example records.
+	const known = findings.map((finding) => ({
+		...finding,
+		status: "open" as const,
+		firstSeen: at,
+		lastSeen: at,
+	}));
+	const counts = { critical: 0, warning: 0, info: 0 };
+	for (const { severity } of known) counts[severity]++;
+	const ran = {
+		enabled: true,
+		doneAt: new Date(at),
+		staleAfterMs: 3_600_000,
+	};
+	const exampleCheckup: Checkup = {
+		id: "sample-checkup",
+		startedAt: at,
+		...buildCheckup({
+			now,
+			providers: state.providers,
+			archive,
+			findings: known,
+			counts,
+			itemFindings: known.filter(({ subject }) => subject.type === "item"),
+			checks: builtinRoutines.map(({ title }) => ({
+				title,
+				enabled: true,
+				finished: true,
+			})),
+			network: { ...ran, ranges: 1, lastLookAt: ran.doneAt },
+			scan: { ...ran, newestRangeAt: null },
+			upkeep: ran,
+			seenOpenAt: () => at,
+			setup: null,
+			lastRunAt: () => ran.doneAt,
+			checksAt: ran.doneAt,
+		}),
+	};
+	const { id, startedAt, status, headline } = exampleCheckup;
+	return {
+		briefing,
+		review: buildReview({
+			now,
+			briefing,
+			report: exampleCheckup,
+			findings: known,
+			resolved: [],
+			providers: state.providers,
+			routines: builtinRoutines.map(({ id, title }) => ({
+				id,
+				title,
+				enabled: true,
+			})),
+			approvals: state.approvals,
+			questions: [],
+			setupQuestions: 0,
+			checkups: [{ id, startedAt, status, headline }],
+		}),
+		exampleCheckup,
+		routines: builtinRoutines.map((routine) => {
+			const prerequisite = routinePrerequisite(routine.id, state.providers);
+			return {
+				id: routine.id,
+				title: routine.title,
+				description: routine.description,
+				category: routine.category,
+				enabled: true,
+				intervalMinutes: routine.defaultIntervalMinutes,
+				defaultIntervalMinutes: routine.defaultIntervalMinutes,
+				lastRunAt: at,
+				nextAt: null,
+				open: findings.filter((item) => item.routine === routine.id).length,
+				...(prerequisite && { prerequisite }),
+			};
+		}),
+		checks: sampleCustomChecks.map((check) => ({
+			...check,
+			prerequisite: customCheckPrerequisite(check, state.providers),
+			open: 0,
+			sample: true,
 		})),
-		checks: [],
-		runs: [],
+		runs,
 		canManage: false,
 	};
 }
@@ -179,6 +298,10 @@ export function useRoutines({
 			setBusy(false);
 		}
 	}
+	function retry() {
+		if (sample) return;
+		void queryClient.refetchQueries({ queryKey: key, exact: true });
+	}
 	// Query forgets the error of a load that never gave data as soon as it fetches again. The
 	// failure stays here until data arrives, so its notice and retry control are not taken away.
 	const failed =
@@ -186,11 +309,13 @@ export function useRoutines({
 		(query.isError || (query.data === undefined && query.errorUpdateCount > 0));
 	return {
 		data: sample ? sampleData : query.data,
+		loading: !sample && query.isPending && !failed,
 		failed,
 		/** The failed load is being fetched again. */
 		retrying: failed && query.isFetching,
 		busy: writesDisabled,
 		notice,
 		send,
+		retry,
 	};
 }

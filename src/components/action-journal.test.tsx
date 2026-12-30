@@ -91,7 +91,7 @@ it("renders a collapsed read-only journal with unknown outcomes and no payloads 
 	expect(html).toMatch(/^<details class="hub-card"><summary/);
 	expect(html).not.toContain("<details open");
 	expect(html).toContain("Action journal · 2 recent");
-	expect(html).toContain("provision_private_route · synthetic-target");
+	expect(html).toContain("Create a private address · synthetic-target");
 	expect(html).toContain("#88888888 · running · Ancharr screen");
 	expect(html).toContain("#99999999 · unverified · MCP agent");
 	expect(html).toContain("Steps: approval approved, apply running");
@@ -158,7 +158,7 @@ it("offers rejection next to approval only on eligible proposals and never reope
 	const pending = job({ canReject: true });
 	expect(render(pending)).toContain("Approve and apply");
 	expect(render(pending)).toContain(
-		'aria-label="Reject kb_record_fact for synthetic-target"',
+		'aria-label="Reject: Record a note, synthetic-target"',
 	);
 	expect(render(job({}))).not.toContain("Reject");
 	for (const status of ["expired", "stale"]) {
@@ -203,7 +203,7 @@ it("offers rejection alone for server-marked interrupted agent submissions", () 
 	for (const entry of [interrupted, assistant]) {
 		expect(proposalStatus(entry)).toBe(message);
 		expect(render(entry)).toContain(
-			'aria-label="Reject kb_record_fact for synthetic-target"',
+			'aria-label="Reject: Record a note, synthetic-target"',
 		);
 		expect(render(entry)).not.toContain("Approve");
 	}

@@ -1,5 +1,5 @@
 import { APIError } from "better-auth/api";
-import { controlSqlite as sqlite } from "#/db";
+import { runInOrganization, controlSqlite as sqlite } from "#/db";
 import { auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
 import { authorize } from "#/lib/auth.server";
@@ -310,10 +310,19 @@ export async function handleDeviceDecision(
 	if (pending instanceof Response) return pending;
 	const { code, row, output, organization } = pending;
 	const client = row.oauthClientId ?? row.clientId ?? undefined;
+	// In the log of the organization the device gets into, when it is for one.
 	const record = (decision: "approve" | "deny") =>
-		runAsSignedInUser(person, () =>
-			auditAction("ui", `device_authorization.${decision}`, "ok", client),
-		);
+		runAsSignedInUser(person, () => {
+			const write = (target = client) =>
+				auditAction("ui", `device_authorization.${decision}`, "ok", target);
+			if (!organization) return write();
+			try {
+				runInOrganization(organization.id, () => write());
+			} catch {
+				// Its log cannot be written, most likely because it was just deleted. The decision was made, so it is still recorded.
+				write(`${client} (unavailable organization ${organization.id})`);
+			}
+		});
 	const body = { userCode: code };
 	try {
 		if (accept === "false") {

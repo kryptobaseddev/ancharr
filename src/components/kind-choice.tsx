@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import { array, object, oneOf, string, uuid } from "#/lib/checks";
 import {
 	type HomeKind,
@@ -131,6 +131,7 @@ export function KindChoice({
 }) {
 	const [open, setOpen] = useState(false);
 	const [other, setOther] = useState(false);
+	const wordPanel = useId();
 	const [word, setWord] = useState("");
 	const [busyState, setBusy] = useState(false);
 	const online = useOnlineStatus();
@@ -257,6 +258,7 @@ export function KindChoice({
 							variant="outline"
 							className="col-span-2 h-auto min-h-11 whitespace-normal"
 							aria-expanded={other}
+							aria-controls={other ? wordPanel : undefined}
 							disabled={busy}
 							onClick={() => setOther(!other)}
 						>
@@ -264,7 +266,7 @@ export function KindChoice({
 						</Button>
 					</div>
 					{other && (
-						<div className="space-y-2">
+						<div id={wordPanel} className="space-y-2">
 							<Label htmlFor="kind-choice-word">In your own words</Label>
 							<Input
 								id="kind-choice-word"

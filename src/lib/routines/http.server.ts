@@ -16,23 +16,31 @@ import { maxDailyTokens, watchModes } from "#/lib/curator/types";
 import { readJson } from "#/lib/json.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import { canManageHub } from "#/lib/organization.server";
-import { listCheckups, readCheckup, runCheckup } from "./checkup.server";
+import { withoutProposals } from "./catalog";
+import {
+	checkupWithoutProposals,
+	readCheckup,
+	runCheckup,
+} from "./checkup.server";
 import {
 	acknowledgeFindings,
 	configureRoutine,
 	currentBriefing,
 	deleteCheck,
 	isScheduleId,
-	listChecks,
+	listChecksWithStatus,
 	listFindings,
 	listRoutines,
 	listRuns,
 	readFindingEvidence,
 	routineIntervals,
 	runRoutines,
+	runSingleCheck,
 	saveCheck,
 	scheduleIds,
+	setCheckEnabled,
 } from "./engine.server";
+import { currentReview } from "./review.server";
 import { customCheckInputSchema } from "./schema";
 
 const noStore = { "Cache-Control": "no-store" };
@@ -59,6 +67,15 @@ const commandSchema = z.discriminatedUnion("action", [
 		action: z.literal("save-check"),
 		id: z.string().max(128).optional(),
 		check: customCheckInputSchema,
+	}),
+	z.strictObject({
+		action: z.literal("set-check-enabled"),
+		id: z.string().min(1).max(128),
+		enabled: z.boolean(),
+	}),
+	z.strictObject({
+		action: z.literal("run-check"),
+		id: z.string().min(1).max(128),
 	}),
 	z.strictObject({
 		action: z.literal("delete-check"),
@@ -118,10 +135,15 @@ async function respond(
 ): Promise<Response> {
 	if (request.method === "GET") {
 		const url = new URL(request.url);
+		const manages = canManageHub(session.user);
+		const shown = <T extends { fingerprint: string }>(rows: T[]) =>
+			manages ? rows : withoutProposals(rows);
 		const fingerprint = url.searchParams.get("evidence");
 		if (fingerprint !== null) {
 			if (!fingerprint || fingerprint.length > 512)
 				return json({ error: "Invalid finding" }, 400);
+			if (!shown([{ fingerprint }]).length)
+				return json({ error: "Finding not found" }, 404);
 			try {
 				// The note proposal is for agents with proposal scope; the Briefing only reads.
 				const { proposal: _proposal, ...evidence } =
@@ -134,25 +156,29 @@ async function respond(
 		const checkup = url.searchParams.get("checkup");
 		if (checkup !== null) {
 			try {
-				return json({ checkup: readCheckup(checkup) });
+				const found = readCheckup(checkup);
+				return json({
+					checkup: manages ? found : checkupWithoutProposals(found),
+				});
 			} catch (error) {
 				if (!(error instanceof ActionFailure)) throw error;
 				return json({ error: error.message }, error.status);
 			}
 		}
 		const history = url.searchParams.get("findings") === "resolved";
+		const briefing = await currentBriefing();
 		return json({
-			briefing: await currentBriefing(),
+			briefing: { ...briefing, findings: shown(briefing.findings) },
+			review: await currentReview(manages ? "admin" : {}, briefing),
 			routines: listRoutines(),
-			checks: listChecks(),
+			checks: listChecksWithStatus(),
 			runs: listRuns(30),
-			checkups: listCheckups(),
 			...(history && {
-				resolved: listFindings({ status: "resolved", limit: 50 }),
+				resolved: shown(listFindings({ status: "resolved", limit: 50 })),
 			}),
-			canManage: canManageHub(session.user),
+			canManage: manages,
 			// Unavailable knowledge is reported by the briefing itself.
-			...(canManageHub(session.user) && {
+			...(manages && {
 				devices: await watchedDevices().catch(() => []),
 				removed: await removedDevices().catch(() => []),
 			}),
@@ -181,6 +207,50 @@ async function perform(
 				return json({ checkup });
 			}
 			case "run": {
+				if (command.ids?.length) {
+					const routines = listRoutines();
+					for (const id of command.ids) {
+						const routine = routines.find((entry) => entry.id === id);
+						if (!routine?.enabled) {
+							return json(
+								{
+									error: `${routine?.title ?? id} is turned off. Turn it on before running it.`,
+								},
+								409,
+							);
+						}
+						if (routine.prerequisite && !routine.prerequisite.available) {
+							return json(
+								{
+									error: `${routine.title} cannot run: ${routine.prerequisite.detail}`,
+									prerequisite: routine.prerequisite,
+								},
+								409,
+							);
+						}
+						if (id === "custom") {
+							const enabledChecks = listChecksWithStatus().filter(
+								(entry) => entry.enabled,
+							);
+							if (!enabledChecks.length) {
+								return json({ error: "No enabled custom checks to run." }, 409);
+							}
+							const runnable = enabledChecks.filter(
+								(entry) => entry.prerequisite.available,
+							);
+							if (!runnable.length) {
+								const firstMissing = enabledChecks[0].prerequisite;
+								return json(
+									{
+										error: `Custom checks cannot run: ${firstMissing.detail}`,
+										prerequisite: firstMissing,
+									},
+									409,
+								);
+							}
+						}
+					}
+				}
 				const summary = await runRoutines(
 					command.ids ?? "all",
 					"manual",
@@ -189,6 +259,16 @@ async function perform(
 				);
 				auditAction("ui", "routines.run", "ok", summary.ran.join(","));
 				return json(summary);
+			}
+			case "run-check": {
+				const summary = await runSingleCheck(command.id, "manual");
+				auditAction("ui", "routines.run_check", "ok", command.id);
+				return json(summary);
+			}
+			case "set-check-enabled": {
+				const check = setCheckEnabled(command.id, command.enabled);
+				auditAction("ui", "routines.set_check_enabled", "ok", command.id);
+				return json({ check });
 			}
 			case "configure": {
 				const routine = configureRoutine(command.id, {

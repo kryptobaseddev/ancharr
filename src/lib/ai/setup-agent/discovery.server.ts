@@ -1,4 +1,14 @@
 import { listPublicProviders } from "#/lib/adapters/registry.server";
+import {
+	approvedRanges,
+	contactExceptions,
+	requireApproved,
+} from "#/lib/discovery/approved-scope.server";
+import { runDiscovery } from "#/lib/discovery/engine";
+import { hostNetwork, planExclusions } from "#/lib/discovery/host.server";
+import { isDeviceScanRange, ScopeError } from "#/lib/discovery/scope";
+import { homeKinds } from "#/lib/discovery/self-description";
+import { guarded } from "#/lib/discovery/store.server";
 import type { DiscoveryTransport } from "#/lib/discovery/transport";
 import type {
 	Candidate,
@@ -14,7 +24,7 @@ import {
 	readKnowledgeSnapshotFromDb,
 } from "#/lib/kb/engine.server";
 import { isPrivateAddress, parseCidr } from "./scope";
-import type { SetupRun } from "./types";
+import type { SeenDevice, SetupRun } from "./types";
 
 /**
  * The one place the setup agent touches the discovery contract (T172), so its scope, lead and
@@ -46,6 +56,55 @@ export const storedEngine: DiscoveryEngine = async (options) =>
 /** Follow-up probes go only through the stored run: a candidate id plus a fingerprint id. */
 export const storedProbe: DiscoveryProbe = async (request, options) =>
 	(await import("#/lib/discovery/store.server")).probeStored(request, options);
+
+/** Add Device uses the engine in memory, outside the setup runner and its automatic changes. */
+export async function previewDevices(cidr: string, signal: AbortSignal) {
+	const range = approvedRanges().find(
+		(r) => r.cidr === cidr && isDeviceScanRange(r),
+	);
+	if (!range)
+		throw new ScopeError("Choose an approved LAN of at most 256 addresses.");
+	const ranges = [range];
+	requireApproved(ranges);
+	const network = hostNetwork();
+	const plan = planExclusions({ ranges, excluded: [] }, network);
+	const withdrawn = new AbortController();
+	const transport = await guarded(undefined, network, (refusal) => {
+		if (!refusal.exception) withdrawn.abort();
+	});
+	const { run, coverage, observations } = await runDiscovery({
+		scope: {
+			ranges,
+			excluded: [...plan.excluded, ...contactExceptions().map((e) => e.cidr)],
+		},
+		seeds: [],
+		devicesOnly: true,
+		transport,
+		signal: AbortSignal.any([signal, withdrawn.signal]),
+		budget: { maxDurationMs: 45_000, timeoutMs: 400 },
+	});
+	if (withdrawn.signal.aborted)
+		throw new ScopeError("Approval changed during the scan.");
+	if (run.status === "failed") throw new Error("Device scan failed");
+	const devices = coverage.answered.map((ip): SeenDevice => {
+		const claims = observations.filter(
+			(o) => o.ip === ip && o.kind.startsWith("self-"),
+		);
+		const by = (kind: string) =>
+			claims.find((o) => o.kind === kind)?.value.text;
+		const knownAs = by("self-name");
+		const kind = homeKinds.find((k) => k === by("self-kind"));
+		const product = by("self-product");
+		return {
+			ip,
+			seenAt: claims[0]?.at ?? run.startedAt,
+			asked: true,
+			...(knownAs && { knownAs, ownName: true }),
+			...((kind || product) && { says: { kind, product } }),
+		};
+	});
+	return { devices, partial: run.status !== "completed" };
+}
 
 function overlaps(a: string, b: string): boolean {
 	const x = parseCidr(a) ?? parseAny(a);

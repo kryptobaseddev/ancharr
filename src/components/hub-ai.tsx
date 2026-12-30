@@ -14,15 +14,28 @@ import {
 	RefreshCw,
 	Square,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import {
+	ActionFormCard,
+	PlanValues,
+	turnForms,
+} from "#/components/action-form";
 import {
 	ActionJournal,
 	agentTools,
 	canRejectProposal,
 	decisionNotice,
 	type Job,
+	origins,
 	proposalStatus,
 	reviewableJobs,
+	showHidden,
 } from "#/components/action-journal";
 import {
 	McpFirstRead,
@@ -44,6 +57,7 @@ import {
 	followDraft,
 	formatContextualQuestion,
 	HubAIReplyFollowThrough,
+	pageContextRef,
 	stripContextualPrefix,
 } from "#/components/hub-assistant";
 import {
@@ -57,6 +71,7 @@ import {
 } from "#/components/provider-settings";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
+import { planName } from "#/lib/actions/assistant-changes";
 import {
 	CONTAINER_LOGS_FIELD,
 	type SelectedContainerLogsContext,
@@ -67,6 +82,7 @@ import {
 	hubAiSettingsQuery,
 	hubAiSettingsQueryKey,
 } from "#/lib/ai/hub-ai-query";
+import { PAGE_CONTEXT_FIELD } from "#/lib/ai/page-context";
 import {
 	type AISettings,
 	chatErrorMessage,
@@ -92,6 +108,7 @@ import {
 	mcpAccessSummary,
 } from "./mcp-active-keys";
 import { OfflineReadOnlyNotice } from "./offline-notice";
+import { HeaderAction, PageHeader } from "./page-header";
 
 const actionsPath = "/api/actions";
 
@@ -103,7 +120,7 @@ export function hubAiHeaderSummary(settings: AISettings): string {
 		settings.model,
 		settings.ollamaOrigin,
 	);
-	return `${providerNames[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Small changes apply at once with undo, others need approval`;
+	return `${providerNames[settings.provider]}  ·  ${remote ? "External context" : "On this hub"}  ·  Every change waits for your approval`;
 }
 
 /** Provider settings row summary; shows "No model chosen" when only the built-in default exists. */
@@ -138,6 +155,8 @@ type Props = {
 	onConsumeHandoff?: () => void;
 	/** Clear active handoff context when the user clicks Clear in Hub AI. */
 	onClearContext?: () => void;
+	/** Attach the page the owner is on now, after a Clear. */
+	onAttachContext?: () => void;
 	onKnowledge: () => void;
 	onApproved?: () => Promise<void>;
 	onUnauthorized: () => void;
@@ -198,6 +217,7 @@ export function ProviderChangedNotice({
 
 const removal = "kb_delete_propose";
 const preference = "preference_propose";
+const noticed = "preference_note";
 const scene = "home_turn_on_scene";
 const dockerRestart = "docker_container_restart";
 
@@ -218,8 +238,11 @@ export function ProposalActions({
 		<>
 			{job.notes && (
 				<p className="mb-3 text-sm text-[var(--ancharr-warning)]">
-					In this conversation, the assistant had read notes that nobody has
-					confirmed: {job.notes}. Check that this does not rest on them.
+					{/* With a form the page named the notes; the hub did not see them read. */}
+					{job.notesFrom === "form"
+						? "Notes from this chat that nobody has confirmed: "
+						: "In this conversation, the assistant had read notes that nobody has confirmed: "}
+					{showHidden(job.notes).text}. Check that this does not rest on them.
 				</p>
 			)}
 			{job.actor === "mcp" && job.status === "pending" && (
@@ -227,10 +250,29 @@ export function ProposalActions({
 					Ancharr cannot tell which notes this agent had read.
 				</p>
 			)}
+			{job.action === noticed && (
+				<p className="mb-3 text-sm">
+					The assistant noticed this and suggests keeping it as your preference,
+					in exactly these words:{" "}
+					<q>
+						{
+							showHidden(
+								String((job.input as { value?: unknown } | null)?.value),
+							).text
+						}
+					</q>
+				</p>
+			)}
 			{job.action === preference && (
 				<p className="mb-3 text-sm">
 					Ancharr will remember this as your preference, in exactly these words:{" "}
-					<q>{String((job.input as { value?: unknown } | null)?.value)}</q>
+					<q>
+						{
+							showHidden(
+								String((job.input as { value?: unknown } | null)?.value),
+							).text
+						}
+					</q>
 				</p>
 			)}
 			{job.action === removal && (
@@ -260,7 +302,9 @@ export function ProposalActions({
 								job.needs ? undefined : () => void decide(job, "approve")
 							}
 						>
-							{job.action === preference ? "Confirm" : "Approve and apply"}
+							{job.action === preference || job.action === noticed
+								? "Confirm"
+								: "Approve and apply"}
 						</Button>
 					)}
 				{canRejectProposal(job) && (
@@ -268,7 +312,7 @@ export function ProposalActions({
 						type="button"
 						variant="outline"
 						className="min-h-11 flex-1"
-						aria-label={`Reject ${job.action} for ${job.target}`}
+						aria-label={`Reject: ${planName(job.action)}, ${showHidden(job.target).text}`}
 						disabled={busy}
 						onClick={() => void decide(job, "reject")}
 					>
@@ -293,6 +337,70 @@ export function ProposalActions({
 	);
 }
 
+/**
+ * One plan that waits for the owner: what it does in words, each value by name, what is in force
+ * now where it replaces something, and the approval bound to its hash. The same card in the
+ * review list and under a form in the conversation.
+ */
+export function ProposalCard({
+	job,
+	busy,
+	decide,
+	open,
+}: {
+	job: Job;
+	busy: boolean;
+	decide: Parameters<typeof ProposalActions>[0]["decide"];
+	/** Shown opened, as under the form that filed it. */
+	open?: boolean;
+}) {
+	const target = showHidden(job.target);
+	return (
+		<details className="hub-card" open={open} data-proposal={job.id}>
+			<summary className="min-h-11 cursor-pointer">
+				{planName(job.action)} · {target.text}
+				{job.status === "unverified" && " · Interrupted"}
+			</summary>
+			<p className="text-sm text-muted-foreground">
+				From {origins[job.actor] ?? "another source"} · {proposalStatus(job)}
+			</p>
+			<div className="my-3 grid gap-3">
+				<section className="grid gap-1.5" aria-label="What it would set">
+					<p className="hub-caption">What it would set</p>
+					<PlanValues value={job.input} />
+				</section>
+				{(job.currentUnread || job.current != null) && (
+					<section className="grid gap-1.5" aria-label="In force now">
+						<p className="hub-caption">In force now</p>
+						{job.currentUnread ? (
+							<p className="text-sm text-(--ancharr-warning)">
+								Ancharr could not read what is in force now. Check it yourself
+								before you approve.
+							</p>
+						) : (
+							<PlanValues value={job.current} />
+						)}
+					</section>
+				)}
+				{target.found && (
+					<p className="text-sm text-(--ancharr-warning)">
+						The name above holds hidden characters, written out as ⟦U+…⟧.
+					</p>
+				)}
+			</div>
+			<ProposalActions job={job} busy={busy} decide={decide} />
+		</details>
+	);
+}
+
+/** What became of a plan that no longer waits, for the form that filed it. */
+function filedOutcome(job: Job): string {
+	if (job.status === "succeeded") return decisionNotice(job, "approve");
+	if (job.status === "expired")
+		return `${job.target} · This plan expired. Nothing was changed.`;
+	return decisionNotice(job, "reject");
+}
+
 /** Authenticated provider selection, tool access, proposals and chat. */
 export function HubAI({
 	userId,
@@ -306,6 +414,7 @@ export function HubAI({
 	onAdminKeys,
 	onConsumeHandoff,
 	onClearContext,
+	onAttachContext,
 	onKnowledge,
 	onApproved,
 	onUnauthorized,
@@ -458,8 +567,44 @@ export function HubAI({
 		}
 	}
 
+	/** Files the answers of a form in the conversation as the assistant's plan. Approves nothing. */
+	async function fileForm(form: {
+		action: string;
+		input: unknown;
+		notes: string[];
+	}) {
+		const writeToken = beginPrivateSnapshotRead(userId ?? "signed-out");
+		try {
+			return await sessionRequest<{ job: Job }>(
+				actionsPath,
+				{ form },
+				undefined,
+				writeToken,
+			);
+		} catch (error) {
+			if (error instanceof Response && error.status === 401) onUnauthorized();
+			throw error;
+		} finally {
+			await refresh(writeToken);
+		}
+	}
+
 	const proposals = catalog ? reviewableJobs(catalog) : [];
-	const Title = embedded ? "h3" : "h1";
+	/** The approval card of a plan a form filed: the same card as in the list above. */
+	function reviewFiled(id: string) {
+		const job = catalog?.jobs.find((entry) => entry.id === id);
+		if (!job)
+			return (
+				<p className="hub-caption" aria-busy="true">
+					Reading the plan…
+				</p>
+			);
+		return proposals.some((entry) => entry.id === id) ? (
+			<ProposalCard job={job} busy={writesDisabled} decide={decide} open />
+		) : (
+			<output className="hub-card block text-sm">{filedOutcome(job)}</output>
+		);
+	}
 	const Heading = embedded ? "h4" : "h2";
 	const back = (
 		<Button
@@ -472,52 +617,58 @@ export function HubAI({
 	);
 	return (
 		<div className="max-w-3xl space-y-5 [overflow-wrap:anywhere]">
-			<header className="flex items-center justify-between gap-3">
-				<div>
-					<Title className={embedded ? "hub-heading" : "hub-title"}>
-						{view === "chat"
-							? "Hub AI"
+			<PageHeader
+				embedded={embedded}
+				title={
+					view === "chat"
+						? "Hub AI"
+						: view === "mcp"
+							? "MCP server"
+							: "AI providers"
+				}
+				subtitle={
+					view === "settings"
+						? "Bring your own key or run a model locally."
+						: !settings
+							? "Loading access…"
 							: view === "mcp"
-								? "MCP server"
-								: "AI providers"}
-					</Title>
-					<p className="mt-2 text-sm text-muted-foreground">
-						{view === "settings"
-							? "Bring your own key or run a model locally."
-							: !settings
-								? "Loading access…"
-								: view === "mcp"
-									? mcpSummary
-									: hubAiHeaderSummary(settings)}
-					</p>
-				</div>
-				{view !== "settings" && (
-					<Button
-						variant="outline"
-						className="size-11"
-						aria-label="Refresh activity"
-						disabled={writesDisabled}
-						onClick={() => {
-							if (!online) return;
-							setNotice("");
-							void refresh();
-						}}
-					>
-						<RefreshCw aria-hidden />
-					</Button>
-				)}
-			</header>
+								? mcpSummary
+								: hubAiHeaderSummary(settings)
+				}
+				actions={
+					view !== "settings" && (
+						<HeaderAction
+							icon={<RefreshCw aria-hidden />}
+							label="Refresh activity"
+							disabled={writesDisabled}
+							onClick={() => {
+								if (!online) return;
+								setNotice("");
+								void refresh();
+							}}
+						/>
+					)
+				}
+			/>
 			<OfflineReadOnlyNotice message="Hub AI chat, provider changes, approvals, and undo actions are disabled while offline." />
 			{shownNotice && (
 				<output className="block text-sm text-[var(--ancharr-warning)]">
 					{shownNotice}
 				</output>
 			)}
-			{activeContext && (
+			{(activeContext || (onAttachContext && view === "chat")) && (
 				<AssistantContextBanner
 					context={activeContext}
+					note="With each question Ancharr adds this page's name and the selected records. It reads them on the hub; nothing else on this screen is sent."
 					onReturnToSource={onReturnToSource}
 					onClear={view === "chat" ? handleClearContext : undefined}
+					onAttach={
+						onAttachContext &&
+						(() => {
+							setContextCleared(false);
+							onAttachContext();
+						})
+					}
 				/>
 			)}
 			{activeContainerLogs && view === "chat" && (
@@ -594,23 +745,12 @@ export function HubAI({
 						<section className="space-y-3">
 							<Heading className="hub-heading">Needs your review</Heading>
 							{proposals.map((job) => (
-								<details key={job.id} className="hub-card">
-									<summary className="min-h-11 cursor-pointer">
-										{job.action} · {job.target}
-										{job.status === "unverified" && " · Interrupted"}
-									</summary>
-									<p className="text-sm text-muted-foreground">
-										{job.actor} · {proposalStatus(job)}
-									</p>
-									<pre className="my-3 rounded-lg bg-background p-3 text-sm whitespace-pre-wrap">
-										{JSON.stringify(job.input, null, 2)}
-									</pre>
-									<ProposalActions
-										job={job}
-										busy={writesDisabled}
-										decide={decide}
-									/>
-								</details>
+								<ProposalCard
+									key={job.id}
+									job={job}
+									busy={writesDisabled}
+									decide={decide}
+								/>
 							))}
 						</section>
 					)}
@@ -800,6 +940,8 @@ export function HubAI({
 								setTalk((last) => ({ id: last.id + 1, unsent }));
 							}}
 							refresh={refresh}
+							fileForm={fileForm}
+							reviewFiled={reviewFiled}
 							draft={displayDraft}
 							draftId={draftId}
 							context={activeContext}
@@ -863,6 +1005,8 @@ function Conversation({
 	onStarted,
 	onRestart,
 	refresh,
+	fileForm,
+	reviewFiled,
 	draft,
 	draftId,
 	context,
@@ -889,6 +1033,12 @@ function Conversation({
 	onStarted: () => void;
 	onRestart: (unsent: string) => void;
 	refresh: (writeToken?: PrivateSnapshotReadToken) => void;
+	fileForm: (form: {
+		action: string;
+		input: unknown;
+		notes: string[];
+	}) => Promise<{ job: Job }>;
+	reviewFiled: (id: string) => ReactNode;
 	clearedContext?: { seq: number; context: AssistantContext };
 }) {
 	const [input, setInput] = useState(unsent || (draft ?? ""));
@@ -1000,16 +1150,42 @@ function Conversation({
 					const text = message.parts
 						.map((part) => (part.type === "text" ? part.content : ""))
 						.join("");
-					if (!text) return null;
+					// A form the assistant asked for shows once, after the last part of its answer.
+					const forms =
+						message.role === "assistant" &&
+						messages[index + 1]?.role !== "assistant"
+							? turnForms(messages, index)
+							: [];
+					if (!text && !forms.length) return null;
 					if (message.role === "assistant") {
 						const streaming = isLoading && index === messages.length - 1;
 						const sources = answerSources(messages, index);
 						return (
-							<div key={message.id} className="hub-card space-y-2">
-								<p className="font-semibold text-primary">Hub AI</p>
-								<AssistantMessage text={text} streaming={streaming} />
-								<AnswerSources sources={sources} />
-								<AnswerStorageLink sources={sources} />
+							<div key={message.id} className="space-y-2">
+								{text && (
+									<div className="hub-card space-y-2">
+										<p className="font-semibold text-primary">Hub AI</p>
+										<AssistantMessage text={text} streaming={streaming} />
+										<AnswerSources sources={sources} />
+										<AnswerStorageLink sources={sources} />
+									</div>
+								)}
+								{forms.map((form) => (
+									<ActionFormCard
+										key={form.key}
+										form={form}
+										disabled={!online}
+										file={(input) =>
+											fileForm({
+												action: form.action,
+												input,
+												// What this conversation read, so the plan's card can say so.
+												notes: notes.current,
+											})
+										}
+										review={reviewFiled}
+									/>
+								))}
 							</div>
 						);
 					}
@@ -1056,6 +1232,10 @@ function Conversation({
 					void sendMessage(outgoing, {
 						body: {
 							[NOTES_FIELD]: notes.current,
+							// A reference only; cleared context sends none.
+							...(context && {
+								[PAGE_CONTEXT_FIELD]: pageContextRef(context),
+							}),
 							...(containerLogs && {
 								[CONTAINER_LOGS_FIELD]: {
 									providerId: containerLogs.providerId,

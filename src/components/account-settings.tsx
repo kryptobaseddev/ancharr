@@ -26,6 +26,7 @@ import { FreshSessionDialog, isFreshSessionError } from "./fresh-session";
 import { OAuthConsents } from "./oauth-consents";
 import { OfflineReadOnlyNotice } from "./offline-notice";
 import { OrganizationSettings } from "./organization-settings";
+import { PageHeader } from "./page-header";
 import { PhoneSettings } from "./phone-auth";
 import { PushSettings } from "./push-settings";
 import { SourceLink } from "./source-link";
@@ -1076,12 +1077,10 @@ export function AccountSettings({
 					}}
 				/>
 			)}
-			<div>
-				<h1 className="hub-title">Account</h1>
-				<p className="mt-2 text-sm text-(--ancharr-secondary)">
-					Profile, sign-in methods and active sessions.
-				</p>
-			</div>
+			<PageHeader
+				title="Account"
+				subtitle="Profile, sign-in methods and active sessions."
+			/>
 			<OfflineReadOnlyNotice message="Account, security, and session changes are disabled while offline." />
 			<section className="hub-card auth-settings-section">
 				<header>

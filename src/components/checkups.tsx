@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { shownText } from "#/lib/discovery/text";
 import { sessionRequest } from "#/lib/owner-request";
 import type {
 	Checkup,
@@ -6,7 +7,7 @@ import type {
 	CoverageState,
 } from "#/lib/routines/checkup";
 import { relativeTime } from "./briefing";
-import { checkupHash, connectionHash, revealOnce } from "./hub-navigation";
+import { connectionHash, linkedCheckup, revealOnce } from "./hub-navigation";
 import type { useRoutines } from "./routines";
 import { Button } from "./ui/button";
 
@@ -35,12 +36,13 @@ const loadCheckup = async (id: string, signal: AbortSignal) =>
 
 /** A source, linked to its connection when it is one. */
 function Source({ name, providerId }: { name: string; providerId?: string }) {
+	const shown = shownText(name, 160);
 	return providerId ? (
 		<a className="hub-link" href={`#${connectionHash(providerId)}`}>
-			{name}
+			{shown}
 		</a>
 	) : (
-		name
+		shown
 	);
 }
 
@@ -53,8 +55,12 @@ export function CheckupReport({ checkup }: { checkup: Checkup }) {
 					<ul className="divide-y divide-(--border)">
 						{checkup.findings.map((finding) => (
 							<li key={finding.fingerprint} className="space-y-1 py-3">
-								<p className="font-medium wrap-anywhere">{finding.title}</p>
-								<p className="hub-caption wrap-anywhere">{finding.detail}</p>
+								<p className="font-medium wrap-anywhere">
+									{shownText(finding.title, 160)}
+								</p>
+								<p className="hub-caption wrap-anywhere">
+									{shownText(finding.detail, 320)}
+								</p>
 								<p className="hub-caption">
 									Severity: {finding.severity} · Confidence:{" "}
 									{finding.confidence}
@@ -71,7 +77,7 @@ export function CheckupReport({ checkup }: { checkup: Checkup }) {
 								</ul>
 								{finding.unknowns.length > 0 && (
 									<p className="hub-caption">
-										Not known: {finding.unknowns.join(" ")}
+										Not known: {shownText(finding.unknowns.join(" "), 640)}
 									</p>
 								)}
 								<p className="text-sm">
@@ -103,7 +109,7 @@ export function CheckupReport({ checkup }: { checkup: Checkup }) {
 								<Source {...source} /> · {stateLabels[source.state]}
 							</p>
 							<p className="hub-caption wrap-anywhere">
-								{source.detail}{" "}
+								{shownText(source.detail, 320)}{" "}
 								{source.checkedAt
 									? `Evidence from ${dated(source.checkedAt)}.`
 									: "No evidence."}
@@ -144,11 +150,16 @@ function OpenCheckup({ id }: { id: string }) {
 function CheckupList({
 	checkups,
 	linked,
+	example,
 }: {
 	checkups: readonly CheckupSummary[];
 	linked?: string;
+	/** The one checkup of the example data, which no server has. */
+	example?: Checkup;
 }) {
 	const [open, setOpen] = useState(linked);
+	/** Only one checkup is open at a time. */
+	const panel = useId();
 	/** Brings the checkup a link asked for into view, once. */
 	const [reveal] = useState(revealOnce);
 	const isOlder =
@@ -162,12 +173,17 @@ function CheckupList({
 						variant="outline"
 						className="h-11"
 						aria-expanded={open === linked}
+						aria-controls={open === linked ? panel : undefined}
 						aria-label={`${open === linked ? "Close" : "Open"} the older checkup`}
 						onClick={() => setOpen(open === linked ? undefined : linked)}
 					>
 						{open === linked ? "Close" : "Open"}
 					</Button>
-					{open === linked && <OpenCheckup id={linked} />}
+					{open === linked && (
+						<div id={panel} className="min-w-0 basis-full">
+							<OpenCheckup id={linked} />
+						</div>
+					)}
 				</div>
 			)}
 			<ul className="divide-y divide-(--border)">
@@ -190,12 +206,21 @@ function CheckupList({
 							variant="outline"
 							className="h-11"
 							aria-expanded={open === id}
+							aria-controls={open === id ? panel : undefined}
 							aria-label={`${open === id ? "Close" : "Open"} the checkup of ${dated(startedAt)}`}
 							onClick={() => setOpen(open === id ? undefined : id)}
 						>
 							{open === id ? "Close" : "Open"}
 						</Button>
-						{open === id && <OpenCheckup id={id} />}
+						{open === id && (
+							<div id={panel} className="min-w-0 basis-full">
+								{example ? (
+									<CheckupReport checkup={example} />
+								) : (
+									<OpenCheckup id={id} />
+								)}
+							</div>
+						)}
 					</li>
 				))}
 			</ul>
@@ -216,11 +241,12 @@ export function Checkups({
 	model: ReturnType<typeof useRoutines>;
 	manage: boolean;
 }) {
-	const checkups = model.data?.checkups ?? [];
-	const hash = typeof window === "undefined" ? "" : window.location.hash;
-	const linked = hash.startsWith(`#${checkupHash("")}`)
-		? decodeId(hash.slice(checkupHash("").length + 1))
-		: undefined;
+	const checkups = model.data?.review?.checkups ?? [];
+	const example = model.data?.exampleCheckup;
+	const linked =
+		typeof window === "undefined" || example
+			? undefined
+			: linkedCheckup(window.location.hash);
 	return (
 		<section className="hub-card space-y-3" aria-labelledby="checkups">
 			<h2 id="checkups" className="hub-heading">
@@ -248,18 +274,15 @@ export function Checkups({
 				</Button>
 			)}
 			{checkups.length || linked ? (
-				<CheckupList key={linked} checkups={checkups} linked={linked} />
+				<CheckupList
+					key={linked}
+					checkups={checkups}
+					linked={linked}
+					example={example}
+				/>
 			) : (
 				<p className="hub-caption">No checkup has run yet.</p>
 			)}
 		</section>
 	);
-}
-
-function decodeId(value: string): string | undefined {
-	try {
-		return decodeURIComponent(value) || undefined;
-	} catch {
-		return undefined;
-	}
 }

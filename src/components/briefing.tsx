@@ -1,18 +1,8 @@
-import {
-	ArrowUp,
-	CircleAlert,
-	CircleCheck,
-	Inbox,
-	ListTree,
-	MessageSquareText,
-	Play,
-	ShieldAlert,
-	Sparkles,
-	Workflow,
-} from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUp, ListTree, Sparkles } from "lucide-react";
+import { useId, useState } from "react";
 import type { AssistantReport } from "#/lib/actions/assistant-changes";
 import type { CuratorSummary as CuratorSummaryModel } from "#/lib/curator/types";
+import { shownText } from "#/lib/discovery/text";
 import { sessionFetch } from "#/lib/owner-request";
 import type {
 	Briefing as BriefingModel,
@@ -20,10 +10,6 @@ import type {
 	Severity,
 } from "#/lib/routines/catalog";
 import type { FindingEvidence } from "#/lib/routines/evidence";
-import { CuratorSummary } from "./curator-summary";
-import { connectionHash } from "./hub-navigation";
-import { KnowledgeNoticeLine } from "./knowledge-notices";
-import { ProxyQuestion } from "./proxy-question";
 import { Button } from "./ui/button";
 
 export type BriefingFinding = Finding & {
@@ -40,7 +26,7 @@ export interface BriefingView extends Omit<BriefingModel, "findings"> {
 	assistant?: AssistantReport;
 }
 
-const severityLabel: Record<Severity, string> = {
+export const severityLabel: Record<Severity, string> = {
 	critical: "Critical",
 	warning: "Warning",
 	info: "Note",
@@ -77,21 +63,6 @@ export function briefingCaption(
 	return `${enabled} of ${total} routines on · ${run} · runs locally, no AI key needed`;
 }
 
-/** No findings means different things before anything was checked and after a clean run. */
-export function emptyBriefingText(
-	briefing: Pick<BriefingView, "status" | "lastRunAt" | "storage">,
-): string {
-	if (briefing.storage?.length)
-		return briefing.lastRunAt
-			? "Nothing else needs you in what the routines have checked so far."
-			: "No routine has run yet, so nothing else is known. Run checks, or wait for the next scheduled run.";
-	if (briefing.status !== "unchecked")
-		return "Nothing needs you right now. The last run found no problems in your connections, storage or inventory.";
-	return briefing.lastRunAt
-		? "There is nothing to check yet. Connect a source or add a device, and routines will report on it."
-		: "No routine has run yet, so there is nothing to report. Run checks, or wait for the next scheduled run.";
-}
-
 /** Hub AI can look the finding up with finding_evidence when the question names it. */
 export function askWithFinding(item: Pick<Finding, "ask" | "fingerprint">) {
 	return `${item.ask} (Finding ${item.fingerprint})`;
@@ -112,6 +83,7 @@ export function FindingEvidencePanel({
 		| { status: "open"; evidence: EvidenceView }
 	>({ status: "closed" });
 	const open = state.status !== "closed";
+	const panel = useId();
 	async function toggle() {
 		if (open) return setState({ status: "closed" });
 		setState({ status: "loading" });
@@ -128,22 +100,27 @@ export function FindingEvidencePanel({
 				size="sm"
 				className="h-11"
 				aria-expanded={open}
+				aria-controls={panel}
 				onClick={() => void toggle()}
 			>
 				<ListTree aria-hidden /> {open ? "Hide evidence" : "Show evidence"}
 			</Button>
-			{state.status === "loading" && (
-				<p className="hub-caption" aria-live="polite">
-					Loading evidence…
-				</p>
-			)}
-			{state.status === "failed" && (
-				<p role="alert" className="hub-caption text-(--ancharr-warning)">
-					Could not load the evidence. The finding may have been cleared; run
-					the checks again.
-				</p>
-			)}
-			{state.status === "open" && <EvidenceDetails evidence={state.evidence} />}
+			<div id={panel} hidden={!open}>
+				{state.status === "loading" && (
+					<p className="hub-caption" aria-live="polite">
+						Loading evidence…
+					</p>
+				)}
+				{state.status === "failed" && (
+					<p role="alert" className="hub-caption text-(--ancharr-warning)">
+						Could not load the evidence. The finding may have been cleared; run
+						the checks again.
+					</p>
+				)}
+				{state.status === "open" && (
+					<EvidenceDetails evidence={state.evidence} />
+				)}
+			</div>
 		</div>
 	);
 }
@@ -159,6 +136,7 @@ async function loadEvidence(fingerprint: string): Promise<EvidenceView> {
 
 export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
 	const { sources, observed, links, unknowns, notes } = evidence;
+	const shown = (text: string) => shownText(text, 240);
 	return (
 		<dl className="finding-evidence-list hub-caption">
 			<dt>Source</dt>
@@ -166,7 +144,7 @@ export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
 				{sources.length
 					? sources.map((source) => (
 							<span key={source.providerId} className="block">
-								{source.name} · {source.freshness}
+								{shown(source.name)} · {source.freshness}
 								{source.checkedAt &&
 									` · checked ${relativeTime(source.checkedAt)}`}
 							</span>
@@ -177,7 +155,7 @@ export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
 				<>
 					<dt>Reported</dt>
 					<dd>
-						{observed.name} · {observed.status}
+						{shown(observed.name)} · {shown(observed.status)}
 						{observed.progress !== undefined && ` · ${observed.progress}%`}
 					</dd>
 				</>
@@ -187,9 +165,9 @@ export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
 				{links.length
 					? links.map((link) => (
 							<span key={`${link.type}:${link.id}`} className="block">
-								{link.name} ·{" "}
+								{shown(link.name)} ·{" "}
 								{link.certainty === "exact" ? "Exact" : "Possible"}:{" "}
-								{link.reason}
+								{shown(link.reason)}
 							</span>
 						))
 					: "Nothing in the inventory"}
@@ -199,7 +177,7 @@ export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
 				{unknowns.length
 					? unknowns.map((entry) => (
 							<span key={entry} className="block">
-								{entry}
+								{shown(entry)}
 							</span>
 						))
 					: "Nothing noted"}
@@ -210,7 +188,7 @@ export function EvidenceDetails({ evidence }: { evidence: EvidenceView }) {
 					<dd>
 						{notes.map((note) => (
 							<span key={note.slug} className="block">
-								{note.title}
+								{shown(note.title)}
 							</span>
 						))}
 					</dd>
@@ -254,13 +232,6 @@ export function AskBar({
 	);
 }
 
-function StatusIcon({ status }: { status: BriefingModel["status"] }) {
-	if (status === "clear") return <CircleCheck aria-hidden />;
-	if (status === "critical") return <ShieldAlert aria-hidden />;
-	if (status === "unchecked") return <Inbox aria-hidden />;
-	return <CircleAlert aria-hidden />;
-}
-
 /** What the assistant changed without asking, so nothing it does goes unseen. */
 export function AssistantLines({ report }: { report?: AssistantReport }) {
 	if (!report || (!report.total && !report.limit)) return null;
@@ -275,7 +246,7 @@ export function AssistantLines({ report }: { report?: AssistantReport }) {
 			<ul className="hub-caption mt-2 space-y-1 wrap-anywhere">
 				{changes.map(({ id, text, target, at }) => (
 					<li key={id}>
-						{text} · {target} · {relativeTime(at)}
+						{text} · {shownText(target, 160)} · {relativeTime(at)}
 					</li>
 				))}
 				{total > changes.length && <li>and {total - changes.length} more</li>}
@@ -285,247 +256,5 @@ export function AssistantLines({ report }: { report?: AssistantReport }) {
 				on the Knowledge page, under What the assistant remembers.
 			</p>
 		</details>
-	);
-}
-
-function ApprovalsText({ count }: { count: number }) {
-	return (
-		<>
-			<Inbox aria-hidden />
-			<span>
-				<strong>
-					{count} proposed {count === 1 ? "change waits" : "changes wait"} for
-					your approval
-				</strong>
-				<span className="hub-caption block">
-					Review the exact plan before anything runs
-				</span>
-			</span>
-		</>
-	);
-}
-
-/**
- * The briefing home: what Ancharr's routines found, where it came from, and
- * what is waiting for the owner. It works the same with or without an AI key.
- */
-export function Briefing({
-	briefing,
-	sample,
-	canManage,
-	busy,
-	notice,
-	onAsk,
-	onRun,
-	onAcknowledge,
-	onApprovals,
-	onRoutines,
-	onRetry,
-	retrying,
-	limit = 6,
-}: {
-	briefing?: BriefingView;
-	sample: boolean;
-	canManage: boolean;
-	busy?: boolean;
-	notice?: string;
-	onAsk?: (question: string) => void;
-	onRun?: () => void;
-	onAcknowledge?: (finding: BriefingFinding) => void;
-	onApprovals?: () => void;
-	onRoutines: () => void;
-	onRetry?: () => void;
-	/** The failed load is being fetched again: the notice and the retry control stay where they are. */
-	retrying?: boolean;
-	limit?: number;
-}) {
-	const headline = useRef<HTMLHeadingElement>(null);
-	const retryHadFocus = useRef(false);
-	// The retry control leaves with the failed card. Note whether keyboard focus was on it then.
-	const watchRetry = useCallback((node: HTMLButtonElement | null) => {
-		if (!node) return;
-		return () => {
-			retryHadFocus.current = node.ownerDocument.activeElement === node;
-		};
-	}, []);
-	// A briefing that replaces a focused retry control takes the focus, so it is not dropped.
-	useEffect(() => {
-		if (retryHadFocus.current && briefing) headline.current?.focus();
-		retryHadFocus.current = false;
-	});
-	if (!briefing)
-		return (
-			<section className="hub-card briefing" aria-busy={!notice || undefined}>
-				{notice ? (
-					<>
-						<output className="block px-1 text-sm text-(--ancharr-warning)">
-							{notice}
-						</output>
-						{onRetry && (
-							<Button
-								ref={watchRetry}
-								variant="outline"
-								className="h-11"
-								aria-busy={retrying || undefined}
-								onClick={() => !retrying && onRetry()}
-							>
-								{retrying ? "Trying again…" : "Try again"}
-							</Button>
-						)}
-					</>
-				) : (
-					<p className="hub-caption">Loading the briefing…</p>
-				)}
-			</section>
-		);
-	const { storage = [] } = briefing;
-	const shown = briefing.findings.slice(0, limit);
-	const more = briefing.findings.length - shown.length;
-	return (
-		<section
-			className={`briefing briefing-${briefing.status}`}
-			aria-labelledby="briefing-title"
-		>
-			<div className="briefing-hero">
-				<span className="briefing-orb" aria-hidden>
-					<StatusIcon status={briefing.status} />
-				</span>
-				<div className="min-w-0 flex-1">
-					<p className="briefing-eyebrow">
-						{sample ? "Sample briefing · Example records only" : "Hub briefing"}
-					</p>
-					<h2
-						id="briefing-title"
-						ref={headline}
-						tabIndex={-1}
-						className="briefing-headline"
-					>
-						{briefing.headline}
-					</h2>
-					<p className="hub-caption">{briefingCaption(briefing)}</p>
-				</div>
-				<div className="briefing-actions">
-					{canManage && onRun && (
-						<Button
-							variant="outline"
-							className="h-11"
-							aria-busy={busy || undefined}
-							onClick={() => !busy && onRun()}
-						>
-							<Play aria-hidden /> {busy ? "Checking…" : "Run checks"}
-						</Button>
-					)}
-					<Button variant="ghost" className="h-11" onClick={onRoutines}>
-						<Workflow aria-hidden /> Routines
-					</Button>
-				</div>
-			</div>
-			{notice && (
-				<output className="block px-1 text-sm text-(--ancharr-warning)">
-					{notice}
-				</output>
-			)}
-			{storage.length > 0 && (
-				<ul className="space-y-1 px-1 text-sm text-(--ancharr-warning) wrap-anywhere">
-					{storage.map((text) => (
-						<li key={text}>{friendlySource(text)}</li>
-					))}
-				</ul>
-			)}
-			{briefing.approvals > 0 && onApprovals && (
-				<button type="button" className="briefing-inbox" onClick={onApprovals}>
-					<ApprovalsText count={briefing.approvals} />
-				</button>
-			)}
-			{briefing.approvals > 0 && sample && (
-				<div className="briefing-inbox">
-					<ApprovalsText count={briefing.approvals} />
-				</div>
-			)}
-			{canManage && <ProxyQuestion />}
-			{canManage && <KnowledgeNoticeLine />}
-			<AssistantLines report={briefing.assistant} />
-			{shown.length > 0 ? (
-				<ul className="briefing-findings">
-					{shown.map((item) => {
-						const canAck = Boolean(
-							canManage &&
-								onAcknowledge &&
-								!item.acknowledged &&
-								item.severity !== "info",
-						);
-						return (
-							<li
-								key={item.fingerprint}
-								className={`finding finding-${item.severity}`}
-								data-acknowledged={item.acknowledged || undefined}
-							>
-								<span className="finding-dot" aria-hidden />
-								<div className="min-w-0 flex-1">
-									<p className="finding-title">
-										<span className="sr-only">
-											{severityLabel[item.severity]}:{" "}
-										</span>
-										{item.title}
-									</p>
-									{item.detail && <p className="hub-caption">{item.detail}</p>}
-									{canManage && item.fingerprint.endsWith(":no-schedule") && (
-										<a
-											className="hub-link inline-flex min-h-11 items-center"
-											href={`#${connectionHash(item.subject.id)}`}
-											aria-label={`Open Connections: ${item.title}`}
-										>
-											Open Connections
-										</a>
-									)}
-									<p className="finding-source">
-										Source · {friendlySource(item.source)}
-									</p>
-									{!sample && (
-										<FindingEvidencePanel fingerprint={item.fingerprint} />
-									)}
-								</div>
-								{(onAsk || canAck) && (
-									<div className="finding-actions">
-										{onAsk && (
-											<Button
-												variant="outline"
-												size="sm"
-												className="h-11"
-												onClick={() => onAsk(askWithFinding(item))}
-												aria-label={`Ask about ${item.title}`}
-											>
-												<MessageSquareText aria-hidden /> Ask
-											</Button>
-										)}
-										{canAck && onAcknowledge && (
-											<Button
-												variant="ghost"
-												size="sm"
-												className="h-11"
-												onClick={() => onAcknowledge(item)}
-												aria-label={`Acknowledge ${item.title}`}
-											>
-												Got it
-											</Button>
-										)}
-									</div>
-								)}
-							</li>
-						);
-					})}
-				</ul>
-			) : (
-				<p className="briefing-empty">{emptyBriefingText(briefing)}</p>
-			)}
-			{more > 0 && (
-				<button type="button" className="hub-link px-1" onClick={onRoutines}>
-					{more} more {more === 1 ? "finding" : "findings"}
-				</button>
-			)}
-			{briefing.changes && !sample && (
-				<CuratorSummary summary={briefing.changes} canManage={canManage} />
-			)}
-		</section>
 	);
 }

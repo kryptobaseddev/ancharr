@@ -184,19 +184,28 @@ async function hotkey(cdp, key, code, windowsVirtualKeyCode) {
 	await sleep(150);
 }
 
-async function focusOpener(cdp, selector) {
+/** The visible button of this name: in the rail or the page header, and on a phone also a row under More. */
+const named = (name) => `[...document.querySelectorAll('button')].find((button) => button.getClientRects().length && (button.getAttribute('aria-label') ?? button.querySelector('.font-medium')?.textContent) === ${JSON.stringify(name)})`;
+
+async function show(cdp, page, name) {
+	await cdp.eval(`window.location.hash = ${JSON.stringify(page)}`);
+	await waitFor(async () => cdp.eval(`Boolean(${named(name)})`), `${name} on ${page}`);
+	await sleep(150);
+}
+
+async function focusOpener(cdp, name) {
 	const found = await cdp.eval(`(() => {
-		const element = document.querySelector(${JSON.stringify(selector)});
-		if (!element || !element.isConnected) return false;
+		const element = ${named(name)};
+		if (!element) return false;
 		window.__t246Opener = element;
 		element.focus();
 		return document.activeElement === element;
 	})()`);
-	assert.equal(found, true, `Could not focus trigger ${selector}`);
+	assert.equal(found, true, `Could not focus trigger ${name}`);
 	await press(cdp, "Enter");
 	await waitFor(async () =>
 		cdp.eval("Boolean(document.querySelector('[role=dialog]'))"),
-		`dialog for ${selector}`,
+		`dialog for ${name}`,
 	);
 }
 
@@ -208,8 +217,8 @@ async function assertReturned(cdp, label) {
 	);
 }
 
-async function closeByEscape(cdp, selector, label) {
-	await focusOpener(cdp, selector);
+async function closeByEscape(cdp, name, label) {
+	await focusOpener(cdp, name);
 	await press(cdp, "Escape");
 	await assertReturned(cdp, label);
 }
@@ -222,20 +231,20 @@ async function assertLandmarkFocus(cdp, label) {
 	);
 }
 
-async function closeByButton(cdp, selector, label) {
-	await focusOpener(cdp, selector);
+async function closeByButton(cdp, name, label) {
+	await focusOpener(cdp, name);
 	await cdp.eval("document.querySelector('[role=dialog] button[aria-label=Close]').click()");
 	await assertReturned(cdp, label);
 }
 
-async function closeByAction(cdp, selector, label, action) {
-	await focusOpener(cdp, selector);
+async function closeByAction(cdp, name, label, action) {
+	await focusOpener(cdp, name);
 	await action();
 	await assertReturned(cdp, label);
 }
 
 async function assertLandmarkFallback(cdp) {
-	await focusOpener(cdp, 'button[aria-label="Notifications"]');
+	await focusOpener(cdp, "Notifications");
 	await cdp.eval("window.__t246Opener.remove()");
 	await press(cdp, "Escape");
 	await waitFor(
@@ -259,7 +268,7 @@ async function showOverview(cdp) {
 }
 
 async function checkHotkeySearch(cdp, suffix) {
-	await focusOpener(cdp, 'button.hub-search[aria-label="Search dashboard"]');
+	await focusOpener(cdp, "Search dashboard");
 	await cdp.eval(`(() => {
 		const input = document.querySelector('[role=dialog] input[type=search]');
 		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'synthetic query');
@@ -290,13 +299,15 @@ async function checkHotkeySearch(cdp, suffix) {
 	await press(cdp, "Escape");
 	await assertLandmarkFocus(cdp, `hotkey Search focus ${suffix}`);
 	// From a button on the page, a hotkey goes back to that button.
-	await cdp.eval("document.querySelector('button.hub-search').focus()");
+	// The page itself: from the rail it goes to the page, as checkHotkeyFocus wants.
+	const onPage = "document.querySelector('main.hub-main :is(.page-actions, .hub-more-groups) button')";
+	await cdp.eval(`${onPage}.focus()`);
 	await hotkey(cdp, "k", "KeyK", 75);
 	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog] input[type=search]'))"), `Search from a page button ${suffix}`);
 	await press(cdp, "Escape");
 	await sleep(150);
 	assert.equal(
-		await cdp.eval("document.activeElement?.matches('button.hub-search')"),
+		await cdp.eval(`document.activeElement?.matches("button") && document.activeElement === ${onPage}`),
 		true,
 		`Hotkey Search did not return to the page button ${suffix}`,
 	);
@@ -333,18 +344,6 @@ async function checkHotkeyFocus(cdp) {
 	await sleep(150);
 	await press(cdp, "Escape");
 	await assertLandmarkFocus(cdp, "hotkey Search opened over stale navigation");
-
-	await cdp.eval(`(() => {
-		const trigger = [...document.querySelectorAll('button')].find((button) => button.getAttribute('aria-label')?.endsWith('Account and admin menu') && button.getClientRects().length);
-		trigger.focus();
-	})()`);
-	await press(cdp, "Enter");
-	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=menuitem]'))"), "mobile account portal");
-	await cdp.eval("document.querySelector('[role=menuitem]').focus()");
-	await hotkey(cdp, "k", "KeyK", 75);
-	await waitFor(async () => cdp.eval("Boolean(document.querySelector('[role=dialog]'))"), "Search from mobile account portal");
-	await press(cdp, "Escape");
-	await assertLandmarkFocus(cdp, "hotkey Search opened over mobile account portal");
 }
 
 async function main() {
@@ -441,11 +440,12 @@ async function main() {
 			});
 			await showOverview(cdp);
 			const suffix = `${viewport.width}x${viewport.height}`;
-			await closeByEscape(cdp, 'button[aria-label="Notifications"]', `Notifications Escape ${suffix}`);
-			await closeByButton(cdp, 'button[aria-label="Notifications"]', `Notifications Close ${suffix}`);
+			if (viewport.mobile) await show(cdp, "more", "Notifications");
+			await closeByEscape(cdp, "Notifications", `Notifications Escape ${suffix}`);
+			await closeByButton(cdp, "Notifications", `Notifications Close ${suffix}`);
 			await closeByAction(
 				cdp,
-				'button[aria-label="Notifications"]',
+				"Notifications",
 				`Notifications finish ${suffix}`,
 				() => cdp.eval(`(() => {
 					const button = [...document.querySelectorAll('[role=dialog] button')].find((item) => item.textContent.includes('Keep in-app alerts only'));
@@ -454,23 +454,22 @@ async function main() {
 				})()`),
 			);
 
-			await closeByEscape(cdp, 'button.hub-search[aria-label="Search dashboard"]', `Search Escape ${suffix}`);
-			await closeByButton(cdp, 'button.hub-search[aria-label="Search dashboard"]', `Search Close ${suffix}`);
+			await closeByEscape(cdp, "Search dashboard", `Search Escape ${suffix}`);
+			await closeByButton(cdp, "Search dashboard", `Search Close ${suffix}`);
 			await checkHotkeySearch(cdp, suffix);
 			// A chosen result opens its page, so the keyboard goes on there.
-			await focusOpener(cdp, 'button.hub-search[aria-label="Search dashboard"]');
+			await focusOpener(cdp, "Search dashboard");
 			await cdp.eval(`(() => {
 				const result = [...document.querySelectorAll('[role=dialog] button')].find((item) => item.textContent.trim().startsWith('Network'));
 				if (!result) throw new Error('Missing Network search result');
 				result.click();
 			})()`);
 			await assertLandmarkFocus(cdp, `Search finish ${suffix}`);
-			await cdp.eval("window.location.hash = 'overview'");
-			await waitFor(async () => cdp.eval("location.hash.includes('overview')"), "overview route");
+			await show(cdp, "devices", "Add device");
 
-			await closeByEscape(cdp, 'button.hub-add', `Add device Escape ${suffix}`);
-			await closeByButton(cdp, 'button.hub-add', `Add device Close ${suffix}`);
-			await focusOpener(cdp, 'button.hub-add');
+			await closeByEscape(cdp, "Add device", `Add device Escape ${suffix}`);
+			await closeByButton(cdp, "Add device", `Add device Close ${suffix}`);
+			await focusOpener(cdp, "Add device");
 			await cdp.eval(`(() => {
 						const name = document.querySelector('#device-name');
 						const ip = document.querySelector('#device-ip');

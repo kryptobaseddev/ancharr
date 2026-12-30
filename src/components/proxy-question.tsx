@@ -9,6 +9,16 @@ import { Button } from "./ui/button";
 
 type Answer = "yes" | "no";
 
+function proxyTitle(proxy: Exclude<ProxyState, { state: "none" }>): string {
+	if (proxy.state === "advice") return "Ancharr cannot tell its visitors apart";
+	// Docker's "container.network"; the owner knows the first part.
+	const name =
+		"container" in proxy ? proxy.container.replace(/\.[^.]*$/, "") : "";
+	return proxy.state === "trusted"
+		? `“${name}” is your proxy`
+		: `Is “${name}” your own proxy?`;
+}
+
 /** The question in plain words. Settled answers show only in Admin, where they can be changed. */
 export function ProxyCard({
 	proxy,
@@ -24,9 +34,6 @@ export function ProxyCard({
 	if (proxy.state === "none") return null;
 	const done = proxy.state === "trusted" || proxy.declined;
 	if (done && !settled) return null;
-	// Docker's "container.network"; the owner knows the first part.
-	const name =
-		"container" in proxy ? proxy.container.replace(/\.[^.]*$/, "") : "";
 	const button = (answer: Answer, label: string, first = false) => (
 		<Button
 			type="button"
@@ -43,13 +50,7 @@ export function ProxyCard({
 	);
 	return (
 		<section className="hub-card max-w-2xl space-y-3" aria-busy={busy}>
-			<h2 className="hub-heading wrap-anywhere">
-				{proxy.state === "advice"
-					? "Ancharr cannot tell its visitors apart"
-					: proxy.state === "trusted"
-						? `“${name}” is your proxy`
-						: `Is “${name}” your own proxy?`}
-			</h2>
+			<h2 className="hub-heading wrap-anywhere">{proxyTitle(proxy)}</h2>
 			{proxy.state === "advice" ? (
 				<>
 					<p className="text-sm text-(--ancharr-secondary)">
@@ -97,22 +98,36 @@ export function ProxyCard({
 	);
 }
 
+/** The proxy an administrator came through. Stays "none" when it cannot load. */
+export function useProxyState(enabled = true) {
+	const [proxy, setProxy] = useState<ProxyState>({ state: "none" });
+	const online = useOnlineStatus();
+	useEffect(() => {
+		if (!online || !enabled) return;
+		sessionRequest<ProxyState>("/api/setup?proxy")
+			.then(setProxy)
+			.catch(() => undefined);
+	}, [online, enabled]);
+	return [proxy, setProxy] as const;
+}
+
+/** The question in one line, while it waits for an answer. */
+export function proxyWaits(proxy: ProxyState): string | undefined {
+	if ((proxy.state !== "ask" && proxy.state !== "advice") || proxy.declined)
+		return undefined;
+	return proxyTitle(proxy);
+}
+
 /** Asks an administrator about the proxy they came through. Silent when it cannot load. */
 export function ProxyQuestion({
 	settled,
 }: {
 	settled?: boolean;
 }): ReactElement | null {
-	const [proxy, setProxy] = useState<ProxyState>({ state: "none" });
+	const [proxy, setProxy] = useProxyState();
 	const [busy, setBusy] = useState(false);
 	const [message, setMessage] = useState("");
 	const online = useOnlineStatus();
-	useEffect(() => {
-		if (!online) return;
-		sessionRequest<ProxyState>("/api/setup?proxy")
-			.then(setProxy)
-			.catch(() => undefined);
-	}, [online]);
 
 	async function answer(choice: Answer) {
 		if (proxy.state === "none" || !online) return;

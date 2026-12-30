@@ -276,7 +276,7 @@ it("links a checkup the answer read to that dated checkup and its sources", () =
 		{
 			key: "checkup:c1",
 			label: "Checkup: 1 warning",
-			href: "#routines/c1",
+			href: "#review/c1",
 			checkedAt,
 		},
 		{

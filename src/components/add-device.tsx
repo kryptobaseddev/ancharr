@@ -11,8 +11,13 @@ import {
 import type { Provider } from "#/lib/adapters/providers";
 import { type Infer, ipv4Pattern, object, oneOf, string } from "#/lib/checks";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
+import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
-import { matchNasProviders } from "#/lib/match-providers";
+import { acceptsNasReadings, matchNasProviders } from "#/lib/match-providers";
+import {
+	beginPrivateSnapshotRead,
+	getActiveSnapshotOwner,
+} from "#/lib/offline-snapshot";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
 import {
@@ -30,6 +35,8 @@ import {
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
+import { DeviceDiscovery } from "./device-discovery";
+import { deviceCategory, useDeviceFilter } from "./device-filter";
 import {
 	type DeviceReceipt,
 	type ReceiptLine,
@@ -54,6 +61,7 @@ import {
 	runReviewedRoute,
 	suggestRoute,
 } from "./reviewed-route";
+import { ScanResults } from "./scan-results";
 import type { SetupRunView } from "./setup-agent-client";
 import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
@@ -62,6 +70,13 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
 type Job = Infer<typeof receipt>["job"];
+
+const adminPort = string()
+	.regex(/^\d+$/, "Enter a valid admin port.")
+	.refine(
+		(value) => Number(value) >= 1 && Number(value) <= 65535,
+		"Use a port from 1 to 65535.",
+	);
 
 const deviceSchema = object({
 	name: string()
@@ -72,12 +87,7 @@ const deviceSchema = object({
 		ipv4Pattern,
 		"Enter a valid IPv4 address.",
 	),
-	port: string()
-		.regex(/^\d+$/, "Enter a valid admin port.")
-		.refine(
-			(value) => Number(value) >= 1 && Number(value) <= 65535,
-			"Use a port from 1 to 65535.",
-		),
+	port: adminPort,
 	scheme: oneOf(["https", "http"]),
 	label: string()
 		.max(63)
@@ -101,9 +111,95 @@ export interface DeviceFormState {
 type Step = "device" | "hostname" | "synology" | "review" | "done";
 const stepTitles = { device: "Device", hostname: "Name", review: "Review" };
 
+function sampleDeviceName(profile: DeviceProfile) {
+	return profile === "generic" ||
+		profile === "storage" ||
+		profile === "synology"
+		? "Backup NAS"
+		: profileDefaults[profile].role;
+}
+
 function formatAt(at: string) {
 	const date = new Date(at);
 	return Number.isNaN(date.getTime()) ? at : date.toLocaleString();
+}
+
+/** A port answer is reachability evidence only. This component remounts when the address changes. */
+function HomebridgeCheck({
+	ip,
+	port,
+	disabled,
+	onUnauthorized,
+}: {
+	ip: string;
+	port: string;
+	disabled: boolean;
+	onUnauthorized: () => void;
+}) {
+	const [message, setMessage] = useState("");
+	const [checking, setChecking] = useState(false);
+	const request = useRef<AbortController | null>(null);
+	useEffect(() => () => request.current?.abort(), []);
+	const valid = isPrivateIpv4(ip) && adminPort.safeParse(port).success;
+	async function check() {
+		if (request.current || disabled || !valid) return;
+		const controller = new AbortController();
+		request.current = controller;
+		const owner = getActiveSnapshotOwner();
+		setChecking(true);
+		setMessage("Checking port…");
+		try {
+			const { result } = object({
+				result: oneOf(["open", "refused", "timeout"]),
+			}).parse(
+				await sessionRequest(
+					"/api/ai/settings?agent",
+					{ op: "check-bridge", ip, port: Number(port) },
+					controller.signal,
+					owner ? beginPrivateSnapshotRead(owner.userId) : undefined,
+				),
+			);
+			setMessage(
+				{
+					open: "The port answered. Homebridge and the protocol remain unverified.",
+					refused: "Connection refused. Check the Homebridge UI port.",
+					timeout: "Connection timed out. Check the address and network.",
+				}[result],
+			);
+		} catch (error) {
+			if (controller.signal.aborted) return;
+			const status = error instanceof Response ? error.status : 0;
+			if (status === 401) return onUnauthorized();
+			setMessage(
+				status === 409
+					? "Check blocked. Choose an allowed address on an approved LAN."
+					: "Could not check the port. Try again.",
+			);
+		} finally {
+			request.current = null;
+			setChecking(false);
+		}
+	}
+	return (
+		<div className="space-y-2">
+			<p className="hub-caption">
+				One TCP check on an approved LAN. Ancharr cannot read or control
+				accessories.
+			</p>
+			<Button
+				type="button"
+				variant="outline"
+				className="h-11 w-full"
+				disabled={!valid || disabled || checking}
+				onClick={check}
+			>
+				Check Homebridge port
+			</Button>
+			<output className="block hub-caption">
+				{valid ? message : "Enter a private IPv4 address and a valid port."}
+			</output>
+		</div>
+	);
 }
 
 /**
@@ -210,6 +306,7 @@ export function OnboardingReview({
 					fields={[
 						["Device", kb.name],
 						["Inventory ID", kb.id],
+						["Category", deviceCategory(kb.role)],
 						["Kind", kb.role],
 						["Admin address", kb.url],
 						["Status", "Unverified"],
@@ -254,6 +351,7 @@ export function OnboardingReview({
 export function AddDevice({
 	inventory,
 	sample,
+	initialProfile: initialProfileProp,
 	draft,
 	onSaved,
 	onSetupRoute,
@@ -275,6 +373,7 @@ export function AddDevice({
 }: {
 	inventory: KnowledgeArchive["inventory"];
 	sample: boolean;
+	initialProfile?: DeviceProfile;
 	/** Strictly observed values from a fresh saved provider reading; never inferred. */
 	draft?: DeviceSuggestionDraft;
 	/** Saved provider records (no contact); undefined while loading, failed or in the sample. */
@@ -304,8 +403,13 @@ export function AddDevice({
 	onUnauthorized: () => void;
 }) {
 	const { domain, hosts = [], network } = inventory;
+	const blankProfile = initialProfileProp ?? "generic";
 	const initialProfile: DeviceProfile =
-		!sample && draft?.profile ? draft.profile : "generic";
+		!sample && draft?.profile ? draft.profile : blankProfile;
+	const plannedHosts = hosts.filter((h) => h.status === "planned");
+	const plannedFilter = useDeviceFilter(plannedHosts, {
+		scope: "planned devices",
+	});
 	const [planned, setPlanned] = useState(resume?.planned);
 	const [selectedScan, setSelectedScan] = useState<SavedScanDevice>();
 	const scanDevices = savedScanDevices(scan, inventory);
@@ -329,7 +433,8 @@ export function AddDevice({
 	const [wish, setWish] = useState(() => firstWish());
 	const [message, setMessage] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
-	const moved = useRef(false);
+	const entry = useRef<HTMLElement>(null);
+	const previousStep = useRef(step);
 	const requestSequence = useRef(0);
 	const activeRequest = useRef<number | undefined>(undefined);
 	const form = useForm({
@@ -343,11 +448,11 @@ export function AddDevice({
 						label: draft.label ?? "",
 					}
 				: {
-						name: sample ? "Backup NAS" : "",
+						name: sample ? sampleDeviceName(initialProfile) : "",
 						ip: sample ? "192.168.1.53" : "",
-						port: profileDefaults.generic.port,
-						scheme: "https",
-						label: sample ? "backup" : "",
+						port: profileDefaults[initialProfile].port,
+						scheme: profileDefaults[initialProfile].scheme,
+						label: sample ? (initialProfileProp ?? "backup") : "",
 					})) as DeviceForm,
 		validators: { onSubmit: deviceSchema },
 		onSubmit: async ({ value }) => advance(deviceSchema.parse(value)),
@@ -397,7 +502,7 @@ export function AddDevice({
 			? matchNasProviders(reviewedPreview.kb, providers)
 			: [];
 	const checks = needsCheck(nasConnections);
-	const formKey = draft?.key ?? "blank";
+	const formKey = draft?.key ?? initialProfileProp ?? "blank";
 	const selectedProfile = selectedScan
 		? savedScanProfile(selectedScan)
 		: profile;
@@ -417,16 +522,24 @@ export function AddDevice({
 						},
 			));
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each step change.
 	useEffect(() => {
-		if (moved.current) focusStep(heading.current);
-		moved.current = true;
+		if (previousStep.current !== step) focusStep(heading.current);
+		previousStep.current = step;
 	}, [step]);
 
 	/** Switch profile; only port and protocol still at the old profile's default change. */
 	function chooseProfile(next: DeviceProfile) {
 		if (next === profile) return;
 		const { port, scheme } = switchProfile(form.state.values, profile, next);
+		if (
+			sample &&
+			!form.getFieldMeta("name")?.isDirty &&
+			form.state.values.name === sampleDeviceName(profile)
+		) {
+			form.setFieldValue("name", sampleDeviceName(next), {
+				dontUpdateMeta: true,
+			});
+		}
 		form.setFieldValue("port", port);
 		form.setFieldValue("scheme", scheme);
 		setProfile(next);
@@ -452,19 +565,26 @@ export function AddDevice({
 		form.setFieldValue("label", values.label);
 		setMessage("");
 		const parsed = deviceSchema.safeParse(values);
-		if (parsed.success) void advance(parsed.data, "hostname", { profile });
+		if (parsed.success && !device.fresh)
+			void advance(parsed.data, "hostname", { profile });
+		else focusEntry();
+	}
+
+	function focusEntry() {
+		queueMicrotask(() => entry.current?.focus());
 	}
 
 	function enterManually() {
 		setPlanned(undefined);
 		setSelectedScan(undefined);
-		setProfile("generic");
+		setProfile(blankProfile);
 		form.setFieldValue("name", "");
 		form.setFieldValue("ip", "");
-		form.setFieldValue("port", profileDefaults.generic.port);
-		form.setFieldValue("scheme", profileDefaults.generic.scheme);
+		form.setFieldValue("port", profileDefaults[blankProfile].port);
+		form.setFieldValue("scheme", profileDefaults[blankProfile].scheme);
 		form.setFieldValue("label", "");
 		setMessage("");
+		focusEntry();
 	}
 
 	/** A blank form for the next device. */
@@ -472,12 +592,12 @@ export function AddDevice({
 		setSaved(undefined);
 		setPlanned(undefined);
 		setSelectedScan(undefined);
-		setProfile("generic");
+		setProfile(blankProfile);
 		form.reset({
 			name: "",
 			ip: "",
-			port: profileDefaults.generic.port,
-			scheme: profileDefaults.generic.scheme,
+			port: profileDefaults[blankProfile].port,
+			scheme: profileDefaults[blankProfile].scheme,
 			label: "",
 		});
 		back("device");
@@ -792,92 +912,102 @@ export function AddDevice({
 
 			{step === "device" && (
 				<div className="space-y-4 lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
-					<section aria-labelledby="saved-scan-results" className="space-y-3">
-						<h4 id="saved-scan-results" className="font-medium">
-							Saved scan results
-						</h4>
-						<p className="hub-caption">
-							Only saved results are shown. Opening Add Device never starts a
-							scan.
-						</p>
-						{!sample && scanSummary && (
-							<p className="text-sm font-medium" data-saved-scan-summary>
-								{scanSummary.count}{" "}
-								{scanSummary.count === 1 ? "device" : "devices"} found
-								{scanSummary.network ? ` · ${scanSummary.network}` : ""}
-							</p>
+					<div className="min-w-0 space-y-4">
+						{!sample && (
+							<DeviceDiscovery
+								inventory={inventory}
+								onSelect={chooseScan}
+								disabled={busy}
+								selectedIp={selectedScan?.fresh ? selectedScan.ip : undefined}
+								onUnauthorized={onUnauthorized}
+							/>
 						)}
-						{scanPending ? (
-							<output className="block hub-caption" aria-busy="true">
-								Loading saved scan results…
-							</output>
-						) : scanFailed ? (
+						<section aria-labelledby="saved-scan-results" className="space-y-3">
+							<h4 id="saved-scan-results" className="font-medium">
+								Saved scan results
+							</h4>
 							<p className="hub-caption">
-								Saved scan results could not be read. Enter the device manually,
-								or reload the page to try again.
+								Opening Add Device never starts a scan.
 							</p>
-						) : !scan ? (
-							<p className="hub-caption">
-								No saved scan results yet. Enter the device manually, or
-								complete a scan in Live setup first.
-							</p>
-						) : scanDevices.length === 0 ? (
-							<p className="hub-caption">
-								No unrecorded devices in this saved scan. Enter the device
-								manually or choose a planned device below.
-							</p>
-						) : (
-							scanDevices.map((device) => (
-								<button
-									key={device.ip}
-									type="button"
-									aria-pressed={selectedScan?.ip === device.ip}
-									className="hub-row w-full"
+							{!sample && scanSummary && (
+								<p className="text-sm font-medium" data-saved-scan-summary>
+									{scanSummary.count}{" "}
+									{scanSummary.count === 1 ? "device" : "devices"} found
+									{scanSummary.network ? ` · ${scanSummary.network}` : ""}
+								</p>
+							)}
+							{scanPending ? (
+								<output className="block hub-caption" aria-busy="true">
+									Loading saved scan results…
+								</output>
+							) : scanFailed ? (
+								<p className="hub-caption">
+									Saved scan results could not be read. Enter the device
+									manually, or reload the page to try again.
+								</p>
+							) : !scan ? (
+								<p className="hub-caption">
+									No saved scan results yet. Enter the device manually
+									{sample ? "." : " or choose an approved LAN above."}
+								</p>
+							) : scanDevices.length === 0 ? (
+								<p className="hub-caption">
+									No unrecorded devices in this saved scan. Enter the device
+									manually or choose a planned device below.
+								</p>
+							) : (
+								<ScanResults
+									devices={scanDevices}
+									onSelect={chooseScan}
 									disabled={busy}
-									onClick={() => chooseScan(device)}
-								>
-									<span className="hub-icon text-primary">
-										<Server aria-hidden />
-									</span>
-									<span>
-										{device.name || "Name not reported"}
-										<span className="hub-caption block">
-											{device.ip} · {device.likelyType}
+									selectedIp={
+										selectedScan?.fresh ? undefined : selectedScan?.ip
+									}
+								/>
+							)}
+						</section>
+						{plannedHosts.length > 0 && (
+							<section aria-labelledby="planned-devices" className="space-y-2">
+								<h4 id="planned-devices" className="font-medium">
+									Planned devices
+								</h4>
+								{(plannedHosts.length > 1 || plannedFilter.active) &&
+									plannedFilter.controls}
+								{plannedFilter.filtered.length === 0 && (
+									<p className="hub-caption">
+										No planned devices match these filters.
+									</p>
+								)}
+								{plannedFilter.filtered.map((h) => (
+									<button
+										key={h.id}
+										type="button"
+										aria-pressed={planned?.id === h.id}
+										className="hub-row w-full"
+										disabled={busy}
+										onClick={() => {
+											chooseProfile("generic");
+											setSelectedScan(undefined);
+											setPlanned(h);
+											form.setFieldValue("name", h.name);
+											form.setFieldValue("ip", h.ip);
+											setMessage("");
+											focusEntry();
+										}}
+									>
+										<span className="hub-icon text-primary">
+											<Server aria-hidden />
 										</span>
-										<span className="hub-caption block">
-											Seen {formatAt(device.seenAt)}
+										<span>
+											{h.name}
+											<span className="hub-caption block">
+												Planned · {h.ip} · {h.role}
+											</span>
 										</span>
-									</span>
-								</button>
-							))
+									</button>
+								))}
+							</section>
 						)}
-						{hosts
-							.filter((h) => h.status === "planned")
-							.map((h) => (
-								<button
-									key={h.id}
-									type="button"
-									aria-pressed={planned?.id === h.id}
-									className="hub-row w-full"
-									disabled={busy}
-									onClick={() => {
-										chooseProfile("generic");
-										setSelectedScan(undefined);
-										setPlanned(h);
-										form.setFieldValue("name", h.name);
-										form.setFieldValue("ip", h.ip);
-										setMessage("");
-									}}
-								>
-									<span className="hub-icon text-primary">
-										<Server aria-hidden />
-									</span>
-									<span>
-										{h.name}
-										<span className="hub-caption block">Planned · {h.ip}</span>
-									</span>
-								</button>
-							))}
 						{planned && (
 							<Button
 								type="button"
@@ -897,16 +1027,21 @@ export function AddDevice({
 						>
 							Enter address manually
 						</Button>
-					</section>
-					<section aria-label="Device details entry" className="space-y-4">
+					</div>
+					<section
+						ref={entry}
+						tabIndex={-1}
+						aria-label="Device details entry"
+						className="space-y-4 rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+					>
 						{selectedScan && (
 							<div
 								id="device-scan-provenance"
 								className="space-y-2 rounded-lg border px-3 py-2"
 							>
 								<p className="hub-caption">
-									Original values from the selected saved result. Edits below
-									are manual.
+									Original values from the selected scan result. Edits below are
+									manual.
 								</p>
 								<Details
 									fields={[
@@ -914,7 +1049,10 @@ export function AddDevice({
 											"Name",
 											`${selectedScan.name || "Not reported"} · ${selectedScan.nameSource}`,
 										],
-										["Address", `${selectedScan.ip} · Saved scan result`],
+										[
+											"Address",
+											`${selectedScan.ip} · ${selectedScan.fresh ? "LAN" : "Saved"} scan result`,
+										],
 										[
 											"Likely type",
 											`${selectedScan.likelyType} · ${selectedScan.typeSource}`,
@@ -931,30 +1069,29 @@ export function AddDevice({
 						{!planned && (
 							<fieldset disabled={busy} className="space-y-2">
 								<legend className="font-medium">Device type</legend>
-								{(
-									[
-										["generic", "Generic device", "Admin port 9443 by default"],
-										[
-											"synology",
-											"Synology DSM",
-											"DSM HTTPS admin port 5001 by default",
-										],
-									] as const
-								).map(([value, title, hint]) => (
-									<label key={value} className="hub-row w-full">
-										<input
-											type="radio"
-											name="device-profile"
-											value={value}
-											checked={profile === value}
-											onChange={() => chooseProfile(value)}
-										/>
-										<span>
-											{title}
-											<span className="hub-caption block">{hint}</span>
-										</span>
-									</label>
-								))}
+								{(Object.keys(profileDefaults) as DeviceProfile[]).map(
+									(value) => (
+										<label key={value} className="hub-row w-full">
+											<input
+												type="radio"
+												name="device-profile"
+												value={value}
+												checked={profile === value}
+												onChange={() => chooseProfile(value)}
+											/>
+											<span>
+												{value === "generic"
+													? "Generic device"
+													: value === "synology"
+														? "Synology DSM"
+														: profileDefaults[value].role}
+												<span className="hub-caption block">
+													{profileDefaults[value].hint}
+												</span>
+											</span>
+										</label>
+									),
+								)}
 								<p className="hub-caption">
 									Changes only defaults you have not edited. Your port and
 									protocol are kept.
@@ -962,9 +1099,10 @@ export function AddDevice({
 							</fieldset>
 						)}
 						<p className="hub-caption">
-							Enter an initialized device. Ancharr checks the name and address
-							against the saved inventory, including alias addresses, and does
-							not contact the device.
+							Enter an initialized device. Ancharr checks for duplicate names
+							and addresses in the saved inventory.
+							{profile === "homebridge" &&
+								" If Homebridge shares a recorded host, use Add service on that host and enter Smart Home as its category."}
 						</p>
 						<fieldset disabled={busy} className="space-y-3">
 							<form.Field name="name">
@@ -981,7 +1119,7 @@ export function AddDevice({
 											onChange={(event) =>
 												field.handleChange(event.target.value)
 											}
-											placeholder="Backup NAS"
+											placeholder={sampleDeviceName(profile)}
 											autoComplete="off"
 											required
 											minLength={2}
@@ -1088,6 +1226,15 @@ export function AddDevice({
 									)}
 								</form.Field>
 							</div>
+							{profile === "homebridge" && !sample && (
+								<HomebridgeCheck
+									key={preview.adminTarget}
+									ip={values.ip}
+									port={values.port}
+									disabled={busy}
+									onUnauthorized={onUnauthorized}
+								/>
+							)}
 							<Button type="submit" className="mt-2 h-12 w-full">
 								Continue
 							</Button>
@@ -1306,13 +1453,15 @@ export function AddDevice({
 								onChange={setWish}
 								disabled={busy}
 							>
-								<p className="hub-caption">
-									{checks.length
-										? `Monitoring: checks ${checks.map(({ name }) => name).join(", ")} once.`
-										: nasConnections.length
-											? `Monitoring: ${nasConnections.map(({ name }) => name).join(", ")} already reports this address.`
-											: "Monitoring: a NAS needs a saved connection with its own sign-in. You can add it after saving."}
-								</p>
+								{acceptsNasReadings(reviewedPreview.kb.role) && (
+									<p className="hub-caption">
+										{checks.length
+											? `Monitoring: checks ${checks.map(({ name }) => name).join(", ")} once.`
+											: nasConnections.length
+												? `Monitoring: ${nasConnections.map(({ name }) => name).join(", ")} already reports this address.`
+												: "Monitoring: a NAS needs a saved connection with its own sign-in. You can add it after saving."}
+									</p>
+								)}
 							</RouteWishes>
 						) : undefined}
 					</OnboardingReview>

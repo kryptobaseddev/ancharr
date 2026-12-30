@@ -61,6 +61,18 @@ export interface PendingApproval {
 	expiresAt: string;
 }
 
+/**
+ * Leave out the findings that name a waiting proposal. What one agent asked for is for the
+ * administrators who decide it, not for members or other agents.
+ */
+export function withoutProposals<T extends Pick<Finding, "fingerprint">>(
+	findings: readonly T[],
+): T[] {
+	return findings.filter(
+		({ fingerprint }) => !fingerprint.startsWith("pending-approvals:approval:"),
+	);
+}
+
 /** Everything a built-in routine may look at. Nothing in it reaches the network. */
 export interface HubState {
 	now: Date;
@@ -820,13 +832,21 @@ export function evaluateCustomCheck(
 /* Briefing: the deterministic home summary, with or without a model. */
 
 export interface Briefing {
-	/** "unchecked": no run yet, or nothing to check, so no health claim. */
+	/** "unchecked": something could not be checked and no problem is known, so no health claim. */
 	status: "clear" | "attention" | "critical" | "unchecked";
 	headline: string;
 	counts: Record<Severity, number>;
 	findings: Finding[];
 	/** Unhealthy storage that no open finding tells of. */
 	storage?: string[];
+	/** Enabled checks without a current result, and why. "All clear" is only said when it is empty. */
+	notChecked?: NotChecked[];
+}
+
+export interface NotChecked {
+	id: string;
+	title: string;
+	why: string;
 }
 
 const rank: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
@@ -868,6 +888,10 @@ export const saysTrouble = (state = ""): boolean =>
 const storageRole =
 	/\b(?:nas|storage(?! (?:switch|router|network))|(?:true|free)nas|unraid|synology|qnap|openmediavault|omv|file[ -]?server|backup[ -](?:server|target))\b/i;
 
+/** Use the same role rules when filtering devices without any live evidence. */
+export const isStorageRole = (role: string) =>
+	storageRole.test(role.replace(negated, ""));
+
 type Host = NonNullable<KnowledgeArchive["inventory"]["hosts"]>[number];
 
 /** A device that holds storage: recorded drives or volumes, a role that says so, or a NAS connection. */
@@ -876,7 +900,7 @@ export const isStorageHost = (
 	providers: readonly Provider[] = [],
 ): boolean =>
 	Boolean(host.drives?.length || host.volumes?.length) ||
-	storageRole.test(host.role.replace(negated, "")) ||
+	isStorageRole(host.role) ||
 	matchNasProviders(host, providers).length > 0;
 
 /** Storage that is not whole, from saved state alone, whatever ran or was turned off. */
@@ -924,10 +948,16 @@ export function storageProblems(
 	];
 }
 
-/** With a `storage` problem the briefing is never "All clear", whatever the routines found or whether they ran. */
+/**
+ * "All clear" only when nothing at all is open: no finding, not even a note, no `storage` problem,
+ * nothing `waiting` for a decision, and no enabled check without a current result.
+ */
 export function composeBriefing(
 	findings: Finding[],
 	storage: readonly StorageProblem[] = [],
+	notChecked: NotChecked[] = [],
+	/** Proposals and questions that wait for a person. */
+	waiting = 0,
 ): Briefing {
 	const reduced = storage.filter(({ degraded }) => degraded);
 	const trouble =
@@ -939,33 +969,389 @@ export function composeBriefing(
 				: "storage is degraded");
 	const counts = { critical: 0, warning: 0, info: 0 };
 	for (const item of findings) counts[item.severity]++;
+	const found = !!(counts.critical || counts.warning);
+	// A note about a proposal that waits is that proposal, not one more thing.
+	const notes = waiting
+		? findings.filter(
+				({ severity, routine }) =>
+					severity === "info" && routine !== "pending-approvals",
+			).length
+		: counts.info;
 	const status = counts.critical
 		? "critical"
-		: counts.warning || trouble
+		: found || trouble || waiting
 			? "attention"
-			: "clear";
-	const found = !!(counts.critical || counts.warning);
-	const headline = !found
-		? trouble
-			? `S${trouble.slice(1)}`
-			: counts.info
-				? `All clear · ${plural(counts.info, "note")}`
-				: "All clear"
-		: `${[
+			: notChecked.length
+				? "unchecked"
+				: notes
+					? "attention"
+					: "clear";
+	const said = [
+		found &&
+			`${[
 				counts.critical && `${counts.critical} critical`,
 				counts.warning && plural(counts.warning, "warning"),
 			]
 				.filter(Boolean)
-				.join(" · ")} need attention${trouble ? ` · ${trouble}` : ""}`;
+				.join(" · ")} need attention`,
+		trouble && (found ? trouble : `S${trouble.slice(1)}`),
+		waiting &&
+			`${plural(waiting, "decision")} ${waiting === 1 ? "waits" : "wait"} for you`,
+		!found && !trouble && notes && `${plural(notes, "note")} to read`,
+	].filter(Boolean);
+	const gaps =
+		notChecked.length &&
+		`${plural(notChecked.length, "check")} ${notChecked.length === 1 ? "has" : "have"} no current result`;
+	// Beside a problem nobody reads health into the headline, and `notChecked` still lists them.
+	const headline = said.length
+		? [...said, !found && !trouble && gaps].filter(Boolean).join(" · ")
+		: gaps
+			? `No problems found, but ${gaps}`
+			: "All clear";
 	return {
 		status,
 		headline,
 		counts,
+		notChecked,
 		findings: sortFindings(findings),
 		// A finding about the same pool already says it.
 		storage: storage
 			.filter(({ toldBy }) => !toldBy || !findings.some(toldBy))
 			.map(({ text }) => text),
+	};
+}
+
+export interface RoutinePrerequisite {
+	/** Short human-readable requirement, e.g. "Home Assistant connection" or "Docker connector". */
+	label: string;
+	/** Whether the prerequisite is currently satisfied by saved state. */
+	available: boolean;
+	/** Why it is satisfied or unavailable. */
+	detail: string;
+	/** Integration drivers that satisfy this prerequisite, when applicable. */
+	drivers?: readonly Driver[];
+}
+
+const storageDrivers: readonly Driver[] = ["synology", "ugreen"];
+const downloadDrivers: readonly Driver[] = [
+	"sabnzbd",
+	"nzbget",
+	"qbittorrent",
+	"radarr",
+	"sonarr",
+	"lidarr",
+	"overseerr",
+];
+
+function hasOkReading(
+	providers: readonly Provider[],
+	predicate: (provider: Provider) => boolean,
+): boolean {
+	return providers.some(
+		(provider) => provider.reading?.ok === true && predicate(provider),
+	);
+}
+
+/**
+ * Deterministic prerequisite check for built-in and curator routines.
+ * Returns `undefined` for routines that depend only on local Ancharr state (no external integration,
+ * AI provider, or smart-home hub required).
+ */
+export function routinePrerequisite(
+	id: RoutineId | "custom",
+	providers: readonly Provider[],
+	options: { approvedRanges?: number } = {},
+): RoutinePrerequisite | undefined {
+	switch (id) {
+		case "inventory-hygiene":
+		case "pending-approvals":
+		case "knowledge-upkeep":
+		case "custom":
+			return undefined;
+		case "connection-health":
+		case "stale-checks":
+			return providers.length > 0
+				? {
+						label: "Saved connections",
+						available: true,
+						detail: `Checks ${plural(providers.length, "saved connection")}.`,
+					}
+				: {
+						label: "At least one connection",
+						available: false,
+						detail:
+							"Add at least one integration under Connections to monitor connection health and freshness.",
+					};
+		case "storage-capacity": {
+			const hasDriver = providers.some((p) =>
+				storageDrivers.includes(p.driver),
+			);
+			const ok = hasOkReading(
+				providers,
+				(p) =>
+					storageDrivers.includes(p.driver) ||
+					(p.reading?.items.some((item) => item.kind === "drive") ?? false),
+			);
+			return {
+				label: "Storage connection (Synology or UGREEN)",
+				available: ok,
+				detail: ok
+					? "Uses saved storage volume readings."
+					: hasDriver
+						? "Storage connection has no current reading. Refresh it under Connections first."
+						: "Connect a Synology or UGREEN NAS under Connections to monitor storage capacity.",
+				drivers: storageDrivers,
+			};
+		}
+		case "stalled-downloads": {
+			const hasDriver = providers.some((p) =>
+				downloadDrivers.includes(p.driver),
+			);
+			const ok = hasOkReading(
+				providers,
+				(p) =>
+					downloadDrivers.includes(p.driver) ||
+					(p.reading?.items.some(
+						(item) => item.kind === "transfer" || item.kind === "request",
+					) ??
+						false),
+			);
+			return {
+				label: "Download or request client",
+				available: ok,
+				detail: ok
+					? "Uses saved transfer and media request readings."
+					: hasDriver
+						? "Download or request connection has no current reading. Refresh it under Connections first."
+						: "Connect SABnzbd, NZBGet, qBittorrent, Overseerr, or an *arr app under Connections.",
+				drivers: downloadDrivers,
+			};
+		}
+		case "inventory-drift": {
+			const hasDocker = providers.some((p) => p.driver === "docker");
+			const ok = hasOkReading(providers, (p) => p.driver === "docker");
+			return {
+				label: "Docker connector",
+				available: ok,
+				detail: ok
+					? "Compares recorded services against saved Docker container readings."
+					: hasDocker
+						? "Docker connector has no current reading. Refresh Docker under Connections first."
+						: "Connect Docker under Connections to compare running containers with your inventory.",
+				drivers: ["docker"],
+			};
+		}
+		case "device-check":
+		case "network-scan": {
+			const ranges = options.approvedRanges ?? 0;
+			return ranges > 0
+				? {
+						label: "Approved network range",
+						available: true,
+						detail: `Runs only inside ${plural(ranges, "approved network range")}.`,
+					}
+				: {
+						label: "Approved network range",
+						available: false,
+						detail:
+							"Approve a network range in setup before Ancharr looks at your network.",
+					};
+		}
+	}
+}
+
+/**
+ * Deterministic prerequisite check for one custom reading check.
+ * Fails closed whenever the required integration (such as Home Assistant or Docker)
+ * is missing or has no healthy reading.
+ */
+export function customCheckPrerequisite(
+	check: Pick<CustomCheck, "match">,
+	providers: readonly Provider[],
+): RoutinePrerequisite {
+	if (check.match.providerId) {
+		const target = providers.find((p) => p.id === check.match.providerId);
+		if (!target) {
+			return {
+				label: "Selected connection",
+				available: false,
+				detail:
+					"The connection this check targets is no longer saved. Edit the check or reconnect it under Connections.",
+			};
+		}
+		if (target.reading?.ok !== true) {
+			return {
+				label: target.name,
+				available: false,
+				detail: target.reading
+					? `${target.name}'s last check failed. Refresh it under Connections before running this check.`
+					: `${target.name} has not been checked yet. Run a check under Connections first.`,
+				drivers: [target.driver],
+			};
+		}
+		return {
+			label: target.name,
+			available: true,
+			detail: `Uses saved readings from ${target.name}.`,
+			drivers: [target.driver],
+		};
+	}
+
+	if (check.match.driver) {
+		const driver = check.match.driver;
+		const driverName = driverLabels[driver];
+		const label = /\bconnector\b/i.test(driverName)
+			? driverName
+			: `${driverName} connection`;
+		const matching = providers.filter((p) => p.driver === driver);
+		if (!matching.length) {
+			return {
+				label,
+				available: false,
+				detail: `Requires ${driverLabels[driver]}. Connect and check ${driverLabels[driver]} under Connections before running this check.`,
+				drivers: [driver],
+			};
+		}
+		const ok = matching.filter((p) => p.reading?.ok === true);
+		if (!ok.length) {
+			return {
+				label,
+				available: false,
+				detail: `${driverLabels[driver]} is connected, but no current reading is available. Refresh it under Connections first.`,
+				drivers: [driver],
+			};
+		}
+		if (
+			driver === "home-assistant" &&
+			check.match.kind === "room" &&
+			!ok.some(
+				(p) =>
+					p.homeRooms === true ||
+					p.reading?.items.some((item) => item.kind === "room"),
+			)
+		) {
+			return {
+				label,
+				available: false,
+				detail:
+					"Home Assistant room readings are disabled on this connection. Enable room readings under Connections first.",
+				drivers: ["home-assistant"],
+			};
+		}
+		return {
+			label,
+			available: true,
+			detail: `Uses saved ${driverLabels[driver]} readings.`,
+			drivers: [driver],
+		};
+	}
+
+	if (check.match.kind === "room" || check.match.kind === "scene") {
+		const ha = providers.filter((p) => p.driver === "home-assistant");
+		const ok = ha.filter((p) => p.reading?.ok === true);
+		if (!ha.length) {
+			return {
+				label: "Home Assistant connection",
+				available: false,
+				detail:
+					"Requires Home Assistant. Connect and check Home Assistant under Connections before running room or scene checks.",
+				drivers: ["home-assistant"],
+			};
+		}
+		if (!ok.length) {
+			return {
+				label: "Home Assistant connection",
+				available: false,
+				detail:
+					"Home Assistant has no current reading. Refresh it under Connections before running room or scene checks.",
+				drivers: ["home-assistant"],
+			};
+		}
+		if (
+			check.match.kind === "room" &&
+			!ok.some(
+				(p) =>
+					p.homeRooms === true ||
+					p.reading?.items.some((item) => item.kind === "room"),
+			)
+		) {
+			return {
+				label: "Home Assistant connection",
+				available: false,
+				detail:
+					"Home Assistant room readings are disabled on this connection. Enable room readings under Connections first.",
+				drivers: ["home-assistant"],
+			};
+		}
+		return {
+			label: "Home Assistant connection",
+			available: true,
+			detail: "Uses saved Home Assistant readings.",
+			drivers: ["home-assistant"],
+		};
+	}
+
+	if (check.match.kind === "container") {
+		const ok = hasOkReading(
+			providers,
+			(p) =>
+				p.driver === "docker" ||
+				(p.reading?.items.some((item) => item.kind === "container") ?? false),
+		);
+		return {
+			label: "Docker connector",
+			available: ok,
+			detail: ok
+				? "Uses saved Docker container readings."
+				: "Requires Docker connector with a current reading. Connect and check Docker under Connections first.",
+			drivers: ["docker"],
+		};
+	}
+
+	if (check.match.kind === "drive") {
+		const ok = hasOkReading(
+			providers,
+			(p) =>
+				storageDrivers.includes(p.driver) ||
+				(p.reading?.items.some((item) => item.kind === "drive") ?? false),
+		);
+		return {
+			label: "Storage connection (Synology or UGREEN)",
+			available: ok,
+			detail: ok
+				? "Uses saved storage drive readings."
+				: "Requires a Synology or UGREEN connection with a current reading.",
+			drivers: storageDrivers,
+		};
+	}
+
+	if (check.match.kind === "transfer" || check.match.kind === "request") {
+		const ok = hasOkReading(
+			providers,
+			(p) =>
+				downloadDrivers.includes(p.driver) ||
+				(p.reading?.items.some(
+					(item) => item.kind === "transfer" || item.kind === "request",
+				) ??
+					false),
+		);
+		return {
+			label: "Download or request client",
+			available: ok,
+			detail: ok
+				? "Uses saved download and request readings."
+				: "Requires a download or request client with a current reading.",
+			drivers: downloadDrivers,
+		};
+	}
+
+	const ok = providers.some((p) => p.reading?.ok === true);
+	return {
+		label: "Saved connection readings",
+		available: ok,
+		detail: ok
+			? "Evaluates across saved connection readings."
+			: "Connect and check at least one integration under Connections before running custom reading checks.",
 	};
 }
 

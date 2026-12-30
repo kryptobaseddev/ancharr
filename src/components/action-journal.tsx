@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { planName } from "#/lib/actions/assistant-changes";
 
 export type JobStep = { name: string; status: string };
 export type Job = {
@@ -30,8 +31,14 @@ export type Job = {
 		previous?: string | null;
 		deviceName?: string;
 	} | null;
-	/** Unconfirmed notes the assistant had read before it proposed this. */
+	/** Unconfirmed notes behind this proposal. */
 	notes?: string;
+	/** Set when the page named those notes with a form; otherwise the hub saw the assistant read them. */
+	notesFrom?: "form";
+	/** What a waiting plan would replace, read on the hub. Null when it replaces nothing. */
+	current?: unknown;
+	/** The hub could not read what a waiting plan would replace. */
+	currentUnread?: boolean;
 };
 export type CatalogAction = {
 	name: string;
@@ -41,6 +48,24 @@ export type CatalogAction = {
 	hubOnly?: boolean;
 };
 export type Catalog = { actions: CatalogAction[]; jobs: Job[] };
+
+/**
+ * Characters a reader is not shown: those that turn text round, join or split it without a mark,
+ * or tag it. Unicode's own list, so a value never reads as something else.
+ */
+const hidden = /\p{Default_Ignorable_Code_Point}/gu;
+
+/** The text with every hidden character written out, and whether there was one. */
+export function showHidden(text: string): { text: string; found: boolean } {
+	let found = false;
+	return {
+		text: text.replace(hidden, (char) => {
+			found = true;
+			return `⟦U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}⟧`;
+		}),
+		found,
+	};
+}
 
 /** Tools an MCP key may use; admin-only flows and the built-in assistant's own are excluded. */
 export function agentTools(catalog: Catalog): CatalogAction[] {
@@ -71,7 +96,7 @@ export function approvableJobs(catalog: Catalog): Job[] {
 	return reviewableJobs(catalog).filter((job) => job.status === "pending");
 }
 
-const origins: Record<string, string> = {
+export const origins: Record<string, string> = {
 	ui: "Ancharr screen",
 	"hub-ai": "Hub AI",
 	mcp: "MCP agent",
@@ -143,7 +168,7 @@ export function ActionJournal({ jobs }: { jobs: Job[] }): ReactElement {
 					{recent.map((job) => (
 						<li key={job.id} className="space-y-1 py-3">
 							<p>
-								{job.action} · {job.target}
+								{planName(job.action)} · {job.target}
 							</p>
 							<p className="text-muted-foreground">
 								#{job.id.slice(0, 8)} ·{" "}

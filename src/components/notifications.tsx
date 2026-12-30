@@ -6,12 +6,8 @@ import {
 	type Severity,
 	sortFindings,
 } from "#/lib/routines/catalog";
-import {
-	type BriefingFinding,
-	emptyBriefingText,
-	friendlySource,
-	relativeTime,
-} from "./briefing";
+import { handlingPage } from "#/lib/routines/review";
+import { friendlySource, relativeTime, severityLabel } from "./briefing";
 import {
 	canAccessPage,
 	type DesktopPage,
@@ -22,12 +18,6 @@ import { PushSettings } from "./push-settings";
 import type { useRoutines } from "./routines";
 import { Button } from "./ui/button";
 
-const severityLabel: Record<Severity, string> = {
-	critical: "Critical",
-	warning: "Warning",
-	info: "Note",
-};
-
 type Activity = {
 	key: string;
 	severity: Severity;
@@ -37,25 +27,6 @@ type Activity = {
 	page: DesktopPage;
 	acknowledged?: boolean;
 };
-
-function handlingPage(finding: BriefingFinding): DesktopPage {
-	// A check that could not run is about the routines, whichever one it was.
-	if (finding.subject.id === "ancharr-checks") return "routines";
-	if (finding.routine === "inventory-drift") return "containers";
-	if (finding.routine === "stalled-downloads") return "downloads";
-	if (finding.routine === "pending-approvals") return "ai";
-	if (
-		finding.routine === "inventory-hygiene" ||
-		finding.routine === "knowledge-upkeep"
-	)
-		return "knowledge";
-	if (finding.routine === "network-scan") return "network";
-	if (finding.routine === "device-check") {
-		if (finding.subject.type === "host") return "devices";
-		if (finding.subject.type === "service") return "services";
-	}
-	return "connections";
-}
 
 function cadence(minutes: number): string {
 	if (minutes === 60) return "Every hour";
@@ -239,7 +210,7 @@ export function NotificationCenter({
 							data.briefing.status !== "unchecked" && (
 								<p className="notification-empty">
 									<CheckCircle2 aria-hidden className="size-5 shrink-0" />
-									{emptyBriefingText(data.briefing)}
+									No finding is open.
 								</p>
 							)
 						)}

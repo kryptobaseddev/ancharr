@@ -161,15 +161,21 @@ const urgency: NoticeKind[] = [
 	"imported",
 ];
 
+const mostUrgent = (notices: readonly Notice[]): Notice | undefined =>
+	[...notices].sort(
+		(a, b) => urgency.indexOf(a.kind) - urgency.indexOf(b.kind),
+	)[0];
+
+const noticeTitle = ({ kind, count, detail }: Notice): string =>
+	texts[kind](count, detail)[0];
+
 /** The most important notice in one line, with the way to all of them. */
 export function KnowledgeNoticeLink({
 	notices,
 }: {
 	notices: readonly Notice[];
 }): ReactElement | null {
-	const [first] = [...notices].sort(
-		(a, b) => urgency.indexOf(a.kind) - urgency.indexOf(b.kind),
-	);
+	const first = mostUrgent(notices);
 	if (!first) return null;
 	const others = notices.length - 1;
 	const them = first.count > 1 && first.kind !== "imported";
@@ -177,7 +183,7 @@ export function KnowledgeNoticeLink({
 		<a className="briefing-inbox" href="#knowledge">
 			<BookOpen aria-hidden />
 			<span>
-				<strong>{texts[first.kind](first.count, first.detail)[0]}</strong>
+				<strong>{noticeTitle(first)}</strong>
 				<span className="hub-caption block">
 					Open Knowledge to see {them ? "them" : "it"}
 					{others > 0 &&
@@ -188,16 +194,28 @@ export function KnowledgeNoticeLink({
 	);
 }
 
-/** For the briefing, whose reader may never open Knowledge. Silent when it cannot load. */
-export function KnowledgeNoticeLine(): ReactElement | null {
+/** Notices for an administrator. Stays empty when they cannot load. */
+function useNotices(enabled = true): Notice[] {
 	const [notices, setNotices] = useState<Notice[]>([]);
 	useEffect(() => {
+		if (!enabled) return;
 		request("?format=notices")
 			.then((response) => response.json())
 			.then((body: { notices: Notice[] }) => setNotices(body.notices))
 			.catch(() => undefined);
-	}, []);
-	return <KnowledgeNoticeLink notices={notices} />;
+	}, [enabled]);
+	return notices;
+}
+
+/** The most important notice in words, for the strip on Overview. */
+export function useNoticeTitle(enabled: boolean): string | undefined {
+	const first = mostUrgent(useNotices(enabled));
+	return first && noticeTitle(first);
+}
+
+/** For the review, whose reader may never open Knowledge. */
+export function KnowledgeNoticeLine(): ReactElement | null {
+	return <KnowledgeNoticeLink notices={useNotices()} />;
 }
 
 /** What is left of a notice once it is dismissed. */

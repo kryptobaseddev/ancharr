@@ -497,9 +497,22 @@ describe("briefing", () => {
 			ask: "q",
 		});
 		expect(composeBriefing([]).headline).toBe("All clear");
-		expect(composeBriefing([f("info", "a")]).headline).toBe(
-			"All clear · 1 note",
-		);
+		expect(composeBriefing([f("info", "a")]).headline).toBe("1 note to read");
+		// "All clear" only when every check ran and nothing at all is open.
+		const missed = [{ id: "a", title: "A", why: "It has not run yet." }];
+		expect(composeBriefing([], [], missed)).toMatchObject({
+			status: "unchecked",
+			headline: "No problems found, but 1 check has no current result",
+			notChecked: missed,
+		});
+		expect(composeBriefing([f("info", "a")], [], missed)).toMatchObject({
+			status: "unchecked",
+			headline: "1 note to read · 1 check has no current result",
+		});
+		expect(composeBriefing([], [], [], 2)).toMatchObject({
+			status: "attention",
+			headline: "2 decisions wait for you",
+		});
 		// Unhealthy storage is said whether or not a routine ran or found it.
 		const pool = (status: string, type = "storage") => [
 			provider("nas", "ugreen", [

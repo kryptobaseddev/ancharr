@@ -37,6 +37,8 @@ import {
 	createAncharrAiTools,
 } from "#/lib/mcp/tools";
 import { ProviderFailure, providerFailureMessage } from "./failures.server";
+import { PAGE_CONTEXT_FIELD } from "./page-context";
+import { pageContextPrompt, pageContextSchema } from "./page-context.server";
 import {
 	guardFetch,
 	ModelWithdrawn,
@@ -309,6 +311,15 @@ async function respond(
 			);
 		}
 	}
+	// The page a question was asked from arrives as a reference; the hub reads what it names.
+	const pageRef = pageContextSchema
+		.optional()
+		.safeParse(params.forwardedProps[PAGE_CONTEXT_FIELD]);
+	if (!pageRef.success)
+		return Response.json(
+			{ error: "Invalid page context" },
+			{ status: 400, headers },
+		);
 	// What the assistant does while it answers still belongs to this request, and nothing after it.
 	const done = keepRequestOpen();
 	const model = watchModel(config);
@@ -324,6 +335,7 @@ async function respond(
 				: undefined;
 		const kb = await compileAgentContextPack(knowledgeReader("hub-ai"), query);
 		const memory = await memoryContext(query);
+		const page = pageRef.data && (await pageContextPrompt(pageRef.data));
 		let messages = params.messages;
 		if (selectedContainerLogsPrompt !== undefined) {
 			let selectedMessageIndex = params.messages.length;
@@ -367,6 +379,7 @@ async function respond(
 					"Routines run on their cadence or when an admin runs them in Ancharr. To keep watching something new, add a custom check with custom_check_propose.",
 					kb,
 					...(memory ? [memory] : []),
+					...(page ? [page] : []),
 				],
 				tools: createAncharrAiTools(() => {
 					if (!model.allowed()) throw new ModelWithdrawn();

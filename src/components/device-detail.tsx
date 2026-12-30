@@ -1,14 +1,12 @@
 import {
 	Activity,
 	AlertCircle,
-	ArrowLeft,
 	Box,
 	ChevronRight,
 	HardDrive,
 	Lock,
 	Plus,
 	Server,
-	X,
 } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Driver, Provider, Vitals } from "#/lib/adapters/providers";
@@ -21,7 +19,12 @@ import {
 import { inItsWords } from "#/lib/discovery/self-description";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
-import { matchDeviceProviders, matchNasProviders } from "#/lib/match-providers";
+import {
+	acceptsNasReadings,
+	isBridgeRole,
+	matchDeviceProviders,
+	matchNasProviders,
+} from "#/lib/match-providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { saysTrouble } from "#/lib/routines/catalog";
 import { connectionHealth } from "./connection-health";
@@ -44,6 +47,7 @@ import {
 	nasFreshness,
 } from "./nas-readings";
 import { OfflineReadOnlyNotice } from "./offline-notice";
+import { PageHeader } from "./page-header";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
 
@@ -400,8 +404,9 @@ export function deriveDeviceDetailModel({
 	}
 
 	const isSynology =
-		matchedNasProviders.some((p) => p.driver === "synology") ||
-		/\bsynology\b|\bdsm\b/i.test(`${host.os ?? ""} ${host.role}`);
+		acceptsNasReadings(host.role) &&
+		(matchedNasProviders.some((p) => p.driver === "synology") ||
+			/\bsynology\b|\bdsm\b/i.test(`${host.os ?? ""} ${host.role}`));
 
 	// Resolve private route vs LAN-only direct access strictly from KB snapshot data.
 	const adminUrl = parseUrl(host.url);
@@ -437,7 +442,7 @@ export function deriveDeviceDetailModel({
 
 	const variant: DeviceDetailModel["variant"] = isSynology
 		? "synology"
-		: access?.kind === "route"
+		: access?.kind === "route" && acceptsNasReadings(host.role)
 			? "ugreen"
 			: "direct";
 
@@ -497,12 +502,15 @@ export function deriveDeviceDetailModel({
 				}
 			: undefined;
 
-	const reportedVitals = sample
+	const hideVitals = sample || isBridgeRole(host.role);
+	const reportedVitals = hideVitals
 		? []
-		: matchDeviceProviders(host, providers, vitalsDrivers).flatMap(
-				(provider) => deviceVitals(provider, now) ?? [],
-			);
-	const reporterVitals = sample
+		: matchDeviceProviders(
+				host,
+				providers,
+				acceptsNasReadings(host.role) ? vitalsDrivers : ["docker"],
+			).flatMap((provider) => deviceVitals(provider, now) ?? []);
+	const reporterVitals = hideVitals
 		? undefined
 		: beszelVitals(host, inventory, providers, now);
 	const vitals = [
@@ -611,27 +619,7 @@ export function DeviceDetail({
 		: undefined;
 	const returnTarget = resolveDeviceReturn(from, model?.variant);
 	const handleReturn = () => onBack(returnTarget.page);
-	const headerNav = (
-		<div className="device-detail-nav">
-			<button
-				type="button"
-				className="hub-row device-back"
-				onClick={handleReturn}
-				aria-label={returnTarget.ariaLabel}
-			>
-				<ArrowLeft aria-hidden className="size-5 shrink-0" />
-				<span>{returnTarget.label}</span>
-			</button>
-			<button
-				type="button"
-				className="grid size-11 place-items-center rounded-lg hover:text-primary"
-				onClick={handleReturn}
-				aria-label={`Close device details and return to ${returnTarget.label.toLowerCase()}`}
-			>
-				<X aria-hidden className="size-5" />
-			</button>
-		</div>
-	);
+	const back = { label: returnTarget.ariaLabel, onClick: handleReturn };
 
 	if (!host || !model) {
 		const hasAnyHosts = (inventory.hosts ?? []).length > 0;
@@ -642,11 +630,12 @@ export function DeviceDetail({
 				data-device-state="empty"
 				data-device-return={returnTarget.page}
 			>
-				{headerNav}
+				<PageHeader
+					id="device-detail-missing"
+					title={hasAnyHosts ? "Device not found" : "No devices recorded"}
+					back={back}
+				/>
 				<div className="hub-card space-y-3">
-					<h1 id="device-detail-missing" className="hub-title">
-						{hasAnyHosts ? "Device not found" : "No devices recorded"}
-					</h1>
 					<p className="hub-caption">
 						{hasAnyHosts
 							? `No device with ID "${requestedId ?? ""}" is in this knowledge base snapshot.`
@@ -776,36 +765,37 @@ export function DeviceDetail({
 				model.hasWarning ? "warning" : model.planned ? "planned" : "available"
 			}
 		>
-			{headerNav}
-			<header className="device-detail-header">
-				<div className="min-w-0">
-					<h1 id="device-detail-title" className="hub-title">
-						{host.name}
-					</h1>
-					<p className="mt-1 text-sm text-(--ancharr-secondary) wrap-anywhere">
-						{host.os ?? host.role}
-					</p>
-					<p className="hub-caption mt-0.5 wrap-anywhere">
-						{host.ip}
-						{host.aliasIps?.length
-							? ` · Aliases: ${host.aliasIps.join(", ")}`
-							: ""}
-						{
-							// The pill beside it says the status, unless it warns about storage.
-							model.statusLabel === "Check storage" && host.status
-								? ` · ${host.status}`
-								: ""
-						}
-					</p>
-				</div>
-				<span
-					className={
-						model.hasWarning || model.planned ? "hub-status warn" : "hub-status"
-					}
-				>
-					{model.statusLabel}
-				</span>
-			</header>
+			<PageHeader
+				id="device-detail-title"
+				title={host.name}
+				back={back}
+				subtitle={
+					<>
+						<p className="wrap-anywhere">{host.os ?? host.role}</p>
+						<p className="hub-caption mt-0.5 wrap-anywhere">
+							{host.ip}
+							{host.aliasIps?.length
+								? ` · Aliases: ${host.aliasIps.join(", ")}`
+								: ""}
+							{
+								// The pill says the status, unless it warns about storage.
+								model.statusLabel === "Check storage" && host.status
+									? ` · ${host.status}`
+									: ""
+							}
+						</p>
+						<span
+							className={
+								model.hasWarning || model.planned
+									? "hub-status warn mt-2"
+									: "hub-status mt-2"
+							}
+						>
+							{model.statusLabel}
+						</span>
+					</>
+				}
+			/>
 
 			{model.planned && (
 				<section className="hub-card space-y-2" role="note">

@@ -51,6 +51,8 @@ const allowed: Record<string, string> = {
 		"browser-only BotID init promise; bundled into _ssr/routes only and never mutated on server routes",
 	"lib/captcha-client.ts scriptLoads":
 		"browser-only CAPTCHA script load cache; bundled into _ssr/routes only and never mutated on server routes",
+	"lib/ai/setup-agent/http.server.ts deviceScans": "shared through globalThis",
+	"lib/ai/setup-agent/http.server.ts scanHolder": "shared through globalThis",
 	"lib/kb/akb/position.server.ts unsettled":
 		"marks an open knowledge file; each copy opens and checks its own",
 	"lib/kb/akb/runtime.server.ts registry": "shared through globalThis",

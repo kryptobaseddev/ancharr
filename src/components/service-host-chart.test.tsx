@@ -29,11 +29,16 @@ it("provides exact accessible counts, including unassigned services", () => {
 			]}
 		/>,
 	);
-	expect(html).toContain("Exact values are available in the table below.");
+	expect(html).toContain("Exact values are available in the list below.");
 	expect(html).toContain("Show exact service counts");
-	expect(html).toMatch(/Media NAS<\/th><td class="py-2 text-right">2<\/td>/);
-	expect(html).toMatch(/Gateway<\/th><td class="py-2 text-right">1<\/td>/);
-	expect(html).toMatch(/Unassigned<\/th><td class="py-2 text-right">1<\/td>/);
+	for (const [host, count] of [
+		["Media NAS", 2],
+		["Gateway", 1],
+		["Unassigned", 1],
+	])
+		expect(html).toMatch(new RegExp(`${host}</dt><dd[^>]*>${count}</dd>`));
+	// Rows at every width: a table is not shown on phones and tablets.
+	expect(html).not.toContain("<table");
 	expect(html).toContain("4 recorded services");
 });
 

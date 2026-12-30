@@ -3,7 +3,11 @@ import { and, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
 
 import { db } from "#/db";
 import { auditLog, jobSteps, jobs } from "#/db/schema";
-import { auditUserId, inAdminChat } from "#/lib/audit-context.server";
+import {
+	auditUserId,
+	inAdminChat,
+	inOwnerForm,
+} from "#/lib/audit-context.server";
 import { assertSafeKnowledge } from "#/lib/kb/archive";
 import { broadcastPushEvent } from "#/lib/push.server";
 import { type Change, needsOwner } from "./watching";
@@ -26,6 +30,11 @@ export interface WritePlan {
 	issuer?: string;
 	/** How long the owner may take to decide. Only for plans bound to the exact records they change. */
 	expiresInMs?: number;
+	/**
+	 * Asked under the write lock right before a new row is filed, never for a plan that is already
+	 * waiting. It throws to refuse the row, so a limit on rows cannot be passed by two at once.
+	 */
+	admit?: () => void;
 }
 
 /** Errors with public messages and no rejected inputs. */
@@ -342,6 +351,19 @@ export function declinedEarlier(jobId: string): string | null {
 	return row ? (ownerDeclined(row.key, jobId)?.toISOString() ?? null) : null;
 }
 
+/** How long a plan waits, unless it says otherwise. */
+const PLAN_LIFE_MS = 5 * 60_000;
+
+/**
+ * When the preview stored in a plan was read. Throws when that is not known or too long ago, so an
+ * old preview never passes for what is in force now.
+ */
+export function previewSeenAt(proposedAt: Date | undefined): string {
+	if (!proposedAt || Date.now() - proposedAt.getTime() > PLAN_LIFE_MS)
+		throw new ActionFailure(409, "The preview is too old");
+	return proposedAt.toISOString();
+}
+
 export function proposeAction(plan: WritePlan) {
 	assertSafeKnowledge(plan.input);
 	const result = db.transaction(
@@ -361,18 +383,19 @@ export function proposeAction(plan: WritePlan) {
 				.get();
 			if (previous) return jobReceipt(previous);
 			// Told no, an assistant does not ask the same again for a day, unless an administrator
-			// asks for it again in their own chat.
+			// asks for it again in their own chat or sends its form again themselves.
 			const declined = ownerDeclined(idempotencyKey);
 			// Returned, not thrown, so a stamp written down as now above is kept.
-			if (declined && !inAdminChat())
+			if (declined && !inAdminChat() && !inOwnerForm())
 				return new ActionFailure(
 					409,
 					`The owner declined this on ${declined.toISOString()}. Do not propose it again before ${new Date(declined.getTime() + DECLINE_HOLD_MS).toISOString()}.`,
 				);
+			plan.admit?.();
 			const id = randomUUID();
 			const createdAt = new Date();
 			const expiresAt = new Date(
-				createdAt.getTime() + (plan.expiresInMs ?? 5 * 60_000),
+				createdAt.getTime() + (plan.expiresInMs ?? PLAN_LIFE_MS),
 			);
 			const planHash = digest({ id, operation, expiresAt });
 			const row = db
@@ -618,7 +641,10 @@ export function recordRunningStep(
 	);
 }
 
-/** Note on a pending proposal that the assistant had read notes nobody confirmed. */
+/**
+ * Note on a pending proposal which notes nobody confirmed stand behind it. From a tool call the
+ * hub saw the assistant read them; with a form the page named them, which the step says.
+ */
 export function recordNotes(id: string, slugs: readonly string[]): void {
 	const told = db
 		.select({ id: jobSteps.id })
@@ -630,7 +656,7 @@ export function recordNotes(id: string, slugs: readonly string[]): void {
 		step(
 			id,
 			"notes",
-			"unconfirmed",
+			inOwnerForm() ? "form" : "unconfirmed",
 			slugs.slice(0, 20).join(", ") + (more > 0 ? ` and ${more} more` : ""),
 		);
 }

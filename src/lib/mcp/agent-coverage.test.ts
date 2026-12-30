@@ -509,6 +509,99 @@ it("runs routines only after the owner approves an agent's run proposal", async 
 	expect(fetch).not.toHaveBeenCalled();
 });
 
+it("tells agents and members how many proposals wait, never what another one asked for", async () => {
+	const { tools, engine, call } = await setup();
+	const { handleRoutinesRequest } = await import("#/lib/routines/http.server");
+	const { runCheckup } = await import("#/lib/routines/checkup.server");
+	const note = (title: string) => ({
+		title,
+		category: "caveat",
+		summary: "One line",
+		content: "Something the owner should know.",
+	});
+	const mine = (await call("kb_record_fact", note("Alpha plan"))).value;
+	const theirs = (
+		await call("kb_record_fact", note("Bravo plan"), testMcpKeys.proposeOther)
+	).value;
+	expect(theirs.target).toContain("bravo-plan");
+	await engine.runRoutines(["pending-approvals"], "manual");
+	await runCheckup();
+	const told = engine
+		.listFindings()
+		.find(({ subject }) => subject.id === theirs.id);
+	if (!told) throw new Error("Expected the finding that a proposal waits");
+	const hidden = (value: unknown) => {
+		const text = JSON.stringify(value);
+		expect(text).toContain("{");
+		for (const secret of ["bravo-plan", theirs.id, theirs.id.slice(0, 8)])
+			expect(text).not.toContain(secret);
+	};
+	const waits = (review: { items: { id: string; title: string }[] }) =>
+		review.items
+			.filter(({ id }) => id.startsWith("approval:"))
+			.map(({ id, title }) => [id, title])
+			.sort();
+
+	const review = (await call("hub_review", {})).value;
+	hidden(review);
+	// Its own proposal, with no more than proposals_status tells it.
+	expect(waits(review)).toEqual([
+		[`approval:${mine.id}`, "Approve or decline: kb record fact"],
+		["approval:others", "1 other proposed change waits for an administrator"],
+	]);
+	expect(JSON.stringify(review)).not.toContain("alpha-plan");
+	const reader = (await call("hub_review", {}, testMcpKeys.read)).value;
+	hidden(reader);
+	expect(waits(reader)).toEqual([
+		["approval:others", "2 proposed changes wait for an administrator"],
+	]);
+	const briefing = (await call("hub_briefing", {}, testMcpKeys.read)).value;
+	hidden(briefing);
+	expect(briefing.approvals).toBe(2);
+	hidden({ rows: (await call("findings_list", { status: "all" })).value });
+	hidden((await call("checkup_read", {}, testMcpKeys.read)).value);
+	expect(
+		(await call("finding_evidence", { fingerprint: told.fingerprint })).body
+			.result.isError,
+	).toBe(true);
+
+	const page = async (session: string, query = "") => {
+		const response = await handleRoutinesRequest(
+			new Request(`https://hub.example.org/api/routines${query}`, {
+				headers: sessionHeaders(session),
+			}),
+		);
+		return { status: response.status, body: await response.json() };
+	};
+	const evidence = `?evidence=${encodeURIComponent(told.fingerprint)}`;
+	const member = (await page("member", "?findings=resolved")).body;
+	hidden(member);
+	expect(waits(member.review)).toEqual([
+		["approval:others", "2 proposed changes wait for an administrator"],
+	]);
+	hidden((await page("member", "?checkup=")).body);
+	const [{ id: checkup }] = member.review.checkups;
+	hidden((await page("member", `?checkup=${checkup}`)).body);
+	expect((await page("member", evidence)).status).toBe(404);
+
+	// An administrator, and Hub AI in their chat, still see all of it.
+	const admin = (await page("admin")).body;
+	const hub = (await tools.invokeAction("hub_review", {}, "hub-ai")).result as {
+		items: { id: string; title: string; detail: string }[];
+	};
+	for (const full of [admin.review, hub]) {
+		expect(waits(full)).toHaveLength(2);
+		expect(JSON.stringify(full)).toContain("bravo-plan");
+	}
+	expect(JSON.stringify(admin.briefing.findings)).toContain("bravo-plan");
+	expect((await page("admin", evidence)).status).toBe(200);
+	// Once decided, the closed finding names it no more than the open one did.
+	engine.configureRoutine("pending-approvals", { enabled: false });
+	engine.configureRoutine("pending-approvals", { enabled: true });
+	hidden((await call("hub_review", {}, testMcpKeys.read)).value);
+	hidden((await page("member", "?findings=resolved")).body);
+});
+
 it("binds MCP proposals and their status to the issuing key without exposing it", async () => {
 	const { tools, call, job, db, schema } = await setup();
 	const input = { id: "stale-checks", enabled: false };

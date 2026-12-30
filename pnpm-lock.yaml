@@ -28,6 +28,9 @@ importers:
       '@cleocode/akb-core':
         specifier: file:vendor/cleocode-akb-core-0.8.1.tgz
         version: file:vendor/cleocode-akb-core-0.8.1.tgz(pg@8.23.1)
+      '@kryptobaseddev/relay-ui':
+        specifier: file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz
+        version: file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@modelcontextprotocol/sdk':
         specifier: ^1.27.1
         version: 1.32.3(@cfworker/json-schema@4.1.9)(supports-color@10.2.2)(zod@4.6.7)
@@ -920,6 +923,13 @@ packages:
     resolution: {integrity: sha512-1YVpNSmfdlnMXEumsiKmkdsWDounMQLaY+L7pfMZ+bOGNLV1hSRNQsMJyl6ygARwt/eRgb2OdwtxzkNBHbeMBQ==}
     peerDependencies:
       solid-js: ^1.9.8
+
+  '@kryptobaseddev/relay-ui@file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz':
+    resolution: {integrity: sha512-7+HJYkgRTzfns4xJ2U1vPdxP7tFYAJXD5R7/C1WvopYvwRlY4B2xke4T7FL79G187OeWzLrib/Uj+i5uTX+ubQ==, tarball: file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz}
+    version: 1.2.1
+    peerDependencies:
+      react: ^19.0.0
+      react-dom: ^19.0.0
 
   '@levischuck/tiny-cbor@0.2.13':
     resolution: {integrity: sha512-cGi6gJbe8/gC11KLNeBSUlq6jyuPTO4xQWka+8xn3m3JROdW062nu/x156z/7N4TnhMMBKSNOOpNw7++prLr5Q==}
@@ -5545,6 +5555,11 @@ snapshots:
       '@solid-primitives/refs': 1.1.6(solid-js@1.9.21)
       '@solid-primitives/utils': 6.4.3(solid-js@1.9.21)
       solid-js: 1.9.21
+
+  '@kryptobaseddev/relay-ui@file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   '@levischuck/tiny-cbor@0.2.13': {}
 

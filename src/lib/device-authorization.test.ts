@@ -1220,6 +1220,65 @@ it("binds MCP access from a device to the organization open at approval", async 
 	});
 });
 
+it("records a decision about a device in the organization it is for", async () => {
+	const h = await openDevices();
+	const { closeOrganization, runInOrganization, sqlite } = await import("#/db");
+	const created = await h.auth("/organization/create", {
+		body: { name: "Cabin", slug: "cabin" },
+		cookie: h.ownerCookie,
+		headers: { Origin: h.origin, "X-Ancharr-Expected-Organization": "home" },
+	});
+	expect(created.status).toBe(200);
+	const { id: cabin } = (await created.json()) as { id: string };
+	onTestFinished(() => closeOrganization(cabin));
+	const mcp = `${h.origin}/mcp`;
+	const client = await h.provision({
+		client_name: "Cabin agent",
+		resources: [mcp],
+		scope: "ancharr:mcp:read",
+	});
+	for (const [accept, action] of [
+		[true, "device_authorization.approve"],
+		[false, "device_authorization.deny"],
+	] as const) {
+		const grant = await h.start({
+			client_id: client.client_id,
+			scope: "ancharr:mcp:read",
+			resource: mcp,
+		});
+		expect(
+			(await h.decide(grant, accept, { extra: { organization: cabin } }))
+				.status,
+		).toBe(200);
+		expect(
+			runInOrganization(cabin, () =>
+				sqlite
+					.prepare(
+						"SELECT target, user_id AS userId FROM audit_log WHERE action = ?",
+					)
+					.all(action),
+			),
+		).toEqual([{ target: client.client_id, userId: h.ownerId }]);
+		expect(h.audited(action)).toEqual([]);
+	}
+
+	// Deleted while the decision was under way: the row goes to the default log and names it.
+	const late = await h.start({
+		client_id: client.client_id,
+		scope: "ancharr:mcp:read",
+		resource: mcp,
+	});
+	closeOrganization(cabin);
+	expect(
+		(await h.decide(late, true, { extra: { organization: cabin } })).status,
+	).toBe(200);
+	expect(h.audited("device_authorization.approve")).toEqual([
+		expect.objectContaining({
+			target: `${client.client_id} (unavailable organization ${cabin})`,
+		}),
+	]);
+});
+
 const enc = encodeURIComponent;
 const formRequest = (
 	raw: string,

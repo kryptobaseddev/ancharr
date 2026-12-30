@@ -10,12 +10,13 @@ import {
 	settleAction,
 	type WritePlan,
 } from "#/lib/actions/journal.server";
+import type { KnowledgeArchive } from "#/lib/kb/archive";
 import {
 	type ActingOwner,
 	type OwnerProof,
 	takeProof,
 } from "#/lib/owner-proof.server";
-import { recordRows } from "./agent-lane.server";
+import { recordOf, recordRows } from "./agent-lane.server";
 import { requireChange, retirement, submitOnce } from "./changes.server";
 import { readPrimary } from "./generation.server";
 import { NETWORK } from "./primary-mapping.server";
@@ -59,6 +60,19 @@ function removal(
 			throw new ActionFailure(409, "Approve this change in Ancharr");
 		},
 	};
+}
+
+/** The record a waiting removal would take away, as it is recorded now. */
+export function removalNow(input: unknown) {
+	return withPrimary(async (ctx) =>
+		recordOf(
+			(
+				removal(ctx, input as { ref: string }, "ui").current as {
+					record: KnowledgeArchive;
+				}
+			).record,
+		),
+	);
 }
 
 export function proposeRemoval(

@@ -81,6 +81,7 @@ export function ModelChoice({
 	onUnauthorized: () => void;
 }): ReactElement {
 	const [editing, setEditing] = useState(false);
+	const panel = useId();
 	const ready =
 		settings?.checked === true &&
 		["local-ready", "cloud-ready"].includes(modelSetupState(settings));
@@ -106,6 +107,7 @@ export function ModelChoice({
 						variant="link"
 						className="min-h-11 px-0"
 						aria-expanded={editing}
+						aria-controls={editing ? panel : undefined}
 						onClick={() => setEditing((open) => !open)}
 					>
 						{editing ? "Close" : ready ? "Change model" : "Connect a model"}
@@ -119,7 +121,7 @@ export function ModelChoice({
 				</p>
 			)}
 			{settings && editing && (
-				<div className="setup-card space-y-3">
+				<div id={panel} className="setup-card space-y-3">
 					<p className="text-sm">
 						Setup finds, connects and documents your network without a model.
 						One adds explanations, notes and better questions.

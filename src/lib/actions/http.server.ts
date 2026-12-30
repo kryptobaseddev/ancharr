@@ -17,8 +17,10 @@ import { canUndo, ownerNeeds, undoChange } from "#/lib/mcp/hub-actions.server";
 import {
 	actionRegistry,
 	approveProposal,
+	inForceNow,
 	invokeAction,
 	rejectProposal,
+	submitOwnerForm,
 } from "#/lib/mcp/tools";
 import { proveOwner } from "#/lib/owner-proof.server";
 import { limitActionRequest } from "#/lib/rate-limit.server";
@@ -37,6 +39,7 @@ import {
 import {
 	previewTailscaleTag,
 	proposeTailscaleTag,
+	receiptForForm,
 	TAILSCALE_TAG_ACTION,
 	tailscaleTagConfirmSchema,
 	tailscaleTaggingAvailable,
@@ -59,6 +62,14 @@ const command = z.union([
 		confirm: tailscaleTagConfirmSchema.optional(),
 	}),
 	z.strictObject({ reject: z.uuid(), planHash }),
+	// The answers to a form the assistant asked for, with the notes its conversation rested on.
+	z.strictObject({
+		form: z.strictObject({
+			action: z.string().min(1).max(128),
+			input: z.unknown(),
+			notes: z.unknown().optional(),
+		}),
+	}),
 	z.strictObject({ undo: z.uuid() }),
 	z.strictObject({
 		reviewAccess: z.strictObject({
@@ -192,16 +203,24 @@ async function respond(
 			return Response.json(
 				{
 					actions,
-					jobs: jobs.map((job) => ({
-						...job,
-						...(rejectable.has(job.id) && { canReject: true }),
-						needs: ownerNeeds(job),
-						canUndo: canUndo(job),
-						notes: job.steps
-							.filter(({ name }) => name === "notes")
-							.map(({ resourceId }) => resourceId)
-							.join(", "),
-					})),
+					jobs: await Promise.all(
+						jobs.map(async (job) => {
+							const notes = job.steps.filter(({ name }) => name === "notes");
+							return {
+								...job,
+								...(rejectable.has(job.id) && { canReject: true }),
+								// What approving would replace, so the card shows the old value beside the new.
+								...(job.status === "pending" && (await inForceNow(job))),
+								needs: ownerNeeds(job),
+								canUndo: canUndo(job),
+								notes: notes.map(({ resourceId }) => resourceId).join(", "),
+								// The page named these with a form; the hub did not see them read.
+								...(notes.some(({ status }) => status === "form") && {
+									notesFrom: "form" as const,
+								}),
+							};
+						}),
+					),
 					tailscaleTagging: { available: tailscaleTaggingAvailable() },
 				},
 				{ headers },
@@ -221,6 +240,15 @@ async function respond(
 			);
 			return Response.json({ job }, { headers });
 		}
+		if ("form" in data)
+			return Response.json(
+				await submitOwnerForm(
+					data.form.action,
+					data.form.input,
+					data.form.notes,
+				),
+				{ headers },
+			);
 		if ("undo" in data)
 			return Response.json(
 				{ job: await undoChange(data.undo, proveOwner(viewer, "undo")) },
@@ -294,7 +322,12 @@ async function respond(
 						: data.action === DOCKER_RESTART_ACTION
 							? await proposeDockerRestart(data.input, "ui", deps)
 							: await invokeAction(data.action, data.input, "ui");
-		return Response.json(result, { headers });
+		return Response.json(
+			"job" in result && result.job
+				? { ...result, job: receiptForForm(result.job) }
+				: result,
+			{ headers },
+		);
 	} catch (error) {
 		if (error instanceof Response) return error;
 		if (error instanceof ActionFailure)

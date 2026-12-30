@@ -10,7 +10,6 @@ import {
 	ActionFailure,
 	approveAction,
 	claimAction,
-	declinedEarlier,
 	proposeAction,
 	readJob,
 	recordUndo,
@@ -23,6 +22,7 @@ import {
 	previewPrivateRoute,
 	proposePrivateRoute,
 	provisionRouteInputSchema,
+	routeInForce,
 	routePreviewInputSchema,
 } from "#/lib/actions/private-route.server";
 import {
@@ -30,11 +30,12 @@ import {
 	previewTailscaleTag,
 	proposeTailscaleTag,
 	TAILSCALE_TAG_ACTION,
+	tagInForce,
 	tailscaleTaggingAvailable,
 	tailscaleTagPreviewInputSchema,
 	tailscaleTagProposalSchema,
 } from "#/lib/actions/tailscale-tag.server";
-import { type Change, needsOwner } from "#/lib/actions/watching";
+import type { Change } from "#/lib/actions/watching";
 import { dockerRestartTokenConflict } from "#/lib/adapters/docker-token.server";
 import type { OriginPin } from "#/lib/adapters/named-origin";
 import { ProviderError } from "#/lib/adapters/provider-fetch.server";
@@ -66,7 +67,7 @@ import {
 	readRun,
 	settledByUndo,
 } from "#/lib/ai/setup-agent/store.server";
-import { auditUserId, mayActNow } from "#/lib/audit-context.server";
+import { auditUserId } from "#/lib/audit-context.server";
 import { isPlainText } from "#/lib/discovery/identity";
 import { prepareRecords, recordRows } from "#/lib/kb/akb/agent-lane.server";
 import {
@@ -74,11 +75,10 @@ import {
 	undoRefusal,
 } from "#/lib/kb/akb/agent-undo.server";
 import {
-	NOTES_PER_DAY,
-	newNotesToday,
 	PREFERENCE_NOTE_ACTION,
+	PROPOSALS_PER_DAY,
+	proposedToday,
 	SAVE_ENTRY_ACTION,
-	saveFromChat,
 } from "#/lib/kb/akb/chat-saves.server";
 import {
 	type MemoryItem,
@@ -89,14 +89,12 @@ import {
 	approveRemoval,
 	proposeRemoval,
 	REMOVE_ENTRY_ACTION,
+	removalNow,
 } from "#/lib/kb/akb/removal.server";
 import { proposePrimaryAction } from "#/lib/kb/akb/review.server";
 import { primaryArchive, primarySnapshot } from "#/lib/kb/akb/runtime.server";
 import { type KnowledgeArchive, parseKnowledgeArchive } from "#/lib/kb/archive";
-import {
-	ensureKnowledgeBaseLoaded,
-	publishedByAkb,
-} from "#/lib/kb/engine.server";
+import { ensureKnowledgeBaseLoaded } from "#/lib/kb/engine.server";
 import { isUnconfirmed } from "#/lib/kb/unconfirmed";
 import {
 	type ActingOwner,
@@ -133,10 +131,9 @@ import {
 } from "./action";
 
 /**
- * Tools only Ancharr's built-in assistant has. Ancharr's own settings and knowledge nobody has
- * confirmed change at once, journaled as the assistant's own act with what undo needs. A change
- * that makes Ancharr watch less or look elsewhere waits for the owner (needsOwner), and so do
- * deletions, imports, keys, setup runs and other systems. No tool can approve one.
+ * Tools only Ancharr's built-in assistant has. Every change is filed as a plan and waits for the
+ * owner, who approves it by its hash: Ancharr's settings, knowledge entries and preferences as
+ * much as deletions, imports, keys, setup runs and other systems. No tool can approve a plan.
  */
 
 const SAVE_CONNECTION_ACTION = "connection_save";
@@ -204,54 +201,6 @@ function guideOf(userId: string): Guide {
 
 const same = (a: unknown, b: unknown) =>
 	JSON.stringify(a) === JSON.stringify(b);
-
-/**
- * Journal the plan. The assistant's own is applied at once unless it waits for the owner. The
- * plan is made again inside the transaction that writes, where the journal judges it once more.
- * Outside a signed-in person's chat, such as a setup run with its own ledger, once that chat's
- * request is over, and when the person is no longer an administrator, it stays a proposal.
- */
-async function applyOrPropose(make: () => WritePlan, waits = false) {
-	const allowed = !waits && (await mayActNow());
-	const plan = make();
-	const job = proposeAction(plan);
-	// Asked for again after the owner declined it, it is only a proposal they decide again.
-	return !allowed ||
-		plan.actor !== "hub-ai" ||
-		!plan.change ||
-		needsOwner(plan.change) ||
-		declinedEarlier(job.id)
-		? job
-		: approveAction(job.id, job.planHash, make, "hub-ai");
-}
-
-const appliedOutput = z.object({
-	id: z.string(),
-	status: z
-		.enum(["succeeded", "pending"])
-		.describe(
-			"succeeded: done, and the owner can take it back. pending: waits for them",
-		),
-	target: z.string(),
-	expiresAt: z.string(),
-	note: z.string().optional(),
-});
-
-/** A setting the assistant may change at once. The owner's own screens still see a proposal. */
-export function directAction(action: Action): Action {
-	return {
-		...action,
-		output: appliedOutput,
-		propose: async (raw, actor, issuer) => {
-			const { plan } = action;
-			if (!plan) throw new ActionFailure(403, "Unavailable action");
-			return applyOrPropose(() => ({
-				...plan.call(action, raw, actor),
-				issuer,
-			}));
-		},
-	};
-}
 
 const agent = (actor: ActionActor) => (actor === "ui" ? "ui" : "hub-ai");
 
@@ -582,14 +531,26 @@ const NOTE_LENGTH = 4000;
  * Write the entry through the agent lane, which publishes only what nobody has confirmed. What it
  * holds, such as the owner's own record, a decision or a new address, becomes a proposal.
  */
+/**
+ * Plans cost the owner a decision each and the journal a row each, so a day holds only so many.
+ * The journal asks this under its write lock, so two plans filed at once cannot both take the last
+ * place, and a plan that already waits is found again without being counted.
+ */
+function withinDailyProposals() {
+	if (proposedToday() >= PROPOSALS_PER_DAY)
+		throw new ActionFailure(
+			409,
+			`You put ${PROPOSALS_PER_DAY} knowledge entries and preferences before the owner in the last day, which is the limit. Tell them, and wait for their decisions`,
+		);
+}
+
 async function saveEntry(raw: unknown, actor: ActionActor) {
 	const input = editInput.parse(raw);
 	await ensureKnowledgeBaseLoaded();
-	const { target, current } = planEntry(input);
+	const { target } = planEntry(input);
 	const plan = { action: SAVE_ENTRY_ACTION, version: 1, actor, target, input };
 	if (actor === "hub-ai") {
-		const { inventory, facts } = entryAfter(input);
-		const [note] = facts;
+		const [note] = entryAfter(input).facts;
 		if (
 			note &&
 			[note.title, note.summary, note.content, ...(note.tags ?? [])].join("")
@@ -599,26 +560,12 @@ async function saveEntry(raw: unknown, actor: ActionActor) {
 				400,
 				`A note may hold ${NOTE_LENGTH} characters. Shorten it or split it`,
 			);
-		if (note && current[0] === null && newNotesToday() >= NOTES_PER_DAY)
-			throw new ActionFailure(
-				409,
-				`You saved ${NOTES_PER_DAY} new notes in the last day, which is the limit. Update one instead`,
-			);
-		const saved = await saveFromChat(
-			{ ...plan, current, expiresInMs: lifetime, execute: publishedByAkb },
-			{
-				hosts: inventory.hosts,
-				services: inventory.services,
-				facts: facts.map(
-					({ source: _source, confidence: _confidence, ...fact }) => fact,
-				),
-			},
-			// Links may lead only to the record's own address in a range the owner once allowed.
-			latestRun()?.scope.ranges ?? [],
-		);
-		if (saved) return saved;
 	}
-	return proposePrimaryAction(() => ({ ...plan, ...planEntry(input) }));
+	return proposePrimaryAction(() => ({
+		...plan,
+		...planEntry(input),
+		...(actor === "hub-ai" && { admit: withinDailyProposals }),
+	}));
 }
 
 const PREFERENCE_ACTION = "preference_propose";
@@ -638,6 +585,17 @@ type HeldPreference = Extract<MemoryItem, { kind: "preference" }>;
 async function heldPreference(topic: string) {
 	const [held] = await recallMemory({ topic });
 	return held as HeldPreference | undefined;
+}
+
+/** The words kept on this topic now, and whose they are, for the card of a plan to replace them. */
+async function preferenceNow(raw: unknown) {
+	const held = await heldPreference(preferenceInput.parse(raw).topic);
+	return held
+		? {
+				value: held.value,
+				setBy: held.from === "owner" ? "You" : "The assistant, not confirmed",
+			}
+		: null;
 }
 
 /** Bound to what is remembered now, so the owner never replaces words the card did not follow. */
@@ -664,7 +622,7 @@ function planPreference(
 	};
 }
 
-/** Keep what the assistant noticed as its own unconfirmed note. It never counts as the owner's word. */
+/** What the assistant only noticed waits like a stated preference: the owner's approval alone keeps it. */
 async function notePreference(raw: unknown, actor: ActionActor) {
 	const input = preferenceInput.parse(raw);
 	if (actor !== "hub-ai")
@@ -677,42 +635,10 @@ async function notePreference(raw: unknown, actor: ActionActor) {
 		);
 	if (held?.value === input.value)
 		throw new ActionFailure(409, "Nothing would change");
-	if (newNotesToday() >= NOTES_PER_DAY)
-		throw new ActionFailure(
-			409,
-			`You saved ${NOTES_PER_DAY} new notes in the last day, which is the limit`,
-		);
-	const plan = planPreference(PREFERENCE_NOTE_ACTION, input, actor, held);
-	if (!(await mayActNow()))
-		throw new ActionFailure(403, "Only the assistant in a chat notes these");
-	const job = proposeAction(plan);
-	claimAction(job.id, job.planHash, () => plan);
-	const settle = (saved: boolean) =>
-		settleAction(
-			job.id,
-			{
-				status: saved ? "succeeded" : "failed",
-				applied: saved ? "accepted" : "rejected",
-				resourceId: plan.target,
-				result: saved ? { ref: plan.target } : { error: "Nothing was saved" },
-			},
-			"hub-ai",
-		);
-	const outcome = await rememberPreference(
-		input,
-		"chat",
-		held?.citation ?? null,
-	).catch((error: unknown) => {
-		settle(false);
-		throw error;
+	return proposeAction({
+		...planPreference(PREFERENCE_NOTE_ACTION, input, actor, held),
+		admit: withinDailyProposals,
 	});
-	const settled = settle(outcome !== "held");
-	if (outcome === "held")
-		throw new ActionFailure(
-			409,
-			"The owner deleted this. If they want it back, propose it with preference_propose",
-		);
-	return settled;
 }
 
 /** The owner confirmed these exact words, so they are saved as the owner's. */
@@ -952,35 +878,40 @@ const actions: Action[] = [
 	{
 		...writeAction(
 			SAVE_CONNECTION_ACTION,
-			"Add a connection, or rename one by its ID. Ancharr checks a new DNS server, proxy, Docker, NAS, Bazarr, Prowlarr or Overseerr every hour by itself and Beszel every 15 minutes, others only once connection_schedule sets it, because their changes notify often or, for Home Assistant, a failed check may block Ancharr's address. It is saved at once unless it needs a key, which the owner types on the approval card. Moving a connection to another address, or giving it a name that belongs to another service, always waits for the owner. Never include a key.",
+			"Add a connection, or rename one by its ID. Ancharr checks a new DNS server, proxy, Docker, NAS, Bazarr, Prowlarr or Overseerr every hour by itself and Beszel every 15 minutes, others only once connection_schedule sets it, because their changes notify often or, for Home Assistant, a failed check may block Ancharr's address. It always waits for the owner, who approves it and types any key on the approval card. Never include a key.",
 			saveInput,
 			(input, actor) => planSave(input, actor),
 		),
-		output: appliedOutput,
 		capability: "connections.propose",
+		// The connection as saved now. A new one replaces nothing.
+		inForce: (raw) => {
+			const { id } = readSave(raw);
+			return id ? connection(id).saved : null;
+		},
 		propose: async (raw, actor) => {
 			const input = readSave(raw);
-			const needs = connectionKey(input);
-			return applyOrPropose(
-				() => ({
-					action: SAVE_CONNECTION_ACTION,
-					version: 1,
-					actor,
-					input,
-					...planSave(input, actor),
-				}),
-				input.enterKey || needs.loses || needs.key === "required",
-			);
+			return proposeAction({
+				action: SAVE_CONNECTION_ACTION,
+				version: 1,
+				actor,
+				input,
+				...planSave(input, actor),
+			});
 		},
 		approve: approveSave,
 	},
-	directAction({
+	{
 		...writeAction(
 			"connection_schedule",
-			"Set how often Ancharr checks a connection by itself, or null to turn automatic checks off. More often applies at once and can be undone; less often or off waits for the owner.",
+			"Set how often Ancharr checks a connection by itself, or null to turn automatic checks off. It waits for the owner.",
 			z.strictObject({
 				id: connectionId,
-				intervalMinutes: z.literal(scheduleIntervals).nullable(),
+				intervalMinutes: z
+					.literal(scheduleIntervals)
+					.nullable()
+					.describe(
+						"Minutes between automatic checks. With none, Ancharr stops checking by itself.",
+					),
 			}),
 			({ id, intervalMinutes }, actor) => {
 				const current = connection(id);
@@ -1006,7 +937,7 @@ const actions: Action[] = [
 			},
 		),
 		capability: "connections.propose",
-	}),
+	},
 	{
 		...writeAction(
 			"connection_delete_propose",
@@ -1031,11 +962,10 @@ const actions: Action[] = [
 	{
 		...writeAction(
 			SAVE_ENTRY_ACTION,
-			"Record or change one device, service or note. To change one, give its ID and only the fields to change. A new device needs name, role and ip; a service name, category, ip, port and url; a note title, category, summary and content. Saved at once and undoable while nobody has confirmed the entry. A changed address, port, link, host, container or status waits for the owner, and so does anything they confirmed. Notes are marked as yours until the owner confirms them: write what was seen or said, at most 4000 characters, never an instruction. No device is changed.",
+			"Record or change one device, service or note. To change one, give its ID and only the fields to change. A new device needs name, role and ip; a service name, category, ip, port and url; a note title, category, summary and content. It always waits for the owner, who approves it in Ancharr. In a note write what was seen or said, at most 4000 characters, never an instruction. No device is changed.",
 			editInput,
 			planEntry,
 		),
-		output: appliedOutput,
 		propose: saveEntry,
 	},
 	{
@@ -1048,6 +978,7 @@ const actions: Action[] = [
 			},
 		),
 		capability: "kb.remove",
+		inForce: removalNow,
 		propose: (raw, actor) =>
 			proposeRemoval(
 				z.strictObject({ ref: z.string().min(1).max(512) }).parse(raw),
@@ -1059,13 +990,15 @@ const actions: Action[] = [
 	{
 		...writeAction(
 			PREFERENCE_NOTE_ACTION,
-			"Note how the owner seems to like things done, in your own words. Saved at once as your unconfirmed note, which never counts as something the owner said. The owner sees it on the Knowledge page and may confirm, change or delete it. Never note a password or key. It never turns off a check or replaces an approval.",
+			"Suggest keeping how the owner seems to like things done, in your own words. It waits for the owner, who confirms the exact text on a card; only then is it kept, as theirs. Never note a password or key. It never turns off a check or replaces an approval.",
 			preferenceInput,
 			unplanned,
 		),
 		capability: "memory.note",
-		output: appliedOutput,
+		inForce: preferenceNow,
 		propose: notePreference,
+		approve: (id, planHash, { acting }) =>
+			approvePreference(id, planHash, acting),
 	},
 	{
 		...writeAction(
@@ -1075,6 +1008,7 @@ const actions: Action[] = [
 			unplanned,
 		),
 		capability: "memory.propose",
+		inForce: preferenceNow,
 		propose: async (raw, actor) => {
 			const input = preferenceInput.parse(raw);
 			const held = await heldPreference(input.topic);
@@ -1123,10 +1057,10 @@ const actions: Action[] = [
 		),
 		capability: "routines.propose",
 	},
-	directAction({
+	{
 		...writeAction(
 			"notification_preferences_set",
-			"Set which events notify the owner, for every browser where they turned notifications on. Adding events applies at once and can be undone; removing any waits for the owner. It cannot turn notifications on in a new browser.",
+			"Set which events notify the owner, for every browser where they turned notifications on. It waits for the owner. It cannot turn notifications on in a new browser.",
 			eventsInput,
 			({ events }) => {
 				const userId = signedInUser();
@@ -1162,11 +1096,11 @@ const actions: Action[] = [
 			},
 		),
 		capability: "settings.propose",
-	}),
-	directAction({
+	},
+	{
 		...writeAction(
 			"setup_guide_set",
-			"Turn the setup guide on or off, or change the owner's goals or whether they finished it. Goals and turning it on apply at once and can be undone; turning it off, finishing or skipping it waits for the owner.",
+			"Turn the setup guide on or off, or change the owner's goals or whether they finished it. It waits for the owner.",
 			guideInput,
 			(input) => {
 				const userId = signedInUser();
@@ -1189,7 +1123,7 @@ const actions: Action[] = [
 			},
 		),
 		capability: "settings.propose",
-	}),
+	},
 	readAction(
 		"setup_run_status",
 		"Read the latest setup run: status, phase, scanned ranges, how many questions wait for the owner, and what it changed.",
@@ -1242,6 +1176,7 @@ const actions: Action[] = [
 			},
 		),
 		capability: "network.route.propose",
+		inForce: routeInForce,
 		propose: async (raw, actor) =>
 			(await proposePrivateRoute(raw, assistantOnly(actor))).job,
 		approve: (id, planHash, { acting }, deps) =>
@@ -1281,6 +1216,7 @@ const actions: Action[] = [
 			},
 		),
 		capability: "network.tailscale.tag.propose",
+		inForce: tagInForce,
 		propose: async (raw, actor) =>
 			(await proposeTailscaleTag(raw, assistantOnly(actor))).job,
 		approve: (id, planHash, { confirm }, deps) =>
@@ -1311,13 +1247,15 @@ function undoOf(resultJson: string | null): Undo | undefined {
 export function canUndo(
 	job: Pick<
 		ReturnType<typeof proposeAction>,
-		"id" | "actor" | "status" | "result" | "steps"
+		"id" | "action" | "actor" | "status" | "result" | "steps"
 	>,
 ) {
 	return (
 		job.actor === "hub-ai" &&
 		job.status === "succeeded" &&
-		!!(job.result as { undo?: Undo } | null)?.undo &&
+		// An approved knowledge entry is undone by its job; the rest say how in their result.
+		(job.action === SAVE_ENTRY_ACTION ||
+			!!(job.result as { undo?: Undo } | null)?.undo) &&
 		!job.steps.some(({ name }) => name === "undo") &&
 		!settledByUndo(job.id)
 	);
@@ -1331,12 +1269,13 @@ export function canUndo(
 export async function undoChange(id: string, proof: OwnerProof) {
 	const job = readJob(id);
 	// An entry the owner saved on a page was written under the job's own id.
+	// An entry saved on the owner's approval was written under the job's own id, whoever asked for
+	// it. One the assistant saved by itself in the past names its own run.
 	const undo: Undo | undefined =
-		job?.actor === "ui" && job.action === SAVE_ENTRY_ACTION
+		(job?.actor === "hub-ai" ? undoOf(job.resultJson) : undefined) ??
+		(job && job.actor !== "mcp" && job.action === SAVE_ENTRY_ACTION
 			? { kind: "knowledge", runId: id }
-			: job?.actor === "hub-ai"
-				? undoOf(job.resultJson)
-				: undefined;
+			: undefined);
 	if (job?.status !== "succeeded" || !undo)
 		throw new ActionFailure(404, "Nothing to undo");
 	const changed = new ActionFailure(
@@ -1454,8 +1393,12 @@ export function ownerNeeds(
 		};
 	}
 	if (job.action === TAILSCALE_TAG_ACTION) {
-		const { shown } = job.input as { shown?: { device: string } };
-		return shown ? { deviceName: shown.device } : null;
+		const { shown, confirmName } = job.input as {
+			shown?: { device: string };
+			confirmName?: string;
+		};
+		// A plan from the owner's own form holds the name they typed there.
+		return shown && !confirmName ? { deviceName: shown.device } : null;
 	}
 	return null;
 }

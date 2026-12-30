@@ -751,14 +751,12 @@ async function main() {
 				const banner = document.querySelector('[data-offline-banner="true"]');
 				const notice = document.querySelector('[data-offline-readonly="true"]');
 				const addNoteBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Add note'));
-				const askInput = document.querySelector('input[aria-label="Ask Ancharr"]');
-				const askBtn = document.querySelector('button[aria-label="Ask"]');
+				const askBtn = document.querySelector('.ask-launcher-open');
 				return {
 					bannerText: banner?.textContent ?? '',
 					hasTimestamp: Boolean(banner?.querySelector('time[datetime]')),
 					noticeText: notice?.textContent ?? '',
 					addNoteDisabled: Boolean(addNoteBtn?.disabled),
-					askInputDisabled: Boolean(askInput?.disabled),
 					askBtnDisabled: Boolean(askBtn?.disabled),
 					kbStillVisible: document.body.innerText.includes('Alpha Synthetic Runbook'),
 				};
@@ -769,9 +767,30 @@ async function main() {
 		assert.ok(inTabOfflineCheck.hasTimestamp, "Missing timestamp in offline banner");
 		assert.ok(inTabOfflineCheck.noticeText.includes("Offline · Read-only"));
 		assert.ok(inTabOfflineCheck.addNoteDisabled, "Add note button was not disabled offline");
-		assert.ok(inTabOfflineCheck.askInputDisabled, "Ask input was not disabled offline");
-		assert.ok(inTabOfflineCheck.askBtnDisabled, "Ask submit was not disabled offline");
+		assert.ok(inTabOfflineCheck.askBtnDisabled, "Ask Ancharr was not disabled offline");
 		assert.ok(inTabOfflineCheck.kbStillVisible, "KB summary disappeared offline");
+
+		// The page's actions and drafts still open, and say why a typed question cannot go anywhere.
+		await cdp.eval("document.querySelector('.ask-bar-trigger').click()", sessionId);
+		await cdp.waitFor("Boolean(document.querySelector('[role=dialog] textarea'))", "Ask dialog offline", sessionId);
+		await cdp.eval(
+			`(() => {
+				const input = document.querySelector('[role=dialog] textarea');
+				Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'Is my NAS healthy?');
+				input.dispatchEvent(new Event('input', { bubbles: true }));
+			})()`,
+			sessionId,
+		);
+		const askOffline = await cdp.eval(
+			`(() => {
+				const dialog = document.querySelector('[role=dialog]');
+				const submit = [...dialog.querySelectorAll('button')].find(b => b.textContent.includes('Review in Hub AI'));
+				return { typed: dialog.querySelector('textarea').value, disabled: submit?.disabled, says: dialog.innerText.includes('Offline · Read-only') };
+			})()`,
+			sessionId,
+		);
+		assert.deepEqual(askOffline, { typed: 'Is my NAS healthy?', disabled: true, says: true });
+		await cdp.eval("document.querySelector('[role=dialog] button[aria-label=Close]').click()", sessionId);
 
 		// 4. Cold OFFLINE navigation / reload -> Service Worker serves offline read-only owner workspace!
 		currentStage = "cold-offline-reload";

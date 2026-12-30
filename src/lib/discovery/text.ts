@@ -19,6 +19,19 @@ export function untrusted(raw: unknown, max: number): UntrustedText {
 	};
 }
 
+// Marks that turn the reading direction of the text around them. Nobody sees them, so they are named.
+const direction = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+export const hiddenMark = "[hidden character]";
+
+/** Text from a device, a routine or an agent for a person to read: one line, hidden marks shown, cut to max. */
+export function shownText(raw: unknown, max: number): string {
+	const { text, truncated } = untrusted(
+		String(raw ?? "").replace(direction, hiddenMark),
+		max,
+	);
+	return truncated ? `${text.trimEnd()}…` : text;
+}
+
 const entities: Record<string, string> = {
 	amp: "&",
 	lt: "<",

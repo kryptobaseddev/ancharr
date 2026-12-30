@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -438,12 +439,35 @@ it("lets the assistant propose a tag that only the owner's typed name can approv
 	).rejects.toMatchObject({ status: 400 });
 	const { job } = await asAssistant();
 	expect(job).toMatchObject({ actor: "hub-ai", status: "pending" });
+	const reads = t.state.calls.length;
 	const listed = await (await t.call()).json();
 	expect(listed.jobs[0]).toMatchObject({
 		id: job.id,
 		needs: { deviceName: NAME },
 		input: { shown: { device: NAME, replacesUser: "amelie@example.com" } },
+		// From the stored preview: Tailscale is not asked again to show the card.
+		current: {
+			user: "amelie@example.com",
+			tags: [],
+			seenAt: listed.jobs[0].createdAt,
+		},
 	});
+	expect(listed.jobs[0]).not.toHaveProperty("currentUnread");
+	expect(t.state.calls).toHaveLength(reads);
+	const { inForceNow } = await import("#/lib/mcp/tools");
+	const { shown: _shown, ...bare } = listed.jobs[0].input;
+	for (const [input, age] of [
+		[bare, 0],
+		[listed.jobs[0].input, 6 * 60_000],
+	])
+		expect(
+			await inForceNow({
+				action: "tag_tailscale_nas",
+				actor: "hub-ai",
+				input,
+				createdAt: new Date(Date.now() - age),
+			}),
+		).toEqual({ currentUnread: true });
 	const approve = { approve: job.id, planHash: job.planHash };
 	expect((await t.call(approve)).status).toBe(400);
 	const confirm = { acknowledgeOwnership: true, confirmName: "other" };
@@ -453,6 +477,62 @@ it("lets the assistant propose a tag that only the owner's typed name can approv
 		await t.call({ ...approve, confirm: { ...confirm, confirmName: NAME } })
 	).json();
 	expect(done.job.status).toBe("succeeded");
+	expect(t.posts()).toHaveLength(1);
+});
+
+/** The same waiting plan as Ancharr filed it before a form's plan carried its preview. */
+function asFiledBefore(
+	t: Awaited<ReturnType<typeof setup>>,
+	id: string,
+): { approve: string; planHash: string } {
+	const digest = (value: unknown) =>
+		createHash("sha256").update(JSON.stringify(value)).digest("hex");
+	const row = t.jobs().find((job) => job.id === id);
+	if (!row) throw new Error("Expected a waiting plan");
+	const { shown, ...input } = JSON.parse(row.inputJson);
+	expect(shown).toBeDefined();
+	const { action, version, actor, target, revision, expiresAt } = row;
+	const inputJson = JSON.stringify(input);
+	const operation = { action, version, actor, target, inputJson, revision };
+	const planHash = digest({ id, operation, expiresAt });
+	t.sqlite
+		.prepare(
+			"UPDATE jobs SET input_json = ?, idempotency_key = ?, plan_hash = ? WHERE id = ?",
+		)
+		.run(inputJson, digest(operation), planHash, id);
+	return { approve: id, planHash };
+}
+
+it("keeps in the form's own plan what the server read for it, and shows that on the card", async () => {
+	const t = await setup();
+	const shown = {
+		device: NAME,
+		replacesUser: "amelie@example.com",
+		tag: "tag:nas",
+	};
+	// What a browser says it saw is refused, true or not.
+	for (const claimed of [shown, { ...shown, replacesUser: "nobody" }])
+		expect((await t.propose("admin", { shown: claimed })).status).toBe(400);
+	const { job } = await (await t.propose()).json();
+	const reads = t.state.calls.length;
+	const card = async () => (await (await t.call()).json()).jobs[0];
+	const listed = await card();
+	expect(listed).toMatchObject({
+		actor: "ui",
+		input: { confirmName: NAME, shown },
+		current: { user: shown.replacesUser, tags: [], seenAt: job.createdAt },
+		// The name was typed in the form already.
+		needs: null,
+	});
+	expect(listed).not.toHaveProperty("currentUnread");
+	expect(t.state.calls).toHaveLength(reads);
+	// One that waited since before an update has no preview: it says so, and is approved as before.
+	const old = asFiledBefore(t, job.id);
+	expect(await card()).toMatchObject({
+		status: "pending",
+		currentUnread: true,
+	});
+	expect((await (await t.call(old)).json()).job.status).toBe("succeeded");
 	expect(t.posts()).toHaveLength(1);
 });
 

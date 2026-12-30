@@ -15,8 +15,15 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { Provider, Reading } from "#/lib/adapters/providers";
 import { overviewServices, Workspace } from "./hub";
+import { HubAssistantBar } from "./hub-assistant";
 import { sampleArchive } from "./hub-data";
+import { deviceDetailHash } from "./hub-navigation";
 import { WorkspaceHotkeys } from "./workspace-hotkeys";
+
+// The sign-in client keeps the fetch it finds when it loads; the Account page then has no server.
+vi.hoisted(() => {
+	globalThis.fetch = async () => Response.json(null, { status: 500 });
+});
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const mounted: ReactTestRenderer[] = [];
@@ -100,7 +107,9 @@ async function overview(
 		archive = sampleArchive as Props["privateArchive"],
 		organization = undefined as { id: string; name: string } | undefined,
 		answers = {} as Record<string, unknown>,
+		storageGetItem = (() => null) as (key: string) => string | null,
 		createNodeMock = (() => null) as (element: ReactElement) => unknown,
+		width = undefined as number | undefined,
 	} = {},
 ) {
 	let hash = at;
@@ -119,8 +128,17 @@ async function overview(
 	vi.stubGlobal("window", {
 		...quiet,
 		location,
-		localStorage: { getItem: () => null, setItem: vi.fn() },
+		localStorage: { getItem: storageGetItem, setItem: vi.fn() },
 		scrollTo: vi.fn(),
+		...(width && {
+			matchMedia: (query: string) => ({
+				...quiet,
+				matches: [...query.matchAll(/(min|max)-width: ([\d.]+)px/g)].every(
+					([, edge, px]) =>
+						edge === "min" ? width >= Number(px) : width <= Number(px),
+				),
+			}),
+		}),
 		setTimeout: globalThis.setTimeout,
 		clearTimeout: globalThis.clearTimeout,
 	});
@@ -249,7 +267,7 @@ async function overview(
 		shown.root.findAll(
 			({ type, props }) =>
 				type === "button" &&
-				String(props.className ?? "").includes("device-back"),
+				String(props.className ?? "").includes("page-back"),
 		);
 	const selectedTransfer = () =>
 		shown.root.findAll(
@@ -445,9 +463,11 @@ it("shows matched NAS capacity and bay temperatures on the signed-in overview, o
 	expect(emptyText).not.toContain("°");
 });
 
-it("shows the recorded network zone and adds services from signed-in Devices only", async () => {
+it("shows the recorded network zone, and lets only those who may add an app", async () => {
 	const network = await overview([], { at: "#network" });
-	expect(network.networkSubtitle()).toBe("Home network · home.example");
+	expect(network.networkSubtitle()).toBe(
+		"How devices and apps are reached · home.example",
+	);
 
 	const inventory = { ...sampleArchive.inventory };
 	delete inventory.domain;
@@ -455,37 +475,37 @@ it("shows the recorded network zone and adds services from signed-in Devices onl
 		at: "#network",
 		archive: { ...sampleArchive, inventory },
 	});
-	expect(noZone.networkSubtitle()).toBe("Home network");
+	expect(noZone.networkSubtitle()).toBe("How devices and apps are reached");
 
-	const devices = await overview([], { at: "#devices" });
-	expect(devices.buttonTexts()).toContain("Add service");
-	const member = await overview([], { at: "#devices", role: "user" });
-	expect(member.buttonTexts()).not.toContain("Add service");
+	const apps = await overview([], { at: "#services" });
+	expect(apps.buttonTexts()).toContain("Add app");
+	const member = await overview([], { at: "#services", role: "user" });
+	expect(member.buttonTexts()).not.toContain("Add app");
 
-	const sampleDevices = await overview([], { at: "#devices", sample: true });
-	expect(sampleDevices.buttonTexts()).not.toContain("Add service");
+	// The sample has no recorded network, so it names none.
 	const sampleNetwork = await overview([], { at: "#network", sample: true });
-	expect(sampleNetwork.networkSubtitle()).toBeUndefined();
+	expect(sampleNetwork.networkSubtitle()).toBe(
+		"How devices and apps are reached",
+	);
 });
 
-it("explains Devices and Services under their titles, and shows real counts under More", async () => {
+it("explains Devices and Apps under their titles, and shows real counts under More", async () => {
 	const lines = {
-		"#devices": "Storage, compute and network appliances",
-		"#services": "Media and infrastructure services",
+		"#devices": "The machines on your network",
+		"#services": "What you open and use",
 	};
-	for (const [at, line] of Object.entries(lines)) {
-		expect((await overview([], { at })).pageText()).toContain(line);
-		expect((await overview([], { at, sample: true })).pageText()).not.toContain(
-			line,
-		);
-	}
+	for (const [at, line] of Object.entries(lines))
+		for (const sample of [false, true])
+			expect((await overview([], { at, sample })).pageText()).toContain(line);
 
-	const more = (await overview([], { at: "#more" })).pageText();
-	expect(more).toMatch(/\d+ devices? recorded/);
-	expect(more).toContain("DNS, proxy and telemetry");
+	const more = await overview(
+		[connection("technitium", "Private DNS", { items: [] })],
+		{ at: "#more" },
+	);
+	expect(more.pageText()).toContain("1 connection");
 	expect(
 		(await overview([], { at: "#more", sample: true })).pageText(),
-	).toContain("Storage and device health");
+	).toContain("Home Assistant devices and scenes");
 });
 
 it("shows the saved connection-check interval on Overview, including when checks are off", async () => {
@@ -520,15 +540,15 @@ it("shows the saved connection-check interval on Overview, including when checks
 it("offers one way back on phone subpages, and leaves device details its own", async () => {
 	const label = ({ props }: { props: Record<string, unknown> }) =>
 		props["aria-label"];
-	const devices = await overview([], { sample: true, at: "#devices" });
-	expect(devices.back().map(label)).toEqual(["Back to More"]);
-	expect(devices.back()[0].props.className).toContain("md:hidden");
-	await act(async () => devices.back()[0].props.onClick());
-	expect(devices.location.hash).toBe("#more");
+	const smart = await overview([], { sample: true, at: "#smart" });
+	expect(smart.back().map(label)).toEqual(["Back to More"]);
+	expect(smart.back()[0].props.className).toContain("md:hidden");
+	await act(async () => smart.back()[0].props.onClick());
+	expect(smart.location.hash).toBe("#more");
 
-	const requests = await overview([], { sample: true, at: "#requests" });
-	expect(requests.back().map(label)).toEqual(["Back to Media"]);
-	expect((await overview([], { sample: true })).back()).toHaveLength(0);
+	// Their tab and the row of views lead back from these.
+	for (const at of ["#overview", "#devices", "#requests", "#routines"])
+		expect((await overview([], { sample: true, at })).back(), at).toEqual([]);
 
 	const id = sampleArchive.inventory.hosts?.[0]?.id;
 	const details = await overview([], { sample: true, at: `#devices/${id}` });
@@ -739,25 +759,29 @@ it("routes linked Container rows and preserves inspect for unlinked containers",
 });
 
 it("names the open organization at the top of every page unless it is the home", async () => {
-	const top = async (organization?: { id: string; name: string }) => {
-		const { root } = await overview([], { organization });
-		return elementText(
-			root.findByProps({ className: "hub-toolbar" }).children as never,
-		);
+	const top = async (
+		organization?: { id: string; name: string },
+		at = "#overview",
+	) => {
+		const { root } = await overview([], { organization, at });
+		return root
+			.findAllByProps({ className: "hub-context" })
+			.map((node) => elementText(node.children as never));
 	};
-	expect(await top({ id: "org-1", name: "Cabin" })).toContain("Cabin");
-	expect(await top({ id: "org-1", name: "Cabin" })).not.toContain("Home lab");
-	expect(await top({ id: "home", name: "Home" })).toContain("Home lab");
-	expect(await top()).toContain("Home lab");
+	for (const at of ["#overview", "#network", "#ai", "#settings"])
+		expect(await top({ id: "org-1", name: "Cabin" }, at), at).toEqual([
+			"Cabin",
+		]);
+	expect(await top({ id: "home", name: "Home" })).toEqual([]);
+	expect(await top()).toEqual([]);
 });
 
-it("shows the whole briefing without ever asking for an AI key, in the hub and in the sample", async () => {
+it("shows what needs you without ever asking for an AI key, in the hub and in the sample", async () => {
 	const { sampleRoutines } = await import("./routines");
 	const answer = {
 		...sampleRoutines({ version: 1, inventory: {}, facts: [] }),
 		canManage: true,
 	};
-	const finding = answer.briefing.findings[0];
 	const home = async (options: Parameters<typeof overview>[1]) => {
 		const { root, words, fetched } = await overview([], options);
 		// So a saved key cannot change it, nor a missing one. "?agent" is how far setup got.
@@ -766,28 +790,24 @@ it("shows the whole briefing without ever asking for an AI key, in the hub and i
 				/\/api\/ai(?!\/settings\?agent$)/.test(String(url)),
 			),
 		).toEqual([]);
-		const inbox = root.findByProps({ className: "briefing-inbox" });
 		return {
-			text: words("briefing-title"),
-			ask: root.findAllByProps({ "aria-label": `Ask about ${finding.title}` })
-				.length,
-			inbox: inbox.type,
+			text: words("review-strip-title"),
+			plans: root.findAll(
+				({ type, props }) => type === "a" && props.href === "#ai",
+			).length,
 		};
 	};
 	const hub = await home({ answers: { "/api/routines": answer } });
 	const sample = await home({ sample: true });
-	for (const { text, ask } of [hub, sample]) {
-		expect(text).toContain("1 proposed change waits for your approval");
-		expect(text).toContain("last run 3 min ago");
-		expect(ask).toBeGreaterThan(0);
-	}
-	expect(hub.text).toContain(answer.briefing.headline);
-	// The example has nothing to open, so it is not a button.
-	expect([hub.inbox, sample.inbox]).toEqual(["button", "div"]);
-	expect(sample.text).toContain("Example records only");
+	for (const { text } of [hub, sample])
+		expect(text).toContain("Approve or decline: restart container");
+	// The example has no Hub AI to open, so it does not offer the way there.
+	expect(hub.plans).toBeGreaterThan(sample.plans);
+	expect(hub.text).not.toContain("Example data");
+	expect(sample.text).toContain("Example data");
 });
 
-it("keeps the failed briefing notice and its retry control through a retry of the routines query alone", async () => {
+it("keeps the notice of a failed load and its retry control through a retry of the routines query alone", async () => {
 	const { sampleRoutines } = await import("./routines");
 	const answer = sampleRoutines({ version: 1, inventory: {}, facts: [] });
 	// No routines answer: the first load fails.
@@ -796,7 +816,7 @@ it("keeps the failed briefing notice and its retry control through a retry of th
 		view.root.findAll(
 			({ type, props }) =>
 				type === "section" &&
-				/(^| )briefing( |$)/.test(String(props.className ?? "")),
+				/(^| )review-strip( |$)/.test(String(props.className ?? "")),
 		)[0];
 	const read = (node: ReactTestInstance | string): string =>
 		typeof node === "string" ? node : node.children.map(read).join(" ");
@@ -808,7 +828,7 @@ it("keeps the failed briefing notice and its retry control through a retry of th
 	const routines = (url: unknown) =>
 		String(url).split("?")[0] === "/api/routines";
 	expect(text()).toContain(
-		"The briefing could not load. It will retry shortly.",
+		"What needs you could not load. It will retry shortly.",
 	);
 	const button = retry();
 	if (!button) throw new Error("no retry control");
@@ -835,8 +855,8 @@ it("keeps the failed briefing notice and its retry control through a retry of th
 	expect(retry()).toBe(button);
 	expect(button.children).toEqual(["Trying again…"]);
 	expect(button.props["aria-busy"]).toBe(true);
-	expect(text()).toContain("The briefing could not load. Trying again…");
-	expect(text()).not.toContain("Loading the briefing");
+	expect(text()).toContain("What needs you could not load. Trying again…");
+	expect(text()).not.toContain("Loading what needs you");
 
 	await act(async () =>
 		respond(Response.json({ error: "Not here" }, { status: 500 })),
@@ -846,7 +866,7 @@ it("keeps the failed briefing notice and its retry control through a retry of th
 	expect(button.children).toEqual(["Try again"]);
 	expect(button.props["aria-busy"]).toBeUndefined();
 	expect(text()).toContain(
-		"The briefing could not load. It will retry shortly.",
+		"What needs you could not load. It will retry shortly.",
 	);
 
 	await act(async () => button.props.onClick());
@@ -854,14 +874,18 @@ it("keeps the failed briefing notice and its retry control through a retry of th
 	expect(retry()).toBe(button);
 	await act(async () => respond(Response.json(answer)));
 	await settled();
-	expect(view.words("briefing-title")).toContain(answer.briefing.headline);
-	expect(view.pageText()).not.toContain("The briefing could not load");
+	expect(view.words("review-strip-title")).toContain(
+		"Approve or decline: restart container",
+	);
+	expect(view.pageText()).not.toContain("What needs you could not load");
 	expect(retry()).toBeUndefined();
 });
 
 it("tells one story on the sample overview and asks no server for it", async () => {
 	const { pageText, words, fetched } = await overview([], { sample: true });
-	expect(words("briefing-title")).toContain("All clear");
+	// Nothing is wrong in the example, but a proposal waits, so it is not all clear.
+	expect(words("review-strip-title")).toContain("Approve or decline");
+	expect(words("review-strip-title")).not.toContain("All clear");
 	const text = pageText().replace(/\s+/g, " ");
 	expect(text).toContain("12 containers");
 	expect(text).toContain("18.4 TB of 32 TB");
@@ -1011,22 +1035,28 @@ type DialogContentProps = {
 	onOpenAutoFocus?: () => void;
 	onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
 };
-const dialogContent = (view: View) => {
-	let found: DialogContentProps | undefined;
+function dialogProps<T extends { children?: ReactNode }>(
+	view: View,
+	matches: (props: T) => boolean,
+	root = dialogRoot(view),
+) {
+	let found: T | undefined;
 	const visit = (node: ReactNode): void => {
 		if (found) return;
 		if (Array.isArray(node)) {
 			for (const child of node) visit(child);
 			return;
 		}
-		if (!isValidElement<DialogContentProps>(node)) return;
-		if (node.props.onOpenAutoFocus) found = node.props;
+		if (!isValidElement<T>(node)) return;
+		if (matches(node.props)) found = node.props;
 		else visit(node.props.children);
 	};
-	visit(dialogRoot(view).props.children);
+	visit(root.props.children);
 	if (!found) throw new Error("dialog content not found");
 	return found;
-};
+}
+const dialogContent = (view: View) =>
+	dialogProps<DialogContentProps>(view, (props) => !!props.onOpenAutoFocus);
 type SearchInputProps = {
 	children?: ReactNode;
 	type?: string;
@@ -1034,34 +1064,23 @@ type SearchInputProps = {
 	"aria-label"?: string;
 	onChange?: (event: { target: { value: string } }) => void;
 };
-const searchInput = (view: View) => {
-	let found: SearchInputProps | undefined;
-	const visit = (node: ReactNode): void => {
-		if (found) return;
-		if (Array.isArray(node)) {
-			for (const child of node) visit(child);
-			return;
-		}
-		if (!isValidElement<SearchInputProps>(node)) return;
-		if (
-			node.props.type === "search" &&
-			node.props["aria-label"] === "Search dashboard"
-		)
-			found = node.props;
-		else visit(node.props.children);
-	};
-	visit(dialogContent(view).children);
-	if (!found) throw new Error("search input not found");
-	return found;
-};
+const searchInput = (view: View) =>
+	dialogProps<SearchInputProps>(
+		view,
+		(props) =>
+			props.type === "search" && props["aria-label"] === "Search dashboard",
+	);
 
 it("closes only the open dialog on browser Back, and opens it again on Forward", async () => {
 	for (const [sample, at, opener, title] of [
 		[true, "#devices", "Add device", "Add device"],
 		[true, "#devices", "Search dashboard", "Search dashboard"],
 		[true, "#devices", "Notifications", "Notifications"],
-		[false, "#devices", "Add service", "Add service"],
-		[false, "#network", "Set up private route", "Private route setup"],
+		[false, "#services", "Add app", "Add app"],
+		[false, "#network", "Add network appliance", "Add network appliance"],
+		[true, "#containers", "Link container", "Link container"],
+		[true, "#services", "Add app", "Add app"],
+		[false, "#network", "Add private address", "Private route setup"],
 	] as const) {
 		const view = await overview([], { sample, at });
 		const { href } = view.history.location;
@@ -1085,6 +1104,128 @@ it("closes only the open dialog on browser Back, and opens it again on Forward",
 		expect(surfaceDepth(view), opener).toBe(0);
 		expect(view.history.location.href, opener).toBe(href);
 	}
+});
+
+it.each([
+	402, 820, 1279,
+])("collapses Ask at %i px before the page changes or goes back, and keeps the conversation", async (narrow) => {
+	const open = async (width: number) => {
+		const view = await overview([], { sample: true, at: "#devices", width });
+		await act(async () =>
+			view.root.findByProps({ className: "ask-launcher-open" }).props.onClick(),
+		);
+		const draft = () =>
+			view.root.find(
+				({ type, props }) =>
+					type === "input" && props["aria-label"] === "Your question",
+			);
+		// The conversation is its own chunk.
+		await vi.waitFor(async () => {
+			await settled();
+			draft();
+		});
+		await act(async () =>
+			draft().props.onChange({ target: { value: "half a question" } }),
+		);
+		const shown = () =>
+			!view.root.find(
+				({ type, props }) =>
+					type === "section" && props.className === "ask-drawer",
+			).props.hidden;
+		expect(shown()).toBe(true);
+		return { view, draft, shown };
+	};
+	const { view, draft, shown } = await open(narrow);
+	const { href } = view.history.location;
+	expect(surfaceDepth(view)).toBe(1);
+	await travel(view, "back");
+	expect(shown()).toBe(false);
+	expect(surfaceDepth(view)).toBe(0);
+	expect(view.history.location.href).toBe(href);
+	expect(draft().props.value).toBe("half a question");
+	await travel(view, "forward");
+	expect(shown()).toBe(true);
+
+	// The next page takes the place of the panel in the history: one Back leads to the page before.
+	const { length } = view.history;
+	await act(async () => named(view.root, "Media").props.onClick());
+	await settled();
+	expect(shown()).toBe(false);
+	expect(view.history.location.hash).toBe("#media");
+	expect(view.history.length).toBe(length);
+	expect(draft().props.value).toBe("half a question");
+	await travel(view, "back");
+	expect(view.history.location.href).toBe(href);
+	expect(surfaceDepth(view)).toBe(0);
+
+	// Beside the page it stays open and has no part in the history.
+	const wide = await open(1280);
+	expect(surfaceDepth(wide.view)).toBe(0);
+	await act(async () => named(wide.view.root, "Media").props.onClick());
+	await settled();
+	expect(wide.shown()).toBe(true);
+	expect(wide.draft().props.value).toBe("half a question");
+});
+
+it("adds a device by shortcut from a device's own page", async () => {
+	const [host] = sampleArchive.inventory.hosts ?? [];
+	const at = `#${deviceDetailHash(host.id, "devices")}`;
+	const view = await overview([], { sample: true, at });
+	const hotkeys = view.root.findByType(WorkspaceHotkeys).props;
+	expect(hotkeys.addLabel).toBe("Add device");
+	await act(async () => hotkeys.onAdd());
+	await settled();
+	expect(dialogRoot(view).props.open).toBe(true);
+	expect(elementText(dialogRoot(view).props.children)).toContain("Add device");
+});
+
+it("finds a page by the name it had before", async () => {
+	const view = await overview([], { sample: true, at: "#devices" });
+	await act(async () => named(view.root, "Search dashboard").props.onClick());
+	await settled();
+	await act(async () =>
+		searchInput(view).onChange?.({ target: { value: "Services" } }),
+	);
+	const text = elementText(dialogRoot(view).props.children);
+	expect(text).toContain("Apps");
+	expect(text).not.toContain("No results");
+});
+
+it.each([
+	["network", "Add network appliance", "Network"],
+	["containers", "Link container", "Containers"],
+	["services", "Add app", "Apps"],
+	["devices", "Add device", "Devices"],
+])("keeps %s add actions and shortcuts aligned with the current page and access", async (page, label, source) => {
+	const at = `#${page}`;
+	const view = await overview([], { at });
+	expect(named(view.root, label).props["aria-keyshortcuts"]).toBe(
+		"Alt+Shift+A",
+	);
+	const hotkeys = view.root.findByType(WorkspaceHotkeys).props;
+	expect(hotkeys.addLabel).toBe(label);
+	await act(async () => hotkeys.onAdd());
+	await settled();
+	const text = elementText(dialogRoot(view).props.children);
+	expect(text).toContain(label);
+	expect(text).toContain(`Close to return to ${source}`);
+	const form = dialogProps<{ children?: ReactNode; onSaved?: unknown }>(
+		view,
+		(props) => !!props.onSaved,
+	);
+	if (page === "network" || page === "devices") {
+		expect(form).toHaveProperty(
+			"initialProfile",
+			page === "network" ? "network" : undefined,
+		);
+	} else {
+		expect(form).toHaveProperty("linkContainer", page === "containers");
+	}
+	const member = await overview([], { at, role: "user" });
+	expect(member.buttonTexts()).not.toContain(label);
+	expect(
+		member.root.findByType(WorkspaceHotkeys).props.addLabel,
+	).toBeUndefined();
 });
 
 it("takes one wizard step back per browser Back, keeps what was typed, and never submits on Forward", async () => {
@@ -1396,24 +1537,22 @@ it("exposes saved Hub connections on signed-in empty Overview even with existing
 		expect(String(url)).not.toMatch(/\/discover|\/scan/i);
 	}
 
-	// The shared Ask bar and the briefing lead; the empty-overview cards follow.
+	// The briefing leads; the empty-overview cards follow.
 	const sections = adminView.root.findAll(
 		({ type, props }) =>
-			(type === "section" &&
-				(String(props.className ?? "").includes("hub-empty-workspace") ||
-					props["aria-labelledby"] === "network-adapters" ||
-					props["aria-labelledby"] === "briefing-title")) ||
-			(type === "form" && props.className === "ask-bar"),
+			type === "section" &&
+			(String(props.className ?? "").includes("hub-empty-workspace") ||
+				props["aria-labelledby"] === "network-adapters" ||
+				props["aria-labelledby"] === "review-strip-title"),
 	);
 	const order = sections.map((node) => {
 		if (String(node.props.className ?? "").includes("hub-empty-workspace"))
 			return "inventory";
 		if (node.props["aria-labelledby"] === "network-adapters")
 			return "connections";
-		if (node.type === "form") return "ask";
 		return "briefing";
 	});
-	expect(order).toEqual(["ask", "briefing", "inventory", "connections"]);
+	expect(order).toEqual(["briefing", "inventory", "connections"]);
 
 	// In-card Add device button opens Add device dialog.
 	const emptyCard = adminView.root.find(
@@ -1449,7 +1588,7 @@ it("exposes saved Hub connections on signed-in empty Overview even with existing
 	expect(memberView.buttonTexts()).not.toContain("Connect optional sources");
 });
 
-it("orders the one shared Ask bar and the briefing before the storage, network, services, playback and downloads cards on Overview", async () => {
+it("shows one Ask button on every page, and what needs you before the storage, network, services, playback and downloads cards on Overview", async () => {
 	const { sampleRoutines } = await import("./routines");
 	const routinesAnswer = {
 		...sampleRoutines(sampleArchive),
@@ -1465,17 +1604,16 @@ it("orders the one shared Ask bar and the briefing before the storage, network, 
 		);
 		const markers = view.root.findAll(
 			({ type, props }) =>
-				(type === "section" &&
-					(String(props.className ?? "").includes("storage-panel") ||
-						String(props.className ?? "").includes("hub-traffic") ||
-						props["aria-labelledby"] === "traffic-heading" ||
-						String(props.className ?? "").includes("hub-services") ||
-						String(props.className ?? "").includes("hub-playing") ||
-						props["aria-labelledby"] === "overview-playing" ||
-						String(props.className ?? "").includes("hub-queue") ||
-						props["aria-labelledby"] === "overview-downloads" ||
-						props["aria-labelledby"] === "briefing-title")) ||
-				(type === "form" && props.className === "ask-bar"),
+				type === "section" &&
+				(String(props.className ?? "").includes("storage-panel") ||
+					String(props.className ?? "").includes("hub-traffic") ||
+					props["aria-labelledby"] === "traffic-heading" ||
+					String(props.className ?? "").includes("hub-services") ||
+					String(props.className ?? "").includes("hub-playing") ||
+					props["aria-labelledby"] === "overview-playing" ||
+					String(props.className ?? "").includes("hub-queue") ||
+					props["aria-labelledby"] === "overview-downloads" ||
+					props["aria-labelledby"] === "review-strip-title"),
 		);
 		const labels = markers.map((node) => {
 			const cls = String(node.props.className ?? "");
@@ -1488,12 +1626,9 @@ it("orders the one shared Ask bar and the briefing before the storage, network, 
 				return "playback";
 			if (cls.includes("hub-queue") || labelledBy === "overview-downloads")
 				return "downloads";
-			if (node.type === "form") return "ask";
 			return "briefing";
 		});
-		// One "ask" in the list: Overview mounts no second bar of its own.
 		expect(labels, sample ? "sample" : "signed-in").toEqual([
-			"ask",
 			"briefing",
 			"storage",
 			"network",
@@ -1501,35 +1636,30 @@ it("orders the one shared Ask bar and the briefing before the storage, network, 
 			"playback",
 			"downloads",
 		]);
-		// The bar stays in its shared place above the page, outside .hub-body.
-		const body = view.root.find(
-			({ type, props }) => type === "div" && props.className === "hub-body",
-		);
 		expect(
-			body.findAll(
-				({ type, props }) => type === "form" && props.className === "ask-bar",
-			),
-		).toHaveLength(0);
+			view.root.findAllByProps({ "aria-labelledby": "review-strip-title" }),
+		).toHaveLength(1);
+		// The button stays in its shared place, outside the page itself.
 		expect(
-			view.root.findAll(
-				({ props }) => props["data-overview-ask"] !== undefined,
-			),
+			view.root
+				.findByProps({ className: "hub-body" })
+				.findAllByProps({ className: "ask-launcher" }),
 		).toHaveLength(0);
 	};
 
 	await checkOrder(false);
 	await checkOrder(true);
 
-	// Other pages show the same single bar.
-	const devicesView = await overview([], { at: "#devices" });
-	expect(
-		devicesView.root.findAll(
-			({ type, props }) => type === "form" && props.className === "ask-bar",
-		),
-	).toHaveLength(1);
+	for (const at of ["#overview", "#devices", "#review", "#more", "#settings"])
+		expect(
+			(await overview([], { at })).root.findAllByProps({
+				className: "ask-launcher",
+			}),
+			at,
+		).toHaveLength(1);
 });
 
-it("puts an unfinished setup guide first on Overview, above Ask and the briefing, with an empty and a filled inventory", async () => {
+it("puts an unfinished setup guide first on Overview, above the briefing, with an empty and a filled inventory", async () => {
 	const { sampleRoutines } = await import("./routines");
 	const empty: Props["privateArchive"] = {
 		version: 1,
@@ -1557,124 +1687,133 @@ it("puts an unfinished setup guide first on Overview, above Ask and the briefing
 			.findAll(({ type, props }) => {
 				const cls = String(props.className ?? "");
 				return (
-					(type === "section" &&
-						(props["aria-labelledby"] === "setup-summary" ||
-							props["aria-labelledby"] === "briefing-title" ||
-							cls.includes("hub-empty-workspace") ||
-							cls.includes("storage-panel"))) ||
-					(type === "form" && cls === "ask-bar")
+					type === "section" &&
+					(props["aria-labelledby"] === "setup-summary" ||
+						props["aria-labelledby"] === "review-strip-title" ||
+						cls.includes("hub-empty-workspace") ||
+						cls.includes("storage-panel"))
 				);
 			})
 			.map((node) => {
 				const cls = String(node.props.className ?? "");
 				if (node.props["aria-labelledby"] === "setup-summary") return "guide";
-				if (node.type === "form") return "ask";
-				if (node.props["aria-labelledby"] === "briefing-title")
+				if (node.props["aria-labelledby"] === "review-strip-title")
 					return "briefing";
 				return cls.includes("hub-empty-workspace") ? "inventory" : "storage";
 			});
-		expect(labels, firstCard).toEqual(["guide", "ask", "briefing", firstCard]);
+		expect(labels, firstCard).toEqual(["guide", "briefing", firstCard]);
 		expect(view.words("setup-summary"), firstCard).toContain(
 			"Finish connecting your hub",
 		);
 	}
 });
 
-it("limits the Overview briefing to two findings, most severe first, and keeps approvals and storage problems in view", async () => {
-	const { sampleRoutines } = await import("./routines");
-	const base = sampleRoutines(sampleArchive);
-	const finding = (
-		severity: "critical" | "warning" | "info",
-		title: string,
-		routine = "connection-health",
-	) => ({
-		fingerprint: `${routine}:item:${title}:synthetic`,
-		routine,
-		severity,
-		title,
-		detail: "",
-		subject: { type: "item" as const, id: title, name: title },
-		source: "Synthetic saved reading",
-		ask: `What about ${title}?`,
-	});
-	const shownFor = async (findings: ReturnType<typeof finding>[]) => {
-		const view = await overview([], {
-			answers: {
-				"/api/routines": {
-					...base,
-					canManage: true,
-					briefing: {
-						...base.briefing,
-						status: "critical",
-						headline: "Synthetic briefing",
-						findings,
-						storage: ["Volume 2: degraded"],
-						approvals: 1,
+it("marks storage warnings to stay in view, and has no widget that could hide what needs you", async () => {
+	const view = await overview([], {
+		archive: {
+			version: 1,
+			inventory: {
+				hosts: [
+					{
+						id: "nas",
+						name: "Example NAS",
+						role: "NAS",
+						ip: "192.0.2.10",
+						volumes: [{ name: "Volume 1", state: "Degraded" }],
+						drives: [
+							{ bay: "1", status: "healthy" },
+							{ bay: "2", status: "Failed" },
+						],
 					},
-				},
+				],
 			},
-		});
-		const titles = view.root
-			.findAll(
-				({ type, props }) =>
-					type === "p" && props.className === "finding-title",
-			)
-			// The title itself, without the severity that only a screen reader hears.
-			.map((node) =>
-				node.children.filter((child) => typeof child === "string").join(""),
-			);
-		return { titles, text: view.words("briefing-title") };
-	};
+			facts: [],
+		},
+	});
+	const widget = (id: string) =>
+		view.root.find(({ props }) => props["data-widget-id"] === id);
+	const urgent = (id: string) =>
+		widget(id).findAll(
+			({ type, props }) => typeof type === "string" && props["data-urgent"],
+		);
+	// The status, bay 2 and the volume on the card, and the row in the device list.
+	expect(urgent("storage")).toHaveLength(3);
+	expect(urgent("devices")).toHaveLength(1);
 
-	// The server sorts by severity, then title; Overview takes the first two.
-	const six = await shownFor([
-		finding("critical", "Volume 1 is 97% full", "storage-capacity"),
-		finding("critical", "Zigbee bridge is unreachable"),
-		finding("warning", "Backup is late"),
-		finding(
-			"warning",
-			"restart container waits for approval",
-			"pending-approvals",
-		),
-		finding("info", "A note"),
-		finding("info", "Another note"),
-	]);
-	expect(six.titles).toEqual([
-		"Volume 1 is 97% full",
-		"Zigbee bridge is unreachable",
-	]);
-	expect(six.text).toContain("4 more findings");
-	// Neither the approval inbox nor unhealthy storage depends on the two rows.
-	expect(six.text).toContain("1 proposed change waits for your approval");
-	expect(six.text).toContain("Volume 2: degraded");
-
-	const two = await shownFor([
-		finding("warning", "Backup is late"),
-		finding("info", "A note"),
-	]);
-	expect(two.titles).toEqual(["Backup is late", "A note"]);
-	expect(two.text).not.toMatch(/more finding/);
-
-	const none = await shownFor([]);
-	expect(none.titles).toEqual([]);
-	expect(none.text).toContain("1 proposed change waits for your approval");
-	expect(none.text).toContain("Volume 2: degraded");
+	for (const edit of view.root.findAll(
+		({ type, props }) =>
+			type === "button" && props["aria-label"] === "Edit layout",
+	))
+		act(() => edit.props.onClick());
+	const heights = (id: string) =>
+		widget(id).findAll(
+			({ props }) => props["data-height-option"] !== undefined,
+		);
+	expect(heights("storage")).toHaveLength(3);
+	expect(
+		view.root.findAll(({ props }) => props["data-widget-id"] === "briefing"),
+	).toHaveLength(0);
+	const strip = view.root.findAll(({ props }) =>
+		String(props.className ?? "").startsWith("review-strip"),
+	);
+	expect(strip.length).toBeGreaterThan(0);
 });
 
-it("keeps a half-typed Ask draft from Overview to Devices and back to Overview", async () => {
+it("keeps the Ask button and the open workspace from Overview to Devices and back to Overview", async () => {
 	const { sampleRoutines } = await import("./routines");
 	const view = await overview([], {
+		sample: true,
 		answers: { "/api/routines": sampleRoutines(sampleArchive) },
 	});
-	const draft = () =>
+	/** The question in the Ask dialog, which this renderer never paints. */
+	const draft = () => {
+		const bar = view.root.findByType(HubAssistantBar);
+		const dialog = bar.find(
+			({ props }) =>
+				"open" in props && typeof props.onOpenChange === "function",
+		);
+		return dialogProps<{
+			children?: ReactNode;
+			draftValue?: string;
+			onDraftChange?: (value: string) => void;
+		}>(view, (props) => !!props.onDraftChange, dialog);
+	};
+	await act(async () => draft().onDraftChange?.("Why is bay 3"));
+	expect(draft().draftValue).toBe("Why is bay 3");
+	for (const hash of ["#devices", "#overview"]) {
+		await act(async () => view.history.push(`/${hash}`));
+		await settled();
+		expect(draft().draftValue, hash).toBe("Why is bay 3");
+	}
+	// The page a prepared question named goes with that page.
+	await act(async () => draft().onDraftChange?.("On Overview: Why is bay 3"));
+	await act(async () => view.history.push("/#network"));
+	await settled();
+	expect(draft().draftValue).toBe("Why is bay 3");
+
+	const launcher = () =>
+		view.root.find(
+			({ type, props }) => type === "div" && props.className === "ask-launcher",
+		);
+	const open = () =>
 		view.root.find(
 			({ type, props }) =>
-				type === "input" && props["aria-label"] === "Ask Ancharr",
+				type === "button" && props.className === "ask-launcher-open",
 		);
-	await act(async () =>
-		draft().props.onChange({ target: { value: "Why is bay 3" } }),
-	);
-	expect(draft().props.value).toBe("Why is bay 3");
+	const workspace = () =>
+		view.root.findAll(
+			({ type, props }) =>
+				type === "section" && props.className === "ask-drawer",
+		);
+	expect(launcher().props.hidden).toBe(false);
+	expect(workspace()).toHaveLength(0);
+	await act(async () => open().props.onClick());
+	await settled();
+	// The workspace is on screen and the button is out of its way.
+	expect(workspace()).toHaveLength(1);
+	expect(workspace()[0].props.hidden).toBe(false);
+	expect(launcher().props.hidden).toBe(true);
+	const conversation = workspace()[0];
 
 	// Only Overview has the briefing, so it tells the two pages apart.
 	for (const [hash, briefings] of [
@@ -1686,16 +1825,33 @@ it("keeps a half-typed Ask draft from Overview to Devices and back to Overview",
 		expect(
 			view.root.findAll(
 				({ type, props }) =>
-					type === "section" && props["aria-labelledby"] === "briefing-title",
+					type === "section" &&
+					props["aria-labelledby"] === "review-strip-title",
 			),
 			hash,
 		).toHaveLength(briefings);
-		expect(draft().props.value, hash).toBe("Why is bay 3");
+		// The same workspace, not a new one, on every page.
+		expect(workspace()[0], hash).toBe(conversation);
 	}
-	// Overview is where the second bar used to mount and lose the draft.
+
+	// Collapsed, it stays in the page and the button leads back to it.
+	const collapse = conversation.find(
+		({ type, props }) => type === "button" && props["aria-expanded"] === true,
+	);
+	await act(async () => collapse.props.onClick());
+	expect(workspace()[0]).toBe(conversation);
+	expect(conversation.props.hidden).toBe(true);
+	expect(launcher().props.hidden).toBe(false);
+	expect(open().props["aria-label"]).toMatch(
+		/^Ask Ancharr(, \d+ things? needs? you)?, back to the open conversation$/,
+	);
+	await act(async () => open().props.onClick());
+	expect(workspace()[0]).toBe(conversation);
+	expect(conversation.props.hidden).toBe(false);
+	// One button on the page, as before.
 	expect(
 		view.root.findAll(
-			({ type, props }) => type === "form" && props.className === "ask-bar",
+			({ type, props }) => type === "div" && props.className === "ask-launcher",
 		),
 	).toHaveLength(1);
 });
@@ -1787,4 +1943,21 @@ it("keeps Technitium and Caddy reachable from Overview regardless of inventory o
 		await act(async () => target.props.onClick());
 		expect(view.location.hash, label).toBe("#network");
 	}
+});
+
+it("restores widget layouts under the current organization and user scope", async () => {
+	const organizationStorage = vi.fn(() => null);
+	await overview([], {
+		organization: { id: "org-a", name: "Lab" },
+		storageGetItem: organizationStorage,
+	});
+	expect(organizationStorage).toHaveBeenCalledWith(
+		"ancharr:widget-layout:v1:org-a:u",
+	);
+
+	const personalStorage = vi.fn(() => null);
+	await overview([], { storageGetItem: personalStorage });
+	expect(personalStorage).toHaveBeenCalledWith(
+		"ancharr:widget-layout:v1:personal:u",
+	);
 });

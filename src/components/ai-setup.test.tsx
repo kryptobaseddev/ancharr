@@ -107,7 +107,7 @@ it('shows "No model chosen" when unchosen and what needs approval once configure
 	expect(providerSettingsSummary(unchosen)).not.toContain("llama3.2");
 
 	expect(hubAiHeaderSummary(base)).toBe(
-		"Ollama  ·  On this hub  ·  Small changes apply at once with undo, others need approval",
+		"Ollama  ·  On this hub  ·  Every change waits for your approval",
 	);
 	expect(
 		hubAiHeaderSummary({
@@ -116,7 +116,7 @@ it('shows "No model chosen" when unchosen and what needs approval once configure
 			model: "gpt-4o-mini",
 		}),
 	).toBe(
-		"OpenAI  ·  External context  ·  Small changes apply at once with undo, others need approval",
+		"OpenAI  ·  External context  ·  Every change waits for your approval",
 	);
 	expect(providerSettingsSummary(base)).toBe("Ollama · llama3.2");
 	expect(providerSettingsSummary(undefined)).toBe("Local and cloud models");

@@ -91,9 +91,9 @@ function mount(canAddDevice = true) {
 	act(() => {
 		tree = create(
 			<WorkspaceHotkeys
-				canAddDevice={canAddDevice}
+				addLabel={canAddDevice ? "Add device" : undefined}
 				onSearch={onSearch}
-				onAddDevice={onAddDevice}
+				onAdd={onAddDevice}
 				onHelp={onHelp}
 			/>,
 		);

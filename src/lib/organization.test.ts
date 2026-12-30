@@ -1424,6 +1424,7 @@ it("keeps chat threads, messages, context and selected logs in their own organiz
 	]);
 	const { providers } = await import("#/db/schema");
 	const { CONTAINER_LOGS_FIELD } = await import("./adapters/docker-logs");
+	const { PAGE_CONTEXT_FIELD } = await import("./ai/page-context");
 	const containerId = "abcdef012345";
 	for (const [id, name] of [
 		["home", "homeplace"],
@@ -1516,6 +1517,7 @@ it("keeps chat threads, messages, context and selected logs in their own organiz
 						containerId,
 						tail: 20,
 					},
+					[PAGE_CONTEXT_FIELD]: { page: "devices", deviceId: `${name}-nas` },
 				},
 			}),
 			{ dockerLogs: { fetchImpl: dockerFetch } },
@@ -1530,6 +1532,9 @@ it("keeps chat threads, messages, context and selected logs in their own organiz
 		const seen = captures[index];
 		if (!seen) throw new Error(`Missing ${name} chat capture`);
 		expect(seen.prompts).toContain(`${name} gate code place`);
+		// The selected device is read in the organization that is open, by its id alone.
+		expect(seen.prompts).toContain("Where this question was asked");
+		expect(seen.prompts).toContain(`${name} storage`);
 		expect(seen.prompts).not.toContain(other);
 		expect(seen.messages).toContain(`${name} selected container logs`);
 		expect(seen.messages).not.toContain(other);
@@ -1556,6 +1561,43 @@ it("keeps chat threads, messages, context and selected logs in their own organiz
 			},
 		]);
 	}
+});
+
+it("does not read another organization's device into the page context", async () => {
+	const { hub, ada, cam } = await twoOrganizations();
+	await furnish(hub, ada, "homeplace");
+	await furnish(hub, cam, "lakeside");
+	const { fake, handleAIChat, forwardedProps } = await syntheticChat(hub, [
+		ada,
+		cam,
+	]);
+	const { PAGE_CONTEXT_FIELD } = await import("./ai/page-context");
+	let prompts = "";
+	fake.setResponses([
+		({ request }) => {
+			prompts = JSON.stringify(request.systemPrompts);
+			return { text: "lakeside answer" };
+		},
+	]);
+	// Cam names a device that exists only in Ada's organization.
+	const response = await handleAIChat(
+		hub.request("/api/ai/chat", cam, {
+			threadId: "t-cross",
+			runId: "r-cross",
+			messages: [{ id: "q-cross", role: "user", content: "What is this?" }],
+			tools: [],
+			context: [],
+			forwardedProps: {
+				...forwardedProps,
+				[PAGE_CONTEXT_FIELD]: { page: "devices", deviceId: "homeplace-nas" },
+			},
+		}),
+	);
+	expect(response.status, await response.clone().text()).toBe(200);
+	await response.text();
+	expect(prompts).toContain("A device that is not in this hub.");
+	expect(prompts).toContain("lakeside gate code place");
+	expect(prompts).not.toContain("homeplace");
 });
 
 it("keeps streamed chat tools as proposals after the session opens another organization", async () => {

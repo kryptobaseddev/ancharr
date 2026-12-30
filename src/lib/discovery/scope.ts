@@ -79,6 +79,14 @@ export function parseRange(
 
 export class ScopeError extends Error {}
 
+/** Add Device can check one approved private LAN of at most 256 addresses. */
+export function isDeviceScanRange({
+	cidr,
+	kind,
+}: Pick<ScopeRange, "cidr" | "kind">): boolean {
+	return kind === "lan" && (parseRange(cidr)?.prefix ?? 0) >= 24;
+}
+
 /** The owner has not approved a range, withdrew it, or excepted it. Only they can change that. */
 export class NotApproved extends ScopeError {}
 

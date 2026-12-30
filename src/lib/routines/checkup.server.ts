@@ -4,17 +4,13 @@ import { db, sqlite } from "#/db";
 import { checkups } from "#/db/schema";
 import { ActionFailure } from "#/lib/actions/journal.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
-import {
-	checkSettings,
-	lastLookAt,
-	readSightings,
-	readState,
-} from "#/lib/curator/store.server";
-import { isCuratorJob, thresholds } from "#/lib/curator/types";
+import { readSightings } from "#/lib/curator/store.server";
+import { type CuratorJob, isCuratorJob } from "#/lib/curator/types";
 import { approvedRanges } from "#/lib/discovery/approved-scope.server";
 import { KnowledgeUnavailable } from "#/lib/kb/akb/store-status.server";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { exportKnowledgeBase } from "#/lib/kb/engine.server";
+import { withoutProposals } from "./catalog";
 import {
 	buildCheckup,
 	type Checkup,
@@ -24,9 +20,12 @@ import {
 	maxFindings,
 } from "./checkup";
 import {
+	finishedAt,
 	inTime,
 	listRoutines,
 	openFindings,
+	type RoutineStatus,
+	resultLastsMs,
 	runRoutines,
 } from "./engine.server";
 
@@ -44,12 +43,15 @@ function lastSetup(): CheckupInput["setup"] {
 	return row ? { status: row.status, at: new Date(row.at) } : null;
 }
 
-/**
- * Run the local routines once and keep the whole result under one date. It reads saved state
- * only: the curator's jobs, which look at the network, are neither started nor brought forward.
- */
-export async function runCheckup(now = new Date()): Promise<CheckupSummary> {
-	const { ran } = await runRoutines("all", "manual", now);
+/** What saved state says about the whole home. It contacts nothing and starts nothing. */
+export async function reportNow(
+	now: Date,
+	routines: readonly RoutineStatus[],
+	/** Whether the result of a check counts. */
+	finished: (routine: RoutineStatus) => boolean,
+	/** The report of a moment between two runs, not of a checkup that has just run them. */
+	between?: Pick<CheckupInput, "lastRunAt" | "checksAt">,
+) {
 	let archive: KnowledgeArchive = { version: 1, inventory: {}, facts: [] };
 	let knowledgeProblem: string | undefined;
 	try {
@@ -61,62 +63,71 @@ export async function runCheckup(now = new Date()): Promise<CheckupSummary> {
 				? error.message
 				: "The knowledge base could not be read.";
 	}
-	const { enabled, intervalMinutes } = checkSettings();
-	const staleAfterMs = Math.max(
-		thresholds.stalledMs,
-		2 * intervalMinutes * 60_000,
-	);
-	const sightings = readSightings(now);
-	const routines = listRoutines();
-	const ranges = approvedRanges();
-	const job = (id: "network-scan" | "knowledge-upkeep", done: string) => {
-		const routine = routines.find((entry) => entry.id === id);
-		const doneAt = readState(done, "");
+	const lasts = (id: CuratorJob) => {
+		const { enabled = false, intervalMinutes = 0 } =
+			routines.find((routine) => routine.id === id) ?? {};
 		return {
-			enabled: routine?.enabled ?? false,
-			doneAt: doneAt ? new Date(doneAt) : null,
-			staleAfterMs: Math.max(
-				thresholds.nextScanMs,
-				2 * (routine?.intervalMinutes ?? 0) * 60_000,
-			),
+			enabled,
+			doneAt: finishedAt({ id, lastRunAt: null }),
+			staleAfterMs: resultLastsMs({ id, intervalMinutes }),
 		};
 	};
+	const look = lasts("device-check");
+	const sightings = readSightings(now);
+	const ranges = approvedRanges();
 	const approvedAt = ranges.map(({ confirmedAt }) => Date.parse(confirmedAt));
+	const providers = listPublicProviders();
+	const open = openFindings(maxFindings);
 	const report = buildCheckup({
 		now,
-		providers: listPublicProviders(),
+		providers,
 		archive,
 		knowledgeProblem,
-		...openFindings(maxFindings),
+		...open,
 		checks: routines
 			.filter(({ id }) => !isCuratorJob(id))
-			.map(({ id, title, enabled, failed }) => ({
-				title,
-				enabled,
-				finished: ran.includes(id) && !failed,
+			.map((routine) => ({
+				title: routine.title,
+				enabled: routine.enabled,
+				finished: finished(routine),
 			})),
 		network: {
-			enabled,
+			enabled: look.enabled,
 			ranges: ranges.length,
-			lastLookAt: lastLookAt(),
-			staleAfterMs,
+			lastLookAt: look.doneAt,
+			staleAfterMs: look.staleAfterMs,
 		},
 		scan: {
-			...job("network-scan", "scanned"),
+			...lasts("network-scan"),
 			newestRangeAt: approvedAt.length
 				? new Date(Math.max(...approvedAt))
 				: null,
 		},
-		upkeep: job("knowledge-upkeep", "upkeep-done"),
+		upkeep: lasts("knowledge-upkeep"),
 		seenOpenAt: (ip, port) => {
 			const seen = sightings.get(ip)?.ports[port];
 			return seen?.misses === 0 &&
-				now.getTime() - Date.parse(seen.lastSeen) <= staleAfterMs
+				now.getTime() - Date.parse(seen.lastSeen) <= look.staleAfterMs
 				? seen.lastSeen
 				: undefined;
 		},
 		setup: lastSetup(),
+		...between,
 	});
+	return { report, providers, findings: open.findings };
+}
+
+/**
+ * Run the local routines once and keep the whole result under one date. It reads saved state
+ * only: the curator's jobs, which look at the network, are neither started nor brought forward.
+ */
+export async function runCheckup(now = new Date()): Promise<CheckupSummary> {
+	const { ran } = await runRoutines("all", "manual", now);
+	const { report } = await reportNow(
+		now,
+		listRoutines(),
+		({ id, failed }) => ran.includes(id) && !failed,
+	);
 	const { status, headline } = report;
 	const id = randomUUID();
 	db.insert(checkups)
@@ -145,6 +156,17 @@ export function listCheckups(limit = 20): CheckupSummary[] {
 		.limit(limit)
 		.all()
 		.map((row) => ({ ...row, startedAt: row.startedAt.toISOString() }));
+}
+
+/** The same checkup for a member or an agent: proposals are counted with the findings left out. */
+export function checkupWithoutProposals(checkup: Checkup): Checkup {
+	const findings = withoutProposals(checkup.findings);
+	const left = checkup.findings.length - findings.length;
+	return {
+		...checkup,
+		findings,
+		omittedFindings: checkup.omittedFindings + left,
+	};
 }
 
 /** One checkup as it was then, or the latest one. */

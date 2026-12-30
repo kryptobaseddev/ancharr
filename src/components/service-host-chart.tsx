@@ -109,35 +109,21 @@ export function ServiceHostChart({
 						initialWidth={720}
 						className="w-full"
 						ariaLabel="Service counts by host"
-						ariaDescription="Recorded service counts from the current inventory. Exact values are available in the table below."
+						ariaDescription="Recorded service counts from the current inventory. Exact values are available in the list below."
 					/>
 					<details>
 						<summary className="hub-link">Show exact service counts</summary>
-						<table className="mt-2 w-full border-collapse text-left text-sm">
-							<caption className="sr-only">
-								Recorded services by inventory host
-							</caption>
-							<thead>
-								<tr className="border-b">
-									<th scope="col" className="py-2 font-medium">
-										Host
-									</th>
-									<th scope="col" className="py-2 text-right font-medium">
-										Services
-									</th>
-								</tr>
-							</thead>
-							<tbody>
-								{rows.map((row) => (
-									<tr key={row.id} className="border-b last:border-b-0">
-										<th scope="row" className="py-2 font-normal">
-											{row.host}
-										</th>
-										<td className="py-2 text-right">{row.count}</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
+						<dl className="mt-2 text-sm">
+							{rows.map((row) => (
+								<div
+									key={row.id}
+									className="flex justify-between gap-3 border-b py-2 last:border-b-0"
+								>
+									<dt className="min-w-0 wrap-anywhere">{row.host}</dt>
+									<dd>{row.count}</dd>
+								</div>
+							))}
+						</dl>
 					</details>
 				</>
 			)}

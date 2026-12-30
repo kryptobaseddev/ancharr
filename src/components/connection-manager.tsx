@@ -2,6 +2,7 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Pencil,
+	Plug,
 	Plus,
 	RefreshCw,
 	Trash2,
@@ -37,6 +38,7 @@ import {
 } from "./connections";
 import { connectionHash, revealOnce } from "./hub-navigation";
 import { OfflineReadOnlyNotice } from "./offline-notice";
+import { AddIcon, HeaderAction, PageActions } from "./page-header";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -525,18 +527,18 @@ export function Connections({ model }: { model: Model }) {
 
 	return (
 		<>
-			<div className="flex flex-wrap items-center justify-between gap-2">
+			<div>
 				<p className="hub-caption">
 					Read-only checks · New connections are checked by themselves where
 					that seldom notifies you; the others, once opened, say why not and
 					offer it in one press · Credentials stay encrypted on your server
 				</p>
-				<div className="flex flex-wrap gap-2">
+				<PageActions>
 					{!form && model.providers.length > 0 && (
-						<Button
-							type="button"
-							variant="outline"
-							className="h-11"
+						<HeaderAction
+							variant="default"
+							icon={<AddIcon of={Plug} />}
+							label="Add connection"
 							onClick={() => {
 								if (!catalog.current) return;
 								catalog.current.open = true;
@@ -545,22 +547,15 @@ export function Connections({ model }: { model: Model }) {
 									.querySelector("summary")
 									?.focus({ preventScroll: true });
 							}}
-						>
-							<Plus aria-hidden />
-							Add connection
-						</Button>
+						/>
 					)}
-					<Button
-						type="button"
-						variant="outline"
-						className="h-11"
+					<HeaderAction
+						icon={<RefreshCw aria-hidden />}
+						label="Reload list"
 						disabled={model.busy}
 						onClick={() => void model.load()}
-					>
-						<RefreshCw aria-hidden />
-						Reload list
-					</Button>
-				</div>
+					/>
+				</PageActions>
 			</div>
 			{model.canSave === false && (
 				<p

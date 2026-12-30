@@ -85,7 +85,7 @@ it("sends a made-up address with the question, so a proxy that hands it on is fo
 	expect(sent).toEqual(["192.0.2.1", null]);
 });
 
-it("is asked in setup, Admin, the briefing and Knowledge, and both routes use the answer", () => {
+it("is asked in setup, Admin, the review and Knowledge, and both routes use the answer", () => {
 	const source = (file: string) =>
 		readFileSync(join(import.meta.dirname, "..", file), "utf8");
 	const hub = source("components/hub.tsx");
@@ -93,7 +93,7 @@ it("is asked in setup, Admin, the briefing and Knowledge, and both routes use th
 	expect(hub).toMatch(
 		/<ProxyQuestion settled \/>\s*\{runsServer\(session\) && \(\s*<>\s*<UserAdmin \/>/,
 	);
-	for (const screen of ["briefing", "knowledge-explorer"])
+	for (const screen of ["review-page", "knowledge-explorer"])
 		expect(source(`components/${screen}.tsx`)).toMatch(
 			/canManage && <ProxyQuestion \/>/,
 		);

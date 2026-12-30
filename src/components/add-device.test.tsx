@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
 	act,
@@ -7,6 +8,7 @@ import {
 } from "react-test-renderer";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
+import { setOnlineStatusForTests } from "#/lib/offline-status";
 import { AddDevice, NasConnection, OnboardingReview } from "./add-device";
 import {
 	dxp8800Inventory as inventory,
@@ -20,10 +22,14 @@ import {
 	switchProfile,
 	synologyConnection,
 } from "./add-device-plan";
+import { deviceCategory } from "./device-filter";
 import type { SetupRunView } from "./setup-agent-client";
 
 const sessionRequestMock = vi.hoisted(() => vi.fn());
-vi.mock("#/lib/owner-request", () => ({ sessionRequest: sessionRequestMock }));
+vi.mock("#/lib/owner-request", async (original) => ({
+	...(await original<typeof import("#/lib/owner-request")>()),
+	sessionRequest: sessionRequestMock,
+}));
 
 beforeEach(() => {
 	sessionRequestMock.mockReset();
@@ -586,7 +592,7 @@ it("shows saved results, manual entry, empty states, and the desktop two-column 
 	const empty = renderToStaticMarkup(<AddDevice {...props} />);
 	expect(empty).toContain("No saved scan results yet");
 	expect(empty).not.toContain("data-saved-scan-summary");
-	expect(empty).toContain("complete a scan in Live setup first");
+	expect(empty).toContain("Show approved LANs");
 	expect(empty).toContain('id="device-ip"');
 	const loading = renderToStaticMarkup(<AddDevice {...props} scanPending />);
 	expect(loading).toContain("Loading saved scan results");
@@ -628,7 +634,17 @@ it("navigation.csv line 8 enters a blank Generic manual form", () => {
 				node.props.name === "device-profile" &&
 				node.props.value === value,
 		);
+	act(() => profile("homebridge").props.onChange());
+	expect(input("device-name").props.value).toBe("Homebridge");
+	act(() => profile("peripheral").props.onChange());
+	expect(input("device-name").props.value).toBe("Peripheral");
+	act(() => profile("storage").props.onChange());
+	expect(input("device-name").props.value).toBe("Backup NAS");
+	act(() =>
+		input("device-name").props.onChange({ target: { value: "My storage" } }),
+	);
 	act(() => profile("synology").props.onChange());
+	expect(input("device-name").props.value).toBe("My storage");
 	expect(input("device-port").props.value).toBe("5001");
 	const manual = mounted.root
 		.findAll((node) => node.type === "button")
@@ -1408,7 +1424,7 @@ it("labels connection evidence without claiming pairing, monitoring or verificat
 	}
 });
 
-it("offers the explicit Generic or Synology choice on the manual path", () => {
+it("offers distinct device categories and keeps the selected role through review", () => {
 	const html = renderToStaticMarkup(
 		<AddDevice
 			inventory={inventory}
@@ -1424,8 +1440,218 @@ it("offers the explicit Generic or Synology choice on the manual path", () => {
 	expect(html).toContain('checked="" value="generic"');
 	expect(html).not.toContain('checked="" value="synology"');
 	expect(html).toContain("Synology DSM");
+	for (const [profile, role, category] of [
+		["host", "Network host", "Network host"],
+		["storage", "Storage appliance", "Storage appliance"],
+		["synology", "Synology NAS", "Storage appliance"],
+		["network", "Network appliance", "Network appliance"],
+		["peripheral", "Peripheral", "Peripheral"],
+		["bridge", "Smart-home bridge", "Smart-home bridge"],
+		["homebridge", "Homebridge", "Smart-home bridge"],
+	] as const) {
+		expect(html).toContain(`value="${profile}"`);
+		expect(previewOnboarding(inventory, device, { profile }).kb.role).toBe(
+			role,
+		);
+		expect(deviceCategory(role)).toBe(category);
+	}
 	expect(html).toContain('value="9443"');
 	expect(html).toContain('id="device-ip"');
+});
+
+const liveProps = {
+	inventory: {},
+	sample: false,
+	onSaved: async () => {},
+	onView: () => {},
+	onOverview: () => {},
+	onCancel: () => {},
+	onUnauthorized: () => {},
+};
+
+it("filters read-only discoveries and fills the form without starting any plan", async () => {
+	const cidr = "192.168.3.0/24";
+	sessionRequestMock
+		.mockResolvedValueOnce({ approvedRanges: [{ cidr, kind: "lan" }] })
+		.mockResolvedValueOnce({
+			partial: false,
+			devices: [
+				{ ip: "192.168.3.10", knownAs: "Desk", says: { kind: "Printer" } },
+				{
+					ip: "192.168.3.11",
+					knownAs: "Gate",
+					says: { kind: "Router or access point" },
+				},
+			],
+		});
+	let tree!: ReactTestRenderer;
+	const focus = vi.fn();
+	act(() => {
+		tree = create(
+			<StrictMode>
+				<AddDevice {...liveProps} />
+			</StrictMode>,
+			{
+				createNodeMock: (element) =>
+					element.type === "section" || element.type === "h3"
+						? { focus, closest: () => null }
+						: null,
+			},
+		);
+	});
+	expect(focus).not.toHaveBeenCalled();
+	const button = (text: string) =>
+		tree.root.find(
+			(node) => node.type === "button" && nodeText(node).includes(text),
+		);
+	const choose = (label: string, value: string) =>
+		act(() =>
+			tree.root
+				.findByProps({ "aria-label": label })
+				.props.onChange({ target: { value } }),
+		);
+	await act(async () => button("Show approved LANs").props.onClick());
+	await act(async () => button(cidr).props.onClick());
+	expect(nodeText(button("Gate"))).toContain("Confidence");
+	choose("Device category · LAN scan results", "Peripheral");
+	expect(nodeText(tree.root)).not.toContain("Gate");
+	choose("Device role · LAN scan results", "Printer");
+	choose("Search LAN scan results", "nothing");
+	expect(nodeText(tree.root)).toContain("No scan results match");
+	choose("Search LAN scan results", " DESk ");
+	await act(async () => button("Desk").props.onClick());
+	expect(focus).toHaveBeenCalledOnce();
+	expect(tree.root.findByProps({ id: "device-ip" }).props.value).toBe(
+		"192.168.3.10",
+	);
+	expect(nodeText(tree.root)).toContain("LAN scan result");
+	await act(async () => button("Enter address manually").props.onClick());
+	expect(focus).toHaveBeenCalledTimes(2);
+	expect(sessionRequestMock).toHaveBeenCalledTimes(2);
+	act(() => tree.unmount());
+});
+
+it("checks only an explicit Homebridge TCP endpoint and discards stale evidence", async () => {
+	const ip = "192.168.3.22";
+	const onUnauthorized = vi.fn();
+	let tree!: ReactTestRenderer;
+	act(() => {
+		tree = create(
+			<AddDevice
+				{...liveProps}
+				initialProfile="homebridge"
+				onUnauthorized={onUnauthorized}
+			/>,
+		);
+	});
+	const check = () =>
+		tree.root.find(
+			(node) =>
+				node.type === "button" && nodeText(node) === "Check Homebridge port",
+		);
+	const edit = (id: string, value: string) =>
+		act(() =>
+			tree.root.findByProps({ id }).props.onChange({ target: { value } }),
+		);
+	try {
+		expect(tree.root.findByProps({ id: "device-port" }).props.value).toBe(
+			"8581",
+		);
+		expect(tree.root.findByProps({ id: "device-scheme" }).props.value).toBe(
+			"http",
+		);
+		edit("device-ip", "203.0.113.1");
+		expect(check().props.disabled).toBe(true);
+		edit("device-ip", ip);
+		act(() => setOnlineStatusForTests(false));
+		expect(check().props.disabled).toBe(true);
+		act(() => setOnlineStatusForTests(true));
+		expect(sessionRequestMock).not.toHaveBeenCalled();
+		for (const [result, message] of [
+			["refused", "Connection refused"],
+			["timeout", "Connection timed out"],
+			["bad", "Could not check"],
+			["open", "The port answered"],
+		]) {
+			sessionRequestMock.mockResolvedValueOnce({ result });
+			await act(async () => check().props.onClick());
+			expect(nodeText(tree.root)).toContain(message);
+			expect(sessionRequestMock.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+				"/api/ai/settings?agent",
+				{ op: "check-bridge", ip, port: 8581 },
+			]);
+		}
+		expect(nodeText(tree.root)).toContain("remain unverified");
+		edit("device-port", "65536");
+		expect(check().props.disabled).toBe(true);
+		expect(nodeText(tree.root)).not.toContain("The port answered");
+		edit("device-port", "8443");
+		sessionRequestMock.mockRejectedValueOnce(
+			new Response(null, { status: 409 }),
+		);
+		await act(async () => check().props.onClick());
+		expect(nodeText(tree.root)).toContain("Check blocked");
+		edit("device-ip", "192.168.3.23");
+		expect(nodeText(tree.root)).not.toContain("Check blocked");
+		sessionRequestMock.mockRejectedValueOnce(
+			new Response(null, { status: 401 }),
+		);
+		await act(async () => check().props.onClick());
+		expect(onUnauthorized).toHaveBeenCalledOnce();
+	} finally {
+		act(() => tree.unmount());
+		setOnlineStatusForTests(undefined);
+	}
+	const sample = renderToStaticMarkup(
+		<AddDevice {...liveProps} sample initialProfile="homebridge" />,
+	);
+	expect(sample).not.toMatch(/Check Homebridge port|Show approved LANs/);
+});
+
+it("saves a reviewed bridge without checking a NAS previously at its address", async () => {
+	const onCheck = vi.fn();
+	const onSaved = vi.fn();
+	let tree!: ReactTestRenderer;
+	act(() => {
+		tree = create(
+			<AddDevice
+				{...liveProps}
+				initialProfile="homebridge"
+				providers={[dsm]}
+				onCheck={onCheck}
+				onSaved={onSaved}
+			/>,
+		);
+	});
+	const submit = () =>
+		act(async () =>
+			tree.root.findByType("form").props.onSubmit({
+				preventDefault() {},
+				stopPropagation() {},
+			}),
+		);
+	act(() => {
+		tree.root
+			.findByProps({ id: "device-name" })
+			.props.onChange({ target: { value: "Lights" } });
+		tree.root
+			.findByProps({ id: "device-ip" })
+			.props.onChange({ target: { value: "192.0.2.61" } });
+	});
+	await submit();
+	expect(sessionRequestMock.mock.calls[0][1]).toMatchObject({
+		action: "kb_add_device",
+		input: { role: "Homebridge", adminPort: 8581, adminScheme: "http" },
+	});
+	expect(nodeText(tree.root)).toContain("Smart-home bridge");
+	expect(onSaved).not.toHaveBeenCalled();
+	await submit();
+	expect(onSaved).toHaveBeenCalledWith(
+		expect.objectContaining({ role: "Homebridge", status: "unverified" }),
+	);
+	expect(onCheck).not.toHaveBeenCalled();
+	expect(sessionRequestMock).toHaveBeenCalledTimes(2);
+	act(() => tree.unmount());
 });
 
 it("prefills only safe observed values from a source suggestion draft and keeps manual approval", () => {

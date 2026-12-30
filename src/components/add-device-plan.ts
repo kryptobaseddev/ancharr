@@ -8,15 +8,58 @@ import type { SetupDevice, SetupRunView } from "./setup-agent-client";
 
 type Inventory = KnowledgeArchive["inventory"];
 
-/** Explicit device profile. Synology only changes defaults the user has not edited. */
-export type DeviceProfile = "generic" | "synology";
-export const profileDefaults: Record<
-	DeviceProfile,
-	{ port: string; scheme: "https" | "http"; role: string }
-> = {
-	generic: { port: "9443", scheme: "https", role: UNKNOWN_KIND },
-	synology: { port: "5001", scheme: "https", role: "Synology NAS" },
-};
+/** Device profiles set editable address defaults and a role for the reviewed record. */
+export const profileDefaults = {
+	host: {
+		port: "443",
+		scheme: "https",
+		role: "Network host",
+		hint: "Server, computer or workstation",
+	},
+	storage: {
+		port: "443",
+		scheme: "https",
+		role: "Storage appliance",
+		hint: "NAS or file server",
+	},
+	synology: {
+		port: "5001",
+		scheme: "https",
+		role: "Synology NAS",
+		hint: "DSM HTTPS admin port 5001 by default",
+	},
+	network: {
+		port: "443",
+		scheme: "https",
+		role: "Network appliance",
+		hint: "Router, switch, firewall or access point",
+	},
+	bridge: {
+		port: "443",
+		scheme: "https",
+		role: "Smart-home bridge",
+		hint: "A dedicated hub for smart devices",
+	},
+	homebridge: {
+		port: "8581",
+		scheme: "http",
+		role: "Homebridge",
+		hint: "Smart-home bridge on its own LAN address",
+	},
+	peripheral: {
+		port: "443",
+		scheme: "https",
+		role: "Peripheral",
+		hint: "Printer, camera or speaker",
+	},
+	generic: {
+		port: "9443",
+		scheme: "https",
+		role: UNKNOWN_KIND,
+		hint: "Choose a kind later",
+	},
+} as const;
+export type DeviceProfile = keyof typeof profileDefaults;
 
 /** Port and protocol after a profile switch; values the user changed are kept. */
 export function switchProfile(
@@ -433,6 +476,7 @@ export function savedScanSummary(
 
 /** One unrecorded saved-scan result with display-ready provenance. */
 export interface SavedScanDevice extends SetupDevice {
+	fresh?: boolean;
 	seenAt: string;
 	name: string;
 	nameSource: string;
@@ -448,9 +492,9 @@ export function savedScanProfile(device: SavedScanDevice): DeviceProfile {
 		: "generic";
 }
 
-/** Unrecorded devices from the already-saved setup snapshot; this never starts a scan. */
+/** Unrecorded devices from a setup snapshot or a read-only LAN scan without a saved run. */
 export function savedScanDevices(
-	view: Pick<SetupRunView, "run" | "devices"> | null | undefined,
+	view: Partial<Pick<SetupRunView, "run" | "devices">> | null | undefined,
 	inventory: Inventory,
 ): SavedScanDevice[] {
 	const recorded = new Set(
@@ -463,20 +507,25 @@ export function savedScanDevices(
 		.filter((device) => !recorded.has(device.ip))
 		.map((device) => ({
 			...device,
+			...(!view?.run && { fresh: true }),
 			seenAt:
-				device.seenAt ?? view?.run.finishedAt ?? view?.run.createdAt ?? "",
+				device.seenAt ?? view?.run?.finishedAt ?? view?.run?.createdAt ?? "",
 			name: device.knownAs ?? device.says?.product ?? "",
 			nameSource: device.knownAs
 				? device.ownName
 					? "Name reported by the device; not confirmed"
-					: "Name in the saved scan"
+					: view?.run
+						? "Name in the saved scan"
+						: "Name in this scan"
 				: device.says?.product
 					? "Product reported by the device; not confirmed"
 					: "No name reported; enter one manually",
 			likelyType: device.says?.kind ?? "Type not reported",
 			typeSource: device.says?.kind
 				? "Likely type reported by the device; not confirmed"
-				: "The saved scan did not report a likely type",
+				: view?.run
+					? "The saved scan did not report a likely type"
+					: "No type reported",
 		}));
 }
 

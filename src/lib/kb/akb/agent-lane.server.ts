@@ -893,6 +893,19 @@ export function prepareAgentChange({
 	return prepareRecords(changes);
 }
 
+/** The one record a row holds, out of the archive shape around it, for a card. */
+export function recordOf({ inventory, facts }: KnowledgeArchive): unknown {
+	const {
+		hosts,
+		services,
+		links,
+		$schema: _schema,
+		updated: _updated,
+		...network
+	} = inventory;
+	return hosts?.[0] ?? services?.[0] ?? links?.[0] ?? facts[0] ?? network;
+}
+
 /** A proposal to add or change records, in the portable archive's shape. Never removes any. */
 export function prepareRecords(changes: unknown) {
 	const patch = parseKnowledgeArchive(changes);

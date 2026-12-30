@@ -1,6 +1,5 @@
 import {
 	ArrowLeft,
-	ArrowUp,
 	BookOpen,
 	Cpu,
 	KeyRound,
@@ -10,6 +9,7 @@ import {
 import { Dialog } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import type { SelectedContainerLogsContext } from "#/lib/adapters/docker-logs";
+import type { PageContextRef } from "#/lib/ai/page-context";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { HubDialogContent } from "./hub-dialog";
 import {
@@ -38,6 +38,7 @@ const DEVICE_SOURCES = new Set<DeviceDetailSource>([
 export interface AssistantDeviceRef {
 	id: string;
 	name: string;
+	planned?: boolean;
 	nasEligible?: boolean;
 }
 
@@ -79,6 +80,8 @@ export type AssistantManualActionId =
 	| "search"
 	| "run-checks"
 	| "add-device"
+	| "add-network"
+	| "link-container"
 	| "add-service"
 	| "add-device-service"
 	| "route-setup"
@@ -122,6 +125,7 @@ const SHARED_PROMPTS: readonly AssistantDraftSuggestion[] = [
 
 const PAGE_PROMPTS: Record<DesktopPage, string> = {
 	overview: "Suggest a custom check for a gap in my routines.",
+	review: "What needs me first, and what was not checked?",
 	routines: "Summarize open briefing findings and their evidence.",
 	devices: "Which recorded devices have warnings or missing details?",
 	network: "Check my network profile, routes, and DNS notes for caveats.",
@@ -161,12 +165,22 @@ const ACTION_META: Record<
 	},
 	"add-device": {
 		label: "Add device",
-		description: "Record a server, NAS, router, or workstation",
+		description: "Record a host, appliance, smart-home bridge or peripheral",
+		edit: true,
+	},
+	"add-network": {
+		label: "Add network appliance",
+		description: "Record a router, switch or access point",
+		edit: true,
+	},
+	"link-container": {
+		label: "Link container",
+		description: "Record an existing container and its service on a host",
 		edit: true,
 	},
 	"add-service": {
-		label: "Add service",
-		description: "Record an app, port, container, or local URL",
+		label: "Add app",
+		description: "Record an app and port on an existing host",
 		edit: true,
 	},
 	"add-device-service": {
@@ -196,8 +210,8 @@ const PAGE_ACTIONS: Partial<
 	overview: ["run-checks", "add-device", "search"],
 	routines: ["run-checks", "notifications", "search"],
 	devices: ["add-device", "add-service", "search"],
-	network: ["route-setup", "add-service", "search"],
-	containers: ["add-service", "search"],
+	network: ["route-setup", "add-network", "search"],
+	containers: ["link-container", "search"],
 	services: ["add-service", "search"],
 	knowledge: ["search", "add-device"],
 };
@@ -270,22 +284,19 @@ export function buildAssistantContext({
 	};
 }
 
+/** What a question sends about where it was asked: the page and the selected device, by reference. */
+export function pageContextRef({
+	page,
+	returnTarget,
+}: AssistantContext): PageContextRef {
+	return returnTarget.kind === "device"
+		? { page: "devices", deviceId: returnTarget.deviceId }
+		: { page };
+}
+
 /** Stable primitive identity for the active page or selected device context. */
 export function assistantContextKey(context: AssistantContext): string {
 	return context.returnTarget.hash;
-}
-
-/** Preserve an in-progress dialog draft across same-context rerenders and isolate across page/device switches. */
-export function reconcileDialogDraft({
-	draft,
-	previousKey,
-	nextKey,
-}: {
-	draft: string;
-	previousKey: string;
-	nextKey: string;
-}): string {
-	return previousKey === nextKey ? draft : "";
 }
 
 /** Preserve a pending assistant handoff only when navigation lands on `#ai` from an active launcher handoff. */
@@ -463,7 +474,7 @@ export function contextualManualActions({
 	const ids: readonly AssistantManualActionId[] =
 		page === "devices" && device?.id.trim()
 			? [
-					"add-device-service",
+					...(device.planned ? [] : (["add-device-service"] as const)),
 					"route-setup",
 					...(device.nasEligible ? (["tag-nas"] as const) : []),
 					"search",
@@ -584,6 +595,8 @@ export function HubAssistantDialogContent({
 	onDraftChange: (value: string) => void;
 	onOpenDraft: (draft: string) => void;
 }): ReactElement {
+	const online = useOnlineStatus();
+	const offline = !sample && !online;
 	return (
 		<div className="mt-4 min-w-0 space-y-4">
 			{manualActions.length > 0 && (
@@ -619,7 +632,7 @@ export function HubAssistantDialogContent({
 					className="assistant-draft-box"
 					onSubmit={(event) => {
 						event.preventDefault();
-						if (!draftValue.trim()) return;
+						if (offline || !draftValue.trim()) return;
 						onOpenDraft(formatContextualQuestion(draftValue, context));
 					}}
 				>
@@ -636,13 +649,15 @@ export function HubAssistantDialogContent({
 					/>
 					<div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
 						<span className="hub-caption min-w-0 flex-1 basis-40">
-							Nothing is sent until you confirm in Hub AI.
+							{offline
+								? "Offline · Read-only"
+								: "Nothing is sent until you confirm in Hub AI."}
 						</span>
 						<Button
 							type="submit"
 							size="sm"
 							className="min-h-11 max-w-full shrink-0 whitespace-normal"
-							disabled={!draftValue.trim()}
+							disabled={offline || !draftValue.trim()}
 						>
 							Review in Hub AI
 						</Button>
@@ -693,111 +708,128 @@ export function HubAssistantDialogContent({
 	);
 }
 
-/** One compact context-aware Ancharr entry point shown for admin and sample workspaces. */
+/**
+ * The one way into Ask Ancharr on every page: a button at the bottom right that opens the
+ * workspace, and beside it the page's actions and drafts. Shown to administrators and in the sample.
+ */
 export function HubAssistantBar({
 	context,
+	count,
 	manualActions,
 	setupPaths,
 	sample,
 	signedIn,
+	expanded = false,
+	conversationOpen = false,
 	onIntent,
+	onAsk,
 	onDraftHandoff,
 	onRunAction,
 	onSetupPath,
 	onSampleAction,
 }: LauncherCommonProps & {
+	/** How many things need the owner; undefined while nobody knows. */
+	count?: number;
+	/** The workspace is on screen, so the button that opens it is not. */
+	expanded?: boolean;
+	/** A conversation exists, shown or collapsed; the button then leads back to it. */
+	conversationOpen?: boolean;
 	/** Somebody is about to ask, so the conversation can start loading. */
 	onIntent?: () => void;
+	/** Opens the workspace, or brings a collapsed one back. */
+	onAsk: () => void;
 	onDraftHandoff: (handoff: Omit<AssistantHandoff, "id">) => void;
 }): ReactElement {
-	const [question, setQuestion] = useState("");
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [dialogDraft, setDialogDraft] = useState("");
 	const online = useOnlineStatus();
-	const offlineAskBlocked = !sample && !online;
+	const offline = !sample && !online;
+	// Offline nothing new can be asked, but an open conversation and its draft stay in reach.
+	const offlineAskBlocked = offline && !conversationOpen;
 	const contextKey = assistantContextKey(context);
-	const lastContextKey = useRef(contextKey);
+	const lastContext = useRef(context);
 	const handingOff = useRef(false);
-
+	const launcher = useRef<HTMLButtonElement>(null);
+	const trigger = useRef<HTMLButtonElement>(null);
+	const wasExpanded = useRef(expanded);
 	useEffect(() => {
-		const previousKey = lastContextKey.current;
-		if (previousKey === contextKey) return;
-		lastContextKey.current = contextKey;
+		// Collapsing or closing the workspace hides what had focus; the button that opens it takes over.
+		if (wasExpanded.current && !expanded) {
+			const active = document.activeElement;
+			if (
+				!active ||
+				// Safari gives a mouse click on a button to the page's main landmark instead.
+				active === document.body ||
+				active.tagName === "MAIN" ||
+				(active instanceof HTMLElement && !active.checkVisibility())
+			)
+				launcher.current?.focus();
+		}
+		wasExpanded.current = expanded;
+	}, [expanded]);
+
+	// A half-typed question stays when the page changes; only the page it named goes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the context, which is rebuilt every render
+	useEffect(() => {
+		const previous = lastContext.current;
+		lastContext.current = context;
+		if (assistantContextKey(previous) === contextKey) return;
 		setDialogDraft((current) =>
-			reconcileDialogDraft({
-				draft: current,
-				previousKey,
-				nextKey: contextKey,
-			}),
+			current.trim() ? stripContextualPrefix(current, previous) : current,
 		);
 	}, [contextKey]);
 
-	function handleDialogOpenChange(nextOpen: boolean) {
-		if (nextOpen && !dialogOpen) {
-			setDialogDraft(
-				question.trim() ? formatContextualQuestion(question, context) : "",
-			);
-		}
-		setDialogOpen(nextOpen);
-	}
+	const waiting = offline ? 0 : (count ?? 0);
+	const name = [
+		offlineAskBlocked ? "Ask Ancharr is offline" : "Ask Ancharr",
+		waiting &&
+			`${waiting} ${waiting === 1 ? "thing needs" : "things need"} you`,
+		conversationOpen && "back to the open conversation",
+	]
+		.filter(Boolean)
+		.join(", ");
 
 	return (
 		<>
-			<form
-				className="ask-bar"
-				onFocus={onIntent}
-				onSubmit={(event) => {
-					event.preventDefault();
-					if (offlineAskBlocked || !question.trim()) return;
-					onDraftHandoff({
-						draft: formatContextualQuestion(question, context),
-						context,
-						initialView: "chat",
-					});
-					setQuestion("");
-				}}
-			>
-				<Sparkles aria-hidden className="ask-bar-icon" />
-				<input
-					aria-label="Ask Ancharr"
-					placeholder={
-						offlineAskBlocked
-							? "Offline · Read-only"
-							: assistantPlaceholder(context)
-					}
-					value={question}
-					maxLength={500}
-					disabled={offlineAskBlocked}
-					onChange={(event) => setQuestion(event.target.value)}
-				/>
+			<div className="ask-launcher" hidden={expanded}>
 				<button
+					ref={trigger}
 					type="button"
 					className="ask-bar-trigger"
 					aria-haspopup="dialog"
 					aria-expanded={dialogOpen}
 					aria-label={`Context actions and drafts for ${context.scopeLabel}`}
-					onClick={() => handleDialogOpenChange(true)}
+					onClick={() => setDialogOpen(true)}
 				>
 					<SlidersHorizontal aria-hidden />
-					<span className="ask-bar-trigger-label">Actions</span>
 				</button>
 				<button
-					type="submit"
-					className="ask-bar-submit"
-					aria-label="Ask"
+					ref={launcher}
+					type="button"
+					className="ask-launcher-open"
+					aria-label={name}
 					disabled={offlineAskBlocked}
+					onFocus={onIntent}
 					onPointerEnter={onIntent}
+					onClick={onAsk}
 				>
-					<ArrowUp aria-hidden />
+					<Sparkles aria-hidden />
+					<span className="ask-launcher-label">
+						{offlineAskBlocked ? "Offline" : "Ask Ancharr"}
+					</span>
+					{waiting > 0 && <span className="ask-launcher-count">{waiting}</span>}
+					{conversationOpen && <i aria-hidden />}
 				</button>
-			</form>
-			<Dialog.Root open={dialogOpen} onOpenChange={handleDialogOpenChange}>
+			</div>
+			<Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
 				<Dialog.Portal>
 					<Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
 					<HubDialogContent
 						onCloseAutoFocus={(event) => {
-							// Ask takes focus itself once it has the question.
+							// Ask takes focus itself once it has the question; otherwise the button that
+							// opened the dialog gets it back, which the dialog cannot find by itself.
 							if (handingOff.current) event.preventDefault();
+							else trigger.current?.focus();
 							handingOff.current = false;
 						}}
 					>
@@ -825,7 +857,7 @@ export function HubAssistantBar({
 							onOpenDraft={(draft) => {
 								handingOff.current = true;
 								setDialogOpen(false);
-								setQuestion("");
+								setDialogDraft("");
 								onDraftHandoff({ draft, context, initialView: "chat" });
 							}}
 							onSetupPath={(id) => {
@@ -848,23 +880,59 @@ export function HubAssistantBar({
 	);
 }
 
-/** Single compact context strip inside Hub AI with one clear return-to-source button. */
+/** The names of the records a question carries besides its page. */
+export function contextRecords(context: AssistantContext): string[] {
+	return context.returnTarget.kind === "device"
+		? [context.returnTarget.deviceName]
+		: [];
+}
+
+/**
+ * The page a question is asked from: what is attached can be opened and read, cleared, and
+ * attached again. One strip, the same in Hub AI and in the example conversation.
+ */
 export function AssistantContextBanner({
 	context,
+	note,
 	onReturnToSource,
 	onClear,
+	onAttach,
 }: {
-	context: AssistantContext;
+	/** Absent once the owner cleared it. */
+	context?: AssistantContext;
+	/** Who reads the context and where it goes. */
+	note: string;
 	onReturnToSource?: (target: AssistantReturnTarget) => void;
 	onClear?: () => void;
+	onAttach?: () => void;
 }): ReactElement {
+	const change = context ? onClear : onAttach;
 	return (
-		<section className="assistant-context-bar" aria-label="Context">
-			<span className="min-w-0 flex-1 text-sm font-medium">
-				Context · {context.scopeLabel}
-			</span>
+		<section className="assistant-context-bar" aria-label="Page context">
+			{context ? (
+				<details className="min-w-0 flex-1 text-sm">
+					<summary className="min-h-11 cursor-pointer content-center font-medium">
+						Looking at: {context.scopeLabel}
+					</summary>
+					<dl className="grid gap-1.5 py-2">
+						<div className="flex justify-between gap-3">
+							<dt className="shrink-0 text-muted-foreground">Page</dt>
+							<dd className="text-right">{PAGE_LABELS[context.page]}</dd>
+						</div>
+						<div className="flex justify-between gap-3">
+							<dt className="shrink-0 text-muted-foreground">Selected</dt>
+							<dd className="text-right">
+								{contextRecords(context).join(", ") || "Nothing selected"}
+							</dd>
+						</div>
+					</dl>
+					<p className="hub-caption pb-1">{note}</p>
+				</details>
+			) : (
+				<p className="hub-caption min-w-0 flex-1">No page attached</p>
+			)}
 			<div className="flex flex-wrap items-center gap-2">
-				{onReturnToSource && (
+				{context && onReturnToSource && (
 					<Button
 						type="button"
 						variant="outline"
@@ -876,15 +944,17 @@ export function AssistantContextBanner({
 						{context.returnTarget.label}
 					</Button>
 				)}
-				{onClear && (
+				{change && (
+					// One button for both, so focus stays on it when its meaning flips.
 					<Button
 						type="button"
 						variant="ghost"
 						size="sm"
 						className="min-h-11"
-						onClick={onClear}
+						aria-label={context ? "Clear page context" : "Attach this page"}
+						onClick={change}
 					>
-						Clear
+						{context ? "Clear" : "Attach this page"}
 					</Button>
 				)}
 			</div>

@@ -28,6 +28,7 @@ import {
 } from "#/lib/adapters/providers";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { saysTrouble } from "#/lib/routines/catalog";
 import { connectionHealth } from "./connection-health";
 import { type Inspect, Meter } from "./hub-panels";
 
@@ -558,6 +559,10 @@ export function ProviderReadings({
 									key={`${provider.id}:${item.kind}:${item.id}`}
 									type="button"
 									className="hub-row w-full py-3"
+									data-urgent={
+										(item.kind === "drive" && saysTrouble(item.status)) ||
+										undefined
+									}
 									onClick={() =>
 										inspect(item.name, [
 											["Source", provider.name],

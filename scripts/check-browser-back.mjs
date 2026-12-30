@@ -340,12 +340,15 @@ async function check(b, name, owner) {
 				assert.equal(await depth(), 0);
 				assert.equal(await focused(), "Add device");
 			});
+			// On a phone search and notifications are rows under More; else they are in the rail.
+			const phone = viewport.width < 768;
+			const tools = phone ? "#more" : "#devices";
 			for (const [name, title] of [
 				["Search dashboard", "Search dashboard"],
 				["Notifications", "Notifications"],
 			])
 				await check(name + ": back, forward", async () => {
-					await start("#devices");
+					await start(tools);
 					const o = page.getByRole("button", { name }).first();
 					await o.click();
 					await h(title).first().waitFor();
@@ -368,7 +371,7 @@ async function check(b, name, owner) {
 			await check(
 				"Search to another page, Back returns without the dialog",
 				async () => {
-					await start("#devices");
+					await start(tools);
 					await page
 						.getByRole("button", { name: "Search dashboard" })
 						.first()
@@ -382,23 +385,19 @@ async function check(b, name, owner) {
 					assert.match(page.url(), /#media/);
 					await back();
 					await page.waitForTimeout(300);
-					assert.match(page.url(), /#devices/);
+					assert.ok(page.url().endsWith(tools));
 					assert.equal(await dialog.count(), 0);
 					assert.equal(await depth(), 0);
 					await fwd();
 				},
 			);
-			await check("Add service: steps back and forward", async () => {
-				await start(mode === "auth" ? "#devices" : "#services");
-				let s = page
+			await check("Add app: steps back and forward", async () => {
+				await start("#services");
+				await page
 					.getByRole("main")
-					.getByRole("button", { name: "Add service", exact: true })
-					.first();
-				if (!(await s.count())) {
-					await page.getByRole("button", { name: /^Context actions/ }).click();
-					s = page.getByRole("button", { name: /^Add service/ }).first();
-				}
-				await s.click();
+					.getByRole("button", { name: "Add app", exact: true })
+					.first()
+					.click();
 				await h("Where does it run?").waitFor();
 				await page.waitForTimeout(150);
 				assert.equal(await depth(), 1);
@@ -419,14 +418,13 @@ async function check(b, name, owner) {
 				await back();
 				await closed();
 				assert.equal(await depth(), 0);
-				const f = await focused();
-				if (mode === "auth") assert.equal(f, "Add service");
+				assert.equal(await focused(), "Add app");
 			});
 			if (mode === "auth")
 				await check("Route setup: preview, plan, back, forward", async () => {
 					await start("#network");
 					const o = page
-						.getByRole("button", { name: "Set up private route", exact: true })
+						.getByRole("button", { name: "Add private address", exact: true })
 						.first();
 					await o.click();
 					await h("Configure private route").waitFor();
@@ -463,7 +461,7 @@ async function check(b, name, owner) {
 					assert.equal(await depth(), 1);
 					await back();
 					await closed();
-					assert.equal(await focused(), "Set up private route");
+					assert.equal(await focused(), "Add private address");
 					await fwd();
 					await h("Configure private route").waitFor({ timeout: 2000 });
 					await back();
@@ -578,14 +576,18 @@ async function check(b, name, owner) {
 				assert.match(page.url(), /#devices/);
 			});
 			await check("Scrolled page keeps its place", async () => {
-				await start("#overview");
+				// A new owner's Overview is the welcome screen, which has no search on a phone.
+				await start(phone && mode === "auth" ? "#routines" : "#overview");
 				await page.evaluate(() => scrollTo(0, 300));
 				await page.waitForTimeout(300);
 				const y = await page.evaluate(() => scrollY);
-				await page
-					.getByRole("button", { name: "Search dashboard" })
-					.first()
-					.evaluate((e) => e.click());
+				if (phone) assert.ok(y > 0, "the page does not scroll");
+				if (phone) await page.keyboard.press("Alt+KeyK");
+				else
+					await page
+						.getByRole("button", { name: "Search dashboard" })
+						.first()
+						.evaluate((e) => e.click());
 				await h("Search dashboard").waitFor();
 				await page.waitForTimeout(250);
 				const o = await page.evaluate(() => scrollY);

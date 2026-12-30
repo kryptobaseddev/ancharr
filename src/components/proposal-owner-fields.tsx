@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import type { Job } from "./action-journal";
+import { type Job, showHidden } from "./action-journal";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
@@ -34,6 +34,8 @@ export function ProposalOwnerFields({
 	const { needs } = job;
 	if (!needs) return null;
 	const required = needs.key === "required";
+	// Names and addresses come from records anyone on the network could have shaped.
+	const plain = (text = "") => showHidden(text).text;
 	const field = (name: string) => `${name}-${job.id}`;
 	return (
 		<div className="mb-3 space-y-3">
@@ -41,15 +43,19 @@ export function ProposalOwnerFields({
 				<dl className="text-sm">
 					<dt className="text-muted-foreground">Address</dt>
 					<dd>
-						<strong>{needs.sentTo}</strong>
-						{needs.address && ` at ${needs.address}`}
+						<strong>{plain(needs.sentTo)}</strong>
+						{needs.address && ` at ${plain(needs.address)}`}
 					</dd>
 					<dt className="text-muted-foreground">Recorded there</dt>
-					<dd>{needs.recorded ?? "No device you have recorded"}</dd>
+					<dd>
+						{needs.recorded
+							? plain(needs.recorded)
+							: "No device you have recorded"}
+					</dd>
 					{needs.previous && (
 						<>
 							<dt className="text-muted-foreground">Address until now</dt>
-							<dd>{needs.previous}</dd>
+							<dd>{plain(needs.previous)}</dd>
 						</>
 					)}
 				</dl>
@@ -58,9 +64,9 @@ export function ProposalOwnerFields({
 				<>
 					<p className="text-sm">
 						Ancharr seals this key on the hub and sends it only to{" "}
-						<strong>{needs.sentTo}</strong>
-						{needs.address && ` at ${needs.address}`}. The assistant never sees
-						it.
+						<strong>{plain(needs.sentTo)}</strong>
+						{needs.address && ` at ${plain(needs.address)}`}. The assistant
+						never sees it.
 					</p>
 					{needs.identity && (
 						<div className="space-y-1">
@@ -101,7 +107,7 @@ export function ProposalOwnerFields({
 					</p>
 					<div className="space-y-1">
 						<Label htmlFor={field("device")}>
-							Type {needs.deviceName} to confirm
+							Type {plain(needs.deviceName)} to confirm
 						</Label>
 						<Input
 							id={field("device")}

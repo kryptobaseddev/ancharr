@@ -360,7 +360,7 @@ async function discover(
 	/** from is the address whose reply produced the hint; one device cannot flood the run. */
 	function addHint(hint: Hint, from?: string): void {
 		// A follow-up looks at its one target only: a redirect or certificate there is no lead.
-		if (probe) return;
+		if (probe || options.devicesOnly) return;
 		const host = leadHost(hint.host);
 		if (!host || hintsSeen.size >= hintsPerRun) return;
 		if (from && (hintsFrom.get(from) ?? 0) >= hintsPerHost) return;
@@ -535,11 +535,12 @@ async function discover(
 		started.add(ip);
 		const liveness = await check(ip, livenessPorts);
 		const answered = liveness.some((r) => r.result !== "timeout");
-		// A host that answered on any liveness port, a refusal included, gets every port.
-		const results = answered
-			? await check(ip, [...new Set([...livenessPorts, ...ports])])
-			: liveness;
-		await identifyOpen(ip, results);
+		if (answered && !options.devicesOnly) {
+			const results = await check(ip, [
+				...new Set([...livenessPorts, ...ports]),
+			]);
+			await identifyOpen(ip, results);
+		}
 		const spoke = (answered || known.has(ip)) && (await handleAsk(ip));
 		// A contact cut off by the end of the run looks like silence, so this host is not finished.
 		if (stop.aborted) throw new BudgetSpent();
@@ -910,7 +911,7 @@ async function discover(
 	 */
 	async function handleAsk(ip: string): Promise<boolean> {
 		if (!transport.ask) return false;
-		await handleRdns(ip);
+		if (!options.devicesOnly) await handleRdns(ip);
 		let spoke = false;
 		const ask = async (
 			port: 5353 | 1900,
