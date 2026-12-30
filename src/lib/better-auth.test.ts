@@ -2317,6 +2317,54 @@ it("requires the one-time code even from a same-origin localhost browser on a lo
 	expect(existsSync(file)).toBe(false);
 });
 
+it("accepts the 127.0.0.1 alias for the canonical localhost owner setup origin", async () => {
+	const { dir, mod, withCode } = await openAuth({
+		url: "http://localhost:3077",
+	});
+	const file = join(dir, ".setup-code");
+	const request = (
+		body: object,
+		requestUrl = "http://127.0.0.1:3077/api/setup",
+		origin = new URL(requestUrl).origin,
+		headers = {},
+	) =>
+		mod.handleSetup(
+			new Request(requestUrl, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: origin,
+					"Sec-Fetch-Site": "same-origin",
+					...headers,
+				},
+				body: JSON.stringify(body),
+			}),
+		);
+
+	expect((await request(owner)).status).toBe(403);
+	expect(
+		(
+			await request(
+				withCode(owner),
+				"http://127.0.0.1:3077/api/setup",
+				"http://localhost:3077",
+			)
+		).status,
+	).toBe(403);
+	expect(
+		(
+			await request(withCode(owner), undefined, undefined, {
+				"X-Forwarded-For": "192.0.2.8",
+			})
+		).status,
+	).toBe(403);
+	expect(
+		(await request(withCode(owner), "http://127.0.0.1:3078/api/setup")).status,
+	).toBe(403);
+	expect((await request(withCode(owner))).status).toBe(201);
+	expect(existsSync(file)).toBe(false);
+});
+
 it("releases a setup claim stranded by a crash on restart and keeps an enrolled owner", async () => {
 	const first = await openAuth();
 	first.sqlite.prepare("INSERT INTO ancharr_owner_setup (id) VALUES (1)").run();

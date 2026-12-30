@@ -107,9 +107,11 @@ it("wraps container columns within a fixed table and uses the list below desktop
 	}
 	// The table shows where all its columns fit (measured from 1280 px); narrower screens get the list.
 	expect(html).toMatch(
-		/<div class="hidden overflow-x-auto [^"]*xl:block"><table/,
+		/<div class="hidden overflow-x-auto [^"]*@min-\[960px\]:block"><table/,
 	);
-	expect(html).toMatch(/<ul data-container-list[^>]*class="[^"]*xl:hidden"/);
+	expect(html).toMatch(
+		/<ul data-container-list[^>]*class="[^"]*@min-\[960px\]:hidden"/,
+	);
 });
 
 it("uses handoff row density and retains a truthful compact summary", () => {

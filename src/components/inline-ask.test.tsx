@@ -199,6 +199,8 @@ it("takes focus back when Tab lands on the page behind it", async () => {
 	const heard = new Map<string, (event: { target: unknown }) => void>();
 	const focused = vi.fn();
 	const inside = new TestElement(true);
+	const heading = vi.fn();
+	const page = { activeElement: inside };
 	let tree!: ReactTestRenderer;
 	const panel = (modal: boolean) => (
 		<InlineAskPanel askId={1} modal={modal} onClose={() => {}}>
@@ -210,17 +212,17 @@ it("takes focus back when Tab lands on the page behind it", async () => {
 			createNodeMock: ({ type }) =>
 				type === "section"
 					? {
-							ownerDocument: {
+							ownerDocument: Object.assign(page, {
 								addEventListener: (name: string, listener: () => void) =>
 									heard.set(name, listener),
 								removeEventListener: (name: string) => heard.delete(name),
-							},
+							}),
 							contains: (node: unknown) => node === inside,
 							querySelectorAll: () => [
 								{ checkVisibility: () => true, focus: focused },
 							],
 						}
-					: { focus: () => undefined },
+					: { focus: heading },
 		});
 	});
 	const land = (target: unknown) => heard.get("focusin")?.({ target });
@@ -232,6 +234,11 @@ it("takes focus back when Tab lands on the page behind it", async () => {
 	expect(focused).toHaveBeenCalledOnce();
 	await act(async () => tree.update(panel(false)));
 	expect(heard.size).toBe(0);
+	// A window that gets too narrow leaves no focus on the page that is now covered.
+	heading.mockClear();
+	page.activeElement = new TestElement(true);
+	await act(async () => tree.update(panel(true)));
+	expect(heading).toHaveBeenCalledOnce();
 	await act(async () => tree.unmount());
 	vi.unstubAllGlobals();
 });

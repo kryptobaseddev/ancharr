@@ -340,6 +340,17 @@ async function run(browser, engine, width) {
 			await sleep(300);
 		}
 
+		if (width >= 1280) {
+			await enter(launcher);
+			await drawer.waitFor();
+			await page.locator(".hub-subnav button").first().focus();
+			await page.setViewportSize({ width: 1000, height });
+			await sleep(200);
+			ok("a window that gets too narrow moves focus into the panel", await page.evaluate(() => Boolean(document.activeElement?.closest(".ask-drawer"))), await active());
+			await page.setViewportSize({ width, height });
+			await drawer.getByRole("button", { name: "Close Ask and end this conversation" }).click();
+		}
+
 		// Reduced motion.
 		await page.emulateMedia({ reducedMotion: "reduce" });
 		await enter(launcher);
@@ -494,6 +505,14 @@ async function runAdmin(browser, width) {
 		await drawer.getByRole("button", { name: "Close Ask and end this conversation" }).click();
 		await drawer.waitFor({ state: "detached" });
 		ok("Close returns focus to the Ask button", (await active()).includes("Ask Ancharr"), await active());
+		await enter(launcher);
+		await drawer.waitFor();
+		await context.setOffline(true);
+		await page.locator('[data-offline-banner="true"]').waitFor();
+		await drawer.getByRole("button", { name: "Close Ask and end this conversation" }).click();
+		await drawer.waitFor({ state: "detached" });
+		ok("closing it offline leaves focus on the page", (await active()).startsWith("MAIN"), await active());
+		await context.setOffline(false);
 
 		ok("no question was sent to a model", chats.length === 0, chats.join(" "));
 		ok("no page errors or outside requests", errors.length === 0 && external.length === 0, [...errors, ...external].join(" | ").slice(0, 600));

@@ -377,6 +377,67 @@ it("derives streams, transfers, library activity, and pending requests strictly 
 	);
 });
 
+it("keeps the state and source of a row in a narrow page, where its columns are gone", () => {
+	const provider: Provider = {
+		...plexProvider,
+		reading: {
+			ok: true,
+			checkedAt: STALE_AT,
+			detail: "",
+			items: [
+				{
+					id: "s1",
+					name: "Quiet film",
+					kind: "stream",
+					status: "Paused",
+					detail: "Living room",
+				},
+			],
+		},
+	};
+	const html = renderToStaticMarkup(
+		<MediaView
+			model={makeModel({
+				providers: [
+					provider,
+					{
+						...plexProvider,
+						id: "prov-sonarr",
+						driver: "sonarr",
+						name: "Home Sonarr",
+						reading: {
+							ok: true,
+							checkedAt: STALE_AT,
+							detail: "",
+							items: [
+								{
+									id: "sonarr:health:1",
+									name: "Disk almost full",
+									kind: "service",
+									status: "Warning",
+									detail: "Free some space",
+								},
+							],
+						},
+					},
+				],
+			})}
+			services={[]}
+			inspect={() => {}}
+			onOpenDownloads={() => {}}
+			onOpenRequests={() => {}}
+			onSelectService={() => {}}
+			now={NOW}
+		/>,
+	);
+	expect(html).toMatch(
+		/Living room · Home Plex<span class="@min-\[860px\]:hidden"> · Paused<\/span>/,
+	);
+	expect(html).toMatch(
+		/Free some space<\/span><span class="[^"]*@min-\[860px\]:hidden">Home Sonarr[^<]*· Out of date<\/span>/,
+	);
+});
+
 it("lists each library once with its source and age, and none from a failed check", () => {
 	const library = (driver: string, key: string, name: string) => ({
 		id: `${driver}:library:${key}`,

@@ -248,7 +248,7 @@ it("keeps the dense table on desktop and lets it shrink with its card", () => {
 	expect(
 		tree.root.findAllByType("th").map((header) => header.props.style),
 	).toEqual(
-		[220, 100, 190, 260, 130].map((share) => ({ flex: `${share} 1 0` })),
+		[220, 150, 190, 260, 130].map((share) => ({ flex: `${share} 1 0` })),
 	);
 	for (const cell of tree.root.findAllByType("td"))
 		expect(cell.props.className).toContain("min-w-0");

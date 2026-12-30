@@ -9,7 +9,7 @@ import {
 	Play,
 	Server,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
 import { saysTrouble } from "#/lib/routines/catalog";
 import { samplePoolUsage, sampleServiceState } from "#/lib/routines/sample";
@@ -243,18 +243,18 @@ export function StoragePanel({
 	const bayColumns = Math.min(Math.max(bayCount, 1), 8);
 	return (
 		<section className="hub-card storage-panel">
-			<div className="flex items-center justify-between gap-2">
+			<div className="flex flex-wrap items-center justify-between gap-2 @min-[280px]:flex-nowrap">
 				<div className="min-w-0">
 					<h2 className="hub-heading">
 						<button
 							type="button"
-							className="block min-h-11 max-w-full truncate text-left hover:text-primary md:min-h-0"
+							className="block min-h-11 max-w-full wrap-anywhere text-left hover:text-primary md:min-h-0"
 							onClick={() => select(host)}
 						>
 							{host.name}
 						</button>
 					</h2>
-					<p className="hub-caption mt-1 hidden truncate md:block">
+					<p className="hub-caption mt-1 hidden wrap-anywhere md:block">
 						{host.os ?? host.role}　·　{host.ip}
 					</p>
 				</div>
@@ -272,9 +272,7 @@ export function StoragePanel({
 			{drives.length > 0 ? (
 				<div
 					className="hub-bays"
-					style={{
-						gridTemplateColumns: `repeat(${bayColumns}, minmax(0, 1fr))`,
-					}}
+					style={{ "--bays": bayColumns } as CSSProperties}
 				>
 					{drives.map((d, i) => {
 						const id = d.bay;
@@ -329,9 +327,7 @@ export function StoragePanel({
 			) : nasDisks.length > 0 ? (
 				<div
 					className="hub-bays"
-					style={{
-						gridTemplateColumns: `repeat(${bayColumns}, minmax(0, 1fr))`,
-					}}
+					style={{ "--bays": bayColumns } as CSSProperties}
 				>
 					{nasDisks.map((disk) => {
 						const temp = diskTemperatureC(disk);
@@ -371,7 +367,7 @@ export function StoragePanel({
 			)}
 			{examplePool ? (
 				<>
-					<div className="mb-3 flex items-center justify-between text-sm font-medium">
+					<div className="mb-3 flex flex-wrap items-center justify-between gap-x-2 text-sm font-medium">
 						<span>{examplePool.text}</span>
 						<span className="text-primary md:hidden">
 							{samplePoolUsage.progress}%
@@ -844,10 +840,10 @@ export function ServiceTile({
 				<Icon aria-hidden />
 			</span>
 			<span className="min-w-0">
-				<strong className="block truncate">
+				<strong className="block wrap-anywhere">
 					{container ? service.container : service.name}
 				</strong>
-				<span className="hub-caption block truncate">
+				<span className="hub-caption block wrap-anywhere">
 					{container
 						? service.name
 						: sample

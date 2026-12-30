@@ -18,7 +18,7 @@ import {
 	searchLimits,
 	searchRows,
 } from "#/lib/inventory-search";
-import { useMediaQuery } from "#/lib/media-query";
+import { useMediaQuery, useNarrowerThan } from "#/lib/media-query";
 import type { HubHost, HubService } from "./hub-data";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -32,7 +32,7 @@ const columns = column.columns([
 	column.accessor("name", { header: "Name", size: 220 }),
 	column.accessor("type", {
 		header: "Type",
-		size: 100,
+		size: 150,
 		cell: ({ row }) =>
 			`${row.original.type} · ${row.original.category ?? "Other"}`,
 	}),
@@ -74,7 +74,10 @@ export function InventoryTable({
 	const [sorting, setSorting] = useState<SortingState>([]);
 	const [cards, setCards] = useState(cardPage);
 	// Phones and tablets get cards: five columns need the width of a desktop.
-	const compact = useMediaQuery("(max-width: 1023.98px)");
+	const small = useMediaQuery("(max-width: 1023.98px)");
+	const card = useRef<HTMLElement>(null);
+	// So does a desktop whose page is narrow, as beside an open Ask.
+	const compact = useNarrowerThan(card, 740) || small;
 	const scroll = useRef<HTMLDivElement>(null);
 	const all = useMemo(() => inventoryRows(hosts, services), [hosts, services]);
 	const categories = useMemo(
@@ -196,7 +199,7 @@ export function InventoryTable({
 		) : null;
 
 	return (
-		<section className="hub-card space-y-3">
+		<section ref={card} className="hub-card space-y-3">
 			<header className="flex flex-wrap items-center justify-between gap-3">
 				<div>
 					<h2 className="hub-heading">Inventory search</h2>
@@ -453,7 +456,7 @@ export function InventoryTable({
 														(cell.column.id === "detail" && kindChoice(row)) ||
 														(cell.column.id === "status" && undoKind(row)) || (
 															<span
-																className="line-clamp-2 [overflow-wrap:anywhere]"
+																className="line-clamp-3 [overflow-wrap:anywhere]"
 																title={String(cell.getValue())}
 															>
 																<table.FlexRender cell={cell} />

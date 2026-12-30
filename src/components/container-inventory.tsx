@@ -443,7 +443,7 @@ export function ContainerInventory({
 									))}
 								</fieldset>
 							</div>
-							<div className="hidden overflow-x-auto rounded-md border xl:block">
+							<div className="hidden overflow-x-auto rounded-md border @min-[960px]:block">
 								<table
 									data-container-table
 									className="w-full table-fixed text-left text-sm"
@@ -579,7 +579,7 @@ export function ContainerInventory({
 									))}
 								</table>
 							</div>
-							<ul data-container-list className="space-y-4 xl:hidden">
+							<ul data-container-list className="space-y-4 @min-[960px]:hidden">
 								{groups.map((group) => (
 									<li key={group.key} data-container-stack={group.name}>
 										<header className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">

@@ -407,6 +407,8 @@
   .hub-empty-actions { display: grid; min-width: 0; }
   .hub-body, .hub-top, .hub-middle { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .hub-body > *, .hub-top > *, .hub-middle > * { min-width: 0; }
+  /* What is inside follows the width of its page or widget, which can be narrow on a wide screen. */
+  .hub-body, .widget-grid-inner { container-type: inline-size; }
   .widget-layout { display: grid; gap: 12px; min-width: 0; width: 100%; }
   .widget-layout-toolbar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   .widget-layout-edit, .widget-edit-actions button, .widget-hidden button {
@@ -470,13 +472,15 @@
     min-width: 73px;
     min-height: 26px;
     border-radius: 8px;
+    flex-shrink: 0;
+    max-width: 100%;
     padding: 3px 11px;
     background-color: var(--accent);
     color: var(--primary);
     font-weight: 500;
     font-size: 12px;
+    text-align: center;
     text-transform: capitalize;
-    white-space: nowrap;
   }
   .hub-status.warn { color: var(--ancharr-warning); background: #382d21; }
   .hub-link { display: inline-flex; align-items: center; color: var(--primary); min-height: 44px; font-size: 14px; }
@@ -487,7 +491,7 @@
   .hub-fields dt { color: var(--subtle); flex-shrink: 0; }
   .hub-fields dd { overflow-wrap: anywhere; white-space: pre-line; text-align: right; }
 
-  .hub-bays { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); gap: 6px; margin: 12px 0; }
+  .hub-bays { display: grid; grid-template-columns: repeat(var(--bays, 8), minmax(0, 1fr)); gap: 6px; margin: 12px 0; }
   .hub-bays button {
     display: flex;
     flex-direction: column;
@@ -543,10 +547,13 @@
   :where(.queue-line) > :where(td, th) { padding: 0; font-weight: inherit; text-align: left; }
   .queue-head { display: none; }
   .queue-head + .queue-line { border-top: none; }
-  @media (max-width: 767.98px) {
-    /* Phones do not show the header row; screen readers still get it, without the column phones leave out. */
+  @container (max-width: 859.98px) {
+    /* A narrow list does not show the header row; screen readers still get it, without the column left out there. */
     tr.queue-head { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; }
     tr.queue-head > th:nth-child(2) { display: none; }
+    /* Progress keeps its line also in a row without an action. */
+    .queue-line > .queue-progress { grid-area: 2 / 1; }
+    .queue-line > .queue-status { grid-area: 2 / 2; text-align: right; }
   }
   .queue-progress { display: flex; align-items: center; gap: 10px; color: var(--foreground); }
   .queue-progress .hub-meter { min-width: 36px; height: 6px; }
@@ -614,7 +621,7 @@
   .topology-link-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .topology-endpoints { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--ancharr-secondary); font-size: 13px; overflow-wrap: anywhere; }
   .topology-empty { display: grid; justify-items: start; gap: 12px; padding-block: 12px; }
-  @media (min-width: 768px) {
+  @container (min-width: 640px) {
     .topology-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .topology-content { grid-template-columns: minmax(0, 1.35fr) minmax(260px, .65fr); }
   }
@@ -638,7 +645,7 @@
   .smart-reading-groups h4 { margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--ancharr-secondary); }
   .smart-room-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 8px; }
   .smart-room-heading h4 { margin-bottom: 0; overflow-wrap: anywhere; }
-  @media (min-width: 768px) {
+  @container (min-width: 560px) {
     .smart-reading-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
   }
 
@@ -687,10 +694,10 @@
   .device-vitals dt { font-size: 13px; font-weight: 500; color: var(--ancharr-muted); }
   .device-vitals dd { font-size: 16px; font-weight: 600; color: var(--ancharr-secondary); overflow-wrap: anywhere; }
   .device-connections { border: 1px solid var(--border); border-radius: 16px; background: var(--card); padding: 0 16px; }
-  @media (min-width: 640px) {
+  @container (min-width: 560px) {
     .device-vitals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
-  @media (min-width: 1024px) {
+  @container (min-width: 740px) {
     .device-detail-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 20px; align-items: start; }
     .device-detail-grid:has(> :last-child:empty) { grid-template-columns: minmax(0, 1fr); }
   }
@@ -839,7 +846,6 @@
     .hub-bays strong { display: block; font-weight: 500; color: var(--foreground); font-size: 15px; }
     .hub-meter { height: 8px; }
     .hub-services { display: block; padding: 16px 19px; }
-    .service-grid.all { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 22px; }
     .hub-services .hub-heading, .hub-playing .hub-heading { font-size: 18px; }
     .hub-playing { padding: 16px 19px; }
     .hub-playing header, .hub-queue header { margin: 0 0 6px; }
@@ -850,6 +856,19 @@
     .hub-queue { padding-bottom: 12px; }
     .hub-queue header { margin-bottom: 18px; }
     .hub-queue .hub-heading { font-size: 20px; }
+  }
+
+  @container (min-width: 640px) {
+    .media-review-grid {
+      grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+      gap: 28px;
+    }
+  }
+  @container (min-width: 600px) {
+    .service-grid.all { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 22px; }
+  }
+  /* Rows become columns only where every column has room for its words. */
+  @container (min-width: 860px) {
     /* The last column never gets narrower than a Resume button, which used to spill out of a narrow desktop row. */
     .queue-line { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, .78fr) minmax(5.75rem, .69fr); grid-template-rows: auto; gap: 12px; padding: 6px 12px; font-size: 14px; }
     .queue-line .hub-link, .queue-line > button:last-child, .queue-line > td:last-child > button { grid-column: auto; grid-row: auto; justify-self: start; }
@@ -871,9 +890,24 @@
       padding: 8px 12px;
       font-size: 14px;
     }
-    .media-review-grid {
-      grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
-      gap: 28px;
+  }
+  /* A widget one quarter of a small desktop wide: one thing under the other. */
+  @container (max-width: 279.98px) {
+    .hub-card > header, .hub-playing > header, .hub-queue > header { flex-wrap: wrap; }
+    .hub-row > .hub-icon { display: none; }
+    .hub-bays { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .hub-fields > div { flex-direction: column; gap: 2px; }
+    .hub-fields dd { text-align: left; }
+    .service-grid, .queue-line, .queue-card { grid-template-columns: minmax(0, 1fr); }
+    .queue-line > *, .queue-line > td > *, .queue-card > * { grid-area: auto !important; justify-self: start; text-align: left; }
+    .queue-progress { justify-self: stretch !important; }
+    .device-line { flex-wrap: wrap; }
+  }
+  /* Beside an open Ask the page has room for two columns, not four. */
+  @media (min-width: 1280px) and (max-width: 1499.98px) {
+    .anchor-hub:has(div:not([hidden]) > .ask-drawer:not([hidden])) {
+      & .widget-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      & .widget-grid-item { grid-column: span var(--widget-span-tablet); }
     }
   }
 
@@ -1042,7 +1076,7 @@
   }
   .auth-intro { margin-top: 6px; font-size: 14px; color: var(--ancharr-secondary); line-height: 1.45; }
 
-  .auth-form { display: grid; gap: 8px; margin-top: 18px; min-width: 0; }
+  .auth-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 18px; min-width: 0; }
   .auth-form label:not(.auth-check) { margin-top: 6px; color: var(--ancharr-secondary); }
   .auth-form label:not(.auth-check):first-child { margin-top: 0; }
   .auth-form > button[type="submit"], .auth-form > button:not([type]) { margin-top: 8px; }
@@ -1414,7 +1448,7 @@
   .routine-stat { display: grid; gap: 2px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--ancharr-canvas); min-width: 0; }
   .routine-stat strong { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .routine-card-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  @media (min-width: 768px) {
+  @container (min-width: 600px) {
     .routine-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .routine-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border); background: var(--ancharr-canvas); min-width: 0; overflow-wrap: anywhere; }

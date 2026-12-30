@@ -382,20 +382,34 @@ function ActivityRow({
 			>
 				<span className={`hub-icon ${iconClass}`}>{icon}</span>
 				<span className="min-w-0">
-					<strong className="block truncate">{entry.item.name}</strong>
+					<strong className="block wrap-anywhere">{entry.item.name}</strong>
 					<span
 						className={
 							subtitle
-								? "hub-caption block truncate"
-								: "hub-caption block truncate md:hidden"
+								? "hub-caption block wrap-anywhere"
+								: "hub-caption block wrap-anywhere @min-[860px]:hidden"
 						}
 					>
 						{subtitle ?? `${entry.provider.name} · ${stage}`}
 					</span>
+					{/* In a narrow page the columns beside this name are gone, so their values are here. */}
+					{(subtitle || entry.stale) && (
+						<span className="hub-caption block wrap-anywhere @min-[860px]:hidden">
+							{[
+								subtitle && entry.provider.name,
+								subtitle && stage,
+								entry.stale && "Out of date",
+							]
+								.filter(Boolean)
+								.join(" · ")}
+						</span>
+					)}
 				</span>
 			</button>
-			<span className="hidden truncate md:block">{entry.provider.name}</span>
-			<span className="hidden items-center gap-2 md:flex">
+			<span className="hidden truncate @min-[860px]:block">
+				{entry.provider.name}
+			</span>
+			<span className="hidden items-center gap-2 @min-[860px]:flex">
 				<span>{stage}</span>
 				{entry.stale && <span className="hub-status warn">Out of date</span>}
 			</span>
@@ -545,7 +559,7 @@ export function MediaView({
 					</div>
 				) : (
 					<div className="hub-list">
-						<div className="media-stream-line queue-head max-md:hidden">
+						<div className="media-stream-line queue-head @max-[860px]:hidden">
 							<span>Title</span>
 							<span>Server</span>
 							<span>Status</span>
@@ -566,16 +580,19 @@ export function MediaView({
 											<Play aria-hidden />
 										</span>
 										<span className="min-w-0">
-											<strong className="block truncate">
+											<strong className="block wrap-anywhere">
 												{entry.item.name}
 											</strong>
-											<span className="hub-caption block md:truncate">
+											<span className="hub-caption block wrap-anywhere">
 												{[entry.item.detail, entry.provider.name]
 													.filter(Boolean)
 													.join(" · ")}
+												<span className="@min-[860px]:hidden">
+													{` · ${entry.item.status}`}
+												</span>
 											</span>
 											{entry.item.labels?.position && (
-												<span className="hub-caption block md:hidden">
+												<span className="hub-caption block @min-[860px]:hidden">
 													{entry.item.labels.position}
 												</span>
 											)}
@@ -588,10 +605,10 @@ export function MediaView({
 											</time>
 										</span>
 									</span>
-									<span className="hidden truncate md:block">
+									<span className="hidden truncate @min-[860px]:block">
 										{entry.provider.name}
 									</span>
-									<span className="hidden items-center gap-2 md:flex">
+									<span className="hidden items-center gap-2 @min-[860px]:flex">
 										<span>{entry.item.status}</span>
 										{entry.stale && (
 											<span className="hub-status warn">Out of date</span>
@@ -604,7 +621,7 @@ export function MediaView({
 												<span className="shrink-0 text-right">
 													{entry.item.progress}%
 													{entry.item.labels?.position && (
-														<span className="hub-caption block max-md:hidden">
+														<span className="hub-caption block @max-[860px]:hidden">
 															{entry.item.labels.position}
 														</span>
 													)}
@@ -641,7 +658,7 @@ export function MediaView({
 								: "The last check holds no library totals."}
 						</p>
 					)}
-					<ul className="mt-2 grid gap-x-6 sm:grid-cols-2">
+					<ul className="mt-2 grid gap-x-6 @min-[560px]:grid-cols-2">
 						{libraries.map((entry) => (
 							<li key={entry.id} className="flex items-center gap-3 py-2">
 								<span className="hub-icon text-primary">
@@ -705,7 +722,7 @@ export function MediaView({
 					</p>
 				) : (
 					<div className="divide-y">
-						<div className="media-activity-line queue-head max-md:hidden">
+						<div className="media-activity-line queue-head @max-[860px]:hidden">
 							<span>Title</span>
 							<span>Managed by</span>
 							<span>Stage</span>
@@ -1807,16 +1824,16 @@ function DownloadsViewBody({
 														onClick={() => setSelectedId(entry.id)}
 													>
 														<span
-															className="hub-icon hidden md:grid"
+															className="hub-icon hidden @min-[860px]:grid"
 															style={{ color }}
 														>
 															<Download aria-hidden />
 														</span>
 														<span className="min-w-0">
-															<strong className="block truncate">
+															<strong className="block wrap-anywhere">
 																{entry.item.name}
 															</strong>
-															<span className="hub-caption block truncate md:hidden">
+															<span className="hub-caption block wrap-anywhere @min-[860px]:hidden">
 																{entry.provider.name} ·{" "}
 																{driverLabels[entry.provider.driver]}
 															</span>
@@ -1828,7 +1845,7 @@ function DownloadsViewBody({
 														</span>
 													</button>
 												</td>
-												<td className="hidden truncate md:block">
+												<td className="hidden truncate @min-[860px]:block">
 													{entry.provider.name}
 												</td>
 												<td className="queue-progress">
@@ -1847,8 +1864,8 @@ function DownloadsViewBody({
 												<td
 													className={
 														isPaused || entry.transferState === "warning"
-															? "text-(--ancharr-warning)"
-															: ""
+															? "queue-status text-(--ancharr-warning)"
+															: "queue-status"
 													}
 												>
 													<span className="block">{entry.item.status}</span>
@@ -1858,7 +1875,7 @@ function DownloadsViewBody({
 														</span>
 													)}
 													{entry.item.detail && (
-														<span className="hub-caption block truncate">
+														<span className="hub-caption block wrap-anywhere">
 															{entry.item.detail}
 														</span>
 													)}
@@ -1882,7 +1899,9 @@ function DownloadsViewBody({
 				>
 					<div className="flex flex-wrap items-start justify-between gap-3">
 						<div className="min-w-0">
-							<h3 className="hub-heading truncate">{selected.item.name}</h3>
+							<h3 className="hub-heading wrap-anywhere">
+								{selected.item.name}
+							</h3>
 							<p className="hub-caption mt-1">
 								{selected.provider.name} ·{" "}
 								{driverLabels[selected.provider.driver]} ·{" "}
@@ -2302,17 +2321,17 @@ export function NowPlaying({
 							</span>
 							<span className="min-w-0 grow">
 								<strong>{s.name}</strong>
-								<span className="hub-caption block truncate">
+								<span className="hub-caption block wrap-anywhere">
 									{s.room}　·　{s.app}
-									<span className="md:hidden">　·　{s.quality}</span>
+									<span className="@min-[440px]:hidden">　·　{s.quality}</span>
 								</span>
 							</span>
 							<Activity
-								className="size-4 md:hidden"
+								className="size-4 shrink-0 @min-[440px]:hidden"
 								style={{ color }}
 								aria-hidden
 							/>
-							<span className="hidden w-[46%] items-center gap-4 text-sm text-(--ancharr-secondary) md:flex">
+							<span className="hidden w-[46%] items-center gap-4 text-sm text-(--ancharr-secondary) @min-[440px]:flex">
 								<Meter percent={s.percent} color={color} />
 								{s.percent}%
 							</span>
@@ -2492,16 +2511,16 @@ export function PlayingSummary({
 								<Play aria-hidden />
 							</span>
 							<span className="min-w-0 grow">
-								<strong className="block truncate">{name}</strong>
-								<span className="hub-caption block truncate">
+								<strong className="block wrap-anywhere">{name}</strong>
+								<span className="hub-caption block wrap-anywhere">
 									{[status, detail, entry.provider.name]
 										.filter(Boolean)
 										.join(" · ")}
 								</span>
 							</span>
 							{progress !== undefined && (
-								<span className="flex shrink-0 items-center gap-4 text-sm text-(--ancharr-secondary) md:w-[40%]">
-									<span className="hidden grow md:block">
+								<span className="flex shrink-0 items-center gap-4 text-sm text-(--ancharr-secondary) @min-[440px]:w-[40%]">
+									<span className="hidden grow @min-[440px]:block">
 										<Meter percent={progress} color={color} />
 									</span>
 									{progress}%
@@ -2571,13 +2590,13 @@ export function QueueSummary({
 								className="hub-row min-w-0"
 								onClick={() => open(entry.id)}
 							>
-								<span className="hub-icon hidden text-(--ancharr-blue) md:grid">
+								<span className="hub-icon hidden text-(--ancharr-blue) @min-[860px]:grid">
 									<Download aria-hidden />
 								</span>
 								<span className="min-w-0">
-									<strong className="block truncate">{name}</strong>
-									<span className="hub-caption block truncate">
-										<span className="md:hidden">
+									<strong className="block wrap-anywhere">{name}</strong>
+									<span className="hub-caption block wrap-anywhere">
+										<span className="@min-[860px]:hidden">
 											{entry.provider.name}
 											{detail ? " · " : ""}
 										</span>
@@ -2585,7 +2604,7 @@ export function QueueSummary({
 									</span>
 								</span>
 							</button>
-							<span className="hidden truncate md:block">
+							<span className="hidden truncate @min-[860px]:block">
 								{entry.provider.name}
 							</span>
 							<div className="queue-progress">
@@ -2604,8 +2623,8 @@ export function QueueSummary({
 							<span
 								className={
 									entry.transferState === "warning"
-										? "text-(--ancharr-warning) max-md:text-right"
-										: "max-md:text-right"
+										? "queue-status text-(--ancharr-warning)"
+										: "queue-status"
 								}
 							>
 								{status}
@@ -2613,7 +2632,7 @@ export function QueueSummary({
 							<button
 								type="button"
 								onClick={() => open(entry.id)}
-								className="hub-link max-md:justify-self-end"
+								className="hub-link @min-[280px]:@max-[860px]:justify-self-end"
 								aria-label={`View queue for ${name}`}
 							>
 								View queue
@@ -2786,7 +2805,7 @@ export function Queue({
 											onClick={() => details(job)}
 										>
 											<span
-												className="hub-icon hidden md:grid"
+												className="hub-icon hidden @min-[860px]:grid"
 												style={{
 													color: i ? "var(--ancharr-blue)" : "var(--primary)",
 												}}
@@ -2795,21 +2814,27 @@ export function Queue({
 											</span>
 											<span>
 												<strong>{job.name}</strong>
-												<span className="hub-caption block md:hidden">
+												<span className="hub-caption block @min-[860px]:hidden">
 													{job.app}　·　{job.manager}
 												</span>
 											</span>
 										</button>
 									</td>
-									<td className="hidden md:block">{job.app}</td>
+									<td className="hidden @min-[860px]:block">{job.app}</td>
 									<td className="queue-progress">
 										<Meter percent={job.percent} color={color} />
 										<span>{job.percent}%</span>
 									</td>
-									<td className={stopped ? "text-(--ancharr-warning)" : ""}>
+									<td
+										className={
+											stopped
+												? "queue-status text-(--ancharr-warning)"
+												: "queue-status"
+										}
+									>
 										{remaining}
 										{!stopped && job.percent > 0 && (
-											<span className="md:hidden"> left</span>
+											<span className="@min-[860px]:hidden"> left</span>
 										)}
 									</td>
 									<td className="contents">{actionFor(job)}</td>
@@ -2946,7 +2971,7 @@ export function RequestReview({
 						</div>
 					))}
 				</dl>
-				<div className="grid gap-2 sm:grid-cols-2">
+				<div className="grid gap-2 @min-[560px]:grid-cols-2">
 					<Button className="h-11" onClick={approve}>
 						<Check aria-hidden /> Approve request
 					</Button>

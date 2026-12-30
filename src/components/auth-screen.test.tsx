@@ -76,6 +76,10 @@ it("asks for the server setup code only outside local setup", () => {
 	expect(local).not.toContain('name="setupCode"');
 	expect(remote).toContain('name="setupCode"');
 	expect(remote).toContain('for="setup-code"');
+	expect(remote).toContain(
+		"one-time code is separate from your account password",
+	);
+	expect(remote).toContain(".setup-code</code> file beside the database");
 });
 
 it("reuses the complete sign-in flow for account addition and labels known last-login methods", () => {

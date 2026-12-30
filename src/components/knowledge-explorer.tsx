@@ -525,7 +525,7 @@ export function KnowledgeExplorer({
 					<h2 id="kb-add-note-heading" className="hub-heading">
 						Add knowledge note or runbook
 					</h2>
-					<div className="grid gap-3 md:grid-cols-2">
+					<div className="grid gap-3 @min-[600px]:grid-cols-2">
 						<div className="space-y-1">
 							<label
 								htmlFor="kb-note-title"

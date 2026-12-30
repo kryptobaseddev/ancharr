@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-const base = "http://127.0.0.1:3077";
+const base = "http://localhost:3077";
 const page = await fetch(base);
 assert.equal(page.status, 200);
 const markup = await page.text();

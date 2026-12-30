@@ -475,7 +475,7 @@ it("uses the handoff row density while retaining responsive details and actions"
 	const routeRow = tree?.root.findByProps({ "data-route-row": "Proxy:1" });
 	expect(routeRow?.props.className).toContain("min-h-[66px]");
 	const routeButton = routeRow?.findByType("button");
-	expect(routeButton?.props.className).toContain("max-md:col-span-2");
+	expect(routeButton?.props.className).toContain("@max-[860px]:col-span-2");
 	expect(routeButton?.props.type).toBe("button");
 	act(() => tree?.unmount());
 
@@ -486,7 +486,7 @@ it("uses the handoff row density while retaining responsive details and actions"
 	});
 	const serviceRow = tree?.root.findByProps({ "data-service-row": "Proxy" });
 	expect(serviceRow?.props.className).toContain("min-h-[66px]");
-	expect(serviceRow?.props.className).toContain("md:min-h-[72px]");
+	expect(serviceRow?.props.className).toContain("@min-[860px]:min-h-[72px]");
 	const open = serviceRow?.findByProps({
 		"data-service-row-open": "Proxy",
 	});
@@ -497,8 +497,10 @@ it("uses the handoff row density while retaining responsive details and actions"
 		"data-service-action": "Proxy",
 	});
 	expect(action?.props.type).toBe("button");
-	expect(action?.props.className).toContain("max-md:size-11");
-	expect(action?.findByType("svg").props.className).toContain("md:hidden");
+	expect(action?.props.className).toContain("@max-[860px]:size-11");
+	expect(action?.findByType("svg").props.className).toContain(
+		"@min-[860px]:hidden",
+	);
 	act(() => tree?.unmount());
 });
 

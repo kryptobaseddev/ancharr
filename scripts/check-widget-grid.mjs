@@ -23,7 +23,7 @@ const port = await new Promise((resolve, reject) => {
 		server.close(() => resolve(port));
 	});
 });
-const base = `http://127.0.0.1:${port}`;
+const base = `http://localhost:${port}`;
 const temporary = mkdtempSync(path.join(root, ".output", "t353-browser-"));
 const server = spawn(process.execPath, [path.join(root, ".output/server/index.mjs")], {
 	cwd: temporary,

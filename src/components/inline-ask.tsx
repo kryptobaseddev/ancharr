@@ -92,6 +92,14 @@ export function InlineAskPanel({
 			)
 				tabStops(panel)[0]?.focus();
 		};
+		// The window became too narrow for both while the page had the focus, or lost it over this.
+		const at = page.activeElement;
+		if (
+			at instanceof Element &&
+			!section.current?.contains(at) &&
+			(at === page.body || at.closest(".anchor-hub"))
+		)
+			heading.current?.focus();
 		page.addEventListener("focusin", keepInside);
 		return () => page.removeEventListener("focusin", keepInside);
 	}, [covers, expanded]);

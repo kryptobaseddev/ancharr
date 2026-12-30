@@ -998,7 +998,7 @@ function DeleteAccountSection({
 				</div>
 			</header>
 			<form className="auth-form compact" onSubmit={submit}>
-				<Label htmlFor="delete-account-email">
+				<Label htmlFor="delete-account-email" className="block leading-snug">
 					Confirm your email ({session.user.email})
 				</Label>
 				<Input
@@ -1010,7 +1010,7 @@ function DeleteAccountSection({
 					placeholder={session.user.email}
 					required
 				/>
-				<Label htmlFor="delete-account-password">
+				<Label htmlFor="delete-account-password" className="block leading-snug">
 					Current password (or leave blank to use a fresh session)
 				</Label>
 				<Input

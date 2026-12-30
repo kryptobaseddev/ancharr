@@ -619,7 +619,7 @@ export function Connections({ model }: { model: Model }) {
 							aria-hidden
 						/>
 					</summary>
-					<div className="mt-4 grid items-start gap-5 lg:grid-cols-2">
+					<div className="mt-4 grid items-start gap-5 @min-[700px]:grid-cols-2">
 						{groups.map((group) => (
 							<section key={group.title} className="space-y-3">
 								<h2 className="hub-heading">{group.title}</h2>

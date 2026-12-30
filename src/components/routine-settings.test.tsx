@@ -467,6 +467,89 @@ describe("Routines management page", () => {
 		expect(field("check-title").props.value).toBe("");
 	});
 
+	it("says what is wrong with a saved check that is opened and saved again as it is", async () => {
+		const data = fixtureData(true);
+		data.checks[0].when = { field: "progress", op: "above", value: "high" };
+		const page = () => (
+			<Routines
+				model={makeModel({ data })}
+				sample={false}
+				onSample={() => undefined}
+			/>
+		);
+		const tree = mount(page());
+		act(() =>
+			tree.root
+				.find(
+					(node) =>
+						node.type === "button" &&
+						node.props["aria-label"] === "Edit Stopped container",
+				)
+				.props.onClick(),
+		);
+		await act(async () =>
+			tree.root
+				.findByProps({ id: "custom-check-form" })
+				.props.onSubmit({ preventDefault: () => undefined }),
+		);
+		// The page is drawn again whenever new readings arrive.
+		act(() => tree.update(page()));
+		expect(
+			tree.root.find((node) => node.type === "p" && node.props.role === "alert")
+				.children,
+		).toEqual(["Numeric comparisons (above/below) need a number."]);
+	});
+
+	it("drops the error of one check form when another is shown or it is corrected", async () => {
+		const tree = mount(
+			<Routines
+				model={makeModel({ data: fixtureData(true) })}
+				sample={false}
+				onSample={() => undefined}
+			/>,
+		);
+		const alerts = () =>
+			tree.root.findAll(
+				(node) => node.type === "p" && node.props.role === "alert",
+			).length;
+		const submit = () =>
+			act(async () =>
+				tree.root
+					.findByProps({ id: "custom-check-form" })
+					.props.onSubmit({ preventDefault: () => undefined }),
+			);
+		const press = (name: string) =>
+			act(() =>
+				tree.root
+					.find(
+						(node) =>
+							node.type === "button" && node.props["aria-label"] === name,
+					)
+					.props.onClick(),
+			);
+		await submit();
+		expect(alerts()).toBe(1);
+		press("Edit Stopped container");
+		expect(alerts()).toBe(0);
+		act(() =>
+			tree.root
+				.find(
+					(node) => node.type === "input" && node.props.id === "check-title",
+				)
+				.props.onChange({ target: { value: "" } }),
+		);
+		await submit();
+		expect(alerts()).toBe(1);
+		act(() =>
+			tree.root
+				.find(
+					(node) => node.type === "input" && node.props.id === "check-title",
+				)
+				.props.onChange({ target: { value: "Fixed" } }),
+		);
+		expect(alerts()).toBe(0);
+	});
+
 	it("says in plain words what the checks read and that two of them use the network", () => {
 		const html = renderToStaticMarkup(
 			<Routines

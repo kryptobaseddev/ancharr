@@ -793,7 +793,7 @@ export function MediaRequests({
 								the connection before reviewing it.
 							</p>
 						) : row.reviewsEnabled ? (
-							<div className="grid gap-2 sm:grid-cols-2">
+							<div className="grid gap-2 @min-[560px]:grid-cols-2">
 								<Button
 									className="h-11"
 									disabled={busy}

@@ -2083,17 +2083,20 @@ const proxyHeaders = [
 /** The proxy must preserve Host and overwrite X-Forwarded-Proto at TLS termination. */
 function isSetupOrigin(request: Request): boolean {
 	const site = request.headers.get("sec-fetch-site");
-	if (
-		request.headers.get("origin") !== authOrigin ||
-		(site !== null && site !== "same-origin")
-	)
-		return false;
+	if (site !== null && site !== "same-origin") return false;
 	const target = new URL(request.url);
-	if (localOrigin)
+	if (localOrigin) {
+		const origin = request.headers.get("origin");
 		return (
-			target.hostname === "localhost" &&
+			origin === target.origin &&
+			["localhost", "127.0.0.1"].includes(target.hostname) &&
+			target.protocol === url.protocol &&
+			target.port === url.port &&
+			(request.headers.get("host") ?? target.host) === target.host &&
 			!proxyHeaders.some((name) => request.headers.has(name))
 		);
+	}
+	if (request.headers.get("origin") !== authOrigin) return false;
 	const proto = request.headers.get("x-forwarded-proto");
 	return (
 		url.protocol === "https:" &&

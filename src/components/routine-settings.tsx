@@ -457,7 +457,11 @@ function CheckBuilder({
 	onOpenConnections?: () => void;
 	titleInputRef: React.RefObject<HTMLInputElement | null>;
 }) {
-	const [error, setError] = useState("");
+	/** Goes with the form it was said about, not with the next one or a corrected one. */
+	const about = JSON.stringify([editing?.id, form]);
+	const [problem, setProblem] = useState<{ about: string; text: string }>();
+	const error = problem?.about === about ? problem.text : "";
+	const setError = (text: string) => setProblem({ about, text });
 	const set =
 		<K extends keyof CheckFormState>(key: K) =>
 		(value: CheckFormState[K]) =>
@@ -571,7 +575,6 @@ function CheckBuilder({
 						variant="outline"
 						className="h-11"
 						onClick={() => {
-							setError("");
 							onCancelEdit();
 						}}
 					>
@@ -749,7 +752,6 @@ function CheckBuilder({
 						variant="outline"
 						className="h-11"
 						onClick={() => {
-							setError("");
 							onCancelEdit();
 						}}
 					>

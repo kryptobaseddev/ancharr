@@ -296,7 +296,7 @@ export function PrivateRoutes({
 					>
 						<button
 							type="button"
-							className="hub-row max-md:col-span-2"
+							className="hub-row @max-[860px]:col-span-2"
 							onClick={() =>
 								inspect(route.name, [
 									["Proxy", route.connection.name],
@@ -315,10 +315,10 @@ export function PrivateRoutes({
 							<DriverIcon driver={route.connection.driver} />
 							<span className="min-w-0">
 								<strong className="block">{route.name}</strong>
-								<span className="hub-caption block md:hidden">
+								<span className="hub-caption block @min-[860px]:hidden">
 									{[
 										route.upstream,
-										route.certificate,
+										route.certificate && `Certificate: ${route.certificate}`,
 										route.access,
 										route.target,
 										!route.wrong && route.dnsLine,
@@ -327,7 +327,7 @@ export function PrivateRoutes({
 										.join(" · ")}
 								</span>
 								{(route.target || route.dnsLine) && (
-									<span className="hub-caption hidden md:block">
+									<span className="hub-caption hidden @min-[860px]:block">
 										{[route.target, !route.wrong && route.dnsLine]
 											.filter(Boolean)
 											.join(" · ")}
@@ -351,7 +351,7 @@ export function PrivateRoutes({
 								<span
 									// biome-ignore lint/suspicious/noArrayIndexKey: three fixed columns
 									key={column}
-									className="hidden min-w-0 wrap-anywhere md:block"
+									className="hidden min-w-0 wrap-anywhere @min-[860px]:block"
 								>
 									{text}
 								</span>
@@ -484,7 +484,7 @@ export function ConnectedServices({
 					const countsText = appCounts(provider);
 					return (
 						<div
-							className="queue-line table-line min-h-[66px] md:min-h-[72px]"
+							className="queue-line table-line min-h-[66px] @min-[860px]:min-h-[72px]"
 							data-service-row={provider.id}
 							key={provider.id}
 						>
@@ -503,8 +503,8 @@ export function ConnectedServices({
 									<span
 										className={
 											health.state === "failed"
-												? "block text-sm text-(--ancharr-warning) md:hidden"
-												: "hub-caption block md:hidden"
+												? "block text-sm text-(--ancharr-warning) @min-[860px]:hidden"
+												: "hub-caption block @min-[860px]:hidden"
 										}
 									>
 										{[
@@ -524,8 +524,8 @@ export function ConnectedServices({
 									<span
 										className={
 											health.state === "failed"
-												? "hidden text-sm text-(--ancharr-warning) md:block"
-												: "hub-caption hidden md:block"
+												? "hidden text-sm text-(--ancharr-warning) @min-[860px]:block"
+												: "hub-caption hidden @min-[860px]:block"
 										}
 									>
 										{[
@@ -543,19 +543,22 @@ export function ConnectedServices({
 									</span>
 								</span>
 							</button>
-							<span className="hidden md:block">{app.job}</span>
-							<span className="hidden min-w-0 wrap-anywhere md:block">
+							<span className="hidden @min-[860px]:block">{app.job}</span>
+							<span className="hidden min-w-0 wrap-anywhere @min-[860px]:block">
 								{source}
 							</span>
 							<button
 								type="button"
-								className="hub-link max-md:size-11 max-md:shrink-0 max-md:justify-center"
+								className="hub-link @max-[860px]:size-11 @max-[860px]:shrink-0 @max-[860px]:justify-center"
 								data-service-action={provider.id}
 								aria-label={`${app.open} for ${provider.name}`}
 								onClick={() => open(app.page)}
 							>
-								<span className="max-md:hidden">{app.open}</span>
-								<ChevronRight aria-hidden className="size-5 md:hidden" />
+								<span className="@max-[860px]:hidden">{app.open}</span>
+								<ChevronRight
+									aria-hidden
+									className="size-5 @min-[860px]:hidden"
+								/>
 							</button>
 						</div>
 					);

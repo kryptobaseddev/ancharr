@@ -346,7 +346,7 @@ export function HubAccountMenu({
 			</span>
 			<span className="hub-owner-text min-w-0 flex-1">
 				<strong className="block truncate">{owner}</strong>
-				<span className="hub-caption block truncate">{subtitle}</span>
+				<span className="hub-caption block">{subtitle}</span>
 			</span>
 			<ChevronsUpDown
 				aria-hidden="true"
@@ -634,9 +634,7 @@ export function HubNavRail({
 								</span>
 								<span className="hub-owner-text min-w-0">
 									<strong className="block truncate">{ownerTitle}</strong>
-									<span className="hub-caption block truncate">
-										{ownerSubtitle}
-									</span>
+									<span className="hub-caption block">{ownerSubtitle}</span>
 								</span>
 							</button>
 						</RailTooltip>
@@ -2258,6 +2256,8 @@ export function Workspace({
 		if (
 			opener instanceof HTMLElement &&
 			opener.isConnected &&
+			// Offline the Ask button itself is off once no conversation is open.
+			!opener.matches(":disabled") &&
 			opener !== main.current
 		)
 			opener.focus();
@@ -3017,19 +3017,18 @@ export function Workspace({
 					<button
 						type="button"
 						key={h.id}
-						className="hub-row w-full gap-3 border-b py-3 last:border-b-0"
+						className="hub-row device-line w-full gap-3 border-b py-3 last:border-b-0"
 						{...intent(DeviceDetail)}
 						onClick={() => device(h)}
 					>
 						<span className="hub-icon text-primary">
 							<Server aria-hidden />
 						</span>
-						<span className="min-w-0 flex-1">
-							<strong className="block truncate">{h.name}</strong>
-							<span className="hub-caption">{h.ip}</span>
-						</span>
-						<span className="hub-caption hidden w-2/5 truncate md:block">
-							{h.role}
+						<span className="min-w-0 flex-1 @max-[280px]:basis-full">
+							<strong className="block">{h.name}</strong>
+							<span className="hub-caption block">
+								{[h.ip, h.role].filter(Boolean).join(" · ")}
+							</span>
 						</span>
 						<span
 							className={needsAttention(h) ? "hub-status warn" : "hub-status"}

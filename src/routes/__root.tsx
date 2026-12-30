@@ -8,6 +8,7 @@ import {
 
 import { PwaManager } from "../components/pwa-manager";
 import { AncharrDevtools } from "../integrations/tanstack-devtools";
+import { toSignInAddress } from "../lib/canonical-address";
 import { hotkeysPlatform } from "../lib/hotkeys-platform";
 import "../styles.css";
 
@@ -16,6 +17,7 @@ interface MyRouterContext {
 }
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
+	beforeLoad: ({ location }) => toSignInAddress(location.href),
 	loader: () => hotkeysPlatform(),
 	head: () => ({
 		meta: [

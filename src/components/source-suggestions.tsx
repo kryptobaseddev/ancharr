@@ -366,7 +366,7 @@ export function SourceSuggestions({
 							open={attentionSources.length > 0}
 							data-source-coverage
 						>
-							<summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium">
+							<summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center justify-between gap-x-2 text-sm font-medium">
 								<span>
 									Source readings ({report.sources.length})
 									{attentionSources.length > 0
