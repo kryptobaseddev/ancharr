@@ -451,6 +451,54 @@ it("merges what another tab saved instead of overwriting it, and follows it", ()
 	expect(ids(one)).toEqual(["alpha", "beta", "gamma"]);
 });
 
+it("undoes a reset without losing what another tab changed since", () => {
+	const values = storage();
+	const key = widgetLayoutStorageKey("user-a");
+	const saved = (overview: object) =>
+		JSON.stringify({
+			version: 1,
+			screens: { overview, smart: { order: [], sizes: {}, hidden: [] } },
+			pinned: [],
+		});
+	values.set(
+		key,
+		saved({
+			order: ["gamma", "alpha", "beta"],
+			sizes: { alpha: 4 },
+			heights: { alpha: 1 },
+			hidden: ["beta"],
+		}),
+	);
+	let tree!: ReactTestRenderer;
+	act(() => {
+		tree = create(
+			<WidgetLayoutProvider userScope="user-a">
+				<WidgetGrid
+					screen="overview"
+					label="Overview widgets"
+					definitions={["alpha", "beta", "gamma"].map((id) => ({
+						id,
+						title: id,
+						content: <p>{id}</p>,
+					}))}
+				/>
+			</WidgetLayoutProvider>,
+		);
+	});
+	mounted.push(tree);
+	pressText(tree.root, "Edit layout");
+	pressText(tree.root, "Reset page");
+	// Another tab hides one widget and widens another.
+	values.set(key, saved({ order: [], sizes: { gamma: 3 }, hidden: ["gamma"] }));
+	pressText(tree.root, "Undo reset");
+	expect(JSON.parse(values.get(key) ?? "").screens.overview).toEqual({
+		order: ["gamma", "alpha", "beta"],
+		sizes: { alpha: 4, gamma: 3 },
+		heights: { alpha: 1 },
+		hidden: ["beta", "gamma"],
+	});
+});
+
 it("drops on the actual target and commits an edge-following resize on pointer-up", () => {
 	const values = storage();
 	previousInnerWidth = window.innerWidth;
@@ -492,6 +540,8 @@ it("drops on the actual target and commits an edge-following resize on pointer-u
 		contains: (node: unknown) =>
 			Object.values(cards).some((card) => card === node),
 	};
+	let columns = "185px 185px 185px 185px";
+	vi.stubGlobal("getComputedStyle", () => ({ gridTemplateColumns: columns }));
 	vi.stubGlobal("document", { elementsFromPoint: () => [cards.gamma] });
 	const media = phoneViewport();
 	media.matches = false;
@@ -582,6 +632,17 @@ it("drops on the actual target and commits an edge-following resize on pointer-u
 		JSON.parse(values.get(widgetLayoutStorageKey("user-a")) ?? "{}").screens
 			.overview.sizes.alpha,
 	).toBe(3);
+
+	// Beside an open Ask the same wide screen shows two columns, so half of them is one.
+	columns = "390px 390px";
+	act(() => resize.props.onPointerDown(event("mouse", 285, 100)));
+	act(() => listeners.get("pointermove")?.(event("mouse", 480, 100)));
+	act(() => listeners.get("pointerup")?.(event("mouse", 480, 100)));
+	expect(
+		root.find((node) => node.props["data-widget-id"] === "alpha").props[
+			"data-widget-size"
+		],
+	).toBe(1);
 
 	// Released in a gap or past the last card, it goes next to the nearest one.
 	vi.stubGlobal("document", { elementsFromPoint: () => [] });

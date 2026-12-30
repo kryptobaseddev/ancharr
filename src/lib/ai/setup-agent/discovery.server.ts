@@ -58,7 +58,11 @@ export const storedProbe: DiscoveryProbe = async (request, options) =>
 	(await import("#/lib/discovery/store.server")).probeStored(request, options);
 
 /** Add Device uses the engine in memory, outside the setup runner and its automatic changes. */
-export async function previewDevices(cidr: string, signal: AbortSignal) {
+export async function previewDevices(
+	cidr: string,
+	signal: AbortSignal,
+	onStart?: (rangeCidr: string) => void,
+) {
 	const range = approvedRanges().find(
 		(r) => r.cidr === cidr && isDeviceScanRange(r),
 	);
@@ -72,6 +76,7 @@ export async function previewDevices(cidr: string, signal: AbortSignal) {
 	const transport = await guarded(undefined, network, (refusal) => {
 		if (!refusal.exception) withdrawn.abort();
 	});
+	onStart?.(range.cidr);
 	const { run, coverage, observations } = await runDiscovery({
 		scope: {
 			ranges,
@@ -103,7 +108,11 @@ export async function previewDevices(cidr: string, signal: AbortSignal) {
 			...((kind || product) && { says: { kind, product } }),
 		};
 	});
-	return { devices, partial: run.status !== "completed" };
+	return {
+		devices,
+		partial: run.status !== "completed",
+		status: run.status,
+	};
 }
 
 function overlaps(a: string, b: string): boolean {

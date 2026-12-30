@@ -73,6 +73,121 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+// First in this file: a server render that leaves a card loading spoils the
+// context values that the test renderer reads afterwards.
+it("gives every sample widget a height control and keeps its actions", async () => {
+	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+	const values = new Map<string, string>();
+	vi.stubGlobal("window", {
+		addEventListener: () => undefined,
+		removeEventListener: () => undefined,
+		localStorage: {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => values.set(key, value),
+		},
+		matchMedia: () => ({
+			matches: true,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}),
+	});
+	const onMedia = vi.fn();
+	let tree: ReactTestRenderer | undefined;
+	// Loaded first, as act() leaves a page that waits no time to read files.
+	await import("./relay-cards");
+	await act(async () => {
+		tree = create(
+			<SmartHome providers={[]} sample {...callbacks} onMedia={onMedia} />,
+		);
+	});
+	if (!tree) throw new Error("Smart Home did not mount");
+	phoneTree = tree;
+	const root = tree.root;
+	const press = (text: string) =>
+		act(() =>
+			root
+				.find(
+					(node) =>
+						node.type === "button" &&
+						(node.children.includes(text) || node.props["aria-label"] === text),
+				)
+				.props.onClick(),
+		);
+
+	press("Edit layout");
+	for (const id of [
+		"demo-scene",
+		"demo-controls",
+		"demo-media",
+		"demo-lamps",
+		"demo-shades",
+		"demo-thermostat",
+	]) {
+		expect(
+			root
+				.find((node) => node.props["data-widget-id"] === id)
+				.findAll((node) => node.props["data-height-option"] !== undefined)
+				.map((node) => node.props["aria-pressed"]),
+		).toEqual([false, false, false]);
+	}
+	act(() =>
+		root
+			.find(
+				(node) =>
+					node.props["aria-label"] ===
+					"Compact height for Simulated room controls",
+			)
+			.props.onClick(),
+	);
+	expect(
+		JSON.parse(values.get("ancharr:widget-layout:v1:sample") ?? "{}").screens
+			.smart,
+	).toEqual({
+		order: [],
+		sizes: {},
+		hidden: [],
+		heights: { "demo-controls": 1 },
+	});
+
+	press("Start movie night");
+	expect(JSON.stringify(tree.toJSON())).toContain(
+		"Simulated Movie night scene selected. No devices were contacted.",
+	);
+	// The scene moves the Relay cards, and a card moves the values beside it.
+	const widget = (id: string) =>
+		root.find((node) => node.props["data-widget-id"] === id);
+	expect(
+		widget("demo-lamps").find((node) => node.props.type === "range").props
+			.value,
+	).toBe(15);
+	act(() =>
+		widget("demo-lamps")
+			.find((node) => node.props.role === "switch")
+			.props.onClick(),
+	);
+	expect(
+		widget("demo-controls")
+			.findAll((node) => node.type === "dd")
+			.map((node) => node.children.join("")),
+	).toEqual(["Off", "Closed", "71°F"]);
+	press("Restore previous scene");
+	expect(
+		widget("demo-controls")
+			.findAll((node) => node.type === "dd")
+			.map((node) => node.children.join("")),
+	).toEqual(["80%", "Open", "71°F"]);
+	act(() =>
+		root
+			.find(
+				(node) =>
+					node.type === "button" &&
+					node.props.className === "hub-card hub-row w-full",
+			)
+			.props.onClick(),
+	);
+	expect(onMedia).toHaveBeenCalledOnce();
+});
+
 it("renders confirmed lights, rooms, scenes and timestamps with inspect selectors", () => {
 	const html = renderToStaticMarkup(
 		<SmartHome providers={[provider]} sample={false} {...callbacks} />,
@@ -83,18 +198,77 @@ it("renders confirmed lights, rooms, scenes and timestamps with inspect selector
 	);
 	expect(html).toContain('dateTime="2026-01-10T12:00:00.000Z"');
 	expect(html).toContain('aria-label="Inspect Lights reading"');
-	expect(html).toContain('aria-label="Living room"');
+	// A room whose devices are all cards has no heading of its own.
+	expect(html).not.toContain('aria-label="Living room"');
+	expect(html).toContain("Living room");
 	expect(html).toContain('aria-label="Inspect Lamps reading"');
 	expect(html).toContain('aria-label="Inspect Scenes reading"');
 	expect(html).toContain('aria-label="Inspect Climate reading"');
-	expect(html).toContain("4 entities · 2 active");
-	expect(html).toContain("4 entities · 3 active");
+	expect(html).toContain("4 devices · 2 active");
+	expect(html).not.toMatch(/entit(y|ies)/);
 	expect(html).toContain("80%");
 	expect(html).toContain(
 		"People, device trackers and presence states are never saved",
 	);
 	expect(html).not.toContain("What devices are doing is not saved");
 	expect(html).not.toContain("Start movie night");
+});
+
+it("counts a room's devices, and says how many are cards", () => {
+	const reading = provider.reading;
+	if (!reading) throw new Error("fixture reading missing");
+	const html = renderToStaticMarkup(
+		<SmartHome
+			providers={[
+				{
+					...provider,
+					reading: {
+						...reading,
+						items: [
+							...reading.items,
+							{
+								id: "home-assistant:entity:vacuum.robot",
+								name: "Robot",
+								kind: "service",
+								status: "Vacuum",
+								detail: "Docked",
+								labels: { domain: "vacuum", area: "living" },
+							},
+						],
+					},
+				},
+			]}
+			sample={false}
+			{...callbacks}
+		/>,
+	);
+	expect(html).toContain('aria-label="Living room"');
+	expect(html).toContain("4 devices · 3 active · 1 shown as cards");
+});
+
+it("shows the first devices of a large home, and all of them on request", async () => {
+	const many: Provider = {
+		...provider,
+		reading: {
+			ok: true,
+			checkedAt: "2026-01-10T12:00:00.000Z",
+			detail: "",
+			items: Array.from({ length: 200 }, (_, index) => ({
+				id: `home-assistant:entity:light.l${index}`,
+				name: `Lamp ${index}`,
+				kind: "service",
+				status: "Light",
+				detail: "Off",
+				labels: { domain: "light" },
+			})),
+		},
+	};
+	const html = renderToStaticMarkup(
+		<SmartHome providers={[many]} sample={false} {...callbacks} />,
+	);
+	expect(html.match(/data-widget-id="smart-device:/g)).toHaveLength(24);
+	expect(html).toContain("24 of 200 device cards shown");
+	expect(html).toContain("Every device found here has a card of its own.");
 });
 
 it("shows confirmed current playback with a media link, and nothing when no stream is reported", () => {
@@ -371,85 +545,4 @@ it("confirms a scene with what it switches, and claims only what was reported", 
 			<SmartHome providers={[provider]} sample={false} {...callbacks} />,
 		),
 	).not.toContain("Allow scenes");
-});
-
-it("gives every sample widget a height control and keeps its actions", () => {
-	Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-	const values = new Map<string, string>();
-	vi.stubGlobal("window", {
-		addEventListener: () => undefined,
-		removeEventListener: () => undefined,
-		localStorage: {
-			getItem: (key: string) => values.get(key) ?? null,
-			setItem: (key: string, value: string) => values.set(key, value),
-		},
-		matchMedia: () => ({
-			matches: true,
-			addEventListener: () => undefined,
-			removeEventListener: () => undefined,
-		}),
-	});
-	const onMedia = vi.fn();
-	let tree: ReactTestRenderer | undefined;
-	act(() => {
-		tree = create(
-			<SmartHome providers={[]} sample {...callbacks} onMedia={onMedia} />,
-		);
-	});
-	if (!tree) throw new Error("Smart Home did not mount");
-	phoneTree = tree;
-	const root = tree.root;
-	const press = (text: string) =>
-		act(() =>
-			root
-				.find(
-					(node) =>
-						node.type === "button" &&
-						(node.children.includes(text) || node.props["aria-label"] === text),
-				)
-				.props.onClick(),
-		);
-
-	press("Edit layout");
-	for (const id of ["demo-scene", "demo-controls", "demo-media"]) {
-		expect(
-			root
-				.find((node) => node.props["data-widget-id"] === id)
-				.findAll((node) => node.props["data-height-option"] !== undefined)
-				.map((node) => node.props["aria-pressed"]),
-		).toEqual([false, false, false]);
-	}
-	act(() =>
-		root
-			.find(
-				(node) =>
-					node.props["aria-label"] ===
-					"Compact height for Simulated room controls",
-			)
-			.props.onClick(),
-	);
-	expect(
-		JSON.parse(values.get("ancharr:widget-layout:v1:sample") ?? "{}").screens
-			.smart,
-	).toEqual({
-		order: [],
-		sizes: {},
-		hidden: [],
-		heights: { "demo-controls": 1 },
-	});
-
-	press("Start movie night");
-	expect(JSON.stringify(tree.toJSON())).toContain(
-		"Simulated Movie night scene selected. No devices were contacted.",
-	);
-	act(() =>
-		root
-			.find(
-				(node) =>
-					node.type === "button" &&
-					node.props.className === "hub-card hub-row w-full",
-			)
-			.props.onClick(),
-	);
-	expect(onMedia).toHaveBeenCalledOnce();
 });

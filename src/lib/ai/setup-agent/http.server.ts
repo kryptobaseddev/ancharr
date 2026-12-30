@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { currentOrganization, sqlite } from "#/db";
+import { currentOrganization, db, sqlite } from "#/db";
+import { auditLog } from "#/db/schema";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
+import { auditUserId } from "#/lib/audit-context.server";
 import { isAuthorizedAdmin, isStillAdmin } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import {
@@ -27,6 +29,7 @@ import { assertSafeKnowledge } from "#/lib/kb/knowledge-safety";
 import { isPrivateIpv4 } from "#/lib/kb/network-address";
 import { rejectPrimaryProposal } from "#/lib/mcp/tools";
 import { proveOwner } from "#/lib/owner-proof.server";
+import { limitActionRequest } from "#/lib/rate-limit.server";
 import { CredentialFailure, fillCredential } from "./credentials.server";
 import {
 	browserAddress,
@@ -287,6 +290,27 @@ function fail(status: number, error: string): Response {
 	return Response.json({ error }, { status, headers });
 }
 
+function auditNetworkCheck(
+	action: string,
+	outcome: "ok" | "denied" | "error",
+	target: string,
+	detail: string,
+	args: Record<string, unknown>,
+	userId: string,
+): void {
+	db.insert(auditLog)
+		.values({
+			actor: "ui",
+			action,
+			target,
+			argsJson: JSON.stringify(args),
+			outcome,
+			detail,
+			userId: auditUserId() ?? userId,
+		})
+		.run();
+}
+
 function withBudget(
 	base: SetupBudget,
 	input?: z.infer<typeof budgetInput>,
@@ -368,28 +392,151 @@ export async function handleSetupAgent(
 	)
 		return fail(403, "Administrator session required.");
 	if (command.op === "check-bridge") {
+		const limited = limitActionRequest(userId);
+		if (limited) return limited;
 		if (!isPrivateIpv4(command.ip) || rangeRefusal(command.ip))
 			return fail(409, "Choose an address on an approved LAN.");
-		const result = await nodeTransport.connect(
-			command.ip,
-			command.port,
-			2_000,
-			request.signal,
-		);
-		return Response.json({ result }, { headers });
+		const target = `${command.ip}:${command.port}`;
+		const cancelled = () => {
+			auditNetworkCheck(
+				"setup.check_bridge",
+				"ok",
+				target,
+				"cancelled",
+				{ ip: command.ip, port: command.port },
+				userId,
+			);
+			return fail(499, "Bridge check cancelled.");
+		};
+		if (request.signal.aborted) return cancelled();
+		try {
+			const result = await nodeTransport.connect(
+				command.ip,
+				command.port,
+				2_000,
+				request.signal,
+			);
+			if (request.signal.aborted) return cancelled();
+			if (!(await isStillAdmin(session))) {
+				auditNetworkCheck(
+					"setup.check_bridge",
+					"denied",
+					target,
+					"role_changed",
+					{ ip: command.ip, port: command.port },
+					userId,
+				);
+				return fail(403, "Administrator session changed.");
+			}
+			if (rangeRefusal(command.ip)) {
+				auditNetworkCheck(
+					"setup.check_bridge",
+					"denied",
+					target,
+					"scope_changed",
+					{ ip: command.ip, port: command.port },
+					userId,
+				);
+				return fail(409, "Approval changed during the check.");
+			}
+			auditNetworkCheck(
+				"setup.check_bridge",
+				"ok",
+				target,
+				result,
+				{ ip: command.ip, port: command.port, result },
+				userId,
+			);
+			return Response.json({ result }, { headers });
+		} catch (error) {
+			if (request.signal.aborted) return cancelled();
+			auditNetworkCheck(
+				"setup.check_bridge",
+				"error",
+				target,
+				"error",
+				{ ip: command.ip, port: command.port },
+				userId,
+			);
+			throw error;
+		}
 	}
 	if (command.op === "discover-devices") {
 		const organization = currentOrganization();
 		if (deviceScans.has(organization))
 			return fail(409, "Another device scan is running.");
 		deviceScans.add(organization);
+		let startedRange: string | null = null;
 		try {
-			const reply = await previewDevices(command.cidr, request.signal);
-			if (!(await isStillAdmin(session)))
+			const { status, ...reply } = await previewDevices(
+				command.cidr,
+				request.signal,
+				(cidr) => {
+					auditNetworkCheck(
+						"setup.discover_devices.start",
+						"ok",
+						cidr,
+						"started",
+						{ cidr },
+						userId,
+					);
+					startedRange = cidr;
+				},
+			);
+			if (!(await isStillAdmin(session))) {
+				if (startedRange)
+					auditNetworkCheck(
+						"setup.discover_devices.finish",
+						"denied",
+						startedRange,
+						"role_changed",
+						{ cidr: startedRange },
+						userId,
+					);
 				return fail(403, "Administrator session changed.");
+			}
+			const finishDetail =
+				status === "cancelled"
+					? "cancelled"
+					: reply.partial
+						? "partial"
+						: "completed";
+			if (startedRange)
+				auditNetworkCheck(
+					"setup.discover_devices.finish",
+					"ok",
+					startedRange,
+					finishDetail,
+					{
+						cidr: startedRange,
+						partial: reply.partial,
+						deviceCount: reply.devices.length,
+					},
+					userId,
+				);
 			return Response.json(reply, { headers });
 		} catch (error) {
-			if (error instanceof ScopeError) return fail(409, error.message);
+			if (error instanceof ScopeError) {
+				if (startedRange)
+					auditNetworkCheck(
+						"setup.discover_devices.finish",
+						"denied",
+						startedRange,
+						"scope_changed",
+						{ cidr: startedRange },
+						userId,
+					);
+				return fail(409, error.message);
+			}
+			if (startedRange)
+				auditNetworkCheck(
+					"setup.discover_devices.finish",
+					"error",
+					startedRange,
+					"failed",
+					{ cidr: startedRange },
+					userId,
+				);
 			throw error;
 		} finally {
 			deviceScans.delete(organization);

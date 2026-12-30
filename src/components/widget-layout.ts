@@ -1,4 +1,5 @@
-export type WidgetScreen = "overview" | "smart";
+/** `pinned` is Overview's own copy of what it shows from other pages. */
+export type WidgetScreen = "overview" | "smart" | "pinned";
 export type WidgetSize = 1 | 2 | 3 | 4;
 export type WidgetHeight = 1 | 2 | 3;
 
@@ -7,11 +8,15 @@ export type WidgetScreenLayout = {
 	sizes: Record<string, WidgetSize>;
 	heights?: Record<string, WidgetHeight>;
 	hidden: string[];
+	/** Widgets that stay although the widget they came from is hidden, see `hiddenWith`. */
+	shown?: string[];
 };
 
 export type WidgetLayout = {
 	version: 1;
-	screens: Record<WidgetScreen, WidgetScreenLayout>;
+	screens: Record<"overview" | "smart", WidgetScreenLayout> & {
+		pinned?: WidgetScreenLayout;
+	};
 	pinned: string[];
 };
 
@@ -21,7 +26,21 @@ export type WidgetLayoutDefinition = {
 	hideable?: boolean;
 	/** False for small parts, and for content that no size may cut. */
 	adjustableHeight?: boolean;
+	/**
+	 * The widget that once held this one. Where that was hidden before this one
+	 * existed, this one starts hidden too.
+	 */
+	hiddenWith?: string;
+	/** How the IDs of the widgets begin that come from this one, also of those missing now. */
+	owns?: string;
+	/** Keeps its place in the order without being drawn. */
+	folded?: boolean;
+	/** On Overview it starts at its default size, not at the size of its own page. */
+	ownPinnedSize?: boolean;
 };
+
+/** Room for a widget per Home Assistant device, 200 in one reading, in several homes. */
+const maxSaved = 1000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -32,7 +51,9 @@ function isWidgetId(value: unknown): value is string {
 }
 
 function widgetIds(value: unknown): string[] {
-	return Array.isArray(value) ? value.filter(isWidgetId).slice(0, 100) : [];
+	return Array.isArray(value)
+		? value.filter(isWidgetId).slice(0, maxSaved)
+		: [];
 }
 
 function isSize(value: unknown): value is WidgetSize {
@@ -54,7 +75,7 @@ function validEntries<T extends number>(
 				(entry): entry is [string, T] =>
 					isWidgetId(entry[0]) && valid(entry[1]),
 			)
-			.slice(0, 100),
+			.slice(0, maxSaved),
 	);
 }
 
@@ -62,11 +83,13 @@ function validEntries<T extends number>(
 function readScreenLayout(value: unknown): WidgetScreenLayout {
 	const saved = isRecord(value) ? value : {};
 	const heights = validEntries(saved.heights, isHeight);
+	const shown = widgetIds(saved.shown);
 	return {
 		order: widgetIds(saved.order),
 		sizes: validEntries(saved.sizes, isSize),
 		...(Object.keys(heights).length > 0 && { heights }),
 		hidden: widgetIds(saved.hidden),
+		...(shown.length > 0 && { shown }),
 	};
 }
 
@@ -96,6 +119,9 @@ export function parseWidgetLayout(raw: string | null): WidgetLayout {
 			screens: {
 				overview: readScreenLayout(screens.overview),
 				smart: readScreenLayout(screens.smart),
+				...(isRecord(screens.pinned) && {
+					pinned: readScreenLayout(screens.pinned),
+				}),
 			},
 			pinned: widgetIds(parsed.pinned),
 		};
@@ -132,6 +158,80 @@ export function writeWidgetLayout(userScope: string, layout: WidgetLayout) {
 	}
 }
 
+/** The saved layout of one page; Overview's pins start in the order of their own page. */
+export function screenLayout(
+	layout: WidgetLayout,
+	screen: WidgetScreen,
+): WidgetScreenLayout {
+	return (
+		layout.screens[screen] ?? {
+			order: layout.screens.smart.order,
+			sizes: {},
+			hidden: [],
+		}
+	);
+}
+
+/** The width and height somebody chose for one widget. */
+export function chosenSize(
+	layout: WidgetLayout,
+	screen: WidgetScreen,
+	{ id, ownPinnedSize }: Pick<WidgetLayoutDefinition, "id" | "ownPinnedSize">,
+): { size?: WidgetSize; height?: WidgetHeight } {
+	const own = screenLayout(layout, screen);
+	const other =
+		screen === "pinned" && !ownPinnedSize ? layout.screens.smart : undefined;
+	return {
+		size: own.sizes[id] ?? other?.sizes[id],
+		height: own.heights?.[id] ?? other?.heights?.[id],
+	};
+}
+
+/** Hide one widget. Those that came out of it stay, as the person now sees them. */
+export function hideWidget(
+	current: WidgetScreenLayout,
+	id: string,
+	definitions: readonly WidgetLayoutDefinition[],
+): WidgetScreenLayout {
+	return {
+		...current,
+		hidden: [...new Set([...current.hidden, id])],
+		...(definitions.some(({ hiddenWith }) => hiddenWith === id) && {
+			shown: [...new Set([...(current.shown ?? []), id])],
+		}),
+	};
+}
+
+/** Show one widget again, also when only the widget it came from was hidden. */
+export function restoreWidget(
+	current: WidgetScreenLayout,
+	{ id, hiddenWith }: Pick<WidgetLayoutDefinition, "id" | "hiddenWith">,
+): WidgetScreenLayout {
+	return {
+		...current,
+		hidden: current.hidden.filter((hiddenId) => hiddenId !== id),
+		...(hiddenWith && {
+			shown: [...new Set([...(current.shown ?? []), id])],
+		}),
+	};
+}
+
+/** Undo a reset. What was changed since, here or in another tab, stays. */
+export function undoReset(
+	before: WidgetScreenLayout,
+	since: WidgetScreenLayout,
+): WidgetScreenLayout {
+	const heights = { ...before.heights, ...since.heights };
+	const shown = [...new Set([...(before.shown ?? []), ...(since.shown ?? [])])];
+	return {
+		order: since.order.length > 0 ? since.order : before.order,
+		sizes: { ...before.sizes, ...since.sizes },
+		...(Object.keys(heights).length > 0 && { heights }),
+		hidden: [...new Set([...before.hidden, ...since.hidden])],
+		...(shown.length > 0 && { shown }),
+	};
+}
+
 export function resolveWidgetScreen<T extends WidgetLayoutDefinition>(
 	layout: WidgetLayout,
 	screen: WidgetScreen,
@@ -139,40 +239,77 @@ export function resolveWidgetScreen<T extends WidgetLayoutDefinition>(
 ): Omit<WidgetScreenLayout, "heights"> & {
 	/** Only the heights somebody chose; every other widget keeps its own. */
 	heights: Record<string, WidgetHeight | undefined>;
+	/** The order to change: it keeps the places of saved widgets that are missing just now. */
+	fullOrder: string[];
 	byId: Map<string, T>;
 } {
-	const saved = layout.screens[screen];
+	const saved = screenLayout(layout, screen);
 	const byId = new Map(
 		definitions.map((definition) => [definition.id, definition]),
 	);
 	const known = new Set(definitions.map(({ id }) => id));
-	const order = [
-		...saved.order.filter(
-			(id, index) => known.has(id) && saved.order.indexOf(id) === index,
-		),
-		...definitions
-			.map(({ id }) => id)
-			.filter((id) => !saved.order.includes(id)),
-	];
+	const fullOrder = [...new Set(saved.order)];
+	for (const { id, hiddenWith } of definitions) {
+		if (fullOrder.includes(id)) continue;
+		// A new device goes to its own connection, anything else to the end.
+		const origin = hiddenWith ? fullOrder.indexOf(hiddenWith) : -1;
+		fullOrder.splice(origin < 0 ? fullOrder.length : origin, 0, id);
+	}
+	const order = fullOrder.filter((id) => known.has(id));
 	const sizes = Object.fromEntries(
-		definitions.map(({ id, defaultSize = 2 }) => [
-			id,
-			saved.sizes[id] ?? defaultSize,
+		definitions.map((definition) => [
+			definition.id,
+			chosenSize(layout, screen, definition).size ??
+				definition.defaultSize ??
+				2,
 		]),
 	);
 	const heights = Object.fromEntries(
-		definitions.map(({ id, adjustableHeight }) => [
-			id,
-			adjustableHeight === false ? undefined : saved.heights?.[id],
+		definitions.map((definition) => [
+			definition.id,
+			definition.adjustableHeight === false
+				? undefined
+				: chosenSize(layout, screen, definition).height,
 		]),
 	);
-	const hidden = saved.hidden.filter(
-		(id, index) =>
-			known.has(id) &&
-			byId.get(id)?.hideable !== false &&
-			saved.hidden.indexOf(id) === index,
+	const shown = new Set(saved.shown);
+	const hidden = [
+		...new Set([
+			...saved.hidden,
+			...definitions
+				.filter(
+					({ id, hiddenWith }) =>
+						hiddenWith !== undefined &&
+						saved.hidden.includes(hiddenWith) &&
+						!shown.has(hiddenWith) &&
+						!shown.has(id),
+				)
+				.map(({ id }) => id),
+		]),
+	].filter((id) => known.has(id) && byId.get(id)?.hideable !== false);
+	return { order, fullOrder, sizes, heights, hidden, byId };
+}
+
+/**
+ * The order to save. Past the limit, places that nothing on the page knows go first, then those
+ * of widgets that are only missing just now.
+ */
+export function savedOrder(
+	order: readonly string[],
+	definitions: readonly Pick<WidgetLayoutDefinition, "id" | "owns">[],
+): string[] {
+	const known = new Set(definitions.map(({ id }) => id));
+	const origins = definitions.flatMap(({ owns }) => owns ?? []);
+	const missing = order.filter((id) => !known.has(id));
+	const expected = (id: string) =>
+		origins.some((start) => id.startsWith(start));
+	const dropped = new Set(
+		[
+			...missing.filter((id) => !expected(id)),
+			...missing.filter(expected),
+		].slice(0, Math.max(0, order.length - maxSaved)),
 	);
-	return { order, sizes, heights, hidden, byId };
+	return order.filter((id) => !dropped.has(id));
 }
 
 export function moveWidget(

@@ -24,8 +24,8 @@ Ancharr's original code uses [PolyForm-Noncommercial-1.0.0](LICENSE). Third-part
 
 ## Relay UI
 
-- Vendored package: `vendor/kryptobaseddev-relay-ui-1.2.1.tgz` (SHA-256 `e204cfcb1b92980c640bc7257225b422188294098ac99b163ea292784e636dcc`, also recorded in `vendor/SHA256SUMS`).
-- Source: <https://github.com/kryptobaseddev/relay-ui> (release v1.2.1).
+- Vendored package: `vendor/kryptobaseddev-relay-ui-1.4.0.tgz` (SHA-256 `81bc8bdcaaed26ba653dd2a2b3aa021f21289bc4ca1833b64860dbce247b70ac`, also recorded in `vendor/SHA256SUMS`).
+- Source: <https://github.com/kryptobaseddev/relay-ui> (release v1.4.0).
 - License: PolyForm Noncommercial 1.0.0. The notice is inside the package.
 
 ## akb-core

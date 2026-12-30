@@ -1,0 +1,54 @@
+/* Ancharr's look for Relay cards. Every colour goes through Relay's own tokens. */
+.relay.ancharr-relay {
+	--relay-bg: var(--ancharr-canvas);
+	--relay-bar: var(--ancharr-surface);
+	--relay-card: var(--ancharr-surface);
+	--relay-cardHi: var(--ancharr-surface);
+	--relay-popup: var(--ancharr-raised);
+	--relay-border: var(--ancharr-border);
+	--relay-line: var(--ancharr-border);
+	--relay-track: color-mix(
+		in srgb,
+		var(--ancharr-muted) 40%,
+		var(--ancharr-surface)
+	);
+	--relay-faint: color-mix(
+		in srgb,
+		var(--ancharr-muted) 60%,
+		var(--ancharr-surface)
+	);
+	--relay-text: var(--ancharr-text);
+	--relay-sub: var(--ancharr-secondary);
+	--relay-muted: var(--ancharr-secondary);
+	--relay-dim: var(--ancharr-muted);
+	--relay-purple: var(--ancharr-accent);
+	--relay-lav: var(--ancharr-selection);
+	--relay-green: var(--ancharr-accent);
+	--relay-red: var(--destructive);
+	--relay-gold: var(--ancharr-warning);
+	--relay-control: var(--ancharr-raised);
+	--relay-well: var(--ancharr-canvas);
+	--relay-active: var(--ancharr-raised);
+	min-width: 0;
+	height: 100%;
+}
+
+/* The one word of a card that Ancharr draws itself, as large as Relay's own values where it fits. */
+.relay .relay-word {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 7px;
+}
+.relay .relay-word strong {
+	font-size: min(1.5rem, 12.5cqw);
+	line-height: 1.25;
+}
+/* A small card has the height for one line of each. */
+.relay .Small .relay-word {
+	display: block;
+}
+.relay .Small .relay-word strong {
+	display: block;
+	line-height: 1.1;
+}

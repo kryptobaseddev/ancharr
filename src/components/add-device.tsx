@@ -62,7 +62,7 @@ import {
 	suggestRoute,
 } from "./reviewed-route";
 import { ScanResults } from "./scan-results";
-import type { SetupRunView } from "./setup-agent-client";
+import { refusal, type SetupRunView } from "./setup-agent-client";
 import type { DeviceSuggestionDraft } from "./source-suggestions-model";
 import { tagNasHostEligible } from "./tailscale-tagging-plan";
 import { Button } from "./ui/button";
@@ -124,6 +124,20 @@ function formatAt(at: string) {
 	return Number.isNaN(date.getTime()) ? at : date.toLocaleString();
 }
 
+function rateLimitMessage(response: Response, detail?: string): string {
+	const base =
+		detail && detail !== "The hub refused the request."
+			? detail
+			: "Too many actions in a minute. Wait a moment, then try again.";
+	const retryAfter = Number.parseInt(
+		response.headers.get("retry-after") ?? "",
+		10,
+	);
+	return Number.isFinite(retryAfter) && retryAfter > 0
+		? `${base} Retry after ${retryAfter}s.`
+		: base;
+}
+
 /** A port answer is reachability evidence only. This component remounts when the address changes. */
 function HomebridgeCheck({
 	ip,
@@ -168,13 +182,26 @@ function HomebridgeCheck({
 			);
 		} catch (error) {
 			if (controller.signal.aborted) return;
-			const status = error instanceof Response ? error.status : 0;
-			if (status === 401) return onUnauthorized();
-			setMessage(
-				status === 409
-					? "Check blocked. Choose an allowed address on an approved LAN."
-					: "Could not check the port. Try again.",
-			);
+			if (error instanceof Response) {
+				if (error.status === 401) return onUnauthorized();
+				if (error.status === 429) {
+					const reason = await refusal(error);
+					if (controller.signal.aborted) return;
+					setMessage(rateLimitMessage(error, reason?.error));
+					return;
+				}
+				if (error.status === 403) {
+					setMessage("Only an administrator can check the port.");
+					return;
+				}
+				if (error.status === 409) {
+					setMessage(
+						"Check blocked. Choose an allowed address on an approved LAN.",
+					);
+					return;
+				}
+			}
+			setMessage("Could not check the port. Try again.");
 		} finally {
 			request.current = null;
 			setChecking(false);

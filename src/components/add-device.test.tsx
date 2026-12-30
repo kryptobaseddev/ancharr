@@ -1594,6 +1594,39 @@ it("checks only an explicit Homebridge TCP endpoint and discards stale evidence"
 		edit("device-ip", "192.168.3.23");
 		expect(nodeText(tree.root)).not.toContain("Check blocked");
 		sessionRequestMock.mockRejectedValueOnce(
+			new Response(null, { status: 403 }),
+		);
+		await act(async () => check().props.onClick());
+		expect(nodeText(tree.root)).toContain("Only an administrator can");
+		sessionRequestMock.mockRejectedValueOnce(
+			new Response(
+				JSON.stringify({
+					error: "Too many actions in a minute. Wait a moment, then try again.",
+				}),
+				{
+					status: 429,
+					headers: {
+						"Content-Type": "application/json",
+						"Retry-After": "42",
+					},
+				},
+			),
+		);
+		await act(async () => check().props.onClick());
+		expect(nodeText(tree.root)).toContain(
+			"Too many actions in a minute. Wait a moment, then try again. Retry after 42s.",
+		);
+		expect(nodeText(tree.root)).not.toContain("Could not check the port");
+		sessionRequestMock.mockRejectedValueOnce(
+			new Response(JSON.stringify({ error: "Slow down for a moment." }), {
+				status: 429,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		await act(async () => check().props.onClick());
+		expect(nodeText(tree.root)).toContain("Slow down for a moment.");
+		expect(nodeText(tree.root)).not.toContain("Retry after");
+		sessionRequestMock.mockRejectedValueOnce(
 			new Response(null, { status: 401 }),
 		);
 		await act(async () => check().props.onClick());

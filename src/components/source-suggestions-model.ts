@@ -1467,7 +1467,7 @@ export function buildSourceSuggestions(
 					title: provider.name,
 					summary: entityHighlights
 						? `Home Assistant · ${entityHighlights}`
-						: "Home Assistant · Confirmed check with no returned entities",
+						: "Home Assistant · Confirmed check with no returned devices",
 					providerId: provider.id,
 					sourceName: provider.name,
 					driver: provider.driver,

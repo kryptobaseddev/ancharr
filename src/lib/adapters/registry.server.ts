@@ -70,6 +70,7 @@ import {
 	defaultIntervals,
 	drivers,
 	folderLabel,
+	homeRoomsMissingId,
 	maxSeenDevices,
 	type Provider,
 	type ProviderSchedule,
@@ -1288,10 +1289,14 @@ export async function pollProvider(
 			reading = {
 				ok: true,
 				checkedAt: new Date().toISOString(),
-				detail:
+				detail: [
 					items.length === 1
 						? "1 item reported."
 						: `${items.length} items reported.`,
+					items.find((item) => item.id === homeRoomsMissingId)?.detail,
+				]
+					.filter(Boolean)
+					.join(" "),
 				items,
 				...(backups && { backups }),
 				...(vitals && { vitals }),

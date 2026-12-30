@@ -2,6 +2,7 @@ import {
 	type Driver,
 	driverLabels,
 	drivers,
+	homeRoomsMissingId,
 	nameDrivers,
 	type Provider,
 	type ReadingItem,
@@ -804,6 +805,8 @@ export function evaluateCustomCheck(
 		if (check.match.driver && provider.driver !== check.match.driver) continue;
 		if (!provider.reading?.ok) continue;
 		for (const item of provider.reading.items) {
+			// It stands for rooms that could not be read, and is none.
+			if (item.id === homeRoomsMissingId) continue;
 			// Library totals and history came later: a check without a kind keeps its meaning.
 			if (item.kind !== (check.match.kind ?? item.kind)) continue;
 			if (["library", "activity"].includes(item.kind) && !check.match.kind)
@@ -1169,6 +1172,23 @@ export function customCheckPrerequisite(
 	check: Pick<CustomCheck, "match">,
 	providers: readonly Provider[],
 ): RoutinePrerequisite {
+	// A room nobody could read is not a room without a problem.
+	const refused =
+		check.match.kind === "room" &&
+		providers.find(
+			({ id, driver, reading }) =>
+				(!check.match.providerId || id === check.match.providerId) &&
+				(!check.match.driver || driver === check.match.driver) &&
+				reading?.ok === true &&
+				reading.items.some((item) => item.id === homeRoomsMissingId),
+		);
+	if (refused)
+		return {
+			label: refused.name,
+			available: false,
+			detail: `Home Assistant refused the request for rooms in the last check of ${refused.name}. Refresh it under Connections before running this check.`,
+			drivers: [refused.driver],
+		};
 	if (check.match.providerId) {
 		const target = providers.find((p) => p.id === check.match.providerId);
 		if (!target) {

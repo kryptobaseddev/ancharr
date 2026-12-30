@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { Driver, Provider, ReadingItem } from "#/lib/adapters/providers";
+import {
+	type Driver,
+	homeRoomsMissingId,
+	type Provider,
+	type ReadingItem,
+} from "#/lib/adapters/providers";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import {
 	builtinRoutines,
 	type CustomCheck,
 	composeBriefing,
+	customCheckPrerequisite,
 	defaultRoutineOptions,
 	evaluateAll,
 	evaluateCustomCheck,
@@ -445,6 +451,50 @@ describe("custom checks", () => {
 				{ providers: [plex] },
 			).length;
 		expect([count(), count("library")]).toEqual([0, 1]);
+	});
+
+	it("does not take missing rooms for a room, and does not call them checked", () => {
+		const refused = provider(
+			"home",
+			"home-assistant",
+			[
+				{
+					id: homeRoomsMissingId,
+					name: "Rooms",
+					kind: "room",
+					status: "Not read",
+				},
+			],
+			{ homeRooms: true },
+		);
+		const read = provider(
+			"cabin",
+			"home-assistant",
+			[{ id: "r1", name: "Hall", kind: "room", status: "3 devices" }],
+			{ homeRooms: true },
+		);
+		for (const match of [
+			{ kind: "room" as const },
+			{ driver: "home-assistant" as const },
+			{ driver: "home-assistant" as const, kind: "room" as const },
+			{ providerId: "home", kind: "room" as const },
+		]) {
+			const check = { ...base, match };
+			expect(evaluateCustomCheck(check, { providers: [refused] })).toEqual([]);
+			// Finding nothing would close what an earlier check found in a room.
+			expect(customCheckPrerequisite(check, [refused]).available).toBe(
+				match.kind !== "room",
+			);
+		}
+		const rooms = { match: { kind: "room" as const } };
+		expect(customCheckPrerequisite(rooms, [refused]).detail).toContain(
+			"refused",
+		);
+		expect(customCheckPrerequisite(rooms, [read]).available).toBe(true);
+		// One home of two is not all rooms.
+		expect(customCheckPrerequisite(rooms, [read, refused]).available).toBe(
+			false,
+		);
 	});
 
 	it("supports numeric and label rules and skips disabled checks", () => {

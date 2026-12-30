@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	defaultWidgetLayout,
 	edgeScrollStep,
+	hideWidget,
 	moveWidget,
 	nearestWidgetHeight,
 	parseWidgetLayout,
@@ -9,6 +10,8 @@ import {
 	readWidgetLayout,
 	resolveWidgetScreen,
 	responsiveWidgetSpans,
+	restoreWidget,
+	savedOrder,
 	widgetHeights,
 	widgetLayoutStorageKey,
 	widgetSizeFromEdge,
@@ -204,5 +207,120 @@ describe("widget layout recovery and reflow", () => {
 		[1440, 4, { columns: 4, span: 4 }],
 	] as const)("reflows size %i at %ipx", (width, size, expected) => {
 		expect(responsiveWidgetSpans(size, width)).toEqual(expected);
+	});
+});
+
+describe("widgets that came out of another one", () => {
+	const definitions = [
+		{ id: "home" },
+		{ id: "lamp", hiddenWith: "home", defaultSize: 1, ownPinnedSize: true },
+		{ id: "lock", hiddenWith: "home", defaultSize: 1, ownPinnedSize: true },
+	] as const;
+	const hidden = (screen: ReturnType<typeof hideWidget>) => {
+		const layout = defaultWidgetLayout();
+		layout.screens.smart = screen;
+		return resolveWidgetScreen(
+			parseWidgetLayout(JSON.stringify(layout)),
+			"smart",
+			definitions,
+		).hidden;
+	};
+	const empty = { order: [], sizes: {}, hidden: [] };
+
+	it("start hidden where that one was hidden before they existed, and come back one by one", () => {
+		const before = { ...empty, hidden: ["home"] };
+		expect(hidden(before)).toEqual(["home", "lamp", "lock"]);
+		const one = restoreWidget(before, definitions[1]);
+		expect(hidden(one)).toEqual(["home", "lock"]);
+		expect(hidden(hideWidget(one, "lamp", definitions))).toEqual([
+			"home",
+			"lamp",
+			"lock",
+		]);
+		expect(hidden(restoreWidget(before, definitions[0]))).toEqual([]);
+	});
+
+	it("keep a move although hundreds of removed widgets were saved before them", () => {
+		const live = Array.from({ length: 152 }, (_, index) => ({
+			id: `live-${index}`,
+		}));
+		const removed = Array.from({ length: 900 }, (_, index) => `gone-${index}`);
+		const moved = savedOrder(
+			placeWidget(
+				[...removed, ...live.map(({ id }) => id)],
+				"live-151",
+				"live-150",
+				false,
+			),
+			live,
+		);
+		const layout = defaultWidgetLayout();
+		layout.screens.smart.order = moved;
+		const { order } = resolveWidgetScreen(
+			parseWidgetLayout(JSON.stringify(layout)),
+			"smart",
+			live,
+		);
+		expect(order.slice(-3)).toEqual(["live-149", "live-151", "live-150"]);
+		expect(moved).toHaveLength(1000);
+		// While there is room, what is missing just now keeps its place.
+		expect(savedOrder(["missing", "live-0"], live)).toEqual([
+			"missing",
+			"live-0",
+		]);
+	});
+
+	it("lose places of a home that is gone before those of one that only failed", () => {
+		const place = (home: string, count: number) =>
+			Array.from({ length: count }, (_, index) => `device:${home}:${index}`);
+		const failed = place("failed", 200);
+		const live = { id: "live" };
+		const known = [live, { id: "home:failed", owns: "device:failed:" }];
+		const kept = savedOrder(
+			[...failed, ...place("gone", 850), "home:failed", "live"],
+			known,
+		);
+		expect(kept).toHaveLength(1000);
+		expect(kept.slice(0, 200)).toEqual(failed);
+		// When that is not enough, the limit still holds.
+		expect(
+			savedOrder([...place("failed", 1100), "home:failed", "live"], known),
+		).toHaveLength(1000);
+	});
+
+	it("stay when somebody hides that one now", () => {
+		const now = hideWidget(empty, "home", definitions);
+		expect(hidden(now)).toEqual(["home"]);
+		expect(hidden(hideWidget(now, "lock", definitions))).toEqual([
+			"home",
+			"lock",
+		]);
+		expect(hideWidget(empty, "lamp", definitions)).toEqual({
+			...empty,
+			hidden: ["lamp"],
+		});
+	});
+
+	it("start small on Overview and keep the size chosen there apart", () => {
+		const layout = defaultWidgetLayout();
+		layout.screens.smart = {
+			order: ["lock", "home"],
+			sizes: { home: 3, lock: 4 },
+			heights: { home: 2, lock: 3 },
+			hidden: [],
+		};
+		const first = resolveWidgetScreen(layout, "pinned", definitions);
+		// A device without a place of its own goes to its connection.
+		expect(first.order).toEqual(["lock", "lamp", "home"]);
+		expect(first.sizes).toMatchObject({ home: 3, lock: 1 });
+		expect(first.heights).toMatchObject({ home: 2, lock: undefined });
+		layout.screens.pinned = { ...empty, heights: { lock: 2 } };
+		const saved = parseWidgetLayout(JSON.stringify(layout));
+		expect(
+			resolveWidgetScreen(saved, "pinned", definitions).heights,
+		).toMatchObject({ home: 2, lock: 2 });
+		expect(
+			resolveWidgetScreen(saved, "smart", definitions).heights,
+		).toMatchObject({ lock: 3 });
 	});
 });

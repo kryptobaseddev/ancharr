@@ -1,4 +1,4 @@
-import type { Provider } from "#/lib/adapters/providers";
+import { homeRoomsMissingId, type Provider } from "#/lib/adapters/providers";
 import { connectionHealth } from "./connection-health";
 import type { HubPage } from "./hub-navigation";
 
@@ -19,7 +19,9 @@ export function moreStatus(
 	);
 	const rooms = fresh.flatMap((provider) =>
 		provider.driver === "home-assistant"
-			? (provider.reading?.items ?? []).filter(({ kind }) => kind === "room")
+			? (provider.reading?.items ?? []).filter(
+					({ id, kind }) => kind === "room" && id !== homeRoomsMissingId,
+				)
 			: [],
 	).length;
 	// A long reading may leave rooms out, so this is what it lists, not what the home has.

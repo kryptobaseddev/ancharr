@@ -13,6 +13,7 @@ import {
 	type Driver,
 	folderLabel,
 	homeEntityPrefix,
+	homeRoomsMissingId,
 	maxSeenDevices,
 	type ReadingItem,
 	requesterLabel,
@@ -1290,6 +1291,23 @@ const homeReadingSchema = homeEntitySchema.extend({
 			brightness: z.number().min(0).max(255).nullish().catch(undefined),
 			temperature: homeDegrees,
 			current_temperature: homeDegrees,
+			target_temp_low: homeDegrees,
+			target_temp_high: homeDegrees,
+			min_temp: homeDegrees,
+			max_temp: homeDegrees,
+			color_mode: z.string().max(40).nullish().catch(undefined),
+			direction: z.enum(["forward", "reverse"]).nullish().catch(undefined),
+			rgb_color: z
+				.array(z.number().int().min(0).max(255))
+				.length(3)
+				.nullish()
+				.catch(undefined),
+			percentage: z.number().min(0).max(100).nullish().catch(undefined),
+			supported_features: z.number().int().min(0).nullish().catch(undefined),
+			supported_color_modes: z
+				.array(z.string().max(40))
+				.nullish()
+				.catch(undefined),
 		})
 		.optional()
 		.catch(undefined),
@@ -1410,23 +1428,42 @@ const activeStates = new Set([
 	"unlocked",
 ]);
 
+/** Attributes that say what a device is doing or can do, asked for only when states are saved. */
+const homeStateAttributes = [
+	"brightness",
+	"temperature",
+	"current_temperature",
+	"target_temp_low",
+	"target_temp_high",
+	"min_temp",
+	"max_temp",
+	"color_mode",
+	"rgb_color",
+	"percentage",
+	"direction",
+	"supported_features",
+	"supported_color_modes",
+];
+
 /**
  * One documented, read-only template request returns JSON for the listed domains and the two fixed backup
- * sensors only, so no person or tracker is asked about. Without states it still says which devices do not answer.
+ * sensors only, so no person or tracker is asked about. Attributes without a value are left out: Home Assistant
+ * refuses an answer that is too long. Without states it still says which devices do not answer.
  */
 function homeTemplate(includeStates: boolean): string {
 	return `{% set domains = ${JSON.stringify(namedDomains)} %}
 {% set backupIds = ${JSON.stringify(Object.values(homeBackupEntities))} %}
-{% set ns = namespace(entities=[], total=0, backups=[]) %}
+{% set names = ${JSON.stringify(["friendly_name", "entity_id", ...(includeStates ? homeStateAttributes : [])])} %}
+{% set ns = namespace(entities=[], total=0, backups=[], attributes={}) %}
 {% for domain in domains %}
   {% for entity in states[domain] | sort(attribute="entity_id") %}
     {% set ns.total = ns.total + 1 %}
     {% if ns.entities | length < ${homeItems} %}
-      {% set attributes = {"friendly_name": entity.attributes.get("friendly_name"), "entity_id": entity.attributes.get("entity_id", [])} %}
-      {% if ${includeStates} %}
-        {% set attributes = dict(attributes, brightness=entity.attributes.get("brightness"), temperature=entity.attributes.get("temperature"), current_temperature=entity.attributes.get("current_temperature")) %}
-      {% endif %}
-      {% set item = {"entity_id": entity.entity_id, "area_id": area_id(entity.entity_id), "area_name": area_name(entity.entity_id), "attributes": attributes} %}
+      {% set ns.attributes = {} %}
+      {% for name in names if entity.attributes.get(name) is not none %}
+        {% set ns.attributes = dict(ns.attributes, **{name: entity.attributes.get(name)}) %}
+      {% endfor %}
+      {% set item = {"entity_id": entity.entity_id, "area_id": area_id(entity.entity_id), "area_name": area_name(entity.entity_id), "attributes": ns.attributes} %}
       {% if ${includeStates} or entity.state == "unavailable" %}
         {% set item = dict(item, state=entity.state) %}
       {% endif %}
@@ -1465,6 +1502,77 @@ function homeState(entity: HomeReading): string | undefined {
 	return human(entity.state, "Unknown").slice(0, 80);
 }
 
+const colorModes = new Set(["hs", "xy", "rgb", "rgbw", "rgbww"]);
+
+/**
+ * A thermostat's own values, a lamp's colour, a fan's speed, and what a device says it does not have. Home Assistant gives
+ * climate temperatures without their unit, so none is claimed.
+ */
+function homeFacts({
+	entity_id,
+	state,
+	attributes,
+}: HomeReading): Record<string, string> {
+	if (!attributes || state === undefined || state === "unavailable") return {};
+	const domain = entity_id.slice(0, entity_id.indexOf("."));
+	const facts: Record<string, string> = {};
+	const lacks: string[] = [];
+	const features = attributes.supported_features;
+	const cannot = (bits: number) =>
+		typeof features === "number" && (features & bits) === 0;
+	if (domain === "light") {
+		const modes = attributes.supported_color_modes ?? [];
+		if (modes.length > 0 && !modes.includes("unknown")) {
+			if (modes.every((mode) => mode === "onoff")) lacks.push("dimmer");
+			if (!modes.some((mode) => colorModes.has(mode))) lacks.push("color");
+		}
+		if (
+			state === "on" &&
+			!lacks.includes("color") &&
+			(attributes.color_mode === "color_temp" ||
+				attributes.color_mode === "white")
+		)
+			facts.light = "White";
+		// A lamp in a white mode reports the colour of its white; that is no colour it was given.
+		if (
+			state === "on" &&
+			attributes.rgb_color &&
+			colorModes.has(attributes.color_mode ?? "")
+		)
+			facts.color = `#${attributes.rgb_color
+				.map((part) => part.toString(16).padStart(2, "0"))
+				.join("")}`;
+	}
+	// The feature numbers of Home Assistant's fan and climate entities.
+	if (domain === "fan") {
+		if (cannot(1)) lacks.push("speed");
+		if (cannot(4)) lacks.push("direction");
+		if (state === "on" && attributes.percentage)
+			facts.speed = `${Math.round(attributes.percentage)}%`;
+		if (attributes.direction && !lacks.includes("direction"))
+			facts.direction = human(attributes.direction, "Unknown");
+	}
+	if (domain === "climate") {
+		if (state !== "unknown") facts.mode = human(state, "Unknown").slice(0, 80);
+		const {
+			current_temperature: measured,
+			temperature: wanted,
+			target_temp_low: low,
+			target_temp_high: high,
+			min_temp: min,
+			max_temp: max,
+		} = attributes;
+		const known = (value?: number | null) => typeof value === "number";
+		if (known(measured)) facts.measured = `${measured}°`;
+		if (known(wanted)) facts.wanted = `${wanted}°`;
+		else if (known(low) && known(high)) facts.wanted = `${low}° to ${high}°`;
+		if (known(min) && known(max)) facts.range = `${min}° to ${max}°`;
+		if (cannot(1 | 2)) lacks.push("wanted temperature");
+		if (cannot(8)) lacks.push("fan");
+	}
+	return { ...facts, ...(lacks.length > 0 && { without: lacks.join(", ") }) };
+}
+
 const homeRank = ({ entity_id }: HomeReading) =>
 	namedDomains.indexOf(entity_id.slice(0, entity_id.indexOf(".")));
 
@@ -1476,7 +1584,7 @@ const homeRank = ({ entity_id }: HomeReading) =>
 async function homeEntities(
 	config: Config,
 	request: Request,
-): Promise<z.output<typeof homeRoomsSchema>> {
+): Promise<z.output<typeof homeRoomsSchema> & { roomsRefused?: true }> {
 	const headers = config.token
 		? { Authorization: `Bearer ${config.token}` }
 		: undefined;
@@ -1521,7 +1629,12 @@ async function homeEntities(
 				? entity
 				: { ...entity, state: undefined },
 		);
-	return { total: listed.length, entities: listed, backupEntities };
+	return {
+		total: listed.length,
+		entities: listed,
+		backupEntities,
+		...(config.homeRooms === true && { roomsRefused: true }),
+	};
 }
 
 /**
@@ -1583,6 +1696,7 @@ async function readHomeAssistant(
 		total,
 		entities: listed,
 		backupEntities,
+		roomsRefused,
 	} = await homeEntities(config, request);
 	if (config.homeNetwork === true && onDevices)
 		onDevices(await homeNetworkDevices(config, request));
@@ -1617,12 +1731,12 @@ async function readHomeAssistant(
 			name: area.name,
 			kind: "room",
 			// Past the cap a room may hold more than was read.
-			status: `${area.entities.length} ${total > entities.length ? "listed" : area.entities.length === 1 ? "entity" : "entities"}`,
+			status: `${area.entities.length} ${total > entities.length ? "listed" : area.entities.length === 1 ? "device" : "devices"}`,
 			...(config.homeStates === true && { detail: `${active} active` }),
 			labels: { area: id },
 		};
 	});
-	const room = homeItems - rooms.length;
+	const room = homeItems - rooms.length - (roomsRefused ? 1 : 0);
 	const shown =
 		total > room || roomsLeftOut.size > 0
 			? entities.slice(0, room - 1)
@@ -1639,13 +1753,14 @@ async function readHomeAssistant(
 			id: `${homeEntityPrefix}${entity.entity_id}`,
 			name: homeEntityName(entity),
 			kind: domain === "scene" ? ("scene" as const) : ("service" as const),
-			status: human(domain, "Entity"),
+			status: human(domain, "Device"),
 			...(state && { detail: state }),
 			labels: {
 				domain,
 				...(entity.area_id &&
 					areas.has(entity.area_id) && { area: entity.area_id }),
 				...(domain === "scene" && sceneContents(entity)),
+				...homeFacts(entity),
 			},
 		};
 	});
@@ -1661,6 +1776,19 @@ async function readHomeAssistant(
 						name: "More in Home Assistant",
 						kind: "service" as const,
 						status: left.join(" · "),
+					},
+				]
+			: []),
+		// Of the kind "room", so that it never counts as a service that changed.
+		...(roomsRefused
+			? [
+					{
+						id: homeRoomsMissingId,
+						name: "Rooms",
+						kind: "room" as const,
+						status: "Not read",
+						detail:
+							"Rooms are missing: Home Assistant refused the request for them. Devices are listed without their room.",
 					},
 				]
 			: []),

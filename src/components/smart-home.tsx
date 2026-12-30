@@ -1,11 +1,31 @@
+import { useSelector } from "@tanstack/react-store";
 import { Lightbulb, MonitorPlay, Plug, Search } from "lucide-react";
-import { type ReactNode, useId, useMemo, useState } from "react";
-import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import { type ReactNode, useCallback, useId, useMemo, useState } from "react";
+import {
+	homeRoomsMissingId,
+	type Provider,
+	type ReadingItem,
+} from "#/lib/adapters/providers";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import type { Fields, Inspect } from "./hub-panels";
 import { collectStreams } from "./media-model";
 import { HeaderAction, PageActions } from "./page-header";
+import { deviceWidgetId, widgetPrefix } from "./relay-device";
+import {
+	applySampleScene,
+	type SampleHome,
+	type SampleId,
+	sampleHome,
+	sampleValues,
+} from "./relay-sample";
+import {
+	deviceWidgets,
+	foldDevices,
+	missingDeviceWidgets,
+	ReadingRow,
+	sampleWidgets,
+} from "./relay-widgets";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -14,20 +34,19 @@ import {
 	WidgetGrid,
 	WidgetLayoutProvider,
 } from "./widget-grid";
+import { resolveWidgetScreen } from "./widget-layout";
 
 /** Return the two explicitly simulated scenes used by the offline demo. */
 export function demoScene(movieNight: boolean) {
 	return movieNight
 		? {
 				name: "Movie night",
-				summary: "Lamps at 15% · Shades closed",
 				lamps: "15%",
 				shades: "Closed",
 				action: "Restore previous scene",
 			}
 		: {
 				name: "Evening",
-				summary: "Lamps at 80% · Shades open",
 				lamps: "80%",
 				shades: "Open",
 				action: "Start movie night",
@@ -46,7 +65,10 @@ export function filterHomeItems(provider: Provider, query: string) {
 			item.kind,
 			item.status,
 			item.detail,
-			...Object.entries(item.labels ?? {}).flat(),
+			...Object.entries(item.labels ?? {})
+				// Searching for "dimmer" should not find a lamp without one.
+				.filter(([key]) => key !== "without")
+				.flat(),
 		]
 			.filter(Boolean)
 			.join(" ")
@@ -73,7 +95,14 @@ function DemoHome({
 }) {
 	const [movieNight, setMovieNight] = useState(false);
 	const [notice, setNotice] = useState("");
+	const [home, setHome] = useState(sampleHome);
+	const onState = useCallback(
+		(id: SampleId, state: SampleHome[SampleId]) =>
+			setHome((current) => ({ ...current, [id]: state })),
+		[],
+	);
 	const scene = demoScene(movieNight);
+	const values = sampleValues(home);
 	const widgets: WidgetDefinition[] = [
 		{
 			id: "demo-scene",
@@ -89,7 +118,9 @@ function DemoHome({
 						<span className="hub-status warn">Simulated</span>
 					</div>
 					<h3>{scene.name}</h3>
-					<p className="hub-caption">{scene.summary}</p>
+					<p className="hub-caption">
+						Lamps {values.lamps} · Shades {values.shades.toLowerCase()}
+					</p>
 				</section>
 			),
 		},
@@ -108,15 +139,15 @@ function DemoHome({
 							<dl className="hub-fields mt-0">
 								<div>
 									<dt>Lamps</dt>
-									<dd>{scene.lamps}</dd>
+									<dd>{values.lamps}</dd>
 								</div>
 								<div>
 									<dt>Shades</dt>
-									<dd>{scene.shades}</dd>
+									<dd>{values.shades}</dd>
 								</div>
 								<div>
 									<dt>Thermostat</dt>
-									<dd>71°F</dd>
+									<dd>{values.thermostat}</dd>
 								</div>
 							</dl>
 						</div>
@@ -124,7 +155,8 @@ function DemoHome({
 					<Button
 						className="h-12 w-full"
 						onClick={() => {
-							setMovieNight((current) => !current);
+							setMovieNight(!movieNight);
+							setHome((current) => applySampleScene(current, !movieNight));
 							setNotice(
 								movieNight
 									? "Simulated Evening scene restored. No devices were contacted."
@@ -167,10 +199,13 @@ function DemoHome({
 			),
 		});
 	}
+	widgets.push(
+		...sampleWidgets(home, overviewPins ? "pinned" : "smart", onState),
+	);
 	if (overviewPins) {
 		return (
 			<WidgetGrid
-				screen="smart"
+				screen="pinned"
 				label="Pinned Smart Home widgets"
 				definitions={widgets}
 				pinnedOnly
@@ -232,7 +267,7 @@ function groupReadings(items: ReadingItem[], allItems: ReadingItem[]) {
 	const groups: HomeGroup[] = [
 		{ id: "lights", title: "Lights", items: [] },
 		{ id: "scenes", title: "Scenes", items: [] },
-		{ id: "other", title: "Other entities", items: [] },
+		{ id: "other", title: "Other devices", items: [] },
 	];
 	for (const item of remaining) {
 		const group =
@@ -246,11 +281,17 @@ function groupReadings(items: ReadingItem[], allItems: ReadingItem[]) {
 	return [...roomGroups, ...groups.filter((group) => group.items.length > 0)];
 }
 
+/** Readings saved by earlier versions count "entities". */
+const inDevices = (text: string) =>
+	text.replace(/\b(\d+) entit(?:y|ies)\b/g, (_, count: string) =>
+		count === "1" ? "1 device" : `${count} devices`,
+	);
+
 function readingFields(provider: Provider, item: ReadingItem): Fields {
 	return [
 		["Source", provider.name],
 		["Kind", item.kind],
-		["Status", item.status],
+		["Status", inDevices(item.status)],
 		["Details", item.detail],
 		["Progress", item.progress === undefined ? undefined : `${item.progress}%`],
 		["Checked", provider.reading?.checkedAt],
@@ -283,7 +324,6 @@ type SmartHomeProps = {
 
 function SmartHomeContent({
 	providers,
-	sample,
 	inspect,
 	manage,
 	onMedia,
@@ -291,9 +331,13 @@ function SmartHomeContent({
 	failed = false,
 	scenes,
 	overviewPins = false,
-}: SmartHomeProps) {
+}: Omit<SmartHomeProps, "sample">) {
 	const [query, setQuery] = useState("");
 	const filterId = useId();
+	const layout = useOptionalWidgetLayout();
+	if (!layout) throw new Error("Smart Home requires a WidgetLayoutProvider");
+	const saved = useSelector(layout.store, (state) => state);
+	const [showAll, setShowAll] = useState(false);
 	const homeProviders = useMemo(
 		() => providers.filter((provider) => provider.driver === "home-assistant"),
 		[providers],
@@ -313,9 +357,7 @@ function SmartHomeContent({
 			];
 		});
 	}, [homeProviders, query]);
-	const activeStreams = sample ? [] : collectStreams(providers).streams;
-
-	if (sample) return <DemoHome onMedia={onMedia} overviewPins={overviewPins} />;
+	const activeStreams = collectStreams(providers).streams;
 
 	const widgets: WidgetDefinition[] = [];
 	if (
@@ -347,7 +389,7 @@ function SmartHomeContent({
 					<h3 className="hub-heading">No Home Assistant connection</h3>
 					<p className="hub-caption mt-2">
 						Pair a read-only Home Assistant connection and run Check to see
-						confirmed entity readings.
+						confirmed device readings.
 					</p>
 				</section>
 			),
@@ -424,7 +466,7 @@ function SmartHomeContent({
 							type="search"
 							value={query}
 							onChange={(event) => setQuery(event.target.value)}
-							placeholder="Filter lights, rooms, scenes and entities"
+							placeholder="Filter lights, rooms, scenes and devices"
 							className="h-11 pl-9"
 						/>
 					</label>
@@ -453,9 +495,59 @@ function SmartHomeContent({
 				),
 			});
 		}
-		for (const { provider, items } of visible) {
+		for (const provider of homeProviders) {
+			// What the filter leaves out is folded: it keeps its place in the saved order.
+			const found = visible.find((match) => match.provider === provider);
+			const items = found?.items ?? [];
+			const all = provider.reading?.items ?? [];
+			const matches = new Set(
+				items.map((item) => deviceWidgetId(provider.id, item.id)),
+			);
+			const details = (item: ReadingItem) =>
+				inspect(item.name, readingFields(provider, item));
+			const devices = deviceWidgets(
+				provider,
+				groupReadings(all, all).flatMap((group) => group.items),
+				overviewPins ? "pinned" : "smart",
+				details,
+				homeProviders.length > 1,
+			);
+			widgets.push(
+				...devices.widgets.map((widget) => ({
+					...widget,
+					folded: !matches.has(widget.id),
+				})),
+			);
+			if (overviewPins)
+				widgets.push(
+					...missingDeviceWidgets(
+						provider,
+						saved.pinned,
+						devices.widgets,
+						inspect,
+						homeProviders.length > 1,
+					),
+				);
+			// A pinned connection stands alone on Overview, so there it lists everything.
+			const rows = overviewPins
+				? items
+				: devices.rows.filter((item) => items.includes(item));
+			const groups = groupReadings(rows, all).filter(
+				(group) => group.items.length > 0,
+			);
+			const cardsIn = (area: string | undefined) =>
+				overviewPins || area === undefined
+					? 0
+					: items.filter(
+							(item) =>
+								item.kind !== "room" &&
+								item.labels?.area === area &&
+								!rows.includes(item),
+						).length;
 			widgets.push({
 				id: `smart-provider:${provider.id}`,
+				owns: widgetPrefix(provider.id),
+				folded: !found,
 				title: provider.name,
 				defaultSize: 4,
 				pinnable: true,
@@ -497,7 +589,7 @@ function SmartHomeContent({
 							</div>
 						) : items.length === 0 ? (
 							<p className="hub-caption">
-								No entity readings were returned in the latest check.
+								No device readings were returned in the latest check.
 							</p>
 						) : (
 							<>
@@ -507,21 +599,33 @@ function SmartHomeContent({
 										: "People, device trackers and presence states are never saved."}
 									{provider.homeStates !== true &&
 										" What devices are doing is not saved for this connection."}
-									{!provider.reading.items.some(
-										(item) => item.kind === "room",
-									) &&
-										(provider.homeRooms === true
-											? " Home Assistant returned no rooms."
-											: " Rooms are off for this connection.")}
+									{all.some((item) => item.id === homeRoomsMissingId)
+										? " Rooms are missing: Home Assistant refused the request for them."
+										: !all.some((item) => item.kind === "room") &&
+											(provider.homeRooms === true
+												? " Home Assistant returned no rooms."
+												: " Rooms are off for this connection.")}
 								</p>
-								<div className="smart-reading-groups">
-									{groupReadings(items, provider.reading.items).map((group) => (
+								{groups.length === 0 && (
+									<p className="hub-caption">
+										{items.some((item) => item.kind !== "room")
+											? "Every device found here has a card of its own."
+											: "No device was found here."}
+									</p>
+								)}
+								<div className="smart-reading-groups empty:hidden">
+									{groups.map((group) => (
 										<section key={group.id} aria-label={group.title}>
 											{group.room ? (
 												<div className="smart-room-heading">
 													<h4>{group.title}</h4>
 													<span className="hub-caption">
-														{[group.room.status, group.room.detail]
+														{[
+															inDevices(group.room.status),
+															group.room.detail,
+															cardsIn(group.room.labels?.area) > 0 &&
+																`${cardsIn(group.room.labels?.area)} shown as cards`,
+														]
 															.filter(Boolean)
 															.join(" · ")}
 													</span>
@@ -531,27 +635,14 @@ function SmartHomeContent({
 											)}
 											<div className="divide-y">
 												{group.items.map((item) => (
-													<button
-														type="button"
-														className="hub-row min-h-14 w-full justify-between gap-3 py-3"
+													<ReadingRow
 														key={item.id}
-														aria-label={`Inspect ${item.name} reading`}
-														onClick={() =>
-															inspect(item.name, readingFields(provider, item))
-														}
-													>
-														<span className="min-w-0 text-left">
-															<strong className="block">{item.name}</strong>
-															<span className="hub-caption block">
-																{[item.status, item.detail]
-																	.filter(Boolean)
-																	.join(" · ")}
-															</span>
-														</span>
-														<span className="hub-caption shrink-0">
-															Details
-														</span>
-													</button>
+														name={item.name}
+														text={[inDevices(item.status), item.detail]
+															.filter(Boolean)
+															.join(" · ")}
+														onDetails={() => details(item)}
+													/>
 												))}
 											</div>
 										</section>
@@ -568,13 +659,17 @@ function SmartHomeContent({
 	if (overviewPins) {
 		return (
 			<WidgetGrid
-				screen="smart"
+				screen="pinned"
 				label="Pinned Smart Home widgets"
 				definitions={widgets}
 				pinnedOnly
 			/>
 		);
 	}
+	const { order, hidden } = resolveWidgetScreen(saved, "smart", widgets);
+	const devices = foldDevices(widgets, order, hidden);
+	// A card moved behind the fold would seem to vanish.
+	const more = !showAll && !layout.editing && devices.total > devices.shown;
 	return (
 		<section className="smart-home" aria-labelledby="smart-home-title">
 			<header className="flex flex-wrap items-start justify-between gap-3">
@@ -600,19 +695,38 @@ function SmartHomeContent({
 			<WidgetGrid
 				screen="smart"
 				label="Smart Home widgets"
-				definitions={widgets}
+				definitions={more ? devices.widgets : widgets}
 			/>
+			{more && (
+				<div className="flex flex-wrap items-center gap-3">
+					<p className="hub-caption">
+						{devices.shown} of {devices.total} device cards shown
+					</p>
+					<Button
+						variant="outline"
+						className="h-11"
+						onClick={() => setShowAll(true)}
+					>
+						Show all
+					</Button>
+				</div>
+			)}
 		</section>
 	);
 }
 
 /** Home Assistant readings, scenes for administrators, and a clearly isolated interactive demo. */
-export function SmartHome(props: SmartHomeProps) {
+export function SmartHome({ sample, ...props }: SmartHomeProps) {
 	const layout = useOptionalWidgetLayout();
-	if (layout) return <SmartHomeContent {...props} />;
+	const home = sample ? (
+		<DemoHome onMedia={props.onMedia} overviewPins={props.overviewPins} />
+	) : (
+		<SmartHomeContent {...props} />
+	);
+	if (layout) return home;
 	return (
 		<WidgetLayoutProvider userScope={props.userId ?? "sample"}>
-			<SmartHomeContent {...props} />
+			{home}
 		</WidgetLayoutProvider>
 	);
 }

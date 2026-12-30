@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import {
+	homeRoomsMissingId,
+	type Provider,
+	type ReadingItem,
+} from "#/lib/adapters/providers";
 import { moreStatus } from "./more-status";
 
 const now = Date.parse("2026-01-02T03:05:00Z");
@@ -48,4 +52,6 @@ it("names the rooms Home Assistant lists, and nothing when it lists none", () =>
 			.smart;
 	expect(smart([room("a"), room("b")])).toBe("Home Assistant · 2 rooms listed");
 	expect(smart([])).toBeUndefined();
+	// A line that says the rooms are missing is no room.
+	expect(smart([room(homeRoomsMissingId)])).toBeUndefined();
 });

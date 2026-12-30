@@ -36,12 +36,17 @@ import { HeaderAction, PageActions } from "./page-header";
 import {
 	defaultWidgetLayout,
 	edgeScrollStep,
+	hideWidget,
 	moveWidget,
 	nearestWidgetHeight,
 	placeWidget,
 	readWidgetLayout,
 	resolveWidgetScreen,
 	responsiveWidgetSpans,
+	restoreWidget,
+	savedOrder,
+	screenLayout,
+	undoReset,
 	type WidgetHeight,
 	type WidgetLayout,
 	type WidgetLayoutDefinition,
@@ -220,8 +225,10 @@ function WidgetBox({
 		compact: 0,
 		regular: 0,
 	});
+	// Only the two short sizes can cut. Each measurement lays out the page anew.
+	const short = height === 1 || height === 2;
 	const measure = useCallback(() => {
-		if (!box.current) return;
+		if (!box.current || !short) return;
 		const { content, heights } = measureWidget(box.current);
 		setMeasured((last) =>
 			last.content === content &&
@@ -230,7 +237,7 @@ function WidgetBox({
 				? last
 				: { content, compact: heights[1], regular: heights[2] },
 		);
-	}, []);
+	}, [short]);
 	// A warning can appear without a change of size, so every render measures.
 	useLayoutEffect(measure);
 	useEffect(() => {
@@ -439,8 +446,8 @@ export function WidgetGrid({
 		const definition = resolved.byId.get(id);
 		return definition ? [{ ...definition, size: resolved.sizes[id] }] : [];
 	});
-	const visible = ordered.filter(({ id }) =>
-		pinnedOnly ? pinned.has(id) : !hidden.has(id),
+	const visible = ordered.filter(({ id, folded }) =>
+		pinnedOnly ? pinned.has(id) : !hidden.has(id) && !folded,
 	);
 
 	if (pinnedOnly && visible.length === 0) return null;
@@ -453,7 +460,7 @@ export function WidgetGrid({
 			...current,
 			screens: {
 				...current.screens,
-				[screen]: change(current.screens[screen]),
+				[screen]: change(screenLayout(current, screen)),
 			},
 		}));
 		setNotice(message);
@@ -466,7 +473,10 @@ export function WidgetGrid({
 		changeScreen(
 			(current) => ({
 				...current,
-				order: moveWidget(resolved.order, visibleIds, id, direction),
+				order: savedOrder(
+					moveWidget(resolved.fullOrder, visibleIds, id, direction),
+					definitions,
+				),
 			}),
 			`${title} moved ${direction < 0 ? "earlier" : "later"}.`,
 		);
@@ -629,7 +639,9 @@ export function WidgetGrid({
 		if (!card || !grid) return;
 		const rect = card.getBoundingClientRect();
 		const gridRect = grid.getBoundingClientRect();
-		const columns = window.innerWidth >= 1024 ? 4 : 2;
+		// Beside an open Ask a wide screen has two columns as well.
+		const columns =
+			getComputedStyle(grid).gridTemplateColumns.split(" ").length > 2 ? 4 : 2;
 		const gap = 20;
 		gesture.current = {
 			id,
@@ -756,11 +768,9 @@ export function WidgetGrid({
 			changeScreen(
 				(current) => ({
 					...current,
-					order: placeWidget(
-						resolved.order,
-						active.id,
-						target.id,
-						target.after,
+					order: savedOrder(
+						placeWidget(resolved.fullOrder, active.id, target.id, target.after),
+						definitions,
 					),
 				}),
 				`${title} placed ${target.after ? "after" : "before"} ${resolved.byId.get(target.id)?.title ?? "target"}.`,
@@ -820,7 +830,7 @@ export function WidgetGrid({
 						type="button"
 						className="widget-layout-edit"
 						onClick={() => {
-							setUndoScreen(layout.screens[screen]);
+							setUndoScreen(screenLayout(layout, screen));
 							changeScreen(
 								() => ({ order: [], sizes: {}, hidden: [] }),
 								`${label} reset to defaults. Pins and the other page are unchanged.`,
@@ -837,7 +847,13 @@ export function WidgetGrid({
 								const previous = undoScreen;
 								update((current) => ({
 									...current,
-									screens: { ...current.screens, [screen]: previous },
+									screens: {
+										...current.screens,
+										[screen]: undoReset(
+											previous,
+											screenLayout(current, screen),
+										),
+									},
 								}));
 								setUndoScreen(null);
 								setNotice(`${label} reset undone.`);
@@ -1036,15 +1052,8 @@ export function WidgetGrid({
 															aria-label={`Hide ${widget.title}`}
 															onClick={() =>
 																changeScreen(
-																	(current) => ({
-																		...current,
-																		hidden: [
-																			...new Set([
-																				...current.hidden,
-																				widget.id,
-																			]),
-																		],
-																	}),
+																	(current) =>
+																		hideWidget(current, widget.id, definitions),
 																	`${widget.title} hidden.`,
 																)
 															}
@@ -1117,12 +1126,8 @@ export function WidgetGrid({
 								aria-label={`Restore ${resolved.byId.get(id)?.title ?? id}`}
 								onClick={() =>
 									changeScreen(
-										(current) => ({
-											...current,
-											hidden: current.hidden.filter(
-												(hiddenId) => hiddenId !== id,
-											),
-										}),
+										(current) =>
+											restoreWidget(current, resolved.byId.get(id) ?? { id }),
 										`${resolved.byId.get(id)?.title ?? id} restored.`,
 									)
 								}

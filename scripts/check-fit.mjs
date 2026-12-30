@@ -141,7 +141,21 @@ const home = (nas) => {
 				...["Living room ceiling lamp above the dining table", "Desk", "Hallway"].map((name, index) => item("home-assistant:entity:light.l" + index, "device", name, index % 2 ? "off" : "on", { detail: "light", labels: { room: "Living room and kitchen" } })),
 				item("home-assistant:entity:sensor.t", "device", "Temperature in the server closet", "23.4 °C", { detail: "sensor", labels: { room: "Server closet" } }),
 				item("home-assistant:scene:1", "scene", "Movie night with dimmed lights", "available"),
-				item("home-assistant:room:1", "room", "Living room and kitchen", "3 devices"),
+				item("home-assistant:room:1", "room", "Living room and kitchen", "3 devices", { labels: { area: "living" } }),
+				item("home-assistant:entity:vacuum.robot", "service", "Vacuum cleaner on the first floor", "Vacuum", { detail: "Returning", labels: { domain: "vacuum", area: "living" } }),
+				// These have a card of their own.
+				...[
+					["light.table", "Ceiling lamp above the dining table", "Light", "80%", { color: "#88c9ff" }],
+					["light.hall", "Hall", "Light", "On", { without: "dimmer, color" }],
+					["climate.living", "Thermostat in the living room", "Climate", "21.5°", { mode: "Heat", measured: "21.5°", wanted: "20°", range: "7° to 35°", without: "fan" }],
+					["climate.pump", "Heat pump", "Climate", "22.5°", { mode: "Heat cool", measured: "22.5°", wanted: "20.5° to 24.5°", range: "7° to 35°" }],
+					["lock.front", "Front door", "Lock", "Locked"],
+					["lock.back", "Back door to the garden", "Lock", "Not reachable"],
+					["fan.bedroom", "Fan", "Fan", "On", { speed: "67%", direction: "Reverse" }],
+					["cover.blind", "Blind", "Cover", "Closed"],
+					["switch.pump", "Garden pump", "Switch", "On"],
+					["light.attic", "Attic", "Light"],
+				].map(([id, name, status, detail, facts]) => item("home-assistant:entity:" + id, "service", name, status, { detail, labels: { domain: id.split(".")[0], area: "living", ...facts } })),
 			]),
 			homeStates: true,
 			homeRooms: true,
@@ -433,7 +447,7 @@ async function run(browser, engine, width, role) {
 		for (const id of role === "admin-no-nas" ? ["overview", "devices"] : pages) {
 			await goTo(id === "devices/server" && role === "sample" ? "devices/nas" : id);
 			await look(id, "body", role === "admin" ? expected[id] : undefined);
-			if (engine === "chromium" && (id === "overview" || (role === "admin" && [402, 820, 1280].includes(width)))) await page.screenshot({ path: path.join(shots, tag + "-" + id.replace("/", "-") + ".png"), fullPage: true });
+			if (engine === "chromium" && (id === "overview" || (role === "admin" && [402, 820, 1024, 1280].includes(width)))) await page.screenshot({ path: path.join(shots, tag + "-" + id.replace("/", "-") + ".png"), fullPage: true });
 			await page.locator("main details:not([open])").evaluateAll((nodes) => { for (const node of nodes) node.open = true; });
 			await look(id + " opened");
 		}

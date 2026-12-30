@@ -285,7 +285,7 @@ async function main() {
 			assert.equal(metadata.issuer, `${baseUrl}/api/auth`);
 			assert.equal(metadata.backchannel_logout_supported, false);
 			assert.equal(metadata.backchannel_logout_session_supported, false);
-			assert.deepEqual(metadata.scopes_supported, ["openid", "profile", "email", "offline_access"]);
+			assert.deepEqual(metadata.scopes_supported, ["openid", "profile", "email", "offline_access", "ancharr:read", "ancharr:mcp:read", "ancharr:mcp:propose"]);
 			const head = await fetch(url, { method: "HEAD" });
 			assert.equal(head.status, 200, `HEAD ${url}`);
 		}

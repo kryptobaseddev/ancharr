@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
 import type { ProviderReader } from "./provider-fetch.server";
+import type { ReadingItem } from "./providers";
 
 const TEST_MASTER_KEY = "0123456789abcdef".repeat(4);
 
@@ -711,6 +712,41 @@ it("keeps the backup dates a service reports, and an unusable one as not known",
 	);
 	const none = await pollProvider(provider.id, { readMedia: async () => [] });
 	expect(none.reading).not.toHaveProperty("backups");
+});
+
+it("says in a connection's status when Home Assistant would not give the rooms", async () => {
+	await setup();
+	const { saveProvider, pollProvider } = await import("./registry.server");
+	const { provider } = saveProvider({
+		action: "save",
+		driver: "home-assistant",
+		name: "Home",
+		baseUrl: "http://192.168.1.41:8123",
+		token: "synthetic-home-token",
+		homeRooms: true,
+	});
+	const lamp: ReadingItem = {
+		id: "home-assistant:entity:light.lamp",
+		name: "Lamp",
+		kind: "service",
+		status: "Light",
+	};
+	const poll = async (items: ReadingItem[]) =>
+		(await pollProvider(provider.id, { readMedia: async () => items })).reading
+			.detail;
+	expect(await poll([lamp])).toBe("1 item reported.");
+	expect(
+		await poll([
+			lamp,
+			{
+				id: "home-assistant:rooms-missing",
+				name: "Rooms",
+				kind: "room",
+				status: "Not read",
+				detail: "Rooms are missing.",
+			},
+		]),
+	).toBe("2 items reported. Rooms are missing.");
 });
 
 it("shortens a long warning or name instead of dropping it, and hides the key first", async () => {

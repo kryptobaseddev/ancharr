@@ -29,8 +29,8 @@ importers:
         specifier: file:vendor/cleocode-akb-core-0.8.1.tgz
         version: file:vendor/cleocode-akb-core-0.8.1.tgz(pg@8.23.1)
       '@kryptobaseddev/relay-ui':
-        specifier: file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz
-        version: file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: file:vendor/kryptobaseddev-relay-ui-1.4.0.tgz
+        version: file:vendor/kryptobaseddev-relay-ui-1.4.0.tgz(better-auth@1.7.31(@opentelemetry/api@1.10.0)(@tanstack/react-start@1.170.3(@types/react@19.3.4)(esbuild@0.28.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rolldown@1.5.1)(supports-color@10.2.2)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.10)(pg@8.23.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.21)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@modelcontextprotocol/sdk':
         specifier: ^1.27.1
         version: 1.32.3(@cfworker/json-schema@4.1.9)(supports-color@10.2.2)(zod@4.6.7)
@@ -924,12 +924,16 @@ packages:
     peerDependencies:
       solid-js: ^1.9.8
 
-  '@kryptobaseddev/relay-ui@file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz':
-    resolution: {integrity: sha512-7+HJYkgRTzfns4xJ2U1vPdxP7tFYAJXD5R7/C1WvopYvwRlY4B2xke4T7FL79G187OeWzLrib/Uj+i5uTX+ubQ==, tarball: file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz}
-    version: 1.2.1
+  '@kryptobaseddev/relay-ui@file:vendor/kryptobaseddev-relay-ui-1.4.0.tgz':
+    resolution: {integrity: sha512-Pq3QvgIoeIfsq5J3Z33UfX5K2ui1HClOQqv/1nYtDAeK9kuqRigjr+XCBXY2cWCvIBDrZBQryvX7joZ6ZTscTg==, tarball: file:vendor/kryptobaseddev-relay-ui-1.4.0.tgz}
+    version: 1.4.0
     peerDependencies:
+      better-auth: ^1.7.31
       react: ^19.0.0
       react-dom: ^19.0.0
+    peerDependenciesMeta:
+      better-auth:
+        optional: true
 
   '@levischuck/tiny-cbor@0.2.13':
     resolution: {integrity: sha512-cGi6gJbe8/gC11KLNeBSUlq6jyuPTO4xQWka+8xn3m3JROdW062nu/x156z/7N4TnhMMBKSNOOpNw7++prLr5Q==}
@@ -5556,10 +5560,12 @@ snapshots:
       '@solid-primitives/utils': 6.4.3(solid-js@1.9.21)
       solid-js: 1.9.21
 
-  '@kryptobaseddev/relay-ui@file:vendor/kryptobaseddev-relay-ui-1.2.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@kryptobaseddev/relay-ui@file:vendor/kryptobaseddev-relay-ui-1.4.0.tgz(better-auth@1.7.31(@opentelemetry/api@1.10.0)(@tanstack/react-start@1.170.3(@types/react@19.3.4)(esbuild@0.28.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rolldown@1.5.1)(supports-color@10.2.2)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.10)(pg@8.23.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.21)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+    optionalDependencies:
+      better-auth: 1.7.31(@opentelemetry/api@1.10.0)(@tanstack/react-start@1.170.3(@types/react@19.3.4)(esbuild@0.28.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rolldown@1.5.1)(supports-color@10.2.2)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.10)(pg@8.23.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.21)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1)))
 
   '@levischuck/tiny-cbor@0.2.13': {}
 

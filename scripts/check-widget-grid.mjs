@@ -57,6 +57,8 @@ const order = (page) =>
 	page
 		.locator('section[aria-label="Smart Home widgets"] [data-widget-id]')
 		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-widget-id")));
+// The Relay cards of the sample come after the widgets this check moves.
+const relayCards = ["demo-lamps", "demo-shades", "demo-thermostat"];
 const heightNames = [undefined, "compact", "regular", "expanded"];
 // The height a widget takes up in the page, without its edit bar.
 const layoutHeight = (widget) =>
@@ -199,7 +201,7 @@ async function run(browser, engine, width, input) {
 		record(
 			`${tag} drag keeps DOM stable and marks target`,
 			JSON.stringify(await order(page)) ===
-				JSON.stringify(["demo-scene", "demo-controls", "demo-media"]) &&
+				JSON.stringify(["demo-scene", "demo-controls", "demo-media", ...relayCards]) &&
 				(await target.getAttribute("data-drop-position")) === "before",
 		);
 		await up(to.x, to.y);
@@ -207,7 +209,7 @@ async function run(browser, engine, width, input) {
 		record(
 			`${tag} pointer-up drops at target`,
 			JSON.stringify(await order(page)) ===
-				JSON.stringify(["demo-controls", "demo-scene", "demo-media"]),
+				JSON.stringify(["demo-controls", "demo-scene", "demo-media", ...relayCards]),
 			JSON.stringify(await order(page)),
 		);
 
@@ -358,7 +360,7 @@ async function run(browser, engine, width, input) {
 		record(
 			`${tag} reload restores placement and size`,
 			JSON.stringify(await order(page)) ===
-				JSON.stringify(["demo-controls", "demo-scene", "demo-media"]) && restoredSize,
+				JSON.stringify(["demo-controls", "demo-scene", "demo-media", ...relayCards]) && restoredSize,
 		);
 		await edit("Smart Home widgets");
 		const moveScene = page.locator('[data-drag-handle="demo-scene"]');
@@ -367,7 +369,7 @@ async function run(browser, engine, width, input) {
 		record(
 			`${tag} keyboard move remains available`,
 			JSON.stringify(await order(page)) ===
-				JSON.stringify(["demo-controls", "demo-media", "demo-scene"]),
+				JSON.stringify(["demo-controls", "demo-media", "demo-scene", ...relayCards]),
 		);
 
 		const scene = page.locator('section[aria-label="Smart Home widgets"] [data-widget-id="demo-scene"]');
@@ -410,7 +412,7 @@ async function run(browser, engine, width, input) {
 			JSON.stringify(afterReset.screens.overview) === JSON.stringify(beforeReset.screens.overview) &&
 				JSON.stringify(afterReset.pinned) === JSON.stringify(["demo-scene"]) &&
 				JSON.stringify(await order(page)) ===
-					JSON.stringify(["demo-scene", "demo-controls", "demo-media"]),
+					JSON.stringify(["demo-scene", "demo-controls", "demo-media", ...relayCards]),
 		);
 		await activate(smartGrid.getByRole("button", { name: "Undo reset", exact: true }));
 		const afterUndo = await layout(page);
@@ -423,7 +425,7 @@ async function run(browser, engine, width, input) {
 		record(
 			`${tag} undo restores custom layout`,
 			JSON.stringify(afterUndo.screens.smart.order) ===
-				JSON.stringify(["demo-controls", "demo-media", "demo-scene"]) &&
+				JSON.stringify(["demo-controls", "demo-media", "demo-scene", ...relayCards]) &&
 				undoSize && JSON.stringify(afterUndo.pinned) === JSON.stringify(["demo-scene"]),
 			JSON.stringify(afterUndo),
 		);

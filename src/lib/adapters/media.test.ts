@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { readMedia } from "./media.server";
 import { createProviderRequest } from "./provider-fetch.server";
-import type { BackupReading, Driver } from "./providers";
+import {
+	type BackupReading,
+	type Driver,
+	homeRoomsMissingId,
+} from "./providers";
 
 type Call = { path: string; options?: RequestInit };
 
@@ -1013,7 +1017,8 @@ it("reads named Home Assistant rooms without states, people or presence", async 
 		},
 	});
 	const template = JSON.parse(String(calls[0].options?.body)).template;
-	expect(template).toContain("{% if false %}");
+	expect(template).toContain('{% if false or entity.state == "unavailable" %}');
+	expect(template).not.toMatch(/brightness|temperature|color|percentage/);
 	expect(template).toContain("length < 200");
 	expect(template).not.toMatch(/person|device_tracker|presence/);
 	expect(items).toEqual([
@@ -1021,7 +1026,7 @@ it("reads named Home Assistant rooms without states, people or presence", async 
 			id: "home-assistant:room:living",
 			name: "Living room",
 			kind: "room",
-			status: "1 entity",
+			status: "1 device",
 			labels: { area: "living" },
 		},
 		{
@@ -1215,7 +1220,30 @@ it("lists devices without rooms when Home Assistant refuses the template itself"
 			return homeStateList;
 		},
 	);
-	expect(items.map(({ name }) => name)).toEqual(["Lamp", "Fan", "Movie"]);
+	expect(items.map(({ name }) => name)).toEqual([
+		"Lamp",
+		"Fan",
+		"Movie",
+		"Rooms",
+	]);
+	// Nobody has to guess why the rooms are gone.
+	expect(items.at(-1)).toMatchObject({
+		id: homeRoomsMissingId,
+		status: "Not read",
+		detail: expect.stringContaining("refused"),
+	});
+});
+
+it("asks for an attribute only where it has a value", async () => {
+	const { calls } = await read(
+		"home-assistant",
+		new Map([["/api/template", { total: 0, entities: [] }]]),
+		{ homeStates: true, homeRooms: true },
+	);
+	const { template } = JSON.parse(String(calls[0].options?.body));
+	expect(template).toContain("entity.attributes.get(name) is not none");
+	expect(template).toContain('"color_mode"');
+	expect(template).not.toMatch(/=entity\.attributes\.get/);
 });
 
 it("keeps every member of a long scene, so a lock in it is never hidden", async () => {
@@ -1280,12 +1308,12 @@ it("shows only selected state attributes when an administrator opts in", async (
 		]),
 		{ homeStates: true, homeRooms: true },
 	);
-	expect(JSON.parse(String(calls[0].options?.body)).template).toContain(
-		"{% if true %}",
-	);
+	const { template } = JSON.parse(String(calls[0].options?.body));
+	expect(template).toContain('{% if true or entity.state == "unavailable" %}');
+	expect(template).toContain('"brightness"');
 	expect(items[0]).toMatchObject({
 		name: "Living room",
-		status: "3 entities",
+		status: "3 devices",
 		detail: "2 active",
 	});
 	expect(items.map((item) => item.detail)).toEqual([
@@ -1295,6 +1323,142 @@ it("shows only selected state attributes when an administrator opts in", async (
 		"71°",
 	]);
 	expect(JSON.stringify(items)).not.toContain("private");
+});
+
+it("saves a thermostat's own values and what a device says it lacks, from the one request", async () => {
+	const states = [
+		[
+			"climate.hall",
+			"heat",
+			{
+				current_temperature: 21.5,
+				temperature: 20,
+				min_temp: 7,
+				max_temp: 35,
+				supported_features: 1,
+			},
+		],
+		[
+			"climate.loft",
+			"heat_cool",
+			{
+				current_temperature: 22,
+				temperature: null,
+				target_temp_low: 20,
+				target_temp_high: 24,
+				min_temp: 7,
+				max_temp: 35,
+				supported_features: 10,
+			},
+		],
+		[
+			"climate.gone",
+			"unavailable",
+			{ min_temp: 7, max_temp: 35, supported_features: 0 },
+		],
+		["fan.simple", "on", { supported_features: 0 }],
+		["fan.full", "on", { supported_features: 5, percentage: 66.6 }],
+		["fan.still", "off", { supported_features: 5, percentage: 0 }],
+		["fan.wrong", "on", { supported_features: 5, percentage: 400 }],
+		["fan.back", "on", { supported_features: 5, direction: "reverse" }],
+		["fan.odd", "on", { supported_features: 5, direction: "up" }],
+		["fan.silent", "on", {}],
+		["light.plain", "on", { supported_color_modes: ["onoff"] }],
+		[
+			"light.white",
+			"on",
+			{ brightness: 255, supported_color_modes: ["color_temp"] },
+		],
+		["light.colour", "off", { supported_color_modes: ["color_temp", "xy"] }],
+		[
+			"light.blue",
+			"on",
+			{
+				rgb_color: [0, 9, 255],
+				color_mode: "xy",
+				supported_color_modes: ["xy"],
+			},
+		],
+		[
+			"light.white_now",
+			"on",
+			{
+				rgb_color: [255, 200, 120],
+				color_mode: "color_temp",
+				supported_color_modes: ["color_temp", "xy"],
+			},
+		],
+		[
+			"light.warm",
+			"on",
+			{
+				rgb_color: [255, 200, 120],
+				color_mode: "color_temp",
+				supported_color_modes: ["color_temp"],
+			},
+		],
+		[
+			"light.wrong",
+			"on",
+			{
+				rgb_color: [0, 9, 256],
+				color_mode: "xy",
+				supported_color_modes: ["xy"],
+			},
+		],
+		["light.silent", "on", {}],
+	].map(([entity_id, state, attributes]) => ({ entity_id, state, attributes }));
+	const labels = async (homeStates: boolean) => {
+		const { items, calls } = await read(
+			"home-assistant",
+			new Map([["/api/states", states]]),
+			{ homeStates },
+		);
+		expect(calls).toHaveLength(1);
+		return Object.fromEntries(
+			items.map(({ id, labels: { domain: _, ...rest } = {} }) => [
+				id.slice("home-assistant:entity:".length),
+				rest,
+			]),
+		);
+	};
+	expect(await labels(true)).toEqual({
+		"climate.hall": {
+			mode: "Heat",
+			measured: "21.5°",
+			wanted: "20°",
+			range: "7° to 35°",
+			without: "fan",
+		},
+		"climate.loft": {
+			mode: "Heat cool",
+			measured: "22°",
+			wanted: "20° to 24°",
+			range: "7° to 35°",
+		},
+		"climate.gone": {},
+		"fan.simple": { without: "speed, direction" },
+		"fan.full": { speed: "67%" },
+		"fan.still": {},
+		"fan.wrong": {},
+		"fan.back": { direction: "Reverse" },
+		"fan.odd": {},
+		"fan.silent": {},
+		"light.plain": { without: "dimmer, color" },
+		"light.white": { without: "color" },
+		"light.colour": {},
+		"light.blue": { color: "#0009ff" },
+		"light.warm": { without: "color" },
+		"light.white_now": { light: "White" },
+		"light.wrong": {},
+		"light.silent": {},
+	});
+	// Without permission to save states nothing of this is kept.
+	expect(
+		Object.values(await labels(false)).every(
+			(kept) => Object.keys(kept ?? {}).length === 0,
+		),
+	).toBe(true);
 });
 
 it("bounds a home to 200 lines and says what was left out", async () => {
