@@ -1072,6 +1072,13 @@ const searchInput = (view: View) =>
 	);
 
 it("closes only the open dialog on browser Back, and opens it again on Forward", async () => {
+	// Each dialog loads when it is first opened. Loaded here, a slow computer cannot fail the test.
+	await Promise.all([
+		import("./add-device"),
+		import("./add-service"),
+		import("./notifications"),
+		import("./route-setup"),
+	]);
 	for (const [sample, at, opener, title] of [
 		[true, "#devices", "Add device", "Add device"],
 		[true, "#devices", "Search dashboard", "Search dashboard"],
