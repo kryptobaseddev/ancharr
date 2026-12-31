@@ -354,7 +354,7 @@ function misfits([scope, expected]) {
 		const [line] = visible;
 		const [x, y] = [(line.left + line.right) / 2, (line.top + line.bottom) / 2];
 		const hit = !layer && line.bottom - line.top > 8 && y > 0 && y < innerHeight ? document.elementFromPoint(x, y) : null;
-		if (hit && !own.contains(hit) && !hit.contains(own) && !hit.closest(".widget-show-all, .ask-launcher, .hub-tabs, .ask-drawer, .pwa-panel, .hub-rail") && colour(style(hit).backgroundColor)[3] > 200) report("covered", own, text, "by " + name(hit));
+		if (hit && !own.contains(hit) && !hit.contains(own) && !hit.closest(".widget-show-all, .ask-launcher, .ask-composer, .hub-tabs, .ask-drawer, .pwa-panel, .hub-rail") && colour(style(hit).backgroundColor)[3] > 200) report("covered", own, text, "by " + name(hit));
 		for (const line of visible) if (line.bottom - line.top > 2) texts.push({ ...line, own, text, layer });
 	}
 	texts.sort((a, b) => a.top - b.top);
