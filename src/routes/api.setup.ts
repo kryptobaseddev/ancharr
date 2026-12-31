@@ -10,7 +10,7 @@ const handle = ({ request }: { request: Request }) => {
 		return handleProxyQuestion(request, getRequestIP());
 	return searchParams.has("wizard")
 		? handleWizard(request)
-		: handleSetup(request);
+		: handleSetup(request, getRequestIP({ xForwardedFor: false }));
 };
 
 export const Route = createFileRoute("/api/setup")({

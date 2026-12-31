@@ -381,11 +381,9 @@ async function run() {
 		email: "isolated-owner@example.test",
 		password: randomBytes(32).toString("hex"),
 	};
-	stage = "setup-code";
 	const owner = await request("/api/setup", {
 		...credentials,
 		name: "Isolated test owner",
-		setupCode: readFileSync("/data/.setup-code", "utf8").trim(),
 	});
 	stage = "setup-response";
 	assert(owner.status === 201 && (await owner.json()).user.role === "admin");

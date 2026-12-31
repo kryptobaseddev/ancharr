@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -9,7 +9,7 @@ import { sessionHeaders, stubAuth, testOrigin } from "#/lib/test-auth";
  * anonymous = no session, member = role "user", banned = disabled admin, admin = owner role.
  *
  * /api/setup   GET            anyone (reports needsSetup only)
- *              POST           configured HTTPS or direct localhost with one-time code (409 after enrollment)
+ *              POST           direct localhost or explicitly trusted HTTPS proxy (409 after enrollment)
  *              other          405
  * /api/setup?wizard, ?proxy   admin only, in wizard-request.test.ts and trusted-proxy.test.ts
  * /api/push    GET POST DELETE member or admin (401 anonymous, 403 banned or cross-site write)
@@ -75,10 +75,12 @@ it("setup: GET is public, POST enrolls once and ignores member or admin sessions
 				headers: {
 					"Content-Type": "application/json",
 					Origin: origin,
+					Host: new URL(origin).host,
 					...(cookie ? { Cookie: cookie } : {}),
 				},
 				body: body === undefined ? undefined : JSON.stringify(body),
 			}),
+			"127.0.0.1",
 		);
 	const users = () =>
 		(sqlite.prepare('SELECT COUNT(*) AS n FROM "user"').get() as { n: number })
@@ -102,7 +104,6 @@ it("setup: GET is public, POST enrolls once and ignores member or admin sessions
 		(
 			await setup("POST", {
 				...owner,
-				setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
 			})
 		).status,
 	).toBe(201);

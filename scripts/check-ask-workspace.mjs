@@ -27,13 +27,11 @@ const port = await new Promise((resolve, reject) => {
 const base = `http://localhost:${port}`;
 const temporary = mkdtempSync(path.join(root, ".output", "t352-browser-"));
 // A synthetic owner for the signed-in flow; it exists only in this run's throwaway database.
-const setupCode = randomBytes(18).toString("hex");
 const owner = {
 	name: "Synthetic T352 Owner",
 	email: "t352@synthetic.example",
 	password: `Synthetic-${randomBytes(12).toString("base64url")}-1a!`,
 };
-writeFileSync(path.join(temporary, ".setup-code"), setupCode, { mode: 0o600 });
 const server = spawn(process.execPath, [path.join(root, ".output/server/index.mjs")], {
 	cwd: temporary,
 	stdio: "ignore",
@@ -544,7 +542,7 @@ try {
 		const setup = await fetch(`${base}/api/setup`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", Origin: base },
-			body: JSON.stringify({ ...owner, setupCode }),
+			body: JSON.stringify(owner),
 		});
 		assert.equal(setup.status, 201, `synthetic account setup failed (${setup.status})`);
 		browser = await playwright.chromium.launch({ headless: true });

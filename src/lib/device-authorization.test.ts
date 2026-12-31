@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -139,13 +139,14 @@ async function openDevices({
 				headers: {
 					"Content-Type": "application/json",
 					Origin: origin,
+					Host: new URL(origin).host,
 					"Sec-Fetch-Site": "same-origin",
 				},
 				body: JSON.stringify({
 					...owner,
-					setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
 				}),
 			}),
+			"127.0.0.1",
 		);
 		expect(setup.status).toBe(201);
 	}

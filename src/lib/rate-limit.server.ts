@@ -343,6 +343,11 @@ function trusted(ip: string): boolean {
 	return trustedProxies.check(ip, isIP(ip) === 6 ? "ipv6" : "ipv4");
 }
 
+export function isTrustedProxyAddress(address: string | undefined): boolean {
+	const ip = plainAddress(address);
+	return ip !== undefined && trusted(ip);
+}
+
 /**
  * The client's address: the socket peer, or, when the peer is a trusted proxy, the nearest
  * forwarded hop that is not a trusted proxy. Proxies such as NPM append the peer they saw, so a
@@ -493,9 +498,9 @@ export async function guardAuthRequest(
 	return response;
 }
 
-/** Limits first-owner setup attempts, which carry the one-time setup code. */
-export function limitSetupRequest(): Response | null {
-	const wait = setup("setup");
+/** Limits first-owner attempts of each client that already passed the origin and locality checks. */
+export function limitSetupRequest(address: string): Response | null {
+	const wait = setup(counterKey(address));
 	return wait ? tooMany(wait, { error: waitMessage }) : null;
 }
 

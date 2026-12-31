@@ -5,7 +5,7 @@ import {
 	randomBytes,
 	sign as signData,
 } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveDpopAth, deriveDpopJkt } from "better-auth/oauth2";
@@ -177,6 +177,7 @@ function assertion(
 
 /** Headers on the server event, which replace the same ones of a route's response. */
 const serverEventHeaders = new Headers();
+let setupIpOptions: unknown;
 
 async function openProvider({
 	dynamic = false,
@@ -188,12 +189,23 @@ async function openProvider({
 	vi.resetModules();
 	// The routes read the socket peer from the server's request context, which tests do not have.
 	vi.doMock("@tanstack/react-start/server", () => ({
-		getRequestIP: () => "127.0.0.1",
+		getRequestIP: (options?: unknown) => {
+			setupIpOptions = options;
+			return "127.0.0.1";
+		},
 		getResponseHeader: () => undefined,
 		setResponseHeader: (name: string, value: string) =>
 			serverEventHeaders.set(name, value),
 	}));
 	const dir = mkdtempSync(join(tmpdir(), "ancharr-oauth-provider-"));
+	const remoteOrigin = new URL(origin).protocol === "https:";
+	const enrollmentProof = remoteOrigin ? randomBytes(32).toString("hex") : null;
+	if (enrollmentProof)
+		writeFileSync(
+			join(dir, ".lan-setup.sha256"),
+			createHash("sha256").update(enrollmentProof).digest("hex"),
+			{ mode: 0o600 },
+		);
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	vi.stubEnv("BETTER_AUTH_URL", origin);
@@ -214,6 +226,7 @@ async function openProvider({
 		"#/routes/api.admin.oauth-clients"
 	);
 	const { Route: AuthRoute } = await import("#/routes/api.auth.$");
+	const { Route: SetupRoute } = await import("#/routes/api.setup");
 	const { Route: AuthServerRoute } = await import(
 		"#/routes/[.]well-known.oauth-authorization-server.api.auth"
 	);
@@ -226,20 +239,27 @@ async function openProvider({
 		"#/routes/api.account.oauth-consents"
 	);
 
-	const setup = await mod.handleSetup(
+	const setup = await callRoute(
+		SetupRoute,
+		"POST",
 		new Request(`${mod.authOrigin}/api/setup`, {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
 				Origin: mod.authOrigin,
+				Host: new URL(mod.authOrigin).host,
 				"Sec-Fetch-Site": "same-origin",
+				...(enrollmentProof && {
+					"X-Forwarded-Proto": "https",
+					"X-Ancharr-Enrollment": enrollmentProof,
+				}),
 			},
 			body: JSON.stringify({
 				...owner,
-				setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
 			}),
 		}),
 	);
+	expect(setupIpOptions).toEqual({ xForwardedFor: false });
 	expect(setup.status).toBe(201);
 	const signIn = await mod.auth.handler(
 		new Request(`${mod.authOrigin}/api/auth/sign-in/email`, {

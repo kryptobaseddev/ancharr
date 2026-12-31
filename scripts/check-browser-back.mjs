@@ -89,11 +89,7 @@ async function open(browser, viewport, storageState) {
 /** The signed-in state of an owner whose password is never kept. */
 async function enroll(b) {
 	const { ctx, page } = await open(b, { width: 402, height: 874 });
-	const code = path.join(temporary, ".setup-code");
 	const account = {
-		...(existsSync(code) && {
-			setupCode: readFileSync(code, "utf8").trim(),
-		}),
 		name: "Test Owner",
 		email: "owner@example.test",
 		password: randomBytes(18).toString("base64url") + "aA1!",

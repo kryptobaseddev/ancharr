@@ -20,7 +20,7 @@ host=$(docker exec "$hub" node -e '
     console.log(u.hostname);
 ')
 [[ $host =~ ^[a-z0-9][a-z0-9.-]+\.[a-z0-9-]+$ ]]
-docker exec "$hub" sh -ec 'test -s /data/.setup-code && test ! -e /data/.lan-setup.sha256'
+docker exec "$hub" sh -ec 'test ! -e /data/.lan-setup.sha256'
 docker exec "$proxy" sh -ec '
     cd /data/nginx/custom
     grep -Fq "include /data/nginx/custom/http_top[.]conf;" /etc/nginx/nginx.conf

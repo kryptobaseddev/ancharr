@@ -23,7 +23,6 @@ import { Label } from "./ui/label";
 
 type Props = {
 	needsSetup: boolean;
-	localSetup?: boolean;
 	onSample: () => void;
 	onSetupComplete: () => void;
 	onComplete?: () => void;
@@ -35,13 +34,6 @@ type Props = {
 
 async function setupError(response: Response) {
 	const body: unknown = await response.json().catch(() => undefined);
-	if (
-		body &&
-		typeof body === "object" &&
-		"codeRequired" in body &&
-		body.codeRequired
-	)
-		return "Check your setup code or reload the page to check local access.";
 	if (body && typeof body === "object" && "error" in body) {
 		const message = body.error;
 		if (typeof message === "string") return message;
@@ -299,7 +291,6 @@ function PasswordRecovery({
 
 export function AuthScreen({
 	needsSetup,
-	localSetup = false,
 	onSample,
 	onSetupComplete,
 	onComplete,
@@ -494,7 +485,6 @@ export function AuthScreen({
 			if (input instanceof HTMLInputElement) input.focus();
 			return;
 		}
-		const setupCode = String(form.get("setupCode") ?? "").trim() || undefined;
 		setBusy(true);
 		setError("");
 		try {
@@ -503,7 +493,7 @@ export function AuthScreen({
 				method: "POST",
 				credentials: "same-origin",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ name, email, password, setupCode }),
+				body: JSON.stringify({ name, email, password }),
 				cache: "no-store",
 				redirect: "error",
 			});
@@ -859,7 +849,7 @@ export function AuthScreen({
 									value={owner.email}
 								/>
 								<SetupPasswords error={error} />
-								<SetupApproval localSetup={localSetup} />
+								<SetupApproval />
 								<div className="mt-2 flex min-w-0 flex-wrap gap-2">
 									<Button
 										type="button"

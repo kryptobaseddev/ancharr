@@ -58,9 +58,7 @@ const REFUSED_KEY = "Radarr refused this key.";
 
 /** Signs in a synthetic owner whose password is never kept. */
 async function enroll(page) {
-	const code = path.join(temporary, ".setup-code");
 	const account = {
-		...(existsSync(code) && { setupCode: readFileSync(code, "utf8").trim() }),
 		name: "Test Owner",
 		email: "owner@example.test",
 		password: randomBytes(18).toString("base64url") + "aA1!",

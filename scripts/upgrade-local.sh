@@ -13,6 +13,7 @@ set -euo pipefail
 # post-stop step fails.
 
 EXPLICIT_IMAGE="${ANCHARR_IMAGE+1}"
+EXPLICIT_BIND_ADDRESS="${ANCHARR_BIND_ADDRESS+1}"
 EXPLICIT_PORT="${ANCHARR_PORT+1}"
 EXPLICIT_AUTH_URL="${BETTER_AUTH_URL+1}"
 EXPLICIT_DATA_VOL="${ANCHARR_DATA_VOLUME+1}"
@@ -21,6 +22,7 @@ EXPLICIT_KB_VOL="${ANCHARR_KB_VOLUME+1}"
 COMPOSE_FILE="${COMPOSE_FILE:-compose.yaml}"
 SERVICE="${SERVICE:-ancharr}"
 ANCHARR_IMAGE="${ANCHARR_IMAGE-ancharr:local}"
+ANCHARR_BIND_ADDRESS="${ANCHARR_BIND_ADDRESS:-127.0.0.1}"
 ANCHARR_PORT="${ANCHARR_PORT:-3077}"
 SMOKE_PORT="${SMOKE_PORT:-13077}"
 BACKUP_ROOT="${BACKUP_ROOT:-./data/backups/ancharr}"
@@ -48,6 +50,7 @@ Environment overrides:
   COMPOSE_FILE         Compose file path (default: compose.yaml)
   SERVICE              Compose service name (default: ancharr)
   ANCHARR_IMAGE        Target local image tag (default: ancharr:local)
+  ANCHARR_BIND_ADDRESS Docker host bind address (loopback or private LAN IP; default: 127.0.0.1)
   ANCHARR_PORT         Host loopback port mapped to 3077 (default: 3077)
   BETTER_AUTH_URL      Canonical origin (default: http://localhost:${ANCHARR_PORT})
   ANCHARR_DATA_VOLUME  Data volume override (otherwise loaded from live container or active-volumes.env)
@@ -77,9 +80,15 @@ compose() {
 read_env_defaults() {
 	local file="$1"
 	[[ -f "$file" ]] || return 0
-	local k v
-	while IFS='=' read -r k v; do
+	local k v quoted='^"(.*)"$|^'"'(.*)'"'$'
+	# The last line may lack a newline, and Compose allows quotes around a value.
+	while IFS='=' read -r k v || [[ -n "$k" ]]; do
+		v="${v%"${v##*[![:space:]]}"}"
+		if [[ "$v" =~ $quoted ]]; then v="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"; fi
 		case "$k" in
+			ANCHARR_BIND_ADDRESS)
+				if [[ -z "$EXPLICIT_BIND_ADDRESS" && -n "$v" ]]; then ANCHARR_BIND_ADDRESS="$v"; fi
+				;;
 			ANCHARR_DATA_VOLUME)
 				if [[ -z "$EXPLICIT_DATA_VOL" && -n "$v" ]]; then ANCHARR_DATA_VOLUME="$v"; fi
 				;;
@@ -129,6 +138,20 @@ image_repo_of() {
 }
 
 validate_port_and_url() {
+	if ! node -e '
+		const { BlockList, isIP } = require("node:net");
+		const address = process.argv[1].replace(/^\[|\]$/g, "");
+		const family = isIP(address);
+		if (!family) process.exit(1);
+		if (family === 4 && address.startsWith("127.")) process.exit(0);
+		if (family === 6 && address === "::1") process.exit(0);
+		const ranges = new BlockList();
+		for (const [ip, bits, version] of [["10.0.0.0", 8, "ipv4"], ["172.16.0.0", 12, "ipv4"], ["192.168.0.0", 16, "ipv4"], ["169.254.0.0", 16, "ipv4"], ["fc00::", 7, "ipv6"], ["fe80::", 10, "ipv6"]]) ranges.addSubnet(ip, bits, version);
+		process.exit(ranges.check(address, family === 4 ? "ipv4" : "ipv6") ? 0 : 1);
+	' "$ANCHARR_BIND_ADDRESS"; then
+		log "Set ANCHARR_BIND_ADDRESS to 127.0.0.1, ::1, or a private LAN IP; 0.0.0.0 and public addresses are refused."
+		exit 1
+	fi
 	[[ "$ANCHARR_PORT" =~ ^[0-9]+$ ]] && (( ANCHARR_PORT >= 1 && ANCHARR_PORT <= 65535 )) || {
 		log "Invalid ANCHARR_PORT: ${ANCHARR_PORT}"
 		exit 1
@@ -163,7 +186,7 @@ validate_port_and_url() {
 		exit 1
 	}
 	BETTER_AUTH_URL="$parsed"
-	export BETTER_AUTH_URL ANCHARR_PORT
+	export BETTER_AUTH_URL ANCHARR_BIND_ADDRESS ANCHARR_PORT
 }
 
 # The new version leaves one reason code in its data volume, with at most the name of one of our own
@@ -235,8 +258,10 @@ wait_for_health() {
 	local port="$1"
 	local timeout="$2"
 	local requirement="${3:-}"
+	local address="${4:-127.0.0.1}"
 	local deadline=$((SECONDS + timeout))
-	local url="http://127.0.0.1:${port}/api/health"
+	[[ "$address" == *:* && "$address" != \[*\] ]] && address="[$address]"
+	local url="http://${address}:${port}/api/health"
 
 	while (( SECONDS < deadline )); do
 		if body="$(curl -fsS --max-time 3 "$url" 2>/dev/null)" \
@@ -407,8 +432,8 @@ write_active_env() {
 	local tmp="${BACKUP_ROOT}/.active-volumes.env.tmp.$$"
 	(
 		umask 077
-		printf 'ANCHARR_IMAGE=%s\nANCHARR_DATA_VOLUME=%s\nANCHARR_KB_VOLUME=%s\nANCHARR_PORT=%s\nBETTER_AUTH_URL=%s\n' \
-			"$ANCHARR_IMAGE" "$data_vol" "$kb_vol" "$ANCHARR_PORT" "$BETTER_AUTH_URL" > "$tmp"
+		printf 'ANCHARR_IMAGE=%s\nANCHARR_BIND_ADDRESS=%s\nANCHARR_DATA_VOLUME=%s\nANCHARR_KB_VOLUME=%s\nANCHARR_PORT=%s\nBETTER_AUTH_URL=%s\n' \
+			"$ANCHARR_IMAGE" "$ANCHARR_BIND_ADDRESS" "$data_vol" "$kb_vol" "$ANCHARR_PORT" "$BETTER_AUTH_URL" > "$tmp"
 	)
 	chmod 0600 "$tmp"
 	mv -f "$tmp" "${BACKUP_ROOT}/active-volumes.env"
@@ -419,6 +444,7 @@ start_service_local() {
 	local data_vol="$2"
 	local kb_vol="$3"
 	ANCHARR_IMAGE="$image_ref" \
+	ANCHARR_BIND_ADDRESS="$ANCHARR_BIND_ADDRESS" \
 	ANCHARR_DATA_VOLUME="$data_vol" \
 	ANCHARR_KB_VOLUME="$kb_vol" \
 	ANCHARR_PORT="$ANCHARR_PORT" \
@@ -439,6 +465,7 @@ run_smoke_check() {
 		--tmpfs /kb:uid=1000,gid=1000,mode=0700,size=64m \
 		-p "127.0.0.1:${SMOKE_PORT}:3077" \
 		-e "BETTER_AUTH_URL=http://localhost:${SMOKE_PORT}" \
+		-e ANCHARR_BIND_ADDRESS=127.0.0.1 \
 		"$candidate_image")"
 
 	if [[ -z "$SMOKE_CONTAINER_ID" ]]; then
@@ -480,8 +507,8 @@ restore_prior_service() {
 	docker tag "$rollback_ref" "$ANCHARR_IMAGE" || return 1
 	start_service_local "$ANCHARR_IMAGE" "$orig_data_vol" "$orig_kb_vol" || return 1
 
-	if ! wait_for_health "$ANCHARR_PORT" "$HEALTH_TIMEOUT"; then
-		log "CRITICAL: restored prior service failed /api/health. Intact original volumes: ${orig_data_vol}, ${orig_kb_vol}; backup: ${backup_dir}."
+	if ! wait_for_health "$ANCHARR_PORT" "$HEALTH_TIMEOUT" "" "$ANCHARR_BIND_ADDRESS"; then
+		log "CRITICAL: restored prior service failed /api/health on ${ANCHARR_BIND_ADDRESS}:${ANCHARR_PORT}. Intact original volumes: ${orig_data_vol}, ${orig_kb_vol}; backup: ${backup_dir}."
 		return 1
 	fi
 	write_active_env "$orig_data_vol" "$orig_kb_vol" || return 1
@@ -505,6 +532,7 @@ cmd_rollback() {
 	local k v
 	while IFS='=' read -r k v; do
 		case "$k" in
+			ANCHARR_BIND_ADDRESS) if [[ -z "$EXPLICIT_BIND_ADDRESS" && -n "$v" ]]; then ANCHARR_BIND_ADDRESS="$v"; fi ;;
 			PREV_IMAGE) PREV_IMAGE="$v" ;;
 			PREV_IMAGE_ID) PREV_IMAGE_ID="$v" ;;
 			PREV_DATA_VOLUME) PREV_DATA_VOLUME="$v" ;;
@@ -529,6 +557,7 @@ cmd_rollback() {
 
 cmd_upgrade() {
 	require_cmd node
+	read_env_defaults ".env"
 	read_env_defaults "${BACKUP_ROOT}/active-volumes.env"
 	validate_image_ref
 	validate_port_and_url
@@ -547,7 +576,7 @@ cmd_upgrade() {
 		log "  2. Build or tag candidate ${candidate_tag} and smoke-test on 127.0.0.1:${SMOKE_PORT}/api/health"
 		log "  3. Stop ${SERVICE} cleanly (fail closed on stop/ps errors)"
 		log "  4. Checkpoint SQLite, archive 0600 backup into ${backup_dir}, and seed fresh versioned candidate volumes"
-		log "  5. Start ${SERVICE} on versioned candidate volumes with --no-build --pull never; verify 127.0.0.1:${ANCHARR_PORT}/api/health"
+		log "  5. Start ${SERVICE} on versioned candidate volumes with --no-build --pull never; verify ${ANCHARR_BIND_ADDRESS}:${ANCHARR_PORT}/api/health"
 		log "  6. On any post-stop error, automatically restore prior service on intact original volumes with --pull never"
 		return 0
 	fi
@@ -610,8 +639,8 @@ cmd_upgrade() {
 		if [[ -n "$prev_image_id" ]]; then
 			(
 				umask 077
-				printf 'ANCHARR_IMAGE=%s\nPREV_IMAGE=%s\nPREV_IMAGE_ID=%s\nPREV_DATA_VOLUME=%s\nPREV_KB_VOLUME=%s\nCANDIDATE_DATA_VOLUME=%s\nCANDIDATE_KB_VOLUME=%s\nANCHARR_PORT=%s\nBETTER_AUTH_URL=%s\n' \
-					"$ANCHARR_IMAGE" "$rollback_tag" "$prev_image_id" "$orig_data_vol" "$orig_kb_vol" "$cand_data_vol" "$cand_kb_vol" "$ANCHARR_PORT" "$BETTER_AUTH_URL" \
+				printf 'ANCHARR_IMAGE=%s\nANCHARR_BIND_ADDRESS=%s\nPREV_IMAGE=%s\nPREV_IMAGE_ID=%s\nPREV_DATA_VOLUME=%s\nPREV_KB_VOLUME=%s\nCANDIDATE_DATA_VOLUME=%s\nCANDIDATE_KB_VOLUME=%s\nANCHARR_PORT=%s\nBETTER_AUTH_URL=%s\n' \
+					"$ANCHARR_IMAGE" "$ANCHARR_BIND_ADDRESS" "$rollback_tag" "$prev_image_id" "$orig_data_vol" "$orig_kb_vol" "$cand_data_vol" "$cand_kb_vol" "$ANCHARR_PORT" "$BETTER_AUTH_URL" \
 					> "${backup_dir}/rollback.env"
 			)
 			chmod 0600 "${backup_dir}/rollback.env"
@@ -619,7 +648,7 @@ cmd_upgrade() {
 		seed_candidate_volumes "$backup_dir" "$candidate_tag" "$cand_data_vol" "$cand_kb_vol"
 		docker tag "$candidate_tag" "$ANCHARR_IMAGE"
 		start_service_local "$ANCHARR_IMAGE" "$cand_data_vol" "$cand_kb_vol"
-		wait_for_health "$ANCHARR_PORT" "$HEALTH_TIMEOUT" require-knowledge || exit 3
+		wait_for_health "$ANCHARR_PORT" "$HEALTH_TIMEOUT" require-knowledge "$ANCHARR_BIND_ADDRESS" || exit 3
 	)
 	local cutover_rc=$?
 	set -e
@@ -629,7 +658,7 @@ cmd_upgrade() {
 
 	if (( cutover_ok )); then
 		write_active_env "$cand_data_vol" "$cand_kb_vol"
-		log "Upgrade succeeded. /api/health verified on 127.0.0.1:${ANCHARR_PORT}."
+		log "Upgrade succeeded. /api/health verified on ${ANCHARR_BIND_ADDRESS}:${ANCHARR_PORT}."
 		log "Active volumes: ${cand_data_vol}, ${cand_kb_vol}"
 		if [[ -n "$prev_image_id" ]]; then
 			log "Intact rollback volumes retained: ${orig_data_vol}, ${orig_kb_vol} (rollback via: scripts/upgrade-local.sh rollback ${backup_dir})"

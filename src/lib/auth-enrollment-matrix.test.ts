@@ -55,17 +55,18 @@ async function openHarness(extraEnv: Record<string, string> = {}) {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	const setupCode = readFileSync(join(dir, ".setup-code"), "utf8").trim();
 	const setupRes = await authMod.handleSetup(
 		new Request(`${ORIGIN}/api/setup`, {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
 				Origin: ORIGIN,
+				Host: new URL(ORIGIN).host,
 				"Sec-Fetch-Site": "same-origin",
 			},
-			body: JSON.stringify({ ...OWNER, setupCode }),
+			body: JSON.stringify(OWNER),
 		}),
+		"127.0.0.1",
 	);
 	expect(setupRes.status).toBe(201);
 

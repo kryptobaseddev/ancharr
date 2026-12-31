@@ -438,15 +438,17 @@ it("refuses a trusted proxy setting it cannot read", async () => {
 	);
 });
 
-it("limits each admin's actions separately and setup attempts as a whole", async () => {
+it("limits each admin's actions and each client's setup attempts separately", async () => {
 	const { limitActionRequest, limitSetupRequest } = await import(
 		"./rate-limit.server"
 	);
 	for (let i = 0; i < 60; i++) expect(limitActionRequest("u-admin")).toBeNull();
 	expect(limitActionRequest("u-admin")?.status).toBe(429);
 	expect(limitActionRequest("u-second")).toBeNull();
-	for (let i = 0; i < 20; i++) expect(limitSetupRequest()).toBeNull();
-	const setup = limitSetupRequest();
+	for (let i = 0; i < 20; i++)
+		expect(limitSetupRequest("10.20.30.24")).toBeNull();
+	expect(limitSetupRequest("10.20.30.25")).toBeNull();
+	const setup = limitSetupRequest("10.20.30.24");
 	expect(setup?.status).toBe(429);
 	expect(await setup?.json()).toEqual({
 		error: expect.stringMatching(/too many attempts/i),

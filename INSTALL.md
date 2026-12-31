@@ -5,24 +5,24 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 ## Before you start
 
 - Use a local Docker context with Docker Compose v2. Run every command from the release checkout root.
-- Choose a host loopback port. The default is `3077`; confirm that another service does not own it.
+- Choose a host loopback port. The default is `3077`; confirm that another service does not own it. Keep `ANCHARR_BIND_ADDRESS=127.0.0.1` for local-only setup; set it to the exact private LAN IP only if another LAN device must create the first owner.
 - Check volume ownership before first startup. The defaults are `ancharr_data` and `ancharr_kb`. If either exists, identify its owner before continuing. For a separate installation, set unique `ANCHARR_DATA_VOLUME` and `ANCHARR_KB_VOLUME` values. Never share one installation's volumes with another writer.
 - Multiple installations need distinct Compose project names, local `ANCHARR_IMAGE` tags, `BACKUP_ROOT` directories, volume names, `ANCHARR_PORT` values and `SMOKE_PORT` values.
-- To override the port, set `ANCHARR_PORT` in the shell or Compose environment. For local setup, also set `BETTER_AUTH_URL=http://localhost:<same-port>`. The default origin is `http://localhost:3077`.
+- To override the port or bind address, set `ANCHARR_PORT` or `ANCHARR_BIND_ADDRESS` in the shell or Compose environment. For local setup, also set `BETTER_AUTH_URL=http://localhost:<same-port>`. The default origin is `http://localhost:3077`.
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.34.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.35.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.34.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.35.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.34.0' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.35.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -49,11 +49,21 @@ Replace `3077` with the selected `ANCHARR_PORT`. The health response must contai
 
 ## Create the first owner
 
-1. Open the [private HTTPS address](#enable-remote-https-access) on the same network, or open `http://localhost:3077` directly on the Docker host.
+1. Open `http://localhost:3077` on the Docker host or the [private HTTPS address](#enable-remote-https-access). For direct setup from another LAN device, set `ANCHARR_BIND_ADDRESS` in `.env` to the host's exact private LAN IP and recreate the container; do not use `0.0.0.0`.
 2. Choose a username and an email address. The email address is your sign-in ID. Enter your password twice. It can be a long phrase of 12–128 characters.
 3. Ancharr opens the [setup of your network](README.md#set-up-your-network). Select **Start setup**, or **Skip for now** to go straight to the dashboard.
 
-With LAN enrollment configured, you do not need to copy a secret. Any client on the allowed network can claim an unowned hub. Use this only on a trusted network. Other installations require proof of access to the Docker host. In a private container terminal the owner can run `cat /data/.setup-code` or from the host use `docker compose exec ancharr cat /data/.setup-code`. Keep the code out of chat and logs. Successful owner creation closes enrollment immediately and deletes the code.
+The first owner can be created from localhost on the Docker host, directly from the private LAN, or through an explicitly trusted HTTPS proxy. By default, Compose publishes only on loopback; the Docker gateway is accepted only for that loopback binding so the host browser can reach the app. With a private LAN bind, Ancharr requires the exact configured address in the browser and rejects the Docker gateway and peers on the container bridge. The first successful account becomes the hub admin. Enrollment closes in SQLite and stays closed after restarts; resetting the data volume creates a new hub that needs an owner again. There is no timer or setup code. Run only one Ancharr process on a data volume: the one-owner guarantee covers simultaneous requests to that process, not a second process starting during the claim. Keep the hub port off the public internet. A plain tunnel or headerless reverse proxy is indistinguishable from the local browser; never expose a fresh hub through one before it is claimed.
+
+For enrollment through an HTTPS proxy, set `ANCHARR_TRUSTED_PROXIES` in `.env` to the exact proxy container address on a private shared Docker network. Do not trust the hub's Docker gateway. Keep the proxy restricted to your LAN. Ancharr accepts enrollment only when every address in the `X-Forwarded-For` chain is valid, private, and not Docker's: the hub's own gateway, other containers on its networks and loopback addresses are refused, and so are untrusted proxies. See [trusted proxy setup](#enable-remote-https-access) for finding the proxy container address.
+
+**Create the owner before you open the hub to the outside.** Ancharr only sees the address it is given, so an outside visitor can look like a home device when something on the way hides their address: a tunnel (for example Cloudflare Tunnel or Tailscale Funnel) in front of a proxy that replaces `X-Forwarded-For`, a proxy whose published port is on a Docker network that Ancharr is not on, or a router port forward to Docker Desktop. Until the owner exists, use no tunnel and no port forward to the proxy or the hub. Ancharr refuses the first owner through Cloudflare and Tailscale Funnel, when they pass on web requests. It also refuses Docker Desktop's default network `192.168.65.0/24`, except for the standard address `http://localhost`, which only that computer can open. It cannot recognize every other tunnel, or a Docker Desktop network you changed.
+
+On Docker Desktop, create the owner before you configure HTTPS: leave `BETTER_AUTH_URL` out and open `http://localhost` with the port you chose, not a LAN address. If your home network itself is `192.168.65.0/24`, create the owner on the Docker host the same way.
+
+With `network_mode: host`, macvlan or ipvlan, Ancharr cannot tell your devices from other containers or outside visitors, so it cannot protect owner setup there. Create the owner first with the standard Compose network and without HTTPS, on the Docker host or at the address in `ANCHARR_BIND_ADDRESS`. Then change the network and set `BETTER_AUTH_URL`. Your data stays in the volume.
+
+If the HTTPS proxy runs on the Docker host itself, not in a container, its requests arrive from the Docker gateway, which cannot create the owner. Create the owner first without `BETTER_AUTH_URL`, at `http://localhost` or, on a server without a browser, at the address in `ANCHARR_BIND_ADDRESS`. Then set the HTTPS address.
 
 ### Allow first claim from a trusted LAN
 
@@ -63,7 +73,7 @@ For a Linux Docker host with Nginx Proxy Manager, first set up the [HTTPS addres
 sudo bash scripts/enable-lan-setup.sh npm "$(docker compose ps -q ancharr)" 192.168.1.0/24
 ```
 
-This requires NPM with the headers-more module and an unused `/data/nginx/custom/http_top.conf`. NPM checks the original peer and excludes the host's default gateway. Use the code instead if other proxies, shared NAT or untrusted devices appear as LAN clients. The first eligible person to finish account creation owns the hub. There is no timer. Set the wizard file below to false to pause enrollment.
+This optional method requires NPM with the headers-more module and an unused `/data/nginx/custom/http_top.conf`. NPM checks the original peer and excludes the host's default gateway. Do not use this helper with other proxies, shared NAT or untrusted devices that appear as LAN clients. The first eligible person to finish account creation owns the hub. There is no timer. Set the wizard file below to false to pause enrollment.
 
 NPM keeps a private key in that file. Only its hash goes to Ancharr. Protect NPM backups. The hub removes the hash after enrollment. To revoke LAN approval earlier, remove only `/data/.lan-setup.sha256` from the Ancharr volume. You may also remove the helper-created NPM file if unchanged, validate with `nginx -t` and reload NPM.
 
@@ -89,9 +99,9 @@ An admin can open setup again under **Connections → Open setup and its report*
 
 On a headless NAS you can use your permanent HTTPS address from the first visit. No SSH tunnel or initial localhost sign-in is needed.
 
-1. Point a private DNS name at your reverse proxy. Set `BETTER_AUTH_URL=https://ancharr.home.example` in the Compose `.env` file, replacing the example with that exact hostname and any nonstandard HTTPS port.
+1. Point a private DNS name at your reverse proxy. Set `BETTER_AUTH_URL=https://ancharr.home.example` in the Compose `.env` file, replacing the example with that exact hostname and any nonstandard HTTPS port. Before the first owner exists, also set `ANCHARR_TRUSTED_PROXIES` to the proxy's exact address on a private Docker network shared with Ancharr. This lets a headless NAS accept a first-owner claim from the LAN without a setup code.
 2. If already running, apply the change with `docker compose up -d --no-build --pull never`.
-3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to the loopback port or to `ancharr:3077` over a private Docker network shared with your proxy. Keep the app port off LAN and WAN interfaces. Let the proxy append the client to `X-Forwarded-For`, as NPM does.
+3. Restrict access to your LAN or private network. At the HTTPS listener, preserve the original `Host` including its port and overwrite `X-Forwarded-Proto` with `https`. Forward to `ancharr:3077` over a private Docker network shared with your proxy, or to the loopback port. With the loopback port, [create the owner](#create-the-first-owner) before you set the HTTPS address. Keep the app port off public interfaces. The default bind is loopback; direct LAN setup requires setting `ANCHARR_BIND_ADDRESS` to a specific private IP. Let the proxy append the client to `X-Forwarded-For`, as NPM does.
 4. Tell Ancharr which proxy is yours, so that wrong passwords count for each visitor alone. With the proxy and Ancharr on one Docker network of your own, for example the proxy at `172.22.0.2` and Ancharr at `172.22.0.3`, sign in through the proxy as an administrator. Ancharr names the proxy's container and asks whether it is yours. It works at once, without a file or a restart, and you can change it under **Admin settings**. Ancharr trusts only that container at that address, and asks again when either changes. It never offers a Docker gateway such as `172.22.0.1`, because everyone who uses a published port arrives from there; it then tells you to use one Docker network instead. Docker's default `bridge` network has no names, so create your own network. Ancharr can check a proxy only over IPv4.
 
    If Ancharr is on several Docker networks, the one it shares with the proxy must be its main one, the network of its default gateway: only there can Ancharr tell the gateway from the proxy. The simplest way is to connect Ancharr to that network alone. With Docker 28 or newer and a current Docker Compose you can instead give that network the highest `gw_priority` in Ancharr's Compose file, then run `docker compose up -d`:
@@ -109,7 +119,7 @@ On a headless NAS you can use your permanent HTTPS address from the first visit.
 
    Say yes only if that container is the program where you set up Ancharr's web address. After a yes to anything else, such as a container that only passes connections on, someone could guess passwords through it without being slowed down.
 
-   For experts, or a proxy that does not run in Docker on the same machine: set `ANCHARR_TRUSTED_PROXIES` in `.env` to the one address the proxy's requests arrive from, not a whole network range, and restart. While it is set, it alone decides and Ancharr asks nothing. Through the loopback port that address is the gateway of Ancharr's Compose network, often `172.18.0.1` rather than `172.17.0.1`: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}' "$(docker compose ps -q ancharr)"`. Over a shared Docker network it is the proxy container's own address: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <proxy container>`. Trust a gateway only when nothing but your proxy can reach the published port: anyone else there could pretend to be any address.
+   For experts, set `ANCHARR_TRUSTED_PROXIES` in `.env` to the one proxy address Ancharr sees, not a network range, and restart. Through the loopback port that is the Docker gateway, which Ancharr deliberately refuses for proxy-based enrollment. Over a shared Docker network it is the proxy container's own address: `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <proxy container>`. Use that shared network and keep it private. Ancharr verifies the entire forwarded client chain and refuses a chain containing a public, invalid or missing address.
 5. Verify HTTPS, then send `Strict-Transport-Security: max-age=31536000` from the proxy. Use the same HTTPS address for [owner setup](#create-the-first-owner), sign-in and passkeys.
 
 ## Recognize devices by hardware address
@@ -141,7 +151,7 @@ Compose mounts `ancharr_data` at `/data` and `ancharr_kb` at `/kb`. These volume
 
 The host needs Bash, Docker Compose v2, `curl` and Node.js. Keep the existing service running until the upgrade script stops it. The script uses a writable local image tag and creates candidate and rollback tags without publishing them.
 
-The upgrade script does not read the Compose `.env` file. Before a first upgrade, set the current `ANCHARR_IMAGE`, `ANCHARR_PORT` and `BETTER_AUTH_URL` in the shell when they differ from the defaults. Afterward, the script loads and updates `./data/backups/ancharr/active-volumes.env`, which records the active image, volume names, port and origin. Explicit shell values take precedence, so keep them current.
+The upgrade script reads `.env` for the bind address, image, port and origin on the first upgrade. Afterward, it loads and updates `./data/backups/ancharr/active-volumes.env`, which records the active image, volume names, bind address, port and origin. Explicit shell values take precedence, so keep them current.
 
 ### Before you upgrade to 0.4.0
 
@@ -215,7 +225,7 @@ After every successful upgrade or rollback, use `active-volumes.env` for subsequ
 
 ```sh
 env -u ANCHARR_IMAGE -u ANCHARR_DATA_VOLUME -u ANCHARR_KB_VOLUME \
-  -u ANCHARR_PORT -u BETTER_AUTH_URL \
+  -u ANCHARR_BIND_ADDRESS -u ANCHARR_PORT -u BETTER_AUTH_URL \
   docker compose \
   --env-file ./data/backups/ancharr/active-volumes.env \
   up -d --no-build --pull never
@@ -227,4 +237,4 @@ Keep backup metadata and archives private. Do not run two installations or upgra
 
 ## Automation boundary
 
-An agent needs an explicit owner request before running installation, upgrade, rollback or other Docker-mutating commands. Agents must not read, capture or print setup codes, credentials, environment files, databases, knowledge-base content, backups or generated secrets, and must not send them to another agent or service. Installing from GHCR requires no image publication.
+An agent needs an explicit owner request before running installation, upgrade, rollback or other Docker-mutating commands. Agents must not read, capture or print credentials, environment files, databases, knowledge-base content, backups or generated secrets, and must not send them to another agent or service. Installing from GHCR requires no image publication.

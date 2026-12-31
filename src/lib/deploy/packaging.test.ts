@@ -196,6 +196,7 @@ exit 0
 		`#!/usr/bin/env bash
 set -euo pipefail
 url="\${@: -1}"
+echo "curl $url" >> "${logFile}"
 if [[ "${healthMode}" == "fail-smoke" && "$url" == *":13077/"* ]]; then
 	exit 22
 fi
@@ -239,7 +240,7 @@ function runUpgrade(
 	return spawnSync(
 		"bash",
 		[path.join(root, "scripts/upgrade-local.sh"), ...args],
-		{ encoding: "utf8", env },
+		{ cwd: envInfo.dir, encoding: "utf8", env },
 	);
 }
 
@@ -381,9 +382,14 @@ describe("T011 Docker packaging contract", () => {
 		}
 	});
 
-	it("publishes loopback-only ports, synced BETTER_AUTH_URL default, and versionable named volumes in compose.yaml", () => {
+	it("publishes a configured local port and synced BETTER_AUTH_URL with versionable volumes in compose.yaml", () => {
 		const compose = read("compose.yaml");
-		expect(compose).toMatch(/"127\.0\.0\.1:\$\{ANCHARR_PORT:-3077\}:3077"/);
+		expect(compose).toMatch(
+			/"\$\{ANCHARR_BIND_ADDRESS:-127\.0\.0\.1\}:\$\{ANCHARR_PORT:-3077\}:3077"/,
+		);
+		expect(compose).toMatch(
+			/ANCHARR_BIND_ADDRESS: \$\{ANCHARR_BIND_ADDRESS:-127\.0\.0\.1\}/,
+		);
 		expect(compose).toMatch(
 			/BETTER_AUTH_URL: \$\{BETTER_AUTH_URL:-http:\/\/localhost:\$\{ANCHARR_PORT:-3077\}\}/,
 		);
@@ -494,6 +500,38 @@ describe("T011 upgrade-local.sh mock-Docker safety and rollback paths", () => {
 		);
 		expect(activeEnv).toContain("ANCHARR_PORT=4077");
 		expect(activeEnv).toContain("BETTER_AUTH_URL=http://localhost:4077");
+	});
+
+	it.each([
+		['BETTER_AUTH_URL="https://hub.example.test"', "no final newline"],
+		["BETTER_AUTH_URL='https://hub.example.test' \r\n", "Windows line end"],
+	])("reads the address from .env with %s (%s)", (line) => {
+		const env = createMockEnv({ hasContainer: false });
+		writeFileSync(path.join(env.dir, ".env"), `ANCHARR_PORT=3077\n${line}`);
+		const res = runUpgrade(
+			env,
+			{ ANCHARR_PORT: undefined, BETTER_AUTH_URL: undefined },
+			["--dry-run"],
+		);
+		expect(res.status, res.stderr).toBe(0);
+		expect(res.stdout + res.stderr).toContain("https://hub.example.test");
+	});
+
+	it("loads a first-install LAN bind from .env and checks health on that address", () => {
+		const env = createMockEnv({});
+		writeFileSync(
+			path.join(env.dir, ".env"),
+			"ANCHARR_BIND_ADDRESS=10.20.30.5\nANCHARR_PORT=3077\nBETTER_AUTH_URL=http://localhost:3077\n",
+		);
+		const result = runUpgrade(env, { ANCHARR_BIND_ADDRESS: undefined });
+		expect(result.status, result.stderr).toBe(0);
+		const log = readFileSync(env.logFile, "utf8");
+		expect(log).toContain("curl http://10.20.30.5:3077/api/health");
+		const activeEnv = readFileSync(
+			path.join(env.backupRoot, "active-volumes.env"),
+			"utf8",
+		);
+		expect(activeEnv).toContain("ANCHARR_BIND_ADDRESS=10.20.30.5");
 	});
 
 	it("preserves effective config and valid backup files on manual rollback using --pull never", () => {

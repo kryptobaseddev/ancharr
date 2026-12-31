@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -65,6 +65,7 @@ async function start(dir?: string) {
 		const headers = new Headers({
 			"Content-Type": "application/json",
 			Origin: origin,
+			Host: new URL(origin).host,
 			Cookie: cookie,
 		});
 		const token = /(?:^|;\s*)better-auth\.session_token=([^;]+)/.exec(
@@ -112,8 +113,8 @@ async function enroll(hub: Hub): Promise<string> {
 			name: "Ada",
 			email: "ada@example.test",
 			password,
-			setupCode: readFileSync(join(hub.dir, ".setup-code"), "utf8").trim(),
 		}),
+		"127.0.0.1",
 	);
 	expect(setup.status).toBe(201);
 	return hub.signIn("ada");

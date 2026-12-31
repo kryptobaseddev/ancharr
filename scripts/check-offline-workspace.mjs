@@ -351,11 +351,7 @@ async function main() {
 		currentStage = "wait-for-health";
 		await waitForHealth(baseUrl);
 
-		// 1. Create synthetic owner via setup endpoint (using disposable temp .setup-code).
-		const setupCodePath = path.join(tempRoot, ".setup-code");
-		const setupCode = existsSync(setupCodePath)
-			? readFileSync(setupCodePath, "utf8").trim()
-			: undefined;
+		// 1. Create synthetic owner through the same local first-owner flow as the UI.
 		const ownerEmail = "owner-a@synthetic.example";
 		const ownerPassword = "Synthetic-Password-1234!";
 		const setupRes = await fetch(`${baseUrl}/api/setup`, {
@@ -368,7 +364,6 @@ async function main() {
 				name: "Synthetic Owner A",
 				email: ownerEmail,
 				password: ownerPassword,
-				...(setupCode ? { setupCode } : {}),
 			}),
 		});
 		assert.equal(

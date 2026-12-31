@@ -21,7 +21,7 @@ cp -n .env.example .env.local
 pnpm dev
 ```
 
-Open `http://localhost:3000` on the development machine. Explore the sample dashboard or create a local owner using the one-time code in `data/.setup-code`. Keep that code, `.env.local`, generated secrets, the SQLite database and `kb/local/` private. Leave provider and cloud credentials empty.
+Open `http://localhost:3000` on the development machine. Explore the sample dashboard or create the first owner locally; that account becomes the hub admin. Keep `.env.local`, generated secrets, the SQLite database and `kb/local/` private. Leave provider and cloud credentials empty.
 
 ## Verify a change
 

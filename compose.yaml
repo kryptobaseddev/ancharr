@@ -18,8 +18,9 @@ services:
     tmpfs:
       - /tmp:noexec,nosuid,size=64m
     ports:
-      - "127.0.0.1:${ANCHARR_PORT:-3077}:3077"
+      - "${ANCHARR_BIND_ADDRESS:-127.0.0.1}:${ANCHARR_PORT:-3077}:3077"
     environment:
+      ANCHARR_BIND_ADDRESS: ${ANCHARR_BIND_ADDRESS:-127.0.0.1}
       NITRO_HOST: "0.0.0.0"
       NITRO_PORT: "3077"
       PORT: "3077"

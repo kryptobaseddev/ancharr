@@ -35,9 +35,13 @@ afterEach(() => {
 async function openAuth({
 	url = "http://127.0.0.1:3077",
 	dir = "",
+	trustedProxies = "",
+	bindAddress = "",
 }: {
 	url?: string;
 	dir?: string;
+	trustedProxies?: string;
+	bindAddress?: string;
 } = {}) {
 	// Each import opens only a disposable database and generated secret; pass dir to restart on it.
 	vi.resetModules();
@@ -46,6 +50,8 @@ async function openAuth({
 	vi.stubEnv("DATABASE_URL", join(dir, "test.db"));
 	vi.stubEnv("BETTER_AUTH_URL", url);
 	vi.stubEnv("BETTER_AUTH_SECRET", "");
+	vi.stubEnv("ANCHARR_TRUSTED_PROXIES", trustedProxies);
+	vi.stubEnv("ANCHARR_BIND_ADDRESS", bindAddress);
 	const { sqlite } = await import("#/db");
 	onTestFinished(() => {
 		sqlite.close();
@@ -53,23 +59,24 @@ async function openAuth({
 	});
 	const mod = await import("./better-auth.server");
 	await mod.authReady;
-	const setup = (body?: unknown, headers: HeadersInit = {}) =>
+	const setup = (
+		body?: unknown,
+		headers: HeadersInit = {},
+		clientAddress = "127.0.0.1",
+	) =>
 		mod.handleSetup(
 			new Request(`${mod.authOrigin}/api/setup`, {
 				method: body === undefined ? "GET" : "POST",
 				headers: {
 					"Content-Type": "application/json",
 					Origin: mod.authOrigin,
+					Host: new URL(mod.authOrigin).host,
 					...headers,
 				},
 				body: body === undefined ? undefined : JSON.stringify(body),
 			}),
+			clientAddress,
 		);
-	/** Owner details plus the one-time code the server wrote beside the database. */
-	const withCode = (body: object) => ({
-		...body,
-		setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
-	});
 	const call = (
 		path: string,
 		body?: unknown,
@@ -88,7 +95,7 @@ async function openAuth({
 				body: body === undefined ? undefined : JSON.stringify(body),
 			}),
 		);
-	return { dir, sqlite, mod, setup, withCode, call };
+	return { dir, sqlite, mod, setup, call };
 }
 
 const cookieOf = (response: Response) => {
@@ -262,7 +269,7 @@ async function waitForSms(
 }
 
 it("enrolls exactly one local owner, then signs in and out with a SQLite session", async () => {
-	const { dir, mod, setup, withCode, call } = await openAuth();
+	const { dir, mod, setup, call } = await openAuth();
 	expect(mod.authOrigin).toBe(origin);
 	expect(statSync(join(dir, ".better-auth-secret")).mode & 0o777).toBe(0o600);
 	const publicSetup = await (await setup()).json();
@@ -276,7 +283,7 @@ it("enrolls exactly one local owner, then signs in and out with a SQLite session
 	])
 		expect(publicSetup.authMethods).not.toHaveProperty(flag);
 
-	const enrolled = withCode(owner);
+	const enrolled = owner;
 	expect((await setup(enrolled, { Origin: "http://evil.test" })).status).toBe(
 		403,
 	);
@@ -336,7 +343,7 @@ it("preserves legacy 0.3.1/0.4.0 data while requiring first-owner enrollment", a
 		expect(await (await current.setup()).json()).toMatchObject({
 			needsSetup: true,
 		});
-		expect((await current.setup(current.withCode(owner))).status).toBe(201);
+		expect((await current.setup(owner)).status).toBe(201);
 		expect(current.sqlite.prepare("SELECT id FROM providers").all()).toEqual([
 			{ id: "legacy-provider" },
 		]);
@@ -357,7 +364,7 @@ it("preserves legacy 0.3.1/0.4.0 data while requiring first-owner enrollment", a
 
 it("prunes expired sessions on restart without touching active sessions", async () => {
 	const first = await openAuth();
-	await first.setup(first.withCode(owner));
+	await first.setup(owner);
 	const expiredCookie = cookieOf(
 		await first.call("/sign-in/email", {
 			email: owner.email,
@@ -440,8 +447,8 @@ it("prunes expired sessions on restart without touching active sessions", async 
 });
 
 it("renews stale sessions for passkey setup and session management", async () => {
-	const { sqlite, mod, setup, withCode, call } = await openAuth();
-	expect((await setup(withCode(owner))).status).toBe(201);
+	const { sqlite, mod, setup, call } = await openAuth();
+	expect((await setup(owner)).status).toBe(201);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -505,8 +512,8 @@ it("renews stale sessions for passkey setup and session management", async () =>
 });
 
 it("lists, renames, and deletes owned passkeys with authenticator metadata", async () => {
-	const { sqlite, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { sqlite, setup, call } = await openAuth();
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -569,8 +576,8 @@ it("lists, renames, and deletes owned passkeys with authenticator metadata", asy
 
 it("honors the explicit required passkey user-verification policy", async () => {
 	vi.stubEnv("ANCHARR_PASSKEY_USER_VERIFICATION", "required");
-	const { setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { setup, call } = await openAuth();
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -598,8 +605,8 @@ it("honors the explicit required passkey user-verification policy", async () => 
 });
 
 it("renews a stale two-factor session through the authenticator challenge", async () => {
-	const { sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -663,8 +670,8 @@ it("renews a stale two-factor session through the authenticator challenge", asyn
 });
 
 it("supports trusted devices, rotating single-use recovery codes, and disabling 2FA", async () => {
-	const { setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { setup, call } = await openAuth();
+	await setup(owner);
 	let cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -810,8 +817,8 @@ it("supports trusted devices, rotating single-use recovery codes, and disabling 
 });
 
 it("resets passwords with a private local link, preserves rejected tokens, and revokes sessions and trusted devices", async () => {
-	const { dir, sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -897,8 +904,8 @@ it("resets passwords with a private local link, preserves rejected tokens, and r
 });
 
 it("verifies email and requires current and new address confirmation for changes", async () => {
-	const { dir, sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -966,8 +973,8 @@ it("keeps reset responses generic when the configured email webhook fails", asyn
 		.mockResolvedValue(new Response(null, { status: 503 }));
 	vi.stubGlobal("fetch", delivery);
 	vi.spyOn(console, "error").mockImplementation(() => undefined);
-	const { setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { setup, call } = await openAuth();
+	await setup(owner);
 	const response = await call("/request-password-reset", {
 		email: owner.email,
 		redirectTo: `${origin}/#reset-password`,
@@ -1000,8 +1007,8 @@ it("rejects breached passwords with only a five-character hash prefix leaving th
 			}),
 		);
 	vi.stubGlobal("fetch", checker);
-	const { setup, withCode, call } = await openAuth();
-	const rejected = await setup(withCode(owner));
+	const { setup, call } = await openAuth();
+	const rejected = await setup(owner);
 	expect(rejected.status).toBe(400);
 	expect(await rejected.json()).toMatchObject({
 		error:
@@ -1012,7 +1019,7 @@ it("rejects breached passwords with only a five-character hash prefix leaving th
 	);
 	expect(JSON.stringify(checker.mock.calls[0])).not.toContain(owner.password);
 	expect([null, undefined]).toContain(checker.mock.calls[0][1]?.body);
-	expect((await setup(withCode(owner))).status).toBe(201);
+	expect((await setup(owner)).status).toBe(201);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -1048,8 +1055,8 @@ it("follows required, offline-allowed, and disabled breach-check policies", asyn
 		vi.stubEnv("ANCHARR_HIBP_MODE", mode);
 		const checker = vi.fn().mockRejectedValue(new Error("Synthetic offline"));
 		vi.stubGlobal("fetch", checker);
-		const { setup, withCode } = await openAuth();
-		expect((await setup(withCode(owner))).status).toBe(expected);
+		const { setup } = await openAuth();
+		expect((await setup(owner)).status).toBe(expected);
 		if (mode === "disabled") expect(checker).not.toHaveBeenCalled();
 		else expect(checker).toHaveBeenCalled();
 	}
@@ -1119,8 +1126,8 @@ it("checks reset-password with k-anonymity and explicit offline policy", async (
 				}),
 		);
 		vi.stubGlobal("fetch", checker);
-		const { dir, setup, withCode, call } = await openAuth();
-		expect((await setup(withCode(owner))).status).toBe(201);
+		const { dir, setup, call } = await openAuth();
+		expect((await setup(owner)).status).toBe(201);
 		expect(
 			(
 				await call("/request-password-reset", {
@@ -1159,8 +1166,8 @@ it("checks admin create-user with k-anonymity and explicit offline policy", asyn
 				}),
 		);
 		vi.stubGlobal("fetch", checker);
-		const { setup, withCode, call } = await openAuth();
-		expect((await setup(withCode(owner))).status).toBe(201);
+		const { setup, call } = await openAuth();
+		expect((await setup(owner)).status).toBe(201);
 		const adminCookie = cookieOf(
 			await call("/sign-in/email", {
 				email: owner.email,
@@ -1201,8 +1208,8 @@ it("checks admin set-user-password with k-anonymity and explicit offline policy"
 				}),
 		);
 		vi.stubGlobal("fetch", checker);
-		const { setup, withCode, call } = await openAuth();
-		expect((await setup(withCode(owner))).status).toBe(201);
+		const { setup, call } = await openAuth();
+		expect((await setup(owner)).status).toBe(201);
 		const adminCookie = cookieOf(
 			await call("/sign-in/email", {
 				email: owner.email,
@@ -1239,9 +1246,9 @@ it("checks admin set-user-password with k-anonymity and explicit offline policy"
 });
 
 it("keeps username, guest, and username-availability endpoints disabled by default", async () => {
-	const { mod, setup, withCode, call } = await openAuth();
+	const { mod, setup, call } = await openAuth();
 	expect((await call("/sign-in/anonymous", {})).status).toBe(403);
-	await setup(withCode(owner));
+	await setup(owner);
 	const disabledBearerSignIn = await call("/sign-in/email", {
 		email: owner.email,
 		password: owner.password,
@@ -1307,12 +1314,12 @@ it("keeps username, guest, and username-availability endpoints disabled by defau
 it("supports provisioned usernames and sample-only guest account conversion", async () => {
 	vi.stubEnv("ANCHARR_USERNAME_AUTH", "true");
 	vi.stubEnv("ANCHARR_ANONYMOUS_AUTH", "true");
-	const { sqlite, setup, withCode, call } = await openAuth();
+	const { sqlite, setup, call } = await openAuth();
 	expect((await call("/sign-in/anonymous", {})).status).toBe(403);
 	expect(await (await setup()).json()).toMatchObject({
 		authMethods: { username: true, anonymous: true },
 	});
-	await setup(withCode(owner));
+	await setup(owner);
 	const adminCookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -1405,8 +1412,8 @@ it("supports provisioned usernames and sample-only guest account conversion", as
 
 it("issues hashed single-use Magic Links only to eligible verified accounts", async () => {
 	vi.stubEnv("ANCHARR_MAGIC_LINK_AUTH", "true");
-	const { dir, sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const first = await call("/sign-in/magic-link", {
 		email: owner.email,
 		callbackURL: `${origin}/`,
@@ -1478,8 +1485,8 @@ it("issues hashed single-use Magic Links only to eligible verified accounts", as
 
 it("revokes Magic Link eligibility when 2FA is enabled before or after issuance", async () => {
 	vi.stubEnv("ANCHARR_MAGIC_LINK_AUTH", "true");
-	const { dir, sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -1536,8 +1543,8 @@ it("revokes Magic Link eligibility when 2FA is enabled before or after issuance"
 
 it("supports Email OTP verification, rotation, sign-in, attempts, expiry, and 2FA policy", async () => {
 	vi.stubEnv("ANCHARR_EMAIL_OTP_AUTH", "true");
-	const { dir, sqlite, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, setup, call } = await openAuth();
+	await setup(owner);
 	expect(
 		(
 			await call("/email-otp/send-verification-otp", {
@@ -1712,8 +1719,8 @@ it("supports Email OTP verification, rotation, sign-in, attempts, expiry, and 2F
 
 it("uses Email OTP for reset revocation and verified email changes", async () => {
 	vi.stubEnv("ANCHARR_EMAIL_OTP_AUTH", "true");
-	const { dir, sqlite, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, setup, call } = await openAuth();
+	await setup(owner);
 	let cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -1799,8 +1806,8 @@ it("uses Email OTP for reset revocation and verified email changes", async () =>
 
 it("supports verified phone sign-in, attempts, updates, 2FA, and SMS recovery", async () => {
 	vi.stubEnv("ANCHARR_PHONE_AUTH", "true");
-	const { dir, sqlite, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { dir, sqlite, setup, call } = await openAuth();
+	await setup(owner);
 	let cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -1984,8 +1991,8 @@ it("supports verified phone sign-in, attempts, updates, 2FA, and SMS recovery", 
 
 it("switches and revokes opt-in browser accounts with typed access and cookie-only last-login tracking", async () => {
 	vi.stubEnv("ANCHARR_MULTI_SESSION_AUTH", "true");
-	const { mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { mod, setup, call } = await openAuth();
+	await setup(owner);
 	const first = await call("/sign-in/email", {
 		email: owner.email,
 		password: owner.password,
@@ -2096,8 +2103,8 @@ it("verifies rotating JWTs, revokes bearer sessions, and keeps one-time tokens h
 	vi.stubEnv("ANCHARR_BEARER_AUTH", "true");
 	vi.stubEnv("ANCHARR_ONE_TIME_TOKEN_AUTH", "true");
 	vi.stubEnv("ANCHARR_JWT_ROTATION_SECONDS", "1");
-	const { sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const initialSignIn = await call("/sign-in/email", {
 		email: owner.email,
 		password: owner.password,
@@ -2175,7 +2182,7 @@ it("verifies rotating JWTs, revokes bearer sessions, and keeps one-time tokens h
 });
 
 it("refuses open signup and raw API-key routes", async () => {
-	const { sqlite, setup, withCode, call } = await openAuth();
+	const { sqlite, setup, call } = await openAuth();
 	const signUp = await call("/sign-up/email", {
 		...owner,
 		email: "intruder@example.test",
@@ -2185,7 +2192,7 @@ it("refuses open signup and raw API-key routes", async () => {
 		n: 0,
 	});
 
-	await setup(withCode(owner));
+	await setup(owner);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -2202,8 +2209,8 @@ it("refuses open signup and raw API-key routes", async () => {
 });
 
 it("rejects proxies and other hosts for localhost setup and limits request size", async () => {
-	const { mod, setup, withCode } = await openAuth();
-	const enrolled = withCode(owner);
+	const { mod, setup } = await openAuth();
+	const enrolled = owner;
 	for (const [name, value] of [
 		["Forwarded", "for=192.0.2.7"],
 		["X-Forwarded-For", "192.0.2.7"],
@@ -2243,15 +2250,21 @@ it("rejects proxies and other hosts for localhost setup and limits request size"
 	});
 });
 
-it("enrolls once through the configured HTTPS host with the private code", async () => {
+it("enrolls once through the configured HTTPS host only with trusted proxy proof", async () => {
 	const host = "ancharr.example.test:8443";
 	const url = `https://${host}`;
-	const { mod, dir, withCode } = await openAuth({ url });
+	const { mod, dir } = await openAuth({ url });
 	expect((await mod.auth.$context).options.advanced).toMatchObject({
 		useSecureCookies: true,
 	});
-	const enrolled = withCode(owner);
-	const post = (headers = {}, body: object = enrolled) =>
+	const proof = randomBytes(32).toString("hex");
+	writeFileSync(
+		join(dir, ".lan-setup.sha256"),
+		createHash("sha256").update(proof).digest("hex"),
+		{ mode: 0o600 },
+	);
+	const trustedHeaders = { "X-Ancharr-Enrollment": proof };
+	const post = (headers = {}, body: object = owner) =>
 		mod.handleSetup(
 			new Request(`http://${host}/api/setup`, {
 				method: "POST",
@@ -2274,54 +2287,586 @@ it("enrolls once through the configured HTTPS host with the private code", async
 		{ "X-Forwarded-Proto": "http" },
 	])
 		expect((await post(headers)).status).toBe(403);
-	expect(await (await post({}, owner)).json()).toMatchObject({
-		codeRequired: true,
-	});
-	expect((await post({}, { ...owner, setupCode: "wrong" })).status).toBe(403);
-	expect((await post()).status).toBe(201);
+	expect((await post()).status).toBe(403);
+	// The proof does not outweigh a forwarded address from outside, or a tunnel.
+	expect((await post(trustedHeaders)).status).toBe(403);
+	const home = { ...trustedHeaders, "X-Forwarded-For": "10.20.30.24" };
+	expect(
+		(await post({ ...home, "Cf-Ray": "230b030023ae2822-SJC" })).status,
+	).toBe(403);
+	expect((await post(home)).status).toBe(201);
 	expect(existsSync(join(dir, ".setup-code"))).toBe(false);
-	expect((await post()).status).toBe(409);
+	expect((await post(trustedHeaders)).status).toBe(409);
 });
 
 it("never allows a non-local HTTP origin to enroll an owner", async () => {
-	const { setup, withCode } = await openAuth({
+	const { setup } = await openAuth({
 		url: "http://nas.example.test",
 	});
-	expect(
-		(await setup(withCode(owner), { "X-Forwarded-Proto": "https" })).status,
-	).toBe(403);
-});
-
-it("requires the one-time code even from a same-origin localhost browser on a loopback peer, then removes it", async () => {
-	// A same-host forwarder (ssh -L, socat) adds no proxy headers and makes a remote browser
-	// look like this one, so nothing about the request may replace the code.
-	const { dir, setup } = await openAuth();
-	const file = join(dir, ".setup-code");
-	expect(statSync(file).mode & 0o777).toBe(0o600);
-	const code = readFileSync(file, "utf8").trim();
-	const local = { "Sec-Fetch-Site": "same-origin" };
-	const missing = await setup(owner, local);
-	expect(missing.status).toBe(403);
-	expect(missing.headers.get("Cache-Control")).toBe("no-store");
-	expect(await missing.json()).toMatchObject({ codeRequired: true });
-	expect((await setup({ ...owner, setupCode: "wrong" }, local)).status).toBe(
+	expect((await setup(owner, { "X-Forwarded-Proto": "https" })).status).toBe(
 		403,
 	);
-	expect(await (await setup()).json()).toMatchObject({ needsSetup: true });
-	expect((await setup({ ...owner, setupCode: code }, local)).status).toBe(201);
-	expect(existsSync(file)).toBe(false);
+});
+
+it("preserves a legacy setup file until the first owner is claimed", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-auth-stale-code-"));
+	writeFileSync(join(dir, ".setup-code"), "obsolete generated secret", {
+		mode: 0o600,
+	});
+	const { setup } = await openAuth({ dir });
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	expect(existsSync(join(dir, ".setup-code"))).toBe(true);
+	expect((await setup(owner, { "Sec-Fetch-Site": "same-origin" })).status).toBe(
+		201,
+	);
+	expect(existsSync(join(dir, ".setup-code"))).toBe(false);
+});
+
+it("gives a leftover setup code no power over an untrusted HTTPS proxy", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-auth-legacy-code-"));
+	writeFileSync(join(dir, ".setup-code"), "legacy-owner-secret", {
+		mode: 0o600,
+	});
+	const { setup } = await openAuth({ url: "https://hub.example.test", dir });
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
 	expect(
-		(await setup({ ...owner, email: "b@example.test", setupCode: code }, local))
-			.status,
+		(await setup({ ...owner, setupCode: "legacy-owner-secret" })).status,
+	).toBe(403);
+	expect((await setup(owner)).status).toBe(403);
+	expect(await (await setup()).json()).toMatchObject({ needsSetup: true });
+});
+
+it("refuses a valid leftover setup code from a client that is not local", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ancharr-auth-remote-code-"));
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	writeFileSync(join(dir, ".setup-code"), "legacy-owner-secret");
+	const withCode = { ...owner, setupCode: "legacy-owner-secret" };
+	const direct = await openAuth({ dir });
+	expect((await direct.setup(withCode, {}, "203.0.113.24")).status).toBe(403);
+
+	const proxied = await openAuth({
+		url: "https://hub.example.test",
+		dir,
+		trustedProxies: "172.18.0.2",
+	});
+	expect(
+		(
+			await proxied.setup(
+				withCode,
+				{ "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.24" },
+				"172.18.0.2",
+			)
+		).status,
+	).toBe(403);
+	expect(await (await proxied.setup()).json()).toMatchObject({
+		needsSetup: true,
+	});
+	expect(existsSync(join(dir, ".setup-code"))).toBe(true);
+});
+
+it("never lets refused setup traffic use up the attempts of a local claimant", async () => {
+	const { setup } = await openAuth();
+	for (let i = 0; i < 25; i++) {
+		expect((await setup(owner, {}, "203.0.113.24")).status).toBe(403);
+		// Refused requests that share the claimant's own address do not count either.
+		expect(
+			(await setup(owner, { Origin: "https://evil.example.test" })).status,
+		).toBe(403);
+		expect(
+			(await setup(owner, { "X-Forwarded-For": "127.0.0.1" })).status,
+		).toBe(403);
+	}
+	for (let i = 0; i < 20; i++) expect((await setup({})).status).toBe(400);
+	expect((await setup(owner)).status).toBe(429);
+	expect((await setup(owner, {}, "127.0.0.2")).status).toBe(201);
+});
+
+it("counts setup attempts behind a trusted proxy for each private client", async () => {
+	const { setup } = await openAuth({
+		url: "https://hub.example.test",
+		trustedProxies: "172.18.0.2",
+	});
+	const from = (client: string, body: object = owner, peer = "172.18.0.2") =>
+		setup(
+			body,
+			{ "X-Forwarded-Proto": "https", "X-Forwarded-For": client },
+			peer,
+		);
+	for (let i = 0; i < 25; i++) {
+		expect((await from("203.0.113.24")).status).toBe(403);
+		expect((await from("10.20.30.24", owner, "172.18.0.3")).status).toBe(403);
+	}
+	for (let i = 0; i < 20; i++)
+		expect((await from("10.20.30.25", {})).status).toBe(400);
+	expect((await from("10.20.30.25")).status).toBe(429);
+	expect((await from("10.20.30.24")).status).toBe(201);
+});
+
+it.each([
+	["no bind address", "", "http://127.0.0.1:3077"],
+	["no bind address", "", "http://[::1]:3077"],
+	["no bind address", "", "http://localhost:3077"],
+	["a loopback bind", "127.0.0.1", "http://[::1]:3077"],
+	["another loopback bind", "127.0.0.2", "http://127.0.0.2:3077"],
+])("signs the new owner in at the address that created the account: %s (%s) at %s", async (_kind, bindAddress, hub) => {
+	const { mod } = await openAuth({
+		url: "http://localhost:3077",
+		bindAddress,
+	});
+	const headers = {
+		"Content-Type": "application/json",
+		Origin: hub,
+		Host: new URL(hub).host,
+		"Sec-Fetch-Site": "same-origin",
+	};
+	const signIn = (extra: Record<string, string> = {}) =>
+		mod.auth.handler(
+			new Request(`${hub}/api/auth/sign-in/email`, {
+				method: "POST",
+				headers: { ...headers, ...extra },
+				body: JSON.stringify({ email: owner.email, password: owner.password }),
+			}),
+		);
+	const claim = (extra: Record<string, string> = {}) =>
+		mod.handleSetup(
+			new Request(`${hub}/api/setup`, {
+				method: "POST",
+				headers: { ...headers, ...extra },
+				body: JSON.stringify(owner),
+			}),
+			"127.0.0.1",
+		);
+	for (const extra of <Record<string, string>[]>[
+		{ Origin: "http://evil.example.test:3077" },
+		{ Origin: "http://127.0.0.1:3078" },
+		{ "Sec-Fetch-Site": "cross-site" },
+		{ "X-Forwarded-For": "127.0.0.1" },
+	])
+		expect((await claim(extra)).status).toBe(403);
+	expect((await claim()).status).toBe(201);
+	for (const extra of <Record<string, string>[]>[
+		{ Origin: "http://evil.example.test:3077" },
+		{ Origin: "http://127.0.0.1:3078" },
+		{ "Sec-Fetch-Site": "cross-site" },
+	])
+		expect((await signIn(extra)).status).toBe(403);
+	const signedIn = await signIn();
+	expect(signedIn.status).toBe(200);
+	expect(cookieOf(signedIn)).toContain("session_token");
+});
+
+it("trusts no loopback alias for sign-in on an HTTPS or private LAN hub", async () => {
+	const https = await openAuth({ url: "https://hub.example.test" });
+	expect((await https.mod.auth.$context).trustedOrigins).not.toContain(
+		"http://127.0.0.1:3077",
+	);
+	const lan = await openAuth({ bindAddress: "10.20.30.5" });
+	const { trustedOrigins } = await lan.mod.auth.$context;
+	expect(trustedOrigins).toContain("http://10.20.30.5:3077");
+	expect(trustedOrigins).not.toContain("http://127.0.0.1:3077");
+});
+
+it("allows loopback setup and denies public peers", async () => {
+	const { dir, setup } = await openAuth();
+	const local = { "Sec-Fetch-Site": "same-origin" };
+	expect(await (await setup()).json()).toMatchObject({ needsSetup: true });
+	expect((await setup(owner, local, "203.0.113.24")).status).toBe(403);
+	expect((await setup(owner, local)).status).toBe(201);
+	expect(existsSync(join(dir, ".setup-code"))).toBe(false);
+	expect(
+		(await setup({ ...owner, email: "b@example.test" }, local)).status,
 	).toBe(409);
-	expect(existsSync(file)).toBe(false);
+});
+
+it("allows direct setup from a private host when Compose publishes to a private bind address", async () => {
+	const lan = await openAuth({ bindAddress: "10.20.30.5" });
+	const lanResponse = await lan.mod.handleSetup(
+		new Request("http://10.20.30.5:3077/api/setup", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Origin: "http://10.20.30.5:3077",
+				Host: "10.20.30.5:3077",
+				"Sec-Fetch-Site": "same-origin",
+			},
+			body: JSON.stringify({ ...owner, email: "lan-owner@example.test" }),
+		}),
+		"10.20.30.24",
+	);
+	expect(lanResponse.status).toBe(201);
+	const signIn = await lan.mod.auth.handler(
+		new Request("http://10.20.30.5:3077/api/auth/sign-in/email", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Origin: "http://10.20.30.5:3077",
+			},
+			body: JSON.stringify({
+				email: "lan-owner@example.test",
+				password: owner.password,
+			}),
+		}),
+	);
+	expect(signIn.status).toBe(200);
+});
+
+it("requires a private LAN request to use the configured bind address", async () => {
+	const { mod } = await openAuth({
+		url: "http://localhost:3077",
+		bindAddress: "10.20.30.5",
+	});
+	for (const host of ["10.20.30.6:3077", "10.9.9.9:3077"]) {
+		const response = await mod.handleSetup(
+			new Request(`http://${host}/api/setup`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: `http://${host}`,
+					Host: host,
+					"Sec-Fetch-Site": "same-origin",
+				},
+				body: JSON.stringify(owner),
+			}),
+			"10.20.30.24",
+		);
+		expect(response.status).toBe(403);
+	}
+});
+
+it("trusts only the exact Docker gateway for a loopback-published port", async () => {
+	const { mod } = await openAuth({ bindAddress: "127.0.0.1" });
+	expect(
+		mod.localSetupPeerAllowed("172.18.0.1", "127.0.0.1", "172.18.0.1"),
+	).toBe(true);
+	expect(
+		mod.localSetupPeerAllowed("172.18.0.2", "127.0.0.1", "172.18.0.1"),
+	).toBe(false);
+	// Docker Desktop shows the host's own browser with an address of its default network.
+	expect(
+		mod.localSetupPeerAllowed("192.168.65.1", "127.0.0.1", "172.18.0.1"),
+	).toBe(true);
+	expect(mod.localSetupPeerAllowed("192.168.65.1", "", "172.18.0.1")).toBe(
+		false,
+	);
+	expect(mod.localSetupPeerAllowed("::1", "[::1]")).toBe(true);
+	expect(mod.localSetupPeerAllowed("fd00::1", "[::1]", "fd00::1")).toBe(true);
+	for (const bind of ["0.0.0.0", "203.0.113.7", "invalid"]) {
+		expect(mod.localSetupPeerAllowed("127.0.0.1", bind, "172.18.0.1")).toBe(
+			false,
+		);
+		expect(mod.localSetupPeerAllowed("10.20.30.24", bind, "172.18.0.1")).toBe(
+			false,
+		);
+	}
+});
+
+it.each([
+	["private IPv4", "10.20.30.24"],
+	["mapped private IPv4", "::ffff:192.168.1.24"],
+	["private IPv6", "fd12:3456::24"],
+	["link-local IPv4", "169.254.10.24"],
+	["link-local IPv6", "fe80::24"],
+])("allows private direct setup peers on a private bind address: %s", async (_kind, peer) => {
+	const { mod } = await openAuth({
+		url: "http://localhost:3077",
+		bindAddress: "10.20.30.5",
+	});
+	const response = await mod.handleSetup(
+		new Request("http://10.20.30.5:3077/api/setup", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Origin: "http://10.20.30.5:3077",
+				Host: "10.20.30.5:3077",
+				"Sec-Fetch-Site": "same-origin",
+			},
+			body: JSON.stringify(owner),
+		}),
+		peer,
+	);
+	expect(response.status).toBe(201);
+});
+
+it("rejects the Docker gateway and peers on the container bridge during LAN setup", async () => {
+	const { mod } = await openAuth({ bindAddress: "10.20.30.5" });
+	expect(
+		mod.localSetupPeerAllowed("172.18.0.1", "10.20.30.5", "172.18.0.1", [
+			"172.18.0.0/16",
+		]),
+	).toBe(false);
+	expect(
+		mod.localSetupPeerAllowed("172.18.0.2", "10.20.30.5", "172.18.0.1", [
+			"172.18.0.0/16",
+		]),
+	).toBe(false);
+	expect(
+		mod.localSetupPeerAllowed("10.20.30.24", "10.20.30.5", "172.18.0.1", [
+			"172.18.0.0/16",
+		]),
+	).toBe(true);
+	// Docker Desktop's default network, also when it is not a network of the hub.
+	expect(
+		mod.localSetupPeerAllowed("192.168.65.1", "10.20.30.5", "172.18.0.1", []),
+	).toBe(false);
+});
+
+it("cleanly refuses an IPv6 link-local peer with a zone identifier", async () => {
+	const { mod } = await openAuth({ bindAddress: "10.20.30.5" });
+	expect(
+		mod.localSetupPeerAllowed("fe80::1%eth0", "10.20.30.5", "172.18.0.1", []),
+	).toBe(false);
+});
+
+it.each([
+	"203.0.113.24",
+	"2001:db8::24",
+])("rejects a public direct setup peer: %s", async (peer) => {
+	const { mod } = await openAuth({ url: "http://localhost:3077" });
+	const response = await mod.handleSetup(
+		new Request("http://127.0.0.1:3077/api/setup", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Origin: "http://127.0.0.1:3077",
+				"Sec-Fetch-Site": "same-origin",
+			},
+			body: JSON.stringify(owner),
+		}),
+		peer,
+	);
+	expect(response.status).toBe(403);
+});
+
+it("allows a private LAN claim only when its HTTPS proxy is explicitly trusted", async () => {
+	const host = "ancharr.example.test";
+	const { mod } = await openAuth({
+		url: `https://${host}`,
+		trustedProxies: "172.18.0.2",
+	});
+	const setup = (peer: string, forwarded: string) =>
+		mod.handleSetup(
+			new Request(`https://${host}/api/setup`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: `https://${host}`,
+					Host: host,
+					"X-Forwarded-Proto": "https",
+					"X-Forwarded-For": forwarded,
+				},
+				body: JSON.stringify(owner),
+			}),
+			peer,
+		);
+	expect((await setup("172.18.0.3", "10.20.30.24")).status).toBe(403);
+	expect((await setup("172.18.0.2", "203.0.113.24")).status).toBe(403);
+	for (const forwarded of ["", "not-an-ip", "172.18.0.2"]) {
+		expect((await setup("172.18.0.2", forwarded)).status).toBe(403);
+	}
+	expect((await setup("172.18.0.2", "203.0.113.24, 10.20.30.24")).status).toBe(
+		403,
+	);
+	expect((await setup("172.18.0.2", "10.20.30.8, 10.20.30.24")).status).toBe(
+		201,
+	);
+});
+
+it("refuses a forwarded address that can hide an outside visitor", async () => {
+	const { mod } = await openAuth({ url: "https://ancharr.example.test" });
+	const allowed = (forwarded: string | null) =>
+		mod.forwardedSetupAllowed(forwarded, "172.18.0.1", ["172.18.0.0/16"]);
+	for (const forwarded of [
+		"10.20.30.24",
+		"10.20.30.8, 192.168.1.24",
+		"fd12:3456::24",
+	])
+		expect(allowed(forwarded), forwarded).toBe(true);
+	for (const forwarded of [
+		null,
+		"",
+		"10.20.30.24,",
+		"not-an-ip",
+		"203.0.113.24",
+		// Docker's gateway, another container such as a tunnel, and a tunnel beside the proxy.
+		"172.18.0.1",
+		"::ffff:172.18.0.1",
+		"::ffff:ac12:1",
+		"172.18.0.5",
+		// Docker Desktop's default network.
+		"192.168.65.1",
+		"::ffff:c0a8:4101",
+		"10.20.30.24, 172.18.0.1",
+		"172.18.0.1, 10.20.30.24",
+		"127.0.0.1",
+		"::1",
+	])
+		expect(allowed(forwarded), String(forwarded)).toBe(false);
+	// The gateway counts even when the networks of the hub are unknown.
+	expect(mod.forwardedSetupAllowed("172.18.0.1", "172.18.0.1", [])).toBe(false);
+});
+
+it("asks for the forwarded chain in the claim itself, and names the setting when it is refused", async () => {
+	const host = "ancharr.example.test";
+	const { mod } = await openAuth({
+		url: `https://${host}`,
+		trustedProxies: "172.18.0.2",
+	});
+	const claim = (headers: Record<string, string>) =>
+		mod.handleSetup(
+			new Request(`https://${host}/api/setup`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: `https://${host}`,
+					Host: host,
+					"X-Forwarded-Proto": "https",
+					...headers,
+				},
+				body: JSON.stringify(owner),
+			}),
+			"172.18.0.2",
+		);
+	for (const headers of <Record<string, string>[]>[
+		{},
+		{ "X-Forwarded-For": "127.0.0.1" },
+	]) {
+		const refused = await claim(headers);
+		expect(refused.status).toBe(403);
+		// scripts/smoke-container.sh looks for the same name.
+		expect((await refused.json()).error).toContain("ANCHARR_TRUSTED_PROXIES");
+	}
+	expect((await claim({ "X-Forwarded-For": "10.20.30.24" })).status).toBe(201);
+});
+
+it("refuses the first owner through Cloudflare or Tailscale Funnel, even with a home address", async () => {
+	const { setup } = await openAuth({
+		url: "https://ancharr.example.test",
+		trustedProxies: "172.18.0.2",
+	});
+	const home = {
+		"X-Forwarded-Proto": "https",
+		"X-Forwarded-For": "10.20.30.24",
+	};
+	for (const header of [
+		"CF-Connecting-IP",
+		"CF-Connecting-IPv6",
+		"Cf-Ray",
+		"CF-Visitor",
+		"CDN-Loop",
+		"True-Client-IP",
+		"Tailscale-Funnel-Request",
+	]) {
+		const refused = await setup(
+			owner,
+			{ ...home, [header]: "1" },
+			"172.18.0.2",
+		);
+		expect(refused.status, header).toBe(403);
+		expect((await refused.json()).error).toContain("without the tunnel");
+	}
+	expect((await setup(owner, home, "172.18.0.2")).status).toBe(201);
+	// Once the hub has an owner, a tunnel changes nothing.
+	expect(
+		(await setup(owner, { ...home, "Cf-Ray": "1" }, "172.18.0.2")).status,
+	).toBe(409);
+});
+
+it("creates the owner at localhost on Docker Desktop, and refuses another Host", async () => {
+	const { setup } = await openAuth({ bindAddress: "127.0.0.1" });
+	const wrongHost = await setup(
+		owner,
+		{ Host: "ancharr.example.test:3077" },
+		"192.168.65.1",
+	);
+	expect(wrongHost.status).toBe(403);
+	expect((await setup(owner, {}, "192.168.65.1")).status).toBe(201);
+});
+
+it("says why a device at the right address is refused, not to open that address", async () => {
+	const { mod } = await openAuth({ bindAddress: "10.20.30.5" });
+	const claim = (origin: string) =>
+		mod.handleSetup(
+			new Request("http://10.20.30.5:3077/api/setup", {
+				method: "POST",
+				headers: { Origin: origin, Host: "10.20.30.5:3077" },
+				body: JSON.stringify(owner),
+			}),
+			"192.168.65.1",
+		);
+	const refused = await claim("http://10.20.30.5:3077");
+	expect(refused.status).toBe(403);
+	expect((await refused.json()).error).toContain("cannot tell this device");
+	expect((await (await claim("http://evil.test")).json()).error).toContain(
+		"http://10.20.30.5:3077/",
+	);
+});
+
+it("inside Docker, refuses its gateway as the proxy and explains a hub on the home network", async () => {
+	const { default: nodeFs } = await import("node:fs");
+	const { existsSync: exists, readFileSync: read } = nodeFs;
+	vi.spyOn(nodeFs, "existsSync").mockImplementation(
+		(file) => file === "/.dockerenv" || exists(file),
+	);
+	vi.spyOn(nodeFs, "readFileSync").mockImplementation(((
+		...args: Parameters<typeof read>
+	) =>
+		args[0] === "/proc/net/route"
+			? "Iface\tDestination\tGateway\tFlags\neth0\t00000000\t010012AC\t0003\n"
+			: read(...args)) as typeof read);
+	vi.doMock("node:os", async (original) => ({
+		...(await original<typeof import("node:os")>()),
+		networkInterfaces: () => ({
+			eth0: [{ cidr: "10.20.30.5/24", internal: false }],
+		}),
+	}));
+	onTestFinished(() => vi.doUnmock("node:os"));
+	const { setup } = await openAuth({
+		url: "https://ancharr.example.test",
+		trustedProxies: "172.18.0.1, 172.18.0.2",
+	});
+	const from = (address: string) => ({
+		"X-Forwarded-Proto": "https",
+		"X-Forwarded-For": address,
+	});
+	const neighbour = await setup(owner, from("10.20.30.24"), "172.18.0.2");
+	expect(neighbour.status).toBe(403);
+	expect((await neighbour.json()).error).toContain("host networking");
+	const gateway = await setup(owner, from("192.168.1.24"), "172.18.0.1");
+	expect(gateway.status).toBe(403);
+	expect((await gateway.json()).error).toContain("on the Docker host itself");
+	expect((await setup(owner, from("192.168.1.24"), "172.18.0.2")).status).toBe(
+		201,
+	);
+});
+
+it("allows only one simultaneous local first-owner claim", async () => {
+	const { setup, sqlite } = await openAuth();
+	const responses = await Promise.all([
+		setup(owner),
+		setup({ ...owner, email: "second-owner@example.test" }),
+	]);
+	expect(responses.map((response) => response.status).sort()).toEqual([
+		201, 409,
+	]);
+	expect(sqlite.prepare('SELECT COUNT(*) AS n FROM "user"').get()).toEqual({
+		n: 1,
+	});
+});
+
+it("releases the atomic owner claim after a failed account create", async () => {
+	const { mod, setup } = await openAuth();
+	const create = vi
+		.spyOn(mod.auth.api, "createUser")
+		.mockRejectedValueOnce(new Error("synthetic failure"));
+	await expect(setup(owner)).rejects.toThrow("synthetic failure");
+	create.mockRestore();
+	expect((await setup(owner)).status).toBe(201);
 });
 
 it("accepts the 127.0.0.1 alias for the canonical localhost owner setup origin", async () => {
-	const { dir, mod, withCode } = await openAuth({
+	const { dir, mod } = await openAuth({
 		url: "http://localhost:3077",
 	});
-	const file = join(dir, ".setup-code");
 	const request = (
 		body: object,
 		requestUrl = "http://127.0.0.1:3077/api/setup",
@@ -2334,18 +2879,29 @@ it("accepts the 127.0.0.1 alias for the canonical localhost owner setup origin",
 				headers: {
 					"Content-Type": "application/json",
 					Origin: origin,
+					Host: new URL(requestUrl).host,
 					"Sec-Fetch-Site": "same-origin",
 					...headers,
 				},
 				body: JSON.stringify(body),
 			}),
+			"127.0.0.1",
 		);
 
-	expect((await request(owner)).status).toBe(403);
 	expect(
 		(
 			await request(
-				withCode(owner),
+				owner,
+				"http://hub.attacker.test:3077/api/setup",
+				"http://hub.attacker.test:3077",
+			)
+		).status,
+	).toBe(403);
+	expect((await request(owner)).status).toBe(201);
+	expect(
+		(
+			await request(
+				owner,
 				"http://127.0.0.1:3077/api/setup",
 				"http://localhost:3077",
 			)
@@ -2353,16 +2909,15 @@ it("accepts the 127.0.0.1 alias for the canonical localhost owner setup origin",
 	).toBe(403);
 	expect(
 		(
-			await request(withCode(owner), undefined, undefined, {
+			await request(owner, undefined, undefined, {
 				"X-Forwarded-For": "192.0.2.8",
 			})
 		).status,
 	).toBe(403);
-	expect(
-		(await request(withCode(owner), "http://127.0.0.1:3078/api/setup")).status,
-	).toBe(403);
-	expect((await request(withCode(owner))).status).toBe(201);
-	expect(existsSync(file)).toBe(false);
+	expect((await request(owner, "http://127.0.0.1:3078/api/setup")).status).toBe(
+		403,
+	);
+	expect(existsSync(join(dir, ".setup-code"))).toBe(false);
 });
 
 it("releases a setup claim stranded by a crash on restart and keeps an enrolled owner", async () => {
@@ -2376,7 +2931,7 @@ it("releases a setup claim stranded by a crash on restart and keeps an enrolled 
 	expect(await (await restarted.setup()).json()).toMatchObject({
 		needsSetup: true,
 	});
-	expect((await restarted.setup(restarted.withCode(owner))).status).toBe(201);
+	expect((await restarted.setup(owner)).status).toBe(201);
 
 	const again = await openAuth({ dir: first.dir });
 	expect(await (await again.setup()).json()).toMatchObject({
@@ -2390,8 +2945,8 @@ it("releases a setup claim stranded by a crash on restart and keeps an enrolled 
 
 it("limits enabled admin impersonation to one hour and restores the admin session", async () => {
 	vi.stubEnv("ANCHARR_ADMIN_IMPERSONATION", "true");
-	const { sqlite, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { sqlite, setup, call } = await openAuth();
+	await setup(owner);
 	const adminCookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -2444,8 +2999,8 @@ it("limits enabled admin impersonation to one hour and restores the admin sessio
 });
 
 it("lets admins manage profiles, passwords, sessions, removal, and impersonation policy", async () => {
-	const { sqlite, mod, setup, withCode, call } = await openAuth();
-	await setup(withCode(owner));
+	const { sqlite, mod, setup, call } = await openAuth();
+	await setup(owner);
 	const adminCookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -2589,8 +3144,8 @@ it("lets admins manage profiles, passwords, sessions, removal, and impersonation
 });
 
 it("keeps an active admin when concurrent demotions, bans or removals race past the hook", async () => {
-	const { mod, sqlite, setup, withCode, call } = await openAuth();
-	expect((await setup(withCode(owner))).status).toBe(201);
+	const { mod, sqlite, setup, call } = await openAuth();
+	expect((await setup(owner)).status).toBe(201);
 	const cookie = cookieOf(
 		await call("/sign-in/email", {
 			email: owner.email,
@@ -2673,7 +3228,6 @@ it("allows a proxy-attested LAN setup once without exposing the proof", async ()
 	});
 	expect(await (await setup(undefined, lan)).json()).toMatchObject({
 		needsSetup: true,
-		localSetup: true,
 	});
 	expect((await setup(owner, lan)).status).toBe(201);
 	expect(existsSync(file)).toBe(false);
@@ -2689,16 +3243,16 @@ it("uses the environment only once and never reopens ownership even if the wizar
 	const first = await openAuth();
 	const file = join(first.dir, "wizard.json");
 	expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ enabled: false });
-	expect((await first.setup(first.withCode(owner))).status).toBe(403);
+	expect((await first.setup(owner)).status).toBe(403);
 	vi.stubEnv("ANCHARR_FIRST_RUN", "true");
 	const next = await openAuth({ dir: first.dir });
 	expect(await (await next.setup()).json()).toMatchObject({
 		needsSetup: false,
 	});
 	writeFileSync(file, '{"enabled":"true"}');
-	expect((await next.setup(next.withCode(owner))).status).toBe(403);
+	expect((await next.setup(owner)).status).toBe(403);
 	writeFileSync(file, '{"enabled":true}');
-	expect((await next.setup(next.withCode(owner))).status).toBe(201);
+	expect((await next.setup(owner)).status).toBe(201);
 	const { handleWizard } = await import("./wizard-request.server");
 	const signIn = await next.call("/sign-in/email", {
 		email: owner.email,
@@ -2707,7 +3261,7 @@ it("uses the environment only once and never reopens ownership even if the wizar
 	const cookie = cookieOf(signIn);
 	const toggle = (enabled: boolean, authCookie = cookie, source = origin) =>
 		handleWizard(
-			new Request(origin + "/api/setup?wizard", {
+			new Request(`${origin}/api/setup?wizard`, {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",

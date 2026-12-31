@@ -13,7 +13,7 @@ Ancharr is a source-available, mobile-first PWA built from the ground up on **Ta
 
 ## Quick Start
 
-**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.34.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
+**Docker on a NAS or Linux host** — use the [GHCR installation guide](INSTALL.md#install-from-ghcr) to pull `ghcr.io/kryptobaseddev/ancharr:v0.35.0` for AMD64 or ARM64, create the owner and enable private HTTPS. The [release page](https://github.com/kryptobaseddev/ancharr/releases) lists published versions.
 
 **Run from source**
 
@@ -37,8 +37,8 @@ For container deployments, see [Docker self-hosting](#docker-self-hosting). Set 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/health` | Public readiness; only app, status, version, timestamp and whether the knowledge base is ready, never inventory counts or MCP configuration. The status stays `ok` when only the knowledge base is unavailable |
-| `GET /api/setup` | `needsSetup` is true while unclaimed and enabled. Eligible LAN clients also get `localSetup: true` |
-| `POST /api/setup` | Create one owner at the configured HTTPS address or directly on localhost via trusted LAN enrollment or the private setup code |
+| `GET /api/setup` | `needsSetup` is true while unclaimed and enabled |
+| `POST /api/setup` | Create the first owner from a same-origin localhost or private-LAN connection, or through the explicitly configured trusted HTTPS proxy enrollment path |
 | `/api/auth/*` | Better Auth sign-in, sign-out, sessions, passkeys and two-factor (used by the app) |
 | `GET /api/kb` | Read the snapshot, search with `?q=<term>`, view `?format=markdown`, download `?format=export`, or read what connected servers know about recorded devices with `?format=devices` |
 | `POST /api/kb` | Record a fact (`{ title, category, summary, content }`), import an export, or try again to open the knowledge base with `{ "action": "retry" }` |
@@ -69,7 +69,7 @@ Ancharr organizes the workspace into a compact shell so every view stays reachab
 ### Accounts and roles
 
 1. Open the exact `BETTER_AUTH_URL` in a browser. Use `http://localhost:3077` on the hub or your configured private HTTPS hostname on another device.
-2. Choose a username and sign-in email, confirm a password of 12–128 characters, then optionally configure network services. The owner gets the **admin** role. [The wizard](INSTALL.md#create-the-first-owner) keeps its progress in the data volume. Trusted LAN installs can authorize initial enrollment through their proxy. Other installs require the one-time code from the server. Creating the first owner permanently closes enrollment.
+2. Choose a username and sign-in email, confirm a password of 12–128 characters, then optionally configure network services. The owner gets the **admin** role. [The wizard](INSTALL.md#create-the-first-owner) keeps its progress in the data volume. First-owner setup needs no setup code: open Ancharr from the Docker host, at its configured private-LAN address, or through an explicitly trusted HTTPS proxy. Keep an unclaimed hub off public/WAN routes. Creating the first owner permanently closes enrollment.
 3. Public sign-up is disabled. Admins add people under **Avatar menu → Admin settings → People**, choose a role and share a temporary password privately:
    - **Admin**: manages provider settings and checks, approves proposals, exports or imports the KB, issues machine keys and makes changes.
    - **Member**: views inventory, routines, smart home, media, knowledge and saved provider readings read-only, and manages their own account and browser notification subscriptions.
@@ -233,11 +233,12 @@ Keep `pnpm start` on loopback and put an HTTPS reverse proxy in front of it with
 
 When you configure the reverse proxy:
 
-- Restrict access to trusted devices and terminate HTTPS at the proxy. Forward to host loopback or over a dedicated Docker network. Never publish the Ancharr port on a LAN or public interface.
+- Restrict access to trusted devices and terminate HTTPS at the proxy. Forward to host loopback or over a dedicated Docker network. The default Docker bind is loopback. Direct LAN first-owner setup is available only when `ANCHARR_BIND_ADDRESS` is set to the host's exact private LAN IP; never use `0.0.0.0` or a public address.
 - Send `Strict-Transport-Security: max-age=31536000` from the proxy. Ancharr adds HSTS only to requests it receives over HTTPS, and behind a TLS-terminating proxy it sees plain HTTP.
 - Use one exact origin. `BETTER_AUTH_URL` must match the address in the browser exactly: scheme, hostname and port, with no trailing path. Sign-in and state-changing requests from any other origin are refused.
 - Preserve the original `Host` including any nonstandard port and overwrite `X-Forwarded-Proto` with `https` at the HTTPS listener. Keep request bodies out of logs.
 - Let the proxy add the client's address to `X-Forwarded-For`, and put the proxy and Ancharr on one Docker network. Ancharr then asks an administrator once whether that container is your proxy; after a yes, failed sign-ins count for each client address, without a restart. Until then everyone behind the proxy shares one count. For any other setup, set `ANCHARR_TRUSTED_PROXIES` to the proxy's address as Ancharr sees it; it wins over the answer. See [INSTALL.md](INSTALL.md#enable-remote-https-access).
+- A fresh hub accepts its first owner from same-origin localhost or private-LAN access, or through an explicitly configured trusted HTTPS proxy only when the proxy-reported address is private. Compose passes `ANCHARR_BIND_ADDRESS` to the app: loopback publication permits localhost traffic from the exact container default gateway, while a specific private bind permits private peers. Wildcard, public, and unknown binds are refused for first-owner setup. No setup code is created for new installations; the first eligible local peer can claim an unclaimed hub, so keep its port off the public internet.
 
 ### Docker self-hosting
 
@@ -260,7 +261,7 @@ docker compose up -d --build
 
 #### First-owner setup
 
-Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direct localhost URL. If prompted, only the owner should retrieve the one-time code from the server. See [first-owner setup](INSTALL.md#create-the-first-owner). Public sign-up stays disabled.
+Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direct localhost URL. The first eligible account becomes the owner; public sign-up stays disabled. See [first-owner setup](INSTALL.md#create-the-first-owner).
 
 #### Guided setup and review
 
@@ -275,7 +276,7 @@ Open your [private HTTPS address](#reaching-the-hub-from-other-devices) or direc
 Because Ancharr uses SQLite (`better-sqlite3`) in WAL mode, **two containers must never write to `/data/ancharr.db` at the same time**. Concurrent dual-writer cutovers risk WAL/SHM corruption and conflicting startup migrations. `scripts/upgrade-local.sh` enforces a local-only Docker context, keeps builds and disposable smoke checks zero-downtime, and uses versioned candidate volumes so original volumes are never overwritten:
 
 1. Validates local-only Docker context, loads previously promoted volume/port/URL settings from `./data/backups/ancharr/active-volumes.env` when not overridden, checks port/URL agreement, and pins the previous image ID plus `/data` and `/kb` named volumes before any build or tag changes.
-2. Builds the candidate image (or uses local `ANCHARR_IMAGE` when `SKIP_BUILD=1`) and smoke-tests it on `http://127.0.0.1:13077/api/health` (configurable via `SMOKE_PORT`) using `--pull never` and isolated `tmpfs` `/data` + `/kb` mounts (never reads or prints `/data/.setup-code` or container logs, never uses real credentials, and cleans up only the captured smoke container ID).
+2. Builds the candidate image (or uses local `ANCHARR_IMAGE` when `SKIP_BUILD=1`) and smoke-tests it on `http://127.0.0.1:13077/api/health` (configurable via `SMOKE_PORT`) using `--pull never` and isolated `tmpfs` `/data` + `/kb` mounts (never reads or prints setup secrets or container logs, never uses real credentials, and cleans up only the captured smoke container ID).
 3. Stops `ancharr` cleanly (failing closed on `stop`/`ps` errors), runs `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA quick_check`, and saves `0600` archives (`data.tar.gz`, `kb.tar.gz`, `rollback.env`) under gitignored `./data/backups/ancharr/<timestamp>`.
 4. Seeds fresh versioned candidate volumes (`<base>_v<timestamp>`) from the backup without modifying the original volumes, starts `ancharr` on the candidate volumes with `--no-build --pull never`, verifies `http://127.0.0.1:3077/api/health` (or the configured `ANCHARR_PORT`), including that the knowledge base is ready, and then atomically updates `active-volumes.env`.
 5. On any post-stop error or failed health check, automatically restarts the pinned local image ID on the **intact original volumes** with `--no-build --pull never`, restores `active-volumes.env`, preserves all valid backups, and re-verifies `/api/health`.

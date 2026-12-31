@@ -351,8 +351,6 @@ async function main() {
 	const temp = mkdtempSync(path.join(os.tmpdir(), "ancharr-t246-focus-"));
 	const port = await freePort();
 	const baseUrl = `http://localhost:${port}`;
-	const setupCode = randomBytes(18).toString("hex");
-	writeFileSync(path.join(temp, ".setup-code"), setupCode, { mode: 0o600 });
 	const server = spawn(process.execPath, [serverEntry], {
 		cwd: root,
 		env: {
@@ -383,7 +381,6 @@ async function main() {
 				name: "Synthetic T246 Owner",
 				email: "t246@synthetic.example",
 				password: "Synthetic-T246-Password-1234!",
-				setupCode,
 			}),
 		});
 		assert.equal(

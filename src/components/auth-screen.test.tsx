@@ -70,16 +70,12 @@ it("keeps sign-in and passkey access for an existing owner and hides forgot-pass
 	expect(html).not.toContain("Step 1 of 2");
 });
 
-it("asks for the server setup code only outside local setup", () => {
-	const local = renderToStaticMarkup(<SetupApproval localSetup />);
-	const remote = renderToStaticMarkup(<SetupApproval localSetup={false} />);
-	expect(local).not.toContain('name="setupCode"');
-	expect(remote).toContain('name="setupCode"');
-	expect(remote).toContain('for="setup-code"');
-	expect(remote).toContain(
-		"one-time code is separate from your account password",
-	);
-	expect(remote).toContain(".setup-code</code> file beside the database");
+it("explains that first-owner enrollment is local and needs no setup code", () => {
+	const html = renderToStaticMarkup(<SetupApproval />);
+	expect(html).not.toContain("setupCode");
+	expect(html).not.toContain("docker exec");
+	expect(html).toContain("first account becomes the hub admin");
+	expect(html).toContain("use a private LAN address or a trusted HTTPS proxy");
 });
 
 it("reuses the complete sign-in flow for account addition and labels known last-login methods", () => {

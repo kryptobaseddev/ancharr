@@ -1225,7 +1225,6 @@ export function Hub() {
 		!reauthenticating && sessionConfirmedSignedOut(sessionState);
 	const queryClient = useQueryClient();
 	const [needsSetup, setNeedsSetup] = useState<boolean>();
-	const [localSetup, setLocalSetup] = useState(false);
 	const [setupError, setSetupError] = useState("");
 	const [showSample, setShowSample] = useState(false);
 	const [addingAccount, setAddingAccount] = useState(false);
@@ -1324,7 +1323,6 @@ export function Hub() {
 				typeof body.needsSetup !== "boolean"
 			)
 				throw new Error("Invalid setup response");
-			setLocalSetup("localSetup" in body && body.localSetup === true);
 			setNeedsSetup(body.needsSetup);
 		} catch {
 			setSetupError(
@@ -1462,7 +1460,6 @@ export function Hub() {
 		return (
 			<AuthScreen
 				needsSetup={needsSetup ?? false}
-				localSetup={localSetup}
 				initialNotice={
 					oauthExpired
 						? "The application’s sign-in request expired. Go back to it and start again."

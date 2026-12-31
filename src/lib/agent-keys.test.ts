@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -92,13 +92,14 @@ async function setup(options: { freshAge?: number } = {}) {
 			headers: {
 				"Content-Type": "application/json",
 				Origin: origin,
+				Host: new URL(origin).host,
 				"Sec-Fetch-Site": "same-origin",
 			},
 			body: JSON.stringify({
 				...ownerAccount,
-				setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
 			}),
 		}),
+		"127.0.0.1",
 	);
 	expect(setupResponse.status).toBe(201);
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -164,6 +164,7 @@ async function open({
 	const own = (cookie = ""): Record<string, string> => ({
 		"Content-Type": "application/json",
 		Origin: origin,
+		Host: new URL(origin).host,
 		"Sec-Fetch-Site": "same-origin",
 		"X-Ancharr-Expected-Organization": "home",
 		Cookie: cookie,
@@ -190,9 +191,9 @@ async function open({
 					headers: own(),
 					body: JSON.stringify({
 						...owner,
-						setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
 					}),
 				}),
+				"127.0.0.1",
 			)
 		).status,
 	).toBe(201);

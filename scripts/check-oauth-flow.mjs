@@ -249,8 +249,6 @@ async function main() {
 	const temp = mkdtempSync(path.join(os.tmpdir(), "ancharr-oauth-flow-"));
 	const port = await freePort();
 	const baseUrl = `http://localhost:${port}`;
-	const setupCode = randomBytes(18).toString("hex");
-	writeFileSync(path.join(temp, ".setup-code"), setupCode, { mode: 0o600 });
 	const server = spawn(process.execPath, [serverEntry], {
 		cwd: root,
 		env: {
@@ -303,7 +301,7 @@ async function main() {
 			assert.ok(response.ok, `${route}: ${response.status} ${text}`);
 			return JSON.parse(text);
 		};
-		await post("/api/setup", { ...owner, setupCode });
+		await post("/api/setup", owner);
 		const { email, password } = owner;
 		await post("/api/auth/sign-in/email", { email, password });
 		const { totpURI } = await post("/api/auth/two-factor/enable", { password, method: "totp" });

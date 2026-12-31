@@ -1,11 +1,7 @@
-import {
-	createHash,
-	createHmac,
-	randomBytes,
-	timingSafeEqual,
-} from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { apiKey } from "@better-auth/api-key";
 import { cimd } from "@better-auth/cimd";
@@ -158,7 +154,10 @@ import {
 	clientAddressHeader,
 	enableSqliteAuthRateLimits,
 	guardedAuthPaths,
+	isTrustedProxyAddress,
 	limitSetupRequest,
+	plainAddress,
+	clientAddress as resolveClientAddress,
 } from "#/lib/rate-limit.server";
 import { initializeWizard, wizardEnabled } from "#/lib/setup-wizard.server";
 
@@ -181,6 +180,51 @@ if (isIP(url.hostname.replace(/^\[|\]$/g, ""))) {
 export const authOrigin = url.origin;
 // A remote BETTER_AUTH_URL means requests arrive through a proxy, so the peer address proves nothing.
 const localOrigin = url.hostname === "localhost";
+const privateAddresses = new BlockList();
+privateAddresses.addSubnet("10.0.0.0", 8, "ipv4");
+privateAddresses.addSubnet("172.16.0.0", 12, "ipv4");
+privateAddresses.addSubnet("192.168.0.0", 16, "ipv4");
+privateAddresses.addSubnet("127.0.0.0", 8, "ipv4");
+privateAddresses.addSubnet("169.254.0.0", 16, "ipv4");
+privateAddresses.addAddress("::1", "ipv6");
+privateAddresses.addSubnet("fc00::", 7, "ipv6");
+privateAddresses.addSubnet("fe80::", 10, "ipv6");
+
+function isPrivateAddress(address: string | undefined): boolean {
+	if (!address) return false;
+	const normalized =
+		/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1] ?? address;
+	const family = isIP(normalized);
+	return (
+		family !== 0 &&
+		privateAddresses.check(normalized, family === 4 ? "ipv4" : "ipv6")
+	);
+}
+
+/**
+ * The browser origins that reach a localhost hub directly. First-owner setup and Better Auth share
+ * this list, so an address that may create the owner can also sign in. A private LAN bind is
+ * reachable only at that exact address; any other bind uses the loopback names.
+ */
+const localOrigins = (() => {
+	if (!localOrigin) return [];
+	const bind = canonicalAddress(process.env.ANCHARR_BIND_ADDRESS);
+	const loopbackBind = isLoopbackAddress(bind);
+	const hosts =
+		bind && !loopbackBind && isPrivateAddress(bind)
+			? [bind]
+			: ["localhost", "127.0.0.1", "::1", ...(loopbackBind ? [bind] : [])];
+	return [
+		...new Set(
+			hosts.map((host) => {
+				const name = host && isIP(host) === 6 ? `[${host}]` : host;
+				return new URL(
+					`${url.protocol}//${name}${url.port ? `:${url.port}` : ""}`,
+				).origin;
+			}),
+		),
+	];
+})();
 const jwtEnabled = process.env.ANCHARR_JWT_AUTH === "true";
 export const oauthProviderConfig = readOAuthProviderConfig(process.env);
 export const deviceAuthorizationConfig = readDeviceAuthorizationConfig(
@@ -641,6 +685,7 @@ const baseOptions = {
 	database: sqlite,
 	trustedOrigins: [
 		authOrigin,
+		...localOrigins.filter((origin) => origin !== authOrigin),
 		...(oauthProxyConfig?.productionURL &&
 		oauthProxyConfig.productionURL !== authOrigin
 			? [oauthProxyConfig.productionURL]
@@ -1981,7 +2026,6 @@ export const authReady: Promise<void> = getMigrations(options)
 		prepareOrganizations();
 		releaseStrandedClaim();
 		initializeWizard(needsSetup());
-		if (needsSetup()) setupCode();
 		// Load saved Generic OAuth providers asynchronously after boot so a silent IdP
 		// never delays server startup or /api/health.
 		void refreshDynamicOAuthProviders().catch(() => undefined);
@@ -2012,7 +2056,11 @@ function keepActiveAdminInvariant(): void {
 	`);
 }
 
-/** Drop a setup claim left by a crash before the owner was created; never touches users. */
+/**
+ * Drop a setup claim left by a crash before the owner was created; never touches users.
+ * This assumes one app process per database: a second process starting while the first is creating
+ * the owner would drop that live claim. Ancharr does not support two processes on one database.
+ */
 function releaseStrandedClaim(): void {
 	sqlite
 		.prepare(
@@ -2043,56 +2091,46 @@ const ownerBody = z
 		name: z.string().trim().min(1).max(100),
 		email: z.email().max(254),
 		password: z.string().min(12).max(128),
-		setupCode: z.string().max(64).optional(),
 	})
 	.strict();
 
 const json = (body: unknown, status = 200) =>
 	Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-const codeFile = path.join(path.dirname(dbPath), ".setup-code");
-
-/** Private fallback for installations without a local enrollment window. */
-function setupCode(): string {
-	try {
-		fs.writeFileSync(codeFile, randomBytes(18).toString("base64url"), {
-			flag: "wx",
-			mode: 0o600,
-		});
-		console.info(`First-owner setup code written to ${codeFile}`);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-	}
-	return fs.readFileSync(codeFile, "utf8").trim();
-}
-
-function codeMatches(given: string | undefined): boolean {
-	if (!given) return false;
-	const expected = Buffer.from(setupCode());
-	const actual = Buffer.from(given.trim());
-	return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
 const proxyHeaders = [
 	"forwarded",
 	"x-forwarded-for",
 	"x-forwarded-host",
+	"x-forwarded-proto",
 	"x-real-ip",
 ];
 
+/**
+ * Whether Cloudflare or Tailscale Funnel carried the request: it came from the internet, whatever
+ * address a proxy behind the tunnel reports. Cloudflare can leave out the visitor's address, but not
+ * its other headers.
+ */
+function cameThroughTunnel(request: Request): boolean {
+	return [...request.headers.keys()].some(
+		(name) =>
+			name.startsWith("cf-") ||
+			name === "cdn-loop" ||
+			name === "true-client-ip" ||
+			name === "tailscale-funnel-request",
+	);
+}
+
 /** The proxy must preserve Host and overwrite X-Forwarded-Proto at TLS termination. */
-function isSetupOrigin(request: Request): boolean {
+function isSetupOrigin(request: Request, socketAddress?: string): boolean {
 	const site = request.headers.get("sec-fetch-site");
 	if (site !== null && site !== "same-origin") return false;
 	const target = new URL(request.url);
 	if (localOrigin) {
-		const origin = request.headers.get("origin");
 		return (
-			origin === target.origin &&
-			["localhost", "127.0.0.1"].includes(target.hostname) &&
-			target.protocol === url.protocol &&
-			target.port === url.port &&
-			(request.headers.get("host") ?? target.host) === target.host &&
+			localOrigins.includes(target.origin) &&
+			request.headers.get("origin") === target.origin &&
+			request.headers.get("host") === target.host &&
+			localSetupPeerAllowed(socketAddress, process.env.ANCHARR_BIND_ADDRESS) &&
 			!proxyHeaders.some((name) => request.headers.has(name))
 		);
 	}
@@ -2101,17 +2139,243 @@ function isSetupOrigin(request: Request): boolean {
 	return (
 		url.protocol === "https:" &&
 		target.host === url.host &&
-		(request.headers.get("host") ?? target.host) === url.host &&
+		request.headers.get("host") === url.host &&
 		(proto === null ? target.protocol === "https:" : proto === "https")
 	);
 }
 
+function setupOriginRefusal(request: Request): string {
+	if (localOrigin) {
+		if (proxyHeaders.some((name) => request.headers.has(name)))
+			return "Local first-owner setup cannot use forwarded headers. Open Ancharr directly on the Docker host, or configure the exact HTTPS proxy in ANCHARR_TRUSTED_PROXIES.";
+		const bind = canonicalAddress(process.env.ANCHARR_BIND_ADDRESS);
+		const target = new URL(request.url);
+		// The address is right, so it is the device that was refused.
+		if (
+			(!bind || isLoopbackAddress(bind) || isPrivateAddress(bind)) &&
+			localOrigins.includes(target.origin) &&
+			request.headers.get("origin") === target.origin &&
+			request.headers.get("host") === target.host
+		)
+			return "Ancharr cannot tell this device from a Docker container or an outside visitor, so the owner cannot be created from here. Create it in a browser on the Docker host, with the standard Compose network and without ANCHARR_BIND_ADDRESS and BETTER_AUTH_URL: see INSTALL.md, Create the first owner.";
+		if (bind && !isLoopbackAddress(bind))
+			return isPrivateAddress(bind)
+				? `Open first-owner setup at the configured LAN address: ${localOrigins[0]}/`
+				: "First-owner setup needs one private address of this computer in ANCHARR_BIND_ADDRESS, not an address for every network.";
+		return `Open first-owner setup from this Docker host at http://localhost:${url.port}/`;
+	}
+	if (
+		request.headers.get("origin") !== authOrigin ||
+		request.headers.get("host") !== url.host ||
+		(url.protocol === "https:" &&
+			request.headers.get("x-forwarded-proto") !== "https")
+	)
+		return `Open the configured HTTPS address ${authOrigin} to create the first owner.`;
+	if (!request.headers.has("x-forwarded-for"))
+		return "HTTPS first-owner setup needs X-Forwarded-For from the exact proxy address configured in ANCHARR_TRUSTED_PROXIES.";
+	return "First-owner setup is limited to a private network address. Check that the trusted proxy preserves the full X-Forwarded-For chain.";
+}
+
+function localEnrollmentRefusal(request: Request): string {
+	const client = canonicalAddress(
+		request.headers.get("x-forwarded-for")?.split(",")[0]?.trim(),
+	);
+	if (
+		!localOrigin &&
+		client &&
+		isPrivateAddress(client) &&
+		client !== canonicalAddress(defaultGatewayAddress()) &&
+		addressInNetworks(client, containerNetworkRanges())
+	)
+		return "Your device is on the same network as Ancharr's container, so Ancharr cannot tell it from another container. This is normal with host networking, macvlan or ipvlan. Create the owner first with the standard Compose network and without HTTPS, then switch: see INSTALL.md, Create the first owner.";
+	if (!localOrigin)
+		return "First-owner setup through HTTPS requires the exact proxy address in ANCHARR_TRUSTED_PROXIES and an X-Forwarded-For header that names your device in the home network. A public address, or one that belongs to Docker, is refused. If the proxy runs on the Docker host itself, create the owner at localhost first, without BETTER_AUTH_URL: see INSTALL.md, Create the first owner.";
+	return "Open Ancharr directly on the Docker host or at its configured private LAN address. A Docker gateway or another container cannot claim the owner account.";
+}
+
 const lanFile = path.join(path.dirname(dbPath), ".lan-setup.sha256");
+// Older versions wrote this file. It grants nothing now and is removed after the first claim.
+const legacyCodeFile = path.join(path.dirname(dbPath), ".setup-code");
+
+function canonicalAddress(address: string | undefined): string | undefined {
+	const normalized = plainAddress(address?.replace(/^\[|\]$/g, ""));
+	if (!normalized || isIP(normalized) !== 6) return normalized;
+	try {
+		const address = new URL(`http://[${normalized}]/`).hostname.slice(1, -1);
+		// ::ffff:ac12:1 is 172.18.0.1 written as IPv6.
+		const mapped = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/.exec(address);
+		if (!mapped) return address;
+		return mapped
+			.slice(1)
+			.flatMap((part) => {
+				const value = Number.parseInt(part, 16);
+				return [value >> 8, value & 255];
+			})
+			.join(".");
+	} catch {
+		return undefined;
+	}
+}
+
+function defaultGatewayAddress(): string | undefined {
+	try {
+		for (const line of fs
+			.readFileSync("/proc/net/route", "utf8")
+			.split("\n")
+			.slice(1)) {
+			const [, destination, gateway, flags] = line.trim().split(/\s+/);
+			if (destination !== "00000000" || !(Number.parseInt(flags, 16) & 2))
+				continue;
+			if (/^[\da-f]{8}$/i.test(gateway))
+				return [6, 4, 2, 0]
+					.map((offset) =>
+						Number.parseInt(gateway.slice(offset, offset + 2), 16),
+					)
+					.join(".");
+		}
+	} catch {}
+	try {
+		for (const line of fs
+			.readFileSync("/proc/net/ipv6_route", "utf8")
+			.split("\n")) {
+			const [destination, prefix, , , gateway, , , , flags] = line
+				.trim()
+				.split(/\s+/);
+			if (
+				destination === "0".repeat(32) &&
+				prefix === "00" &&
+				(Number.parseInt(flags, 16) & 2) !== 0 &&
+				gateway !== "0".repeat(32)
+			) {
+				const address = gateway.match(/.{4}/g)?.join(":");
+				if (address) return canonicalAddress(address);
+			}
+		}
+	} catch {}
+	return undefined;
+}
+
+// Docker Desktop's default network. It stands in for the host's own browser, but also for anyone who
+// came through a port forward, so it counts only while the port is published on the host alone.
+const dockerDesktopNetwork = "192.168.65.0/24";
+
+export function localSetupPeerAllowed(
+	socketAddress: string | undefined,
+	bindAddress: string | undefined,
+	gatewayAddress = defaultGatewayAddress(),
+	networkRanges = containerNetworkRanges(),
+): boolean {
+	const peer = canonicalAddress(socketAddress);
+	const bind = canonicalAddress(bindAddress);
+	if (!peer) return false;
+	if (!bindAddress?.trim()) return isLoopbackAddress(peer);
+	if (isLoopbackAddress(bind))
+		return (
+			isLoopbackAddress(peer) ||
+			peer === canonicalAddress(gatewayAddress) ||
+			addressInNetworks(peer, [dockerDesktopNetwork])
+		);
+	return Boolean(
+		isPrivateAddress(bind) &&
+			isPrivateAddress(peer) &&
+			peer !== canonicalAddress(gatewayAddress) &&
+			!addressInNetworks(peer, [...networkRanges, dockerDesktopNetwork]),
+	);
+}
+
+/**
+ * Whether every address a trusted proxy forwarded can be a home device. Docker can put its own
+ * gateway in the place of an outside visitor, a tunnel on the hub's network has an address there, and
+ * one beside the proxy uses loopback. The gateway of a network the hub is not on cannot be recognised.
+ */
+export function forwardedSetupAllowed(
+	forwarded: string | null,
+	gatewayAddress = defaultGatewayAddress(),
+	networkRanges = containerNetworkRanges(),
+): boolean {
+	const gateway = canonicalAddress(gatewayAddress);
+	return Boolean(
+		forwarded?.split(",").every((part) => {
+			const address = canonicalAddress(part.trim());
+			return (
+				address &&
+				isPrivateAddress(address) &&
+				!isLoopbackAddress(address) &&
+				address !== gateway &&
+				!addressInNetworks(address, [...networkRanges, dockerDesktopNetwork])
+			);
+		}),
+	);
+}
+
+function containerNetworkRanges(): string[] {
+	if (!fs.existsSync("/.dockerenv") && !fs.existsSync("/run/.containerenv"))
+		return [];
+	return Object.values(networkInterfaces()).flatMap(
+		(interfaces) =>
+			interfaces?.flatMap(({ cidr, internal }) =>
+				cidr && !internal ? [cidr] : [],
+			) ?? [],
+	);
+}
+
+function addressInNetworks(address: string, ranges: string[]): boolean {
+	const family = isIP(address);
+	if (!family) return true;
+	const blockList = new BlockList();
+	for (const range of ranges) {
+		const [network, prefix] = range.split("/");
+		if (
+			network &&
+			isIP(network) === family &&
+			prefix &&
+			Number.isInteger(Number(prefix))
+		) {
+			try {
+				blockList.addSubnet(
+					network,
+					Number(prefix),
+					family === 4 ? "ipv4" : "ipv6",
+				);
+			} catch {}
+		}
+	}
+	return blockList.check(address, family === 4 ? "ipv4" : "ipv6");
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
+	const normalized =
+		/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address ?? "")?.[1] ?? address;
+	const family = normalized ? isIP(normalized) : 0;
+	return family === 4
+		? (normalized as string).startsWith("127.")
+		: family === 6 && normalized === "::1";
+}
 
 // A trusted TLS proxy vouches for the LAN peer. Never infer locality from forwarded addresses.
-function localSetup(request: Request): boolean {
+function localSetup(request: Request, socketAddress?: string): boolean {
+	if (localOrigin && isSetupOrigin(request, socketAddress)) return true;
+	if (
+		!localOrigin &&
+		isSetupOrigin(request) &&
+		request.headers.has("x-forwarded-for") &&
+		isTrustedProxyAddress(socketAddress) &&
+		canonicalAddress(socketAddress) !==
+			canonicalAddress(defaultGatewayAddress())
+	) {
+		const client = resolveClientAddress(request, socketAddress);
+		if (
+			forwardedSetupAllowed(request.headers.get("x-forwarded-for")) &&
+			client !== plainAddress(socketAddress) &&
+			isPrivateAddress(client)
+		)
+			return true;
+	}
+	// NPM checked its own peer for this proof. A forwarded address must still not name an outsider.
+	const forwarded = request.headers.get("x-forwarded-for");
 	const proof = request.headers.get("x-ancharr-enrollment");
 	if (
+		(forwarded !== null && !forwardedSetupAllowed(forwarded)) ||
 		!proof ||
 		!/^[a-f0-9]{64}$/.test(proof) ||
 		url.protocol !== "https:" ||
@@ -2134,7 +2398,10 @@ function localSetup(request: Request): boolean {
 	}
 }
 
-export async function handleSetup(request: Request): Promise<Response> {
+export async function handleSetup(
+	request: Request,
+	socketAddress?: string,
+): Promise<Response> {
 	await authReady;
 	if (request.method === "GET") {
 		await ensureAuthConfigFresh();
@@ -2188,50 +2455,46 @@ export async function handleSetup(request: Request): Promise<Response> {
 					oauthProxy: Boolean(oauthProxyConfig),
 				}),
 			},
-			...(pending && localSetup(request) && { localSetup: true }),
 		});
 	}
 	if (request.method !== "POST")
 		return json({ error: "Method not allowed" }, 405);
-	const limited = limitSetupRequest();
-	if (limited) return limited;
-	if (!isSetupOrigin(request)) {
+	if (!isSetupOrigin(request, socketAddress)) {
+		return json({ error: setupOriginRefusal(request) }, 403);
+	}
+	if (!needsSetup()) return json({ error: "Owner already exists" }, 409);
+	if (!wizardEnabled())
+		return json({ error: "First-run setup is disabled on this server." }, 403);
+	if (cameThroughTunnel(request))
 		return json(
 			{
-				error: localOrigin
-					? "Setup is only available from this machine"
-					: "Open the configured HTTPS address to create the first owner",
+				error:
+					"This request came through Cloudflare or Tailscale Funnel, so from the internet. Create the owner from your home network, without the tunnel.",
 			},
 			403,
 		);
-	}
+	if (!localSetup(request, socketAddress))
+		return json({ error: localEnrollmentRefusal(request) }, 403);
+	// Counted per verified client and only here, so refused traffic never uses up the owner's attempts.
+	const limited = limitSetupRequest(
+		resolveClientAddress(request, socketAddress),
+	);
+	if (limited) return limited;
 	const body = await readJson(request, 4096).catch((error: unknown) =>
 		error instanceof Response ? error : null,
 	);
 	if (body instanceof Response && body.status === 413) return body;
 	const parsed = ownerBody.safeParse(body);
 	if (!parsed.success) return json({ error: "Invalid owner details" }, 400);
-	const { setupCode: given, ...owner } = parsed.data;
-	if (!needsSetup()) return json({ error: "Owner already exists" }, 409);
-	if (!wizardEnabled())
-		return json({ error: "First-run setup is disabled on this server." }, 403);
-	if (!localSetup(request) && !codeMatches(given))
-		return json(
-			{
-				error:
-					"Enter the setup code from the .setup-code file beside the database",
-				codeRequired: true,
-			},
-			403,
-		);
+	const owner = parsed.data;
 	if (!claimSetup.immediate())
 		return json({ error: "Owner already exists" }, 409);
 	try {
 		const { user } = await auth.api.createUser({
 			body: { ...owner, role: OWNER_ROLE },
 		});
-		fs.rmSync(codeFile, { force: true });
 		fs.rmSync(lanFile, { force: true });
+		fs.rmSync(legacyCodeFile, { force: true });
 		return json(
 			{
 				user: {

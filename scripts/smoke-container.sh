@@ -46,8 +46,8 @@ const post = request("http://127.0.0.1:3077/api/setup", {
   let body = "";
   for await (const chunk of res) body += chunk;
   assert.equal(res.statusCode, 403);
-  assert.equal(JSON.parse(body).codeRequired, true);
-  console.log("Verified HTTPS owner setup requires the private code");
+  assert.match(JSON.parse(body).error, /ANCHARR_TRUSTED_PROXIES/);
+  console.log("Verified HTTPS owner setup requires trusted local enrollment");
 });
 post.end(JSON.stringify({name:"Test", email:"sample@example.test", password:"synthetic-passphrase"}));
 JS

@@ -100,8 +100,6 @@ const tailscale = {
 /** Creates the synthetic owner, or signs in again. True when the owner is new. */
 async function signIn(page) {
 	await page.goto(base + "/");
-	const code = path.join(temporary, ".setup-code");
-	const setupCode = existsSync(code) && readFileSync(code, "utf8").trim();
 	const post = (url, data) =>
 		page.evaluate(
 			async ([url, data]) => {
@@ -114,10 +112,10 @@ async function signIn(page) {
 			},
 			[url, data],
 		);
-	if (setupCode)
-		assert.equal(await post("/api/setup", { ...account, setupCode }), 201);
+	const setupStatus = await post("/api/setup", account);
+	assert.ok([201, 409].includes(setupStatus));
 	assert.equal(await post("/api/auth/sign-in/email", account), 200);
-	return !!setupCode;
+	return setupStatus === 201;
 }
 
 /** Leaves the first-run screen, which a new owner sees once, and records one NAS through the form. */

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -58,12 +58,16 @@ async function setup() {
 	const setupResponse = await betterAuth.handleSetup(
 		new Request(`${origin}/api/setup`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json", Origin: origin },
+			headers: {
+				"Content-Type": "application/json",
+				Origin: origin,
+				Host: new URL(origin).host,
+			},
 			body: JSON.stringify({
 				...ownerAccount,
-				setupCode: readFileSync(join(dir, ".setup-code"), "utf8").trim(),
 			}),
 		}),
+		"127.0.0.1",
 	);
 	expect(setupResponse.status).toBe(201);
 	await betterAuth.auth.api.createUser({
