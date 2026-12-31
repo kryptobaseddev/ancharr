@@ -118,7 +118,6 @@ it("prepares only the intended and accessible lazy surfaces", () => {
 		pageScreens("devices", admin)[0],
 	);
 	for (const page of [
-		"ai",
 		"admin",
 		"connections",
 		"network-setup",
@@ -129,6 +128,10 @@ it("prepares only the intended and accessible lazy surfaces", () => {
 		expect(pageScreens(page, member)).toEqual([]);
 		expect(pageScreens(page, sample)).toEqual([]);
 	}
+	expect(pageScreens("ai", admin)).toHaveLength(1);
+	expect(pageScreens("ai", member)).toEqual([]);
+	expect(pageScreens("ai", sample)).toHaveLength(1);
+	expect(pageScreens("ai", sample)[0]).not.toBe(pageScreens("ai", admin)[0]);
 	expect(pageScreens("settings", sample)).toEqual([]);
 	expect(pageScreens("settings", member)).toHaveLength(1);
 	for (const page of ["knowledge", "routines", "containers"])

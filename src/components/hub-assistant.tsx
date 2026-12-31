@@ -894,6 +894,7 @@ export function contextRecords(context: AssistantContext): string[] {
 export function AssistantContextBanner({
 	context,
 	note,
+	clearedNote,
 	onReturnToSource,
 	onClear,
 	onAttach,
@@ -902,6 +903,8 @@ export function AssistantContextBanner({
 	context?: AssistantContext;
 	/** Who reads the context and where it goes. */
 	note: string;
+	/** What still goes with a question once the page is cleared. */
+	clearedNote?: string;
 	onReturnToSource?: (target: AssistantReturnTarget) => void;
 	onClear?: () => void;
 	onAttach?: () => void;
@@ -929,7 +932,10 @@ export function AssistantContextBanner({
 					<p className="hub-caption pb-1">{note}</p>
 				</details>
 			) : (
-				<p className="hub-caption min-w-0 flex-1">No page attached</p>
+				<div className="hub-caption min-w-0 flex-1">
+					<p>No page attached</p>
+					{clearedNote && <p>{clearedNote}</p>}
+				</div>
 			)}
 			<div className="flex flex-wrap items-center gap-2">
 				{context && onReturnToSource && (

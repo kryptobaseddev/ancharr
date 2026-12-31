@@ -347,3 +347,51 @@ it("emits action status once after successful approval, to admins only, without 
 	await Promise.resolve();
 	await Promise.resolve();
 });
+
+it("pushes the status of a per-user action only to the person it belongs to, and of a shared one to every admin", async () => {
+	const { db, sqlite, transport, action } = await setup();
+	const { pushSubscriptions } = await import("#/db/schema");
+	const { invokeAction } = await import("#/lib/mcp/tools");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const secondEndpoint =
+		"https://fcm.googleapis.com/fcm/send/synthetic-second-admin";
+	sqlite
+		.prepare('INSERT INTO "user" (id, role, banned) VALUES (?, ?, ?)')
+		.run("u-second", "admin", 0);
+	db.insert(pushSubscriptions)
+		.values({
+			userId: "u-second",
+			endpoint: secondEndpoint,
+			p256dh,
+			auth,
+			eventsJson: '["action-status"]',
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		})
+		.run();
+	const approve = async (name: string, input: unknown) => {
+		const { job } = await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			invokeAction(name, input, "hub-ai"),
+		);
+		if (!job) throw new Error("No proposal");
+		const done = await action({ approve: job.id, planHash: job.planHash });
+		expect(done.status).toBe(200);
+	};
+	const told = () => transport.mock.calls.map(([{ endpoint }]) => endpoint);
+
+	await approve("setup_guide_set", { goals: ["media"] });
+	await approve("notification_preferences_set", { events: ["action-status"] });
+	await vi.waitFor(() => expect(told()).toContain(optedOutEndpoint));
+	expect(told()).not.toContain(secondEndpoint);
+
+	transport.mockClear();
+	await approve("routine_configure_propose", {
+		id: "stale-checks",
+		enabled: false,
+	});
+	await vi.waitFor(() =>
+		expect(told().sort()).toEqual(
+			[adminEndpoint, optedOutEndpoint, secondEndpoint].sort(),
+		),
+	);
+});

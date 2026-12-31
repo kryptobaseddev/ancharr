@@ -237,6 +237,35 @@ it("filters saved inventory by the same category and role fields used by agents"
 	expect(shownIds(tree)).toEqual(expected(query));
 });
 
+it("clears a category and role that an inline kind edit leaves without records", () => {
+	const router: HubHost = {
+		id: "router",
+		name: "Edge",
+		role: "Router",
+		ip: "192.0.2.1",
+	};
+	const tree = mount({ hosts: [host, router] });
+	const choose = (label: string, value: string) =>
+		act(() =>
+			tree.root
+				.findByProps({ "aria-label": label })
+				.props.onChange({ target: { value } }),
+		);
+	const selected = (label: string) =>
+		tree.root.findByProps({ "aria-label": label }).props.value;
+	choose("Filter by category", "Network host");
+	choose("Filter by device role", "Computer");
+	expect(selected("Filter by category")).toBe("Network host");
+	act(() =>
+		tree.update(
+			<InventoryTable {...props} hosts={[{ ...host, role: "NAS" }, router]} />,
+		),
+	);
+	expect(selected("Filter by category")).toBe("");
+	expect(selected("Filter by device role")).toBe("");
+	expect(text(tree)).toContain("Media NAS");
+});
+
 it("keeps the dense table on desktop and lets it shrink with its card", () => {
 	viewport(1280);
 	const tree = mount({ hosts: fleet, services: apps });

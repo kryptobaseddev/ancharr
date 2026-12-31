@@ -464,9 +464,15 @@ describe("accessible UI rendering, keyless flow, post-reply follow-through, and 
 		expect(banner).toContain("Back to Media NAS");
 		expect(banner).toContain('aria-label="Clear page context"');
 		const cleared = renderToStaticMarkup(
-			<AssistantContextBanner note="Read on the hub." onAttach={noop} />,
+			<AssistantContextBanner
+				note="Read on the hub."
+				clearedNote="Shared memory may still go."
+				onAttach={noop}
+			/>,
 		);
 		expect(cleared).toContain("No page attached");
+		// Clearing the page does not hide what a question still carries.
+		expect(cleared).toContain("Shared memory may still go.");
 		expect(cleared).toContain('aria-label="Attach this page"');
 		expect(cleared).not.toContain("<summary");
 		// A device goes to the hub as its id, a page as its own; never a label.

@@ -9,6 +9,7 @@ import {
 	type ActionActor,
 	ActionFailure,
 	approveAction,
+	auditAction,
 	claimAction,
 	proposeAction,
 	readJob,
@@ -1276,13 +1277,11 @@ export async function undoChange(id: string, proof: OwnerProof) {
 		(job && job.actor !== "mcp" && job.action === SAVE_ENTRY_ACTION
 			? { kind: "knowledge", runId: id }
 			: undefined);
-	if (job?.status !== "succeeded" || !undo)
-		throw new ActionFailure(404, "Nothing to undo");
 	const changed = new ActionFailure(
 		409,
 		"This has changed since, or something depends on it. Nothing was undone.",
 	);
-	if (undo.kind === "knowledge") {
+	if (job?.status === "succeeded" && undo?.kind === "knowledge") {
 		const entries = await undoAgentKnowledge(
 			{ runId: undo.runId, whole: true },
 			proof,
@@ -1292,8 +1291,14 @@ export async function undoChange(id: string, proof: OwnerProof) {
 		return recordUndo(id);
 	}
 	const { userId } = takeProof(proof, "undo");
-	if ("userId" in undo && undo.userId !== userId)
-		throw new ActionFailure(403, "This belongs to another administrator");
+	if (
+		job?.status !== "succeeded" ||
+		!undo ||
+		("userId" in undo && undo.userId !== userId)
+	) {
+		auditAction("ui", "actions.undo", "denied", id);
+		throw new ActionFailure(404, "Nothing to undo");
+	}
 	return recordUndo(id, () => {
 		if (undo.kind === "connection") {
 			if (connectionPrint(undo.id) !== undo.print) throw changed;

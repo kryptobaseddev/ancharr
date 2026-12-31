@@ -71,6 +71,7 @@ function syntheticHub() {
 			| undefined,
 		memberOf: ["home", "cabin"],
 		offline: false,
+		needsSetup: false,
 		keys: [] as { id: string; name: string }[],
 		/** Every write except a sign-in step, with where it landed. */
 		writes: [] as string[],
@@ -84,7 +85,8 @@ function syntheticHub() {
 	) => {
 		const { session } = hub;
 		const pin = headers.get("X-Ancharr-Expected-Organization");
-		if (path === "/api/setup") return Response.json({ needsSetup: false });
+		if (path === "/api/setup")
+			return Response.json({ needsSetup: hub.needsSetup });
 		if (path === "/api/auth/get-session") {
 			if (hub.offline) return Response.json({}, { status: 503 });
 			hub.sessionReads.push(session?.organization ?? null);
@@ -298,8 +300,13 @@ async function submit(field: { id?: string; name?: string }, value: string) {
 }
 const pin = () => window.sessionStorage.getItem(pinKey);
 
-async function open(screen: "admin" | "settings", fresh: boolean) {
+async function open(
+	screen: "admin" | "settings" | "ai",
+	fresh: boolean,
+	prepare?: (hub: ReturnType<typeof syntheticHub>["hub"]) => void,
+) {
 	const { hub, send } = syntheticHub();
+	prepare?.(hub);
 	if (hub.session) hub.session.fresh = fresh;
 	vi.stubGlobal("fetch", send);
 	window.location.hash = `#${screen}`;
@@ -639,4 +646,64 @@ it("another person who signs in from another tab opens their own workspace when 
 	expect(pin()).toBe("home");
 	expect(page()).not.toContain("Could not load your private knowledge base");
 	expect(hub.writes).toEqual([]);
+});
+
+const sampleText = "Example conversation.";
+const expiredText = "Your session expired. Sign in again";
+
+it("a cold signed-out Hub AI link opens sign-in without saying that a session ended", async () => {
+	await open("ai", true, (hub) => {
+		hub.session = undefined;
+	});
+	await shows("auth-shell");
+	expect(page()).not.toContain(expiredText);
+	// Every sign-in step reads the session again; none of them ends one.
+	await readSessionAgain();
+	expect(page()).toContain("auth-shell");
+	expect(page()).not.toContain(sampleText);
+});
+
+it("a first-run Hub AI link stays at owner setup", async () => {
+	await open("ai", true, (hub) => {
+		hub.session = undefined;
+		hub.needsSetup = true;
+	});
+	await shows("auth-shell");
+	await readSessionAgain();
+	expect(page()).toContain("auth-shell");
+	expect(page()).not.toContain(sampleText);
+});
+
+it.each([
+	["expired", true],
+	["revoked, found by a session read", true],
+	["revoked, found by a refused request", true],
+	["signed out here", false],
+])("a session on Hub AI that was %s ends at sign-in, never in the sample", async (how, notice) => {
+	const hub = await open("ai", true);
+	await settle();
+	expect(page()).not.toContain("auth-shell");
+	expect(page()).not.toContain(sampleText);
+	if (how === "expired") {
+		const clock = vi
+			.spyOn(Date, "now")
+			.mockReturnValue(Date.parse("2099-01-01T00:00:01.000Z"));
+		await act(async () => {
+			for (const listener of windowListeners.get("focus") ?? []) listener({});
+		});
+		clock.mockRestore();
+		hub.session = undefined;
+	} else if (how === "signed out here") {
+		const { Workspace } = await import("./hub");
+		await act(async () => tree?.root.findByType(Workspace).props.onSignOut());
+	} else hub.session = undefined;
+	if (how === "revoked, found by a refused request")
+		await act(async () => client.invalidateQueries());
+	else await readSessionAgain();
+	await shows("auth-shell");
+	// The hub confirms that nobody is signed in, which is not a cold link.
+	await readSessionAgain();
+	expect(page()).toContain("auth-shell");
+	expect(page()).not.toContain(sampleText);
+	expect(page().includes(expiredText)).toBe(notice);
 });

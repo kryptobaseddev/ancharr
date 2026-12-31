@@ -12,6 +12,7 @@ import {
 	auditAction,
 	claimAction,
 	declinedEarlier,
+	proposalVisibleToOwner,
 	proposeAction,
 	readJob,
 	readProposalStatus,
@@ -55,6 +56,7 @@ import {
 	notesRead,
 	runAsAssistant,
 	runAsOwnerForm,
+	runWithoutSignedInUser,
 	unconfirmedNotes,
 } from "#/lib/audit-context.server";
 import { CURATOR_PROPOSAL } from "#/lib/curator/store.server";
@@ -694,7 +696,10 @@ async function approveRoutinesRun(id: string, planHash: string) {
 		.split(",")
 		.filter(isScheduleId);
 	try {
-		const summary = await runRoutines(approved, "manual");
+		// Every administrator can read the result, so what waits only for this one stays out of it.
+		const summary = await runWithoutSignedInUser(() =>
+			runRoutines(approved, "manual"),
+		);
 		return settleAction(id, {
 			status: "succeeded",
 			applied: "accepted",
@@ -1050,7 +1055,10 @@ const routineActions: Action[] = [
 			}),
 			({ fingerprints }) => {
 				const wanted = new Set(fingerprints);
-				const open = listFindings({ status: "open", limit: 500 })
+				// The plan names them to every administrator, so only findings all of them may see.
+				const open = runWithoutSignedInUser(() =>
+					listFindings({ status: "open", limit: 500 }),
+				)
 					.filter((row) => wanted.has(row.fingerprint) && !row.acknowledged)
 					.map((row) => row.fingerprint)
 					.sort();
@@ -1632,7 +1640,11 @@ export async function rejectPrimaryProposal(
 ) {
 	const acting = takeProof(proof, "approve");
 	const job = readJob(id);
-	if (!job || findAction(job.action).capability !== "kb.propose")
+	if (
+		!job ||
+		!proposalVisibleToOwner({ id, action: job.action }) ||
+		findAction(job.action).capability !== "kb.propose"
+	)
 		throw new ActionFailure(409, "No primary knowledge proposal");
 	return decidePrimaryAction(id, planHash, "reject", resolvePlan, acting);
 }
@@ -1647,6 +1659,12 @@ export async function rejectProposal(
 	proof: OwnerProof,
 ) {
 	const job = readJob(id);
+	if (job && !proposalVisibleToOwner({ id, action: job.action })) {
+		if (takeProof(proof, "approve").act !== "approve")
+			throw new ActionFailure(403, "Admin role required");
+		auditAction("ui", "actions.reject", "denied", id);
+		throw new ActionFailure(409, "Approval does not match");
+	}
 	if (job && findAction(job.action).capability === "kb.propose")
 		return rejectPrimaryProposal(id, planHash, proof);
 	if (takeProof(proof, "approve").act !== "approve")
@@ -1691,6 +1709,10 @@ export async function approveAs(
 	if (acting.act !== "approve")
 		throw new ActionFailure(403, "Admin role required");
 	const job = readJob(id);
+	if (job && !proposalVisibleToOwner({ id, action: job.action })) {
+		auditAction("ui", "actions.approve", "denied", id);
+		throw new ActionFailure(409, "Approval does not match");
+	}
 	const approve = job && findAction(job.action).approve;
 	if (approve) return approve(id, planHash, { ...owner, acting }, deps);
 	if (job?.action === OVERSEERR_REVIEW_ACTION)

@@ -1,13 +1,43 @@
-/** Scrolls a control that keyboard focus reached out from behind the tab bar and the Ask button. */
-export function keepClear(target: Element): void {
-	if (!target.matches(":focus-visible")) return;
+/**
+ * Scrolls a control that keyboard focus reached into view, clear of the tab bar, Ask button or
+ * sample question. The caller says so when it knows of a key that the browser does not count.
+ */
+export function keepClear(target: Element, keyboard = false): void {
+	if (!keyboard && !target.matches(":focus-visible")) return;
 	// The Ask button itself, its workspace and dialogs float too; the page behind them stays.
-	if (target.closest(".ask-launcher, .ask-drawer, [role=dialog]")) return;
+	if (
+		target.closest(".ask-launcher, .ask-composer, .ask-drawer, [role=dialog]")
+	)
+		return;
 	// The browser scrolls to the control first, with no idea of what floats above it.
 	requestAnimationFrame(() => {
 		if (document.activeElement !== target) return;
-		for (const cover of document.querySelectorAll(".hub-tabs, .ask-launcher")) {
-			const box = target.getBoundingClientRect();
+		// A radio or checkbox inside its label is seen and tapped as the whole row.
+		const shown = target.closest("label") ?? target;
+		const covers = [
+			...document.querySelectorAll(".hub-tabs, .ask-launcher, .ask-composer"),
+		];
+		// Cut off at the top edge: bring it down, unless it would not fit above what floats there.
+		const top = shown.getBoundingClientRect();
+		const floor = covers
+			.map((cover) => cover.getBoundingClientRect())
+			.filter(
+				(over) =>
+					over.height &&
+					over.top > 0 &&
+					top.right > over.left &&
+					top.left < over.right,
+			)
+			.reduce((least, over) => Math.min(least, over.top), window.innerHeight);
+		if (top.top < 0 && top.height < floor) {
+			window.scrollBy({
+				top: top.top - Math.min(12, floor - top.height),
+				behavior: "instant",
+			});
+			return;
+		}
+		for (const cover of covers) {
+			const box = shown.getBoundingClientRect();
 			const over = cover.getBoundingClientRect();
 			if (
 				over.height &&

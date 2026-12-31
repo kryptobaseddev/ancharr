@@ -15,30 +15,67 @@ const rect = (left: number, top: number, right: number, bottom: number) => ({
 const tabs = rect(0, 800, 402, 874);
 const ask = rect(230, 740, 390, 788);
 
+const composer = rect(14, 736, 388, 800);
+
 /** How far the page scrolls when this control takes focus. */
 function scrolledFor(
 	box: ReturnType<typeof rect>,
-	{ keyboard = true, stays = true, floats = false, covers = [tabs, ask] } = {},
+	{
+		keyboard = true,
+		arrow = false,
+		stays = true,
+		floats = false,
+		label = null as ReturnType<typeof rect> | null,
+		covers = [tabs, ask],
+	} = {},
 ) {
 	const scrollBy = vi.fn();
 	const target = {
 		...box,
 		matches: () => keyboard,
-		closest: () => (floats ? {} : null),
+		closest: (selector: string) =>
+			selector === "label" ? label : floats ? {} : null,
 	} as unknown as Element;
-	vi.stubGlobal("window", { scrollBy });
+	vi.stubGlobal("window", { scrollBy, innerHeight: 874 });
 	vi.stubGlobal("requestAnimationFrame", (run: () => void) => run());
 	vi.stubGlobal("document", {
 		activeElement: stays ? target : null,
-		querySelectorAll: () => covers,
+		querySelectorAll: (selector: string) =>
+			covers.filter(
+				(cover) => cover !== composer || selector.includes(".ask-composer"),
+			),
 	});
-	keepClear(target);
+	keepClear(target, arrow);
 	return scrollBy.mock.calls.map(([{ top }]) => top);
 }
 
 it("scrolls a focused control out from behind the Ask button and the tab bar", () => {
 	expect(scrolledFor(rect(250, 750, 380, 794))).toEqual([66]);
 	expect(scrolledFor(rect(20, 790, 200, 834))).toEqual([46]);
+});
+
+it("scrolls a focused control out from behind the sample question", () => {
+	expect(
+		scrolledFor(rect(20, 730, 200, 774), { covers: [tabs, composer] }),
+	).toEqual([50]);
+});
+
+const phone = [rect(0, 496, 320, 568), rect(14, 432, 306, 496)];
+
+it("scrolls a radio's whole row out from behind the question box, though its dot is clear", () => {
+	const dot = rect(31, 405, 47, 421);
+	const label = rect(31, 386, 289, 439);
+	expect(scrolledFor(dot, { label, covers: phone })).toEqual([19]);
+	// Safari does not call it keyboard focus when an arrow key moves through the radios.
+	expect(
+		scrolledFor(dot, { label, covers: phone, keyboard: false, arrow: true }),
+	).toEqual([19]);
+});
+
+it("scrolls a control that is cut off at the top edge back into view", () => {
+	expect(scrolledFor(rect(31, -12, 289, 32), { covers: phone })).toEqual([-24]);
+	// Too tall for the space above the question box: it stays where the browser put it.
+	expect(scrolledFor(rect(20, -50, 289, 450), { covers: phone })).toEqual([]);
 });
 
 it("leaves the page alone when nothing is covered, or nobody uses the keyboard", () => {

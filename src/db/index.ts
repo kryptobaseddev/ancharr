@@ -196,6 +196,8 @@ function createTables(sqlite: Database.Database): void {
     created_at INTEGER DEFAULT (unixepoch()),
     user_id TEXT
   );
+  -- Whose change a finding is about is looked up here for each finding.
+  CREATE INDEX IF NOT EXISTS audit_log_target ON audit_log(target);
 
   CREATE TABLE IF NOT EXISTS discovery_runs (
     id TEXT PRIMARY KEY,

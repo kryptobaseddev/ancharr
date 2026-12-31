@@ -196,6 +196,14 @@ it("takes focus back when Tab lands on the page behind it", async () => {
 		closest = () => (this.inPage ? {} : null);
 	}
 	vi.stubGlobal("Element", TestElement);
+	vi.stubGlobal(
+		"MutationObserver",
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	);
+	vi.stubGlobal("cancelAnimationFrame", () => {});
 	const heard = new Map<string, (event: { target: unknown }) => void>();
 	const focused = vi.fn();
 	const inside = new TestElement(true);
@@ -232,14 +240,114 @@ it("takes focus back when Tab lands on the page behind it", async () => {
 	expect(focused).not.toHaveBeenCalled();
 	land(new TestElement(true));
 	expect(focused).toHaveBeenCalledOnce();
+	// Beside the page focus may go there.
 	await act(async () => tree.update(panel(false)));
-	expect(heard.size).toBe(0);
+	land(new TestElement(true));
+	expect(focused).toHaveBeenCalledOnce();
 	// A window that gets too narrow leaves no focus on the page that is now covered.
 	heading.mockClear();
 	page.activeElement = new TestElement(true);
 	await act(async () => tree.update(panel(true)));
 	expect(heading).toHaveBeenCalledOnce();
 	await act(async () => tree.unmount());
+	vi.unstubAllGlobals();
+});
+
+it("hands focus to its heading when the control in use is hidden, removed or disabled", async () => {
+	class TestElement {
+		shown = true;
+		off = false;
+		constructor(readonly where: "panel" | "page" | "over") {}
+		closest = () => (this.where === "over" ? null : {});
+		checkVisibility = () => this.shown;
+		matches = () => this.off;
+	}
+	let changed = () => {};
+	const stopped = vi.fn();
+	vi.stubGlobal("Element", TestElement);
+	vi.stubGlobal(
+		"MutationObserver",
+		class {
+			constructor(run: () => void) {
+				changed = run;
+			}
+			observe() {}
+			disconnect = stopped;
+		},
+	);
+	vi.stubGlobal("requestAnimationFrame", (run: () => void) => {
+		run();
+		return 1;
+	});
+	vi.stubGlobal("cancelAnimationFrame", () => {});
+	const heard = new Map<string, (event: { target: unknown }) => void>();
+	const body = new TestElement("over");
+	const page = {
+		body,
+		activeElement: body,
+		addEventListener: (name: string, listener: () => void) =>
+			heard.set(name, listener),
+		removeEventListener: (name: string) => heard.delete(name),
+	};
+	const heading = vi.fn();
+	const panel = (modal: boolean) => (
+		<InlineAskPanel askId={1} modal={modal} onClose={() => {}}>
+			<p>Conversation</p>
+		</InlineAskPanel>
+	);
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(panel(true), {
+			createNodeMock: ({ type }) =>
+				type === "section"
+					? {
+							ownerDocument: page,
+							contains: (node: TestElement) => node.where === "panel",
+							querySelectorAll: () => [],
+						}
+					: { focus: heading },
+		});
+	});
+	const focus = (node: TestElement) => {
+		page.activeElement = node;
+		heard.get("focusin")?.({ target: node });
+		heading.mockClear();
+	};
+	// Still usable, or another control took the focus itself: nothing to do.
+	const control = new TestElement("panel");
+	focus(control);
+	changed();
+	control.off = true;
+	page.activeElement = new TestElement("panel");
+	changed();
+	expect(heading).not.toHaveBeenCalled();
+	page.activeElement = control;
+	changed();
+	expect(heading).toHaveBeenCalledOnce();
+	// Gone from the page, behind a dialog that has just closed.
+	const opener = new TestElement("panel");
+	focus(opener);
+	focus(new TestElement("over"));
+	opener.shown = false;
+	changed();
+	expect(heading).not.toHaveBeenCalled();
+	page.activeElement = body;
+	heard.get("focusout")?.({ target: null });
+	expect(heading).toHaveBeenCalledOnce();
+	// Beside the page too, but not once the owner has clicked on the page's own text.
+	await act(async () => tree.update(panel(false)));
+	for (const movedOn of [false, true]) {
+		const last = new TestElement("panel");
+		focus(last);
+		page.activeElement = body;
+		if (movedOn) heard.get("focusout")?.({ target: last });
+		last.off = true;
+		changed();
+		expect(heading).toHaveBeenCalledTimes(movedOn ? 0 : 1);
+	}
+	await act(async () => tree.unmount());
+	expect(stopped).toHaveBeenCalledTimes(2);
+	expect(heard.size).toBe(0);
 	vi.unstubAllGlobals();
 });
 

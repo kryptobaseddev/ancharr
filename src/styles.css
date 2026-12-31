@@ -1335,6 +1335,16 @@
   .ask-cover { position: fixed; inset: 0; z-index: 44; background: rgb(0 0 0 / .5); }
   .ask-drawer > header { flex-shrink: 0; padding: 12px 16px; border-bottom: 1px solid var(--border); }
   .ask-drawer > div { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px; }
+  /* The sample question stays above phone navigation and any keyboard covering the viewport. */
+  .ask-composer { position: sticky; z-index: 10; bottom: max(72px + var(--safe-bottom), var(--keyboard, 0px)); padding-block: 10px; background: var(--background); }
+  .ask-thread { scroll-margin-bottom: calc(max(72px + var(--safe-bottom), var(--keyboard, 0px)) + 76px); }
+  @media (min-width: 768px) {
+    .ask-composer { bottom: var(--keyboard, 0px); padding-bottom: calc(12px + var(--safe-bottom)); }
+    .ask-thread { scroll-margin-bottom: calc(var(--keyboard, 0px) + 78px + var(--safe-bottom)); }
+  }
+  /* The full-page sample owns its composer; the separate Ask drawer keeps its own scroll. */
+  .ask-drawer .ask-composer { position: static; padding: 0; background: none; }
+  .ask-drawer .ask-thread { scroll-margin-bottom: 72px; }
   @media (min-width: 768px) {
     .ask-launcher { right: max(24px, var(--safe-right)); bottom: calc(24px + var(--safe-bottom)); }
     .ask-launcher .ask-launcher-open { width: auto; padding: 0 20px; }

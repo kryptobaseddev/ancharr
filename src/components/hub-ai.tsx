@@ -659,7 +659,8 @@ export function HubAI({
 			{(activeContext || (onAttachContext && view === "chat")) && (
 				<AssistantContextBanner
 					context={activeContext}
-					note="With each question Ancharr adds this page's name and the selected records. It reads them on the hub; nothing else on this screen is sent."
+					note="With each question Ancharr sends this page's name and the selected records, not the rest of the page. Related hub knowledge and the memory administrators share may go with it. Clear removes only the page and its records."
+					clearedNote="Related hub knowledge and the memory administrators share may still go with a question."
 					onReturnToSource={onReturnToSource}
 					onClear={view === "chat" ? handleClearContext : undefined}
 					onAttach={

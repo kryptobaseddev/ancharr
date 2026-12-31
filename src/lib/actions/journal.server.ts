@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
 
 import { db } from "#/db";
 import { auditLog, jobSteps, jobs } from "#/db/schema";
@@ -9,7 +9,7 @@ import {
 	inOwnerForm,
 } from "#/lib/audit-context.server";
 import { assertSafeKnowledge } from "#/lib/kb/archive";
-import { broadcastPushEvent } from "#/lib/push.server";
+import { broadcastPushEvent, sendPushEvent } from "#/lib/push.server";
 import { type Change, needsOwner } from "./watching";
 
 type Job = typeof jobs.$inferSelect;
@@ -57,6 +57,48 @@ export function auditAction(
 	db.insert(auditLog)
 		.values({ actor, action, outcome, target, userId: auditUserId() })
 		.run();
+}
+
+const PER_USER_ACTIONS = new Set([
+	"notification_preferences_set",
+	"setup_guide_set",
+]);
+
+/** Whose per-user plan this is: the administrator whose chat filed it. Null when nobody is known. */
+function personOf(jobId: string, action: string): string | null {
+	const proposed = db
+		.select({ userId: auditLog.userId })
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.target, jobId),
+				eq(auditLog.action, action),
+				eq(auditLog.outcome, "ok"),
+			),
+		)
+		.orderBy(asc(auditLog.id))
+		.get();
+	return proposed?.userId ?? null;
+}
+
+/** Per-user plans stay visible only to the administrator whose chat filed them. */
+export function proposalVisibleToOwner(job: { id: string; action: string }) {
+	if (!PER_USER_ACTIONS.has(job.action)) return true;
+	const person = personOf(job.id, job.action);
+	return person !== null && person === auditUserId();
+}
+
+/** Push that an action finished: to every administrator, or for a per-user one to its person only. */
+function pushActionStatus({ id, action }: { id: string; action: string }) {
+	const person = PER_USER_ACTIONS.has(action)
+		? personOf(id, action)
+		: undefined;
+	if (person === null) return;
+	void (
+		person === undefined
+			? broadcastPushEvent("action-status")
+			: sendPushEvent(person, "action-status")
+	).catch(() => undefined);
 }
 
 function digest(value: unknown) {
@@ -241,6 +283,7 @@ export function listJobs() {
  * Status of proposals the caller already holds references to. A caller passes the random IDs it
  * got back when proposing and sees only those made by the same actor: no listing, no targets, no
  * arguments, results, plan hash or revision, so nothing here can approve, replay or reveal input.
+ * Another person's per-user proposal is left out just like an unknown ID.
  */
 export function readProposalStatus(
 	actor: ActionActor,
@@ -268,6 +311,7 @@ export function readProposalStatus(
 					),
 				)
 				.all()
+				.filter(proposalVisibleToOwner)
 		: [];
 	const steps = rows.length
 		? db
@@ -502,9 +546,7 @@ export function approveAction(
 	);
 	if (result instanceof ActionFailure) throw result;
 	// A push says something needs attention. What the assistant did by itself does not.
-	if (transitioned && approver === "ui") {
-		void broadcastPushEvent("action-status").catch(() => undefined);
-	}
+	if (transitioned && approver === "ui") pushActionStatus(result);
 	return result;
 }
 
@@ -725,6 +767,6 @@ export function settleAction(
 	if (approver !== "ui") return settled;
 	// Once per job: only the running -> settled transition above reaches this line.
 	// The fixed event text claims attention, never success.
-	void broadcastPushEvent("action-status").catch(() => undefined);
+	pushActionStatus(settled);
 	return settled;
 }

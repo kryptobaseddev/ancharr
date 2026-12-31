@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { db, sqlite } from "#/db";
 import { checkups } from "#/db/schema";
-import { ActionFailure } from "#/lib/actions/journal.server";
+import {
+	ActionFailure,
+	proposalVisibleToOwner,
+	readJob,
+} from "#/lib/actions/journal.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
+import { runWithoutSignedInUser } from "#/lib/audit-context.server";
 import { readSightings } from "#/lib/curator/store.server";
 import { type CuratorJob, isCuratorJob } from "#/lib/curator/types";
 import { approvedRanges } from "#/lib/discovery/approved-scope.server";
@@ -14,10 +19,12 @@ import { withoutProposals } from "./catalog";
 import {
 	buildCheckup,
 	type Checkup,
+	type CheckupFinding,
 	type CheckupInput,
 	type CheckupReport,
 	type CheckupSummary,
 	maxFindings,
+	withoutFindings,
 } from "./checkup";
 import {
 	finishedAt,
@@ -123,10 +130,13 @@ export async function reportNow(
  */
 export async function runCheckup(now = new Date()): Promise<CheckupSummary> {
 	const { ran } = await runRoutines("all", "manual", now);
-	const { report } = await reportNow(
-		now,
-		listRoutines(),
-		({ id, failed }) => ran.includes(id) && !failed,
+	// Kept for everyone who may open a checkup, whoever ran it.
+	const { report } = await runWithoutSignedInUser(() =>
+		reportNow(
+			now,
+			listRoutines(),
+			({ id, failed }) => ran.includes(id) && !failed,
+		),
 	);
 	const { status, headline } = report;
 	const id = randomUUID();
@@ -136,11 +146,33 @@ export async function runCheckup(now = new Date()): Promise<CheckupSummary> {
 			startedAt: now,
 			status,
 			headline,
-			reportJson: JSON.stringify(report),
+			// Its findings were read above without a signed-in user, so all of them are shared.
+			reportJson: JSON.stringify({
+				...report,
+				omittedAreShared: true,
+			} satisfies CheckupReport),
 		})
 		.run();
 	return { id, startedAt: now.toISOString(), status, headline };
 }
+
+const APPROVAL = "pending-approvals:approval:";
+
+/**
+ * A finding about a per-user proposal this person may not see. Checkups kept before those were
+ * left out may still hold one. A stored finding names its proposal only in its fingerprint, and
+ * one whose proposal is gone belongs to nobody who could be asked, so it stays hidden.
+ */
+function hiddenHere({ fingerprint }: CheckupFinding): boolean {
+	if (!fingerprint.startsWith(APPROVAL)) return false;
+	const [id] = fingerprint.slice(APPROVAL.length).split(":");
+	const job = readJob(id);
+	return !job || !proposalVisibleToOwner({ id, action: job.action });
+}
+
+/** A stored report as this person may read it. The stored row stays as it is. */
+const visibleReport = (reportJson: string): CheckupReport =>
+	withoutFindings(JSON.parse(reportJson) as CheckupReport, hiddenHere);
 
 /** Newest first. */
 export function listCheckups(limit = 20): CheckupSummary[] {
@@ -150,12 +182,25 @@ export function listCheckups(limit = 20): CheckupSummary[] {
 			startedAt: checkups.startedAt,
 			status: checkups.status,
 			headline: checkups.headline,
+			// Only a report that names a proposal, or omits findings not known to be shared, can
+			// differ from its stored summary.
+			reportJson: sql<
+				string | null
+			>`CASE WHEN instr(${checkups.reportJson}, ${APPROVAL}) > 0 OR (json_extract(${checkups.reportJson}, '$.omittedFindings') > 0 AND json_extract(${checkups.reportJson}, '$.omittedAreShared') IS NULL) THEN ${checkups.reportJson} END`,
 		})
 		.from(checkups)
 		.orderBy(desc(checkups.startedAt))
 		.limit(limit)
 		.all()
-		.map((row) => ({ ...row, startedAt: row.startedAt.toISOString() }));
+		.map(({ reportJson, ...row }) => {
+			const { status, headline } = reportJson ? visibleReport(reportJson) : row;
+			return {
+				id: row.id,
+				startedAt: row.startedAt.toISOString(),
+				status,
+				headline,
+			};
+		});
 }
 
 /** The same checkup for a member or an agent: proposals are counted with the findings left out. */
@@ -176,6 +221,6 @@ export function readCheckup(id = listCheckups(1)[0]?.id): Checkup {
 	return {
 		id: row.id,
 		startedAt: row.startedAt.toISOString(),
-		...(JSON.parse(row.reportJson) as CheckupReport),
+		...visibleReport(row.reportJson),
 	};
 }

@@ -1297,3 +1297,228 @@ it("skips unavailable custom checks without settling or resolving their prior fi
 			.map((f) => f.fingerprint),
 	).toEqual([`custom:${dockerCheckId}:c2`]);
 });
+
+it("shows a per-user proposal in the briefing only to the administrator who asked, and shared ones to all", async () => {
+	const { call, tools, db, schema, engine } = await setup();
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
+	const as = <T>(id: string, work: () => T) =>
+		runAsSignedInUser({ user: { id } }, work);
+	const propose = async (action: string, input: unknown) => {
+		const { job } = await as("u-admin", () =>
+			tools.invokeAction(action, input, "hub-ai"),
+		);
+		if (!job) throw new Error("No proposal");
+		return job.id;
+	};
+	const own = await propose("setup_guide_set", { goals: ["media"] });
+	const shared = await propose("routines_run_propose", {
+		routines: ["connection-health"],
+	});
+	const ids = (rows: { subject: { type: string; id: string } }[]) =>
+		rows
+			.filter(({ subject }) => subject.type === "approval")
+			.map(({ subject }) => subject.id)
+			.sort();
+	const routineOf = (body: { routines: { id: string; open: number }[] }) =>
+		body.routines.find(({ id }) => id === "pending-approvals");
+
+	// Another administrator's run files both for their own readers, and closes neither.
+	for (let pass = 0; pass < 2; pass++) {
+		const run = await call("POST", "second", {
+			action: "run",
+			ids: ["pending-approvals"],
+		});
+		expect(run.body).toMatchObject({
+			found: 1,
+			opened: pass ? 0 : 1,
+			resolved: 0,
+			briefing: { approvals: 1 },
+		});
+		expect(JSON.stringify(run.body)).not.toContain(own);
+	}
+	const ownPrint = db
+		.select()
+		.from(schema.findings)
+		.all()
+		.map(({ fingerprint }) => fingerprint)
+		.find((fingerprint) => fingerprint.includes(own));
+	if (!ownPrint) throw new Error("The finding was not filed");
+
+	const mine = await call("GET", "admin");
+	expect(mine.body.briefing.approvals).toBe(2);
+	expect(ids(mine.body.briefing.findings)).toEqual([own, shared].sort());
+	expect(routineOf(mine.body as never)?.open).toBe(2);
+	for (const other of ["second", "member"]) {
+		const { body } = await call("GET", other);
+		expect(body.briefing.approvals).toBe(1);
+		// Members see how many proposals wait, never what they ask for.
+		expect(ids(body.briefing.findings)).toEqual(
+			other === "member" ? [] : [shared],
+		);
+		expect(routineOf(body as never)?.open).toBe(1);
+		const text = JSON.stringify(body);
+		expect(text).not.toContain(own);
+		expect(text).not.toContain(own.slice(0, 8));
+		expect(text).not.toContain("setup guide set");
+		expect(text).not.toContain("2 proposed changes");
+	}
+
+	// Agents read the same: the asker's own chat sees it, another's and an MCP key do not.
+	const read = async (action: string, input: unknown, user?: string) => {
+		const work = () =>
+			tools.invokeAction(action, input, user ? "hub-ai" : "mcp");
+		return JSON.stringify(
+			await (user ? as(user, () => runAsAssistant(work)) : work()),
+		);
+	};
+	for (const action of ["hub_briefing", "findings_list", "hub_review"]) {
+		expect(await read(action, {}, "u-admin")).toContain(own);
+		expect(await read(action, {}, "u-second")).not.toContain(own);
+		expect(await read(action, {})).not.toContain(own);
+	}
+	expect(await read("hub_review", {})).toContain("1 proposed change waits");
+	await expect(
+		as("u-second", () => engine.readFindingEvidence(ownPrint)),
+	).rejects.toThrow("Finding not found");
+	expect(
+		(await as("u-admin", () => engine.readFindingEvidence(ownPrint))).finding
+			.fingerprint,
+	).toBe(ownPrint);
+	expect(
+		(
+			await call("POST", "second", {
+				action: "acknowledge",
+				fingerprints: [ownPrint],
+			})
+		).body,
+	).toEqual({ acknowledged: 0 });
+	// A plan every administrator can read never names it.
+	await expect(
+		as("u-admin", () =>
+			tools.invokeAction(
+				"findings_acknowledge_propose",
+				{ fingerprints: [ownPrint] },
+				"hub-ai",
+			),
+		),
+	).rejects.toThrow("No matching unacknowledged open findings");
+
+	// A checkup is kept for everyone, also when the asker ran it.
+	const { body: made } = await call("POST", "admin", { action: "checkup" });
+	const report = db.select().from(schema.checkups).all();
+	expect(report.map(({ id }) => id)).toEqual([made.checkup.id]);
+	expect(report[0].reportJson).toContain(shared);
+	expect(report[0].reportJson).not.toContain(own);
+
+	// Once over, it stays private among the resolved findings too.
+	db.update(schema.jobs).set({ status: "failed" }).run();
+	await engine.runRoutines(["pending-approvals"], "scheduled");
+	const resolved = async (user: string) =>
+		ids(
+			(await as(user, () => engine.listFindings({ status: "resolved" }))) ?? [],
+		);
+	expect(await resolved("u-admin")).toEqual([own, shared].sort());
+	expect(await resolved("u-second")).toEqual([shared]);
+});
+
+it("reports a change the assistant applied to one person's own settings only to that person", async () => {
+	const { call, tools, db, schema } = await setup();
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
+	const { approveAction } = await import("#/lib/actions/journal.server");
+	const now = new Date();
+	db.insert(schema.pushSubscriptions)
+		.values({
+			endpoint: "https://web.push.apple.com/owner-only",
+			userId: "u-admin",
+			p256dh: "synthetic",
+			auth: "synthetic",
+			eventsJson: '["service-status"]',
+			createdAt: now,
+			updatedAt: now,
+		})
+		.run();
+	const as = <T>(id: string, work: () => T) =>
+		runAsSignedInUser({ user: { id } }, work);
+	/** Applied under the assistant's own name, as the journal still allows for a change like these. */
+	const applied = (action: string, input: unknown) =>
+		as("u-admin", async () => {
+			const { job } = await tools.invokeAction(action, input, "hub-ai");
+			if (!job) throw new Error("No proposal");
+			const done = approveAction(
+				job.id,
+				job.planHash,
+				(name, stored, actor) => {
+					const found = tools.actionRegistry.find(
+						(entry) => entry.name === name,
+					);
+					if (!found?.plan) throw new Error("No plan");
+					return found.plan(stored, actor);
+				},
+				"hub-ai",
+			);
+			expect(done.status).toBe("succeeded");
+			return job.id;
+		});
+	const shared = await applied("routine_configure_propose", {
+		id: "storage-capacity",
+		intervalMinutes: 15,
+	});
+	const guide = await applied("setup_guide_set", { goals: ["media"] });
+	const events = await applied("notification_preferences_set", {
+		events: ["service-status", "action-status"],
+	});
+
+	type Report = { total: number; changes: { id: string }[] };
+	const expectOnly = (report: Report, ids: string[]) => {
+		expect(report.total).toBe(ids.length);
+		expect(report.changes.map(({ id }) => id).sort()).toEqual([...ids].sort());
+	};
+	const hidden = (value: unknown) => {
+		const text = JSON.stringify(value);
+		for (const secret of [
+			guide,
+			events,
+			"setup-guide",
+			"notifications:1 browsers",
+			"Changed the setup guide",
+			"Changed notifications",
+		])
+			expect(text).not.toContain(secret);
+	};
+	expectOnly((await call("GET", "admin")).body.briefing.assistant, [
+		shared,
+		guide,
+		events,
+	]);
+	for (const other of ["second", "member"]) {
+		const { briefing } = (await call("GET", other)).body;
+		expectOnly(briefing.assistant, [shared]);
+		hidden(briefing);
+	}
+	// A run answers with the briefing too.
+	const run = await call("POST", "second", {
+		action: "run",
+		ids: ["pending-approvals"],
+	});
+	expectOnly(run.body.briefing.assistant, [shared]);
+	hidden(run.body);
+
+	const read = async (user?: string) => {
+		const work = () =>
+			tools.invokeAction("hub_briefing", {}, user ? "hub-ai" : "mcp");
+		const { result } = await (user
+			? as(user, () => runAsAssistant(work))
+			: work());
+		return result as { assistant: Report };
+	};
+	expectOnly((await read("u-admin")).assistant, [shared, guide, events]);
+	for (const user of ["u-second", undefined]) {
+		const briefing = await read(user);
+		expectOnly(briefing.assistant, [shared]);
+		hidden(briefing);
+	}
+});

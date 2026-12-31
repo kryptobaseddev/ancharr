@@ -9,6 +9,7 @@ import {
 	gte,
 	inArray,
 	like,
+	notInArray,
 	sql,
 } from "drizzle-orm";
 import { currentOrganization, db, sqlite } from "#/db";
@@ -24,8 +25,12 @@ import {
 	type AssistantReport,
 	assistantChangeNames,
 } from "#/lib/actions/assistant-changes";
-import { ActionFailure } from "#/lib/actions/journal.server";
+import {
+	ActionFailure,
+	proposalVisibleToOwner,
+} from "#/lib/actions/journal.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
+import { runWithoutSignedInUser } from "#/lib/audit-context.server";
 import {
 	attemptsSince,
 	lastLookAt,
@@ -240,6 +245,41 @@ export function enabledIds(): Set<ScheduleId> {
 	return new Set(scheduleIds.filter((id) => settings.get(id)?.enabled ?? true));
 }
 
+/**
+ * Findings about per-user proposals this person may not see. Findings are shared rows, so every
+ * read leaves these out; outside a signed-in request that is every per-user proposal.
+ */
+function hiddenFindings(): string[] {
+	return db
+		.select({
+			fingerprint: findingsTable.fingerprint,
+			id: jobs.id,
+			action: jobs.action,
+		})
+		.from(findingsTable)
+		.leftJoin(
+			jobs,
+			eq(jobs.id, sql`json_extract(${findingsTable.subjectJson}, '$.id')`),
+		)
+		.where(
+			and(
+				eq(findingsTable.routine, "pending-approvals"),
+				sql`json_extract(${findingsTable.subjectJson}, '$.type') = 'approval'`,
+			),
+		)
+		.all()
+		.filter(
+			({ id, action }) =>
+				id === null ||
+				action === null ||
+				!proposalVisibleToOwner({ id, action }),
+		)
+		.map(({ fingerprint }) => fingerprint);
+}
+
+/** What everyone may see, for records and counts that are kept for the whole organization. */
+const privateFindings = () => new Set(runWithoutSignedInUser(hiddenFindings));
+
 export function listFindings(
 	options: { status?: "open" | "resolved" | "all"; limit?: number } = {},
 ): StoredFinding[] {
@@ -247,7 +287,12 @@ export function listFindings(
 	const rows = db
 		.select()
 		.from(findingsTable)
-		.where(status === "all" ? undefined : eq(findingsTable.status, status))
+		.where(
+			and(
+				status === "all" ? undefined : eq(findingsTable.status, status),
+				notInArray(findingsTable.fingerprint, hiddenFindings()),
+			),
+		)
 		.orderBy(desc(findingsTable.lastSeen))
 		.limit(Math.min(options.limit ?? 200, 500))
 		.all();
@@ -271,6 +316,7 @@ export function openFindings(limit: number): {
 	const open = and(
 		eq(findingsTable.status, "open"),
 		inArray(findingsTable.routine, [...enabledIds()]),
+		notInArray(findingsTable.fingerprint, hiddenFindings()),
 	);
 	const counts = { critical: 0, warning: 0, info: 0 };
 	for (const row of db
@@ -316,7 +362,12 @@ export function listRoutines(): RoutineStatus[] {
 			fingerprint: findingsTable.fingerprint,
 		})
 		.from(findingsTable)
-		.where(eq(findingsTable.status, "open"))
+		.where(
+			and(
+				eq(findingsTable.status, "open"),
+				notInArray(findingsTable.fingerprint, hiddenFindings()),
+			),
+		)
 		.all()) {
 		open.set(row.routine, (open.get(row.routine) ?? 0) + 1);
 		fingerprints.add(row.fingerprint);
@@ -344,7 +395,13 @@ export function listRoutines(): RoutineStatus[] {
 	});
 }
 
+/** The proposals this person may see that wait for a decision. */
 export function pendingApprovals(now = new Date()) {
+	return waitingApprovals(now).filter(proposalVisibleToOwner);
+}
+
+/** Everyone's, for the routine that files findings: it must not close one its runner may not see. */
+function waitingApprovals(now: Date) {
 	// The briefing shows the curator's own proposals as questions, so they are not counted twice.
 	const asked = new Set(openQuestions().map(({ jobId }) => jobId));
 	return db
@@ -399,7 +456,7 @@ export async function gatherState(now = new Date()): Promise<HubState> {
 	const state = {
 		now,
 		providers: listPublicProviders(),
-		approvals: pendingApprovals(now),
+		approvals: waitingApprovals(now),
 		covered: coveredNow(now),
 		namedByAssistant: namedByAssistant(),
 	};
@@ -460,7 +517,9 @@ function assistantReport(now = Date.now()): HubBriefing["assistant"] {
 			),
 		)
 		.orderBy(desc(jobs.createdAt))
-		.all();
+		.all()
+		// Before the count, so a change to another person's own settings is not even counted.
+		.filter(proposalVisibleToOwner);
 	return {
 		label: FROM_CHAT,
 		changes: rows.slice(0, 10).map(({ id, action, target, createdAt }) => ({
@@ -487,7 +546,8 @@ export async function readFindingEvidence(
 		.from(findingsTable)
 		.where(eq(findingsTable.fingerprint, fingerprint))
 		.get();
-	if (!row) throw new ActionFailure(404, "Finding not found");
+	if (!row || hiddenFindings().includes(fingerprint))
+		throw new ActionFailure(404, "Finding not found");
 	return buildFindingEvidence(
 		toFinding(row),
 		listPublicProviders(),
@@ -683,9 +743,9 @@ function settle(
 	keep = false,
 	/** Prior open findings that must stay untouched (e.g. skipped unavailable custom checks). */
 	preserve?: (fingerprint: string) => boolean,
-): { opened: number; resolved: number } {
-	let opened = 0;
-	let resolved = 0;
+): { found: number; opened: number; resolved: number } {
+	const opened: string[] = [];
+	const resolved: string[] = [];
 	const existing = new Map(
 		db
 			.select()
@@ -710,7 +770,7 @@ function settle(
 		};
 		const row = existing.get(item.fingerprint);
 		if (!row) {
-			opened++;
+			opened.push(item.fingerprint);
 			db.insert(findingsTable)
 				.values({
 					...values,
@@ -723,7 +783,7 @@ function settle(
 		}
 		const reopened = row.status === "resolved";
 		const escalated = rank(item.severity) < rank(row.severity);
-		if (reopened) opened++;
+		if (reopened) opened.push(item.fingerprint);
 		db.update(findingsTable)
 			.set({
 				...values,
@@ -743,13 +803,21 @@ function settle(
 			preserve?.(fingerprint)
 		)
 			continue;
-		resolved++;
+		resolved.push(fingerprint);
 		db.update(findingsTable)
 			.set({ status: "resolved", resolvedAt: now })
 			.where(eq(findingsTable.fingerprint, fingerprint))
 			.run();
 	}
-	return { opened, resolved };
+	// Run history and run results are shared, so they count only what everyone may see.
+	const hidden = privateFindings();
+	const shared = (fingerprints: string[]) =>
+		fingerprints.filter((fingerprint) => !hidden.has(fingerprint)).length;
+	return {
+		found: shared(current.map(({ fingerprint }) => fingerprint)),
+		opened: shared(opened),
+		resolved: shared(resolved),
+	};
 }
 
 function rank(severity: Finding["severity"]): number {
@@ -826,7 +894,7 @@ export function settleFindings(
 			for (const { routine: id, findings, failed, preserve } of results) {
 				if (!enabled.has(id)) continue;
 				const change = settle(id, findings, now, failed, preserve);
-				total.found += findings.length;
+				total.found += change.found;
 				total.opened += change.opened;
 				total.resolved += change.resolved;
 				upsertSettings(id, { lastRunAt: now });
@@ -838,7 +906,7 @@ export function settleFindings(
 							trigger,
 							startedAt: now,
 							durationMs: Date.now() - started,
-							found: findings.length,
+							found: change.found,
 							opened: change.opened,
 							resolved: change.resolved,
 							ok: !failed,
@@ -1037,7 +1105,7 @@ function tellNotGathered(ids: readonly ScheduleId[], now: Date) {
 		},
 		{ behavior: "immediate" },
 	);
-	return { found: 1, ...change, briefing: readBriefing() };
+	return { ...change, briefing: readBriefing() };
 }
 
 /** A pass that could read everything ends that notice, whichever routine holds it. */
@@ -1500,6 +1568,7 @@ export function acknowledgeFindings(
 			and(
 				inArray(findingsTable.fingerprint, fingerprints.slice(0, 200)),
 				eq(findingsTable.status, "open"),
+				notInArray(findingsTable.fingerprint, hiddenFindings()),
 			),
 		)
 		.run().changes;

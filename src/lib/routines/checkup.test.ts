@@ -11,7 +11,12 @@ import {
 	testOrigin,
 } from "#/lib/test-auth";
 import { evaluateAll, type Finding } from "./catalog";
-import { buildCheckup, type CheckupInput } from "./checkup";
+import {
+	buildCheckup,
+	type CheckupInput,
+	type CheckupReport,
+	withoutFindings,
+} from "./checkup";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -463,6 +468,44 @@ describe("what a checkup says", () => {
 		});
 	});
 
+	it("does not tell of cut findings that were never checked for being shared", () => {
+		const report = buildCheckup(home());
+		const [listed] = buildCheckup(
+			home({ providers: [docker(), nas({ ok: false })] }),
+		).findings;
+		const about = (fingerprint: string, severity: "critical" | "info") => ({
+			...listed,
+			fingerprint,
+			severity,
+		});
+		const capped: CheckupReport = {
+			...report,
+			status: "critical",
+			headline: "1 critical · 2 warnings · 1 note",
+			counts: { critical: 1, warning: 2, info: 1 },
+			findings: [about("private", "critical"), about("shared", "info")],
+			omittedFindings: 2,
+		};
+		const hidden = ({ fingerprint }: { fingerprint: string }) =>
+			fingerprint === "private";
+		expect(withoutFindings(capped, hidden)).toMatchObject({
+			status: "clear",
+			headline: "No problems found · 1 note",
+			counts: { critical: 0, warning: 0, info: 1 },
+			findings: [{ fingerprint: "shared" }],
+			omittedFindings: 0,
+		});
+		// Known to be shared, the cut ones stay counted.
+		expect(
+			withoutFindings({ ...capped, omittedAreShared: true }, hidden),
+		).toMatchObject({
+			status: "attention",
+			headline: "2 warnings · 1 note",
+			counts: { critical: 0, warning: 2, info: 1 },
+			omittedFindings: 2,
+		});
+	});
+
 	it("tells of storage that is recorded as degraded without a finding", () => {
 		const input = home();
 		const host = input.archive.inventory.hosts?.[0];
@@ -741,4 +784,183 @@ it("reads when the scan and the upkeep last came to their end", async () => {
 			}),
 		]),
 	);
+});
+
+it("hides another person's proposal in checkups kept before it was left out, without rewriting them", async () => {
+	const { checkups, tools, call, db, schema } = await setup();
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
+	const as = <T>(id: string, work: () => T) =>
+		runAsSignedInUser({ user: { id } }, work);
+	const propose = async (action: string, input: unknown) => {
+		const { job } = await as("u-admin", () =>
+			tools.invokeAction(action, input, "hub-ai"),
+		);
+		if (!job) throw new Error("No proposal");
+		return job;
+	};
+	const own = await propose("setup_guide_set", { goals: ["media"] });
+	const shared = await propose("routines_run_propose", {
+		routines: ["connection-health"],
+	});
+	const { id } = await checkups.runCheckup();
+	const stored = () =>
+		db
+			.select()
+			.from(schema.checkups)
+			.all()
+			.find((row) => row.id === id);
+	const fresh = JSON.parse(stored()?.reportJson ?? "") as CheckupReport;
+	const sharedFinding = fresh.findings.find(({ fingerprint }) =>
+		fingerprint.includes(shared.id),
+	);
+	if (!sharedFinding) throw new Error("The shared finding was not kept");
+	expect(JSON.stringify(fresh)).not.toContain(own.id);
+
+	// As it was kept before: everybody's proposals, the private one about to expire, and one of a
+	// proposal nobody can look up any more.
+	const gone = crypto.randomUUID();
+	const about = (job: string, title: string, detail: string) => ({
+		...sharedFinding,
+		fingerprint: `pending-approvals:approval:${job}:waiting`,
+		severity: "warning" as const,
+		title,
+		detail,
+	});
+	const old: CheckupReport = {
+		...fresh,
+		status: "attention",
+		headline: "2 warnings · as it was kept then",
+		counts: { ...fresh.counts, warning: fresh.counts.warning + 2 },
+		findings: [
+			about(own.id, "setup guide set waits for approval", "setup-guide"),
+			about(gone, "notification preferences set waits", "notifications:1"),
+			...fresh.findings,
+		],
+	};
+	db.update(schema.checkups)
+		.set({
+			status: old.status,
+			headline: old.headline,
+			reportJson: JSON.stringify(old),
+		})
+		.run();
+	const before = stored();
+
+	const secrets = [
+		own.id,
+		gone,
+		"setup guide set",
+		"setup-guide",
+		"2 warnings",
+	];
+	const clean = (value: unknown) => {
+		for (const secret of [...secrets, "notifications:1"])
+			expect(JSON.stringify(value)).not.toContain(secret);
+	};
+	const { status, headline } = fresh;
+	for (const other of ["second", "member"]) {
+		const list = (await call(other)).body.review.checkups;
+		expect(list).toEqual([expect.objectContaining({ id, status, headline })]);
+		clean(list);
+		const { checkup } = (await call(other, `?checkup=${id}`)).body;
+		// Exactly what a checkup made today shows: to a member, shared proposals only as a number.
+		const findings = fresh.findings.filter(
+			(finding) => other !== "member" || finding !== sharedFinding,
+		);
+		expect(checkup).toEqual({
+			...fresh,
+			id,
+			startedAt: before?.startedAt.toISOString(),
+			findings,
+			omittedFindings: fresh.findings.length - findings.length,
+		});
+		clean(checkup);
+	}
+
+	// The person who asked still finds their own, and nobody finds the one without a proposal.
+	const mine = (await call("admin", `?checkup=${id}`)).body.checkup;
+	expect(mine.findings).toHaveLength(fresh.findings.length + 1);
+	expect(JSON.stringify(mine)).toContain(own.id);
+	expect(JSON.stringify(mine)).not.toContain(gone);
+	expect(mine.counts.warning).toBe(fresh.counts.warning + 1);
+	expect((await call("admin")).body.review.checkups[0]).toMatchObject({
+		status: "attention",
+		headline: mine.headline,
+	});
+
+	const read = async (action: string, input: unknown, user?: string) => {
+		const work = () =>
+			tools.invokeAction(action, input, user ? "hub-ai" : "mcp");
+		return (await (user ? as(user, () => runAsAssistant(work)) : work()))
+			.result;
+	};
+	for (const [action, input] of [
+		["checkups_list", {}],
+		["checkup_read", { id }],
+		["checkup_read", {}],
+	] as const) {
+		clean(await read(action, input, "u-second"));
+		clean(await read(action, input));
+	}
+	expect(
+		JSON.stringify(await read("checkup_read", { id }, "u-admin")),
+	).toContain(own.id);
+
+	// Reading changed nothing that was kept.
+	expect(stored()).toEqual(before);
+});
+
+it("keeps findings cut from an older checkup out of its summary, though none that it lists is hidden", async () => {
+	const { checkups, tools, call, db, schema } = await setup();
+	const { id } = await checkups.runCheckup();
+	const stored = () => db.select().from(schema.checkups).get();
+	const { omittedAreShared, ...fresh } = JSON.parse(
+		stored()?.reportJson ?? "",
+	) as CheckupReport;
+	expect(fresh.counts.warning).toBe(0);
+	// As it was kept before: two findings beyond the limit, which may be anybody's proposals.
+	const old: CheckupReport = {
+		...fresh,
+		status: "attention",
+		headline: "2 warnings · as it was kept then",
+		counts: { ...fresh.counts, warning: 2 },
+		omittedFindings: 2,
+	};
+	db.update(schema.checkups)
+		.set({
+			status: old.status,
+			headline: old.headline,
+			reportJson: JSON.stringify(old),
+		})
+		.run();
+	const before = stored();
+
+	const { status, headline } = fresh;
+	const summary = { id, status, headline };
+	for (const person of ["admin", "second", "member"]) {
+		expect((await call(person)).body.review.checkups).toEqual([
+			expect.objectContaining(summary),
+		]);
+		const { checkup } = (await call(person, `?checkup=${id}`)).body;
+		expect(checkup).toEqual({
+			...fresh,
+			id,
+			startedAt: before?.startedAt.toISOString(),
+		});
+	}
+	const read = async (action: string, input: object) =>
+		(await tools.invokeAction(action, input, "mcp")).result;
+	expect(JSON.stringify(await read("checkups_list", {}))).not.toContain(
+		"2 warnings",
+	);
+	expect(await read("checkup_read", { id })).toMatchObject({
+		...summary,
+		counts: fresh.counts,
+		omittedFindings: 0,
+	});
+	expect(stored()).toEqual(before);
+	// A checkup made today says that its cut findings are everybody's.
+	expect(omittedAreShared).toBe(true);
 });

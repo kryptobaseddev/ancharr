@@ -399,6 +399,104 @@ it("answers proposal status only for ids the same surface holds, with no targets
 	]);
 });
 
+it("answers for a per-user proposal only to the person it belongs to, pending or decided", async () => {
+	const { tools, call, job, db, schema } = await setup();
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
+	const now = new Date();
+	db.insert(schema.pushSubscriptions)
+		.values({
+			endpoint: "https://web.push.apple.com/owner-only",
+			userId: "u-admin",
+			p256dh: "synthetic",
+			auth: "synthetic",
+			eventsJson: '["service-status"]',
+			createdAt: now,
+			updatedAt: now,
+		})
+		.run();
+	const as = (user: string, action: string, input: unknown) =>
+		runAsSignedInUser({ user: { id: user } }, () =>
+			runAsAssistant(() => tools.invokeAction(action, input, "hub-ai")),
+		);
+	const propose = async (action: string, input: unknown) => {
+		const { job: filed } = await as("u-admin", action, input);
+		if (!filed) throw new Error("No proposal");
+		return filed.id;
+	};
+	const guide = await propose("setup_guide_set", { goals: ["media"] });
+	const events = await propose("notification_preferences_set", {
+		events: ["action-status"],
+	});
+	const shared = await propose("routine_configure_propose", {
+		id: "stale-checks",
+		enabled: false,
+	});
+	const ids = [guide, events, shared];
+	const statuses = async (user: string, asked = ids) =>
+		(
+			(await as(user, "proposals_status", { ids: asked })).result as {
+				id: string;
+				status: string;
+			}[]
+		).map(({ id, status }) => [id, status]);
+	/** Nobody else learns more than they would about an ID that was never given out. */
+	const othersSeeOnly = async (status: string) => {
+		for (const user of ["u-second", "u-member"]) {
+			expect(await statuses(user)).toEqual([[shared, status]]);
+			for (const own of [guide, events])
+				expect(await statuses(user, [own])).toEqual(
+					await statuses(user, [crypto.randomUUID()]),
+				);
+		}
+		// Nor does an MCP key, or the assistant working in nobody's name.
+		expect((await call("proposals_status", { ids })).value).toEqual([]);
+		const { result } = await tools.invokeAction(
+			"proposals_status",
+			{ ids },
+			"hub-ai",
+		);
+		expect((result as { id: string }[]).map(({ id }) => id)).toEqual([shared]);
+	};
+
+	expect(await statuses("u-admin")).toEqual(ids.map((id) => [id, "pending"]));
+	await othersSeeOnly("pending");
+
+	for (const id of ids) {
+		const proof = await testProof("approve", "u-admin");
+		await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			tools.approveProposal(id, job(id).planHash, proof),
+		);
+	}
+	expect(await statuses("u-admin")).toEqual(ids.map((id) => [id, "succeeded"]));
+	await othersSeeOnly("succeeded");
+});
+
+it("keeps the approver's own waiting proposal out of the result of a routine run, which all administrators read", async () => {
+	const { tools, job } = await setup();
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
+	const as = (user: string, action: string, input: unknown) =>
+		runAsSignedInUser({ user: { id: user } }, () =>
+			runAsAssistant(() => tools.invokeAction(action, input, "hub-ai")),
+		);
+	await as("u-admin", "setup_guide_set", { goals: ["media"] });
+	const { job: run } = await as("u-admin", "routines_run_propose", {
+		routines: ["connection-health"],
+	});
+	if (!run) throw new Error("No proposal");
+	const proof = await testProof("approve", "u-admin");
+	const done = await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+		tools.approveProposal(run.id, job(run.id).planHash, proof),
+	);
+	const status = async (user: string) =>
+		((await as(user, "hub_briefing", {})).result as { status: string }).status;
+	expect(await status("u-admin")).not.toBe(await status("u-second"));
+	expect(done.result).toMatchObject({ status: await status("u-second") });
+});
+
 it("pages saved readings past the per-call limit up to the stored 200-item reading", async () => {
 	const { db, schema, call } = await setup();
 	db.insert(schema.providers)

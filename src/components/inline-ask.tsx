@@ -79,30 +79,59 @@ export function InlineAskPanel({
 	const covers = modal && !fullPage;
 	// Safari's Tab passes over buttons, so it can leave without ever reaching the last control.
 	useEffect(() => {
-		const page = section.current?.ownerDocument;
-		if (!covers || !expanded || !page) return;
+		const panel = section.current;
+		const page = panel?.ownerDocument;
+		if (fullPage || !expanded || !page) return;
+		// The control in use here. A dialog or menu over the hub leaves it as it was.
+		let used: Element | null = null;
 		const keepInside = ({ target }: FocusEvent) => {
-			const panel = section.current;
-			if (
-				panel &&
-				target instanceof Element &&
-				!panel.contains(target) &&
-				// Dialogs and menus stand outside the hub's own page.
-				target.closest(".anchor-hub")
-			)
-				tabStops(panel)[0]?.focus();
+			if (!(target instanceof Element)) return;
+			if (panel.contains(target)) used = target;
+			// Dialogs and menus stand outside the hub's own page.
+			else if (target.closest(".anchor-hub")) {
+				used = null;
+				if (covers) tabStops(panel)[0]?.focus();
+			}
 		};
+		// A control that is hidden, removed or disabled while in use drops the focus on the body, where
+		// neither Tab nor Escape reaches the panel. A control that takes the focus itself goes first.
+		let frame = 0;
+		const check = () => {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(() => {
+				const at = page.activeElement;
+				if (!used || (at && at !== page.body && at !== used)) return;
+				if (!used.checkVisibility() || used.matches(":disabled"))
+					heading.current?.focus();
+				// A click on plain text of the page beside it: the owner moved on.
+				else if (at !== used && !covers) used = null;
+			});
+		};
+		const changes = new MutationObserver(check);
+		changes.observe(panel, {
+			attributeFilter: ["disabled", "hidden"],
+			childList: true,
+			subtree: true,
+		});
 		// The window became too narrow for both while the page had the focus, or lost it over this.
 		const at = page.activeElement;
 		if (
+			covers &&
 			at instanceof Element &&
-			!section.current?.contains(at) &&
+			!panel.contains(at) &&
 			(at === page.body || at.closest(".anchor-hub"))
 		)
 			heading.current?.focus();
+		if (panel.contains(page.activeElement)) used = page.activeElement;
 		page.addEventListener("focusin", keepInside);
-		return () => page.removeEventListener("focusin", keepInside);
-	}, [covers, expanded]);
+		page.addEventListener("focusout", check);
+		return () => {
+			cancelAnimationFrame(frame);
+			changes.disconnect();
+			page.removeEventListener("focusin", keepInside);
+			page.removeEventListener("focusout", check);
+		};
+	}, [covers, fullPage, expanded]);
 	function onKeyDown(event: KeyboardEvent<HTMLElement>) {
 		const panel = event.currentTarget;
 		if (covers && expanded && event.key === "Tab") {

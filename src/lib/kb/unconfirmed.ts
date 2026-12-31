@@ -78,7 +78,6 @@ export function assistantBlock(notes: readonly unknown[]): string {
 const kept = new Set([
 	"id",
 	"slug",
-	"category",
 	"ip",
 	"aliasIps",
 	"port",
@@ -100,6 +99,8 @@ export function present<T extends object>(record: T): T {
 	const label = unconfirmedLabel(record);
 	const shown = {
 		...Object.fromEntries(fields.filter(([name]) => kept.has(name))),
+		...("slug" in record &&
+			"category" in record && { category: record.category }),
 		...("title" in record && { title: label }),
 		...("name" in record && { name: id ?? slug }),
 		unconfirmed: {

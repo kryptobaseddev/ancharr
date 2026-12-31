@@ -29,7 +29,11 @@ import {
 	dockerRestartAvailable,
 	proposeDockerRestart,
 } from "./docker-restart.server";
-import { ActionFailure, listJobs } from "./journal.server";
+import {
+	ActionFailure,
+	listJobs,
+	proposalVisibleToOwner,
+} from "./journal.server";
 import {
 	PRIVATE_ROUTE_ACTION,
 	previewPrivateRoute,
@@ -102,6 +106,7 @@ function failure(status: number, error: string) {
 
 // A preview interrupted before AKB submission has no review
 // link. Keep the internal change ID on the server and recheck it at decision time.
+// Another administrator's per-user proposal is left out, so it reads as an unknown ID.
 function rejectionTargets() {
 	const ids = new Set<string>();
 	const allowed = new Set(
@@ -128,7 +133,8 @@ function rejectionTargets() {
 		)))`,
 		)
 		.all();
-	for (const job of pending) if (allowed.has(job.action)) ids.add(job.id);
+	for (const job of pending)
+		if (allowed.has(job.action) && proposalVisibleToOwner(job)) ids.add(job.id);
 	// Every other agent proposal the owner reviews can be declined while it waits.
 	const reviewable = new Set(
 		actionRegistry
@@ -142,7 +148,8 @@ function rejectionTargets() {
 			"SELECT id, action FROM jobs WHERE actor IN ('hub-ai','mcp') AND status = 'pending' AND expires_at > ?",
 		)
 		.all(Date.now()))
-		if (reviewable.has(job.action)) ids.add(job.id);
+		if (reviewable.has(job.action) && proposalVisibleToOwner(job))
+			ids.add(job.id);
 	return ids;
 }
 
@@ -169,7 +176,7 @@ async function respond(
 		if (request.method === "GET") {
 			const tagging = tailscaleTaggingEnabled();
 			const restart = dockerRestartAvailable();
-			const jobs = listJobs();
+			const jobs = listJobs().filter(proposalVisibleToOwner);
 			const rejectable = rejectionTargets();
 			const actions = actionRegistry
 				.filter(

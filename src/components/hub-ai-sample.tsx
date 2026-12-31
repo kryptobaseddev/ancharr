@@ -63,7 +63,10 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 function Sources({ sources }: Card<"sources">) {
 	return (
-		<ul className="grid gap-2" aria-label="Sources">
+		<ul
+			className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2"
+			aria-label="Sources"
+		>
 			{sources.map((source) => (
 				<li key={source.key} className="hub-card grid gap-1.5">
 					<h3 className="font-semibold">{source.label}</h3>
@@ -267,7 +270,7 @@ function Turn({ turn, send }: { turn: SampleTurn; send: Send }) {
 			tabIndex={-1}
 			aria-label="Answer"
 			aria-busy={!done}
-			className="grid gap-2 rounded-md outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
+			className="grid gap-2 rounded-md outline-offset-4 [&>p]:max-w-prose focus-visible:outline-2 focus-visible:outline-ring"
 		>
 			{turn.note && (
 				<span className="hub-status justify-self-start normal-case">
@@ -308,9 +311,32 @@ export function HubAISampleConversation({
 }): ReactElement {
 	const [draft, setDraft] = useState("");
 	const log = useRef<HTMLDivElement>(null);
-	const end = useRef<HTMLFormElement>(null);
+	const end = useRef<HTMLDivElement>(null);
+	const composer = useRef<HTMLFormElement>(null);
 	const { turns } = state;
 	const opening = useRef(turns);
+	useEffect(() => {
+		const visible = globalThis.visualViewport;
+		if (!visible) return;
+		const raise = () => {
+			// Zoomed in, the rest of the page is out of view, not covered.
+			const covered =
+				visible.scale > 1
+					? 0
+					: window.innerHeight - visible.offsetTop - visible.height;
+			composer.current?.parentElement?.style.setProperty(
+				"--keyboard",
+				`${Math.max(0, covered)}px`,
+			);
+		};
+		raise();
+		visible.addEventListener("resize", raise);
+		visible.addEventListener("scroll", raise);
+		return () => {
+			visible.removeEventListener("resize", raise);
+			visible.removeEventListener("scroll", raise);
+		};
+	}, []);
 	// New words and cards keep the end in view; a control that an answer replaced hands focus to that answer.
 	useEffect(() => {
 		// A conversation the page opens with is read from its start.
@@ -329,7 +355,7 @@ export function HubAISampleConversation({
 		send({ type: "ask", text, context: context?.scopeLabel });
 
 	return (
-		<div className="grid gap-3">
+		<div className="flex flex-col gap-3">
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="hub-caption min-w-0 flex-1 basis-48">
 					Example conversation. No AI model is used; every answer, form and
@@ -345,40 +371,51 @@ export function HubAISampleConversation({
 				</Button>
 			</div>
 			<div
-				ref={log}
-				role="log"
-				aria-label="Example conversation"
-				className="grid content-start gap-3 empty:hidden"
-			>
-				{turns.map((turn) => (
-					<Turn key={turn.id} turn={turn} send={send} />
-				))}
-			</div>
-			{/* biome-ignore lint/a11y/useSemanticElements: a fieldset would also need a visible legend */}
-			<div role="group" aria-label="Example questions" className="grid gap-2">
-				{SAMPLE_QUESTIONS.map((question) => (
-					<Button
-						key={question}
-						type="button"
-						variant="outline"
-						className="h-auto min-h-11 justify-start text-left whitespace-normal"
-						onClick={() => ask(question)}
-					>
-						{question}
-					</Button>
-				))}
-			</div>
-			{(context || onAttachContext) && (
-				<AssistantContextBanner
-					context={context}
-					note="This is all the example attaches to a question. Nothing leaves this tab."
-					onClear={onClearContext}
-					onAttach={onAttachContext}
-				/>
-			)}
-			<form
 				ref={end}
-				className="flex scroll-mb-4 gap-2"
+				className={`ask-thread grid gap-3 ${turns.length ? "@3xl:grid-cols-[minmax(0,1fr)_20rem] @3xl:gap-6" : ""}`}
+			>
+				<div
+					ref={log}
+					role="log"
+					aria-label="Example conversation"
+					className="grid content-start gap-3 empty:hidden"
+				>
+					{turns.map((turn) => (
+						<Turn key={turn.id} turn={turn} send={send} />
+					))}
+				</div>
+				<div className="grid content-start gap-3 @3xl:sticky @3xl:top-4 @3xl:self-start">
+					{/* biome-ignore lint/a11y/useSemanticElements: a fieldset would also need a visible legend */}
+					<div
+						role="group"
+						aria-label="Example questions"
+						className="grid gap-2"
+					>
+						{SAMPLE_QUESTIONS.map((question) => (
+							<Button
+								key={question}
+								type="button"
+								variant="outline"
+								className="h-auto min-h-11 justify-start text-left whitespace-normal"
+								onClick={() => ask(question)}
+							>
+								{question}
+							</Button>
+						))}
+					</div>
+					{(context || onAttachContext) && (
+						<AssistantContextBanner
+							context={context}
+							note="This is all the example attaches to a question. Nothing leaves this tab."
+							onClear={onClearContext}
+							onAttach={onAttachContext}
+						/>
+					)}
+				</div>
+			</div>
+			<form
+				ref={composer}
+				className="ask-composer flex gap-2"
 				onSubmit={(event) => {
 					event.preventDefault();
 					if (!draft.trim()) return;

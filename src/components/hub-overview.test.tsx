@@ -1820,6 +1820,56 @@ it("keeps the Ask button and the open workspace from Overview to Devices and bac
 	expect(workspace()).toHaveLength(1);
 	expect(workspace()[0].props.hidden).toBe(false);
 	expect(launcher().props.hidden).toBe(true);
+	expect(view.pageText()).toContain("Example conversation.");
+	expect(view.pageText()).toContain("No AI model is used");
+	const drawerButton = (label: string) => {
+		const button = workspace()[0]
+			.findAllByType("button")
+			.find(
+				(node) =>
+					node.props["aria-label"] === label || node.children.includes(label),
+			);
+		if (!button) throw new Error(`Missing drawer button ${label}`);
+		return button;
+	};
+	vi.stubGlobal("window", {
+		...window,
+		matchMedia: (query: string) => ({
+			matches: query === "(prefers-reduced-motion: reduce)",
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+		}),
+	});
+	await act(async () =>
+		drawerButton("Is anything wrong right now?").props.onClick(),
+	);
+	await settled();
+	expect(view.pageText()).toContain("Checked 3 example readings");
+	expect(view.pageText()).toContain("Media pool");
+	expect(view.pageText()).toContain("5m old");
+	await act(async () =>
+		drawerButton("Give Jellyfin a private address").props.onClick(),
+	);
+	await settled();
+	expect(view.pageText()).toContain("New private address");
+	const form = workspace()[0]
+		.findAllByType("form")
+		.find(
+			(node) =>
+				node.findAll((child) => child.children.includes("New private address"))
+					.length > 0,
+		);
+	if (!form) throw new Error("Missing sample Hub AI drawer form");
+	await act(async () => form.props.onSubmit({ preventDefault() {} }));
+	await settled();
+	expect(view.pageText()).toContain("2 changes wait for you");
+	expect(view.pageText()).toContain("Add watch.home.example");
+	await act(async () =>
+		drawerButton("Approve watch.home.example in the example").props.onClick(),
+	);
+	expect(view.pageText()).toContain("Approved in the example");
+	expect(view.pageText()).toContain("No real change was made.");
+	expect(view.fetched).not.toHaveBeenCalled();
 	const conversation = workspace()[0];
 
 	// Only Overview has the briefing, so it tells the two pages apart.

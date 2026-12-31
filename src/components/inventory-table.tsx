@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUpDown, ChevronRight, Search } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type HomeKind, homeKinds } from "#/lib/discovery/self-description";
 import {
 	type InventoryRow,
@@ -102,6 +102,11 @@ export function InventoryTable({
 			].sort(),
 		[hosts],
 	);
+	// A choice whose last record changed kind is no longer offered, so it must not filter unseen.
+	useEffect(() => {
+		if (category && !categories.includes(category)) setCategory("");
+		if (role && !roles.includes(role)) setRole("");
+	}, [category, categories, role, roles]);
 	const found = useMemo(
 		() =>
 			searchRows(inventorySearch, all, {

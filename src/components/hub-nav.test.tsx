@@ -898,7 +898,7 @@ describe("sample setup demo restart", () => {
 		session?: WorkspaceProps["session"],
 		initialEntry = "/",
 	) {
-		let hash = "#overview";
+		let hash = initialEntry.match(/#.*$/)?.[0] ?? "#overview";
 		const location = {
 			get hash() {
 				return hash;
@@ -1128,6 +1128,63 @@ describe("sample setup demo restart", () => {
 		openDownloads(sample.tree);
 		expect(findButton(sample.tree, "Resume Planet Earth III")).toBeDefined();
 		expect(sample.location.hash).not.toBe("#welcome");
+	});
+
+	it.each([
+		["direct #ai navigation", "/#ai"],
+		["More navigation", "/#overview"],
+	] as const)("opens the fake-only Hub AI demo through %s", async (_name, initialEntry) => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		const sample = await mountSample(undefined, initialEntry);
+		if (initialEntry !== "/#ai") {
+			clickButton(sample.tree, "More");
+			clickButton(sample.tree, "Hub AI and MCP");
+		}
+		for (let i = 0; i < 10; i++)
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+		const shown = () => JSON.stringify(sample.tree.toJSON());
+		expect(sample.location.hash).toBe("#ai");
+		expect(shown()).toContain("Example conversation.");
+		expect(shown()).toContain("No AI model is used");
+		expect(shown()).not.toContain("Administrator access is required");
+
+		vi.stubGlobal("window", {
+			...window,
+			matchMedia: () => ({ matches: true }),
+		});
+		clickButton(sample.tree, "Is anything wrong right now?");
+		await act(async () => undefined);
+		expect(shown()).toContain("Checked 3 example readings");
+		expect(shown()).toContain("Media pool");
+		expect(shown()).toContain("5m old");
+
+		clickButton(sample.tree, "Give Jellyfin a private address");
+		await act(async () => undefined);
+		expect(shown()).toContain("New private address");
+		const form = sample.tree.root
+			.findAllByType("form")
+			.find(
+				(node) =>
+					node.findAll((child) =>
+						child.children.includes("New private address"),
+					).length > 0,
+			);
+		if (!form) throw new Error("Missing sample Hub AI form");
+		await act(async () => form.props.onSubmit({ preventDefault() {} }));
+		expect(shown()).toContain("2 changes wait for you");
+		expect(shown()).toContain("Add watch.home.example");
+		expect(shown()).toContain("sample-");
+
+		clickButton(sample.tree, "Approve watch.home.example in the example");
+		expect(shown()).toContain("Approved in the example");
+		expect(shown()).toContain("No real change was made.");
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(sample.refreshArchive).not.toHaveBeenCalled();
+		expect(sample.onArchive).not.toHaveBeenCalled();
+		expect(sample.onSample).not.toHaveBeenCalled();
 	});
 
 	it.each([

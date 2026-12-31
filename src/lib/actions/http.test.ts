@@ -53,8 +53,14 @@ async function fixture() {
 		assert(job);
 		return { reject: job.id, planHash: job.planHash };
 	}
-	function request(body?: unknown, user = "admin", key = false) {
+	function request(
+		body?: unknown,
+		user = "admin",
+		key = false,
+		organization = "home",
+	) {
 		const headers = sessionHeaders(user);
+		headers.set("X-Ancharr-Expected-Organization", organization);
 		if (key) headers.set("Authorization", "Bearer fixture");
 		return handleActionRequest(
 			new Request(`${testOrigin}/api/actions`, {
@@ -65,6 +71,29 @@ async function fixture() {
 		);
 	}
 	return { request, propose, sqlite, engine };
+}
+
+/** Deciding this proposal gets exactly the public answer an ID nobody ever filed gets. */
+async function expectReadsAsUnknown(
+	{ reject: id, planHash }: { reject: string; planHash: string },
+	send: (body: unknown) => Promise<Response>,
+) {
+	const answer = async (body: unknown) => {
+		const response = await send(body);
+		return {
+			status: response.status,
+			headers: [...response.headers],
+			body: await response.json(),
+		};
+	};
+	for (const verb of ["approve", "reject"])
+		for (const hash of [planHash, "0".repeat(64)]) {
+			const known = await answer({ [verb]: id, planHash: hash });
+			expect(known).toEqual(
+				await answer({ [verb]: crypto.randomUUID(), planHash: hash }),
+			);
+			expect(known.status).toBe(409);
+		}
 }
 
 it("admits only the authenticated owner's hash-bound rejection and leaves the archive unchanged", async () => {
@@ -373,4 +402,110 @@ it("holds a decline stamped ahead of the clock for at most a day from now", asyn
 	expect((await propose("routine_configure_propose", input)).reject).not.toBe(
 		decision.reject,
 	);
+});
+
+it("keeps per-user proposals private to their owning administrator for listing, approval and rejection", async () => {
+	const { request, propose, sqlite } = await fixture();
+	const now = Date.now();
+	sqlite
+		.prepare(
+			"INSERT INTO push_subscriptions (endpoint,user_id,p256dh,auth,events_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+		)
+		.run(
+			"https://web.push.apple.com/owner-only",
+			"u-admin",
+			"synthetic",
+			"synthetic",
+			'["service-status"]',
+			now,
+			now,
+		);
+	const notifications = await propose("notification_preferences_set", {
+		events: ["action-status"],
+	});
+	const guide = await propose("setup_guide_set", { goals: ["media"] });
+
+	const ownerCatalog = await (await request()).json();
+	expect(ownerCatalog.jobs).toHaveLength(2);
+	expect((await (await request(undefined, "second")).json()).jobs).toEqual([]);
+
+	const history = () => ({
+		jobs: sqlite.prepare("SELECT * FROM jobs ORDER BY id").all(),
+		steps: sqlite.prepare("SELECT * FROM job_steps ORDER BY id").all(),
+		proposed: sqlite
+			.prepare(
+				"SELECT * FROM audit_log WHERE action NOT LIKE 'actions.%' ORDER BY id",
+			)
+			.all(),
+	});
+	const before = history();
+	expect(before.proposed).toHaveLength(2);
+	for (const decision of [notifications, guide])
+		await expectReadsAsUnknown(decision, (body) => request(body, "second"));
+	expect(history()).toEqual(before);
+	expect(sqlite.prepare("SELECT status FROM jobs").pluck().all()).toEqual([
+		"pending",
+		"pending",
+	]);
+
+	expect(
+		(
+			await request({
+				approve: guide.reject,
+				planHash: guide.planHash,
+			})
+		).status,
+	).toBe(200);
+	expect((await request(notifications)).status).toBe(200);
+	expect(
+		sqlite.prepare("SELECT action,status FROM jobs ORDER BY action").all(),
+	).toEqual([
+		{ action: "notification_preferences_set", status: "failed" },
+		{ action: "setup_guide_set", status: "succeeded" },
+	]);
+	expect(
+		sqlite
+			.prepare(
+				"SELECT action,target,user_id FROM audit_log WHERE action LIKE 'actions.%' AND outcome='ok' ORDER BY action",
+			)
+			.all(),
+	).toEqual([
+		{ action: "actions.approve", target: guide.reject, user_id: "u-admin" },
+		{
+			action: "actions.reject",
+			target: notifications.reject,
+			user_id: "u-admin",
+		},
+	]);
+	// Once decided, they still read as unknown to the other administrator.
+	for (const decision of [notifications, guide])
+		await expectReadsAsUnknown(decision, (body) => request(body, "second"));
+});
+
+it("answers for another organization's proposal as for an unknown ID", async () => {
+	const { request, propose, sqlite } = await fixture();
+	const guide = await propose("setup_guide_set", { goals: ["media"] });
+	sqlite.exec(`
+		CREATE TABLE organization (id TEXT PRIMARY KEY, name TEXT, slug TEXT, createdAt TEXT);
+		CREATE TABLE member (id TEXT PRIMARY KEY, userId TEXT, organizationId TEXT, role TEXT, createdAt TEXT);
+		INSERT INTO organization VALUES ('home','Home','home','1'), ('cabin','Cabin','cabin','2');
+		INSERT INTO member VALUES ('1','u-admin','home','owner','1'), ('2','u-second','cabin','owner','2');
+	`);
+	const { closeOrganization } = await import("#/db");
+	onTestFinished(() => closeOrganization("cabin"));
+	const { auth } = await import("#/lib/better-auth.server");
+	const session = vi.spyOn(auth.api, "getSession").mockResolvedValue({
+		user: { id: "u-second", role: "admin", banned: false },
+		session: { activeOrganizationId: "cabin" },
+	} as never);
+	await expectReadsAsUnknown(guide, (body) =>
+		request(body, "second", false, "cabin"),
+	);
+	session.mockRestore();
+	expect(sqlite.prepare("SELECT status FROM jobs").pluck().all()).toEqual([
+		"pending",
+	]);
+	expect(
+		(await request({ approve: guide.reject, planHash: guide.planHash })).status,
+	).toBe(200);
 });

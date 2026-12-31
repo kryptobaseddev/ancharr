@@ -1,4 +1,5 @@
 import type { Driver, Provider } from "#/lib/adapters/providers";
+import { homeKinds } from "#/lib/discovery/self-description";
 
 /** Where a device is recorded. */
 interface At {
@@ -16,6 +17,12 @@ export const isBridgeRole = (role: string) =>
 /** Keep address matching for unclassified records, never for explicitly non-storage profiles. */
 export const acceptsNasReadings = (role = "") =>
 	!isBridgeRole(role) &&
+	// A NAS is often saved as a server or a computer.
+	!homeKinds.some(
+		(kind) =>
+			!["NAS", "Server", "Computer"].includes(kind) &&
+			kind.toLowerCase() === role.trim().toLowerCase(),
+	) &&
 	!/^(?:Network host|Network appliance|Peripheral)$/i.test(role);
 
 /**

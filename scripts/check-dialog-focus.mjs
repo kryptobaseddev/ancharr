@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const serverEntry = path.join(root, ".output/server/index.mjs");
@@ -346,6 +347,264 @@ async function checkHotkeyFocus(cdp) {
 	await assertLandmarkFocus(cdp, "hotkey Search opened over stale navigation");
 }
 
+async function assertResponsiveInventory(
+	cdp,
+	{ label, width, route, cards, table, compact },
+) {
+	await cdp.send("Emulation.setDeviceMetricsOverride", {
+		width,
+		height: 900,
+		deviceScaleFactor: 1,
+		mobile: width < 768,
+	});
+	await cdp.eval(`window.location.hash = ${JSON.stringify(route)}`);
+	await sleep(150);
+	const expectedSurface = compact ? cards : table;
+	await waitFor(
+		async () =>
+			cdp.eval(
+				`Boolean(document.querySelector(${JSON.stringify(expectedSurface)})?.getClientRects().length)`,
+			),
+		`${label} ${compact ? "cards" : "table"} at ${width}px`,
+	);
+	const report = await cdp.eval(`(() => {
+		const visible = (selector) => {
+			const element = document.querySelector(selector);
+			return Boolean(element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
+		};
+		const main = document.querySelector('main.hub-main');
+		const surface = document.querySelector(${JSON.stringify(compact ? cards : table)});
+		const surfaceRect = surface.getBoundingClientRect();
+		const mainRect = main.getBoundingClientRect();
+		let scrollWrapper = surface.parentElement;
+		while (scrollWrapper && scrollWrapper !== main) {
+			if (['auto', 'scroll'].includes(getComputedStyle(scrollWrapper).overflowX)) break;
+			scrollWrapper = scrollWrapper.parentElement;
+		}
+		if (scrollWrapper === main) scrollWrapper = null;
+		const wrapperRect = scrollWrapper?.getBoundingClientRect();
+		const childOverflow = [...surface.children].filter((child) => {
+			if (!child.getClientRects().length) return false;
+			const rect = child.getBoundingClientRect();
+			return rect.left < surfaceRect.left - 1 || rect.right > surfaceRect.right + 1;
+		}).length;
+		return {
+			documentOverflow: document.documentElement.scrollWidth - window.innerWidth,
+			mainOverflow: main.scrollWidth - main.clientWidth,
+			cardsVisible: visible(${JSON.stringify(cards)}),
+			tableVisible: visible(${JSON.stringify(table)}),
+			surfaceOverflow: surface.scrollWidth - surface.clientWidth,
+			childOverflow,
+			surfaceWithinMain: surfaceRect.left >= mainRect.left - 1 && surfaceRect.right <= mainRect.right + 1,
+			scrollWrapper: scrollWrapper ? {
+				overflowX: getComputedStyle(scrollWrapper).overflowX,
+				overflow: scrollWrapper.scrollWidth - scrollWrapper.clientWidth,
+				withinMain: wrapperRect.left >= mainRect.left - 1 && wrapperRect.right <= mainRect.right + 1,
+			} : null,
+		};
+	})()`);
+	console.log(`T351 ${label} ${width}px: ${JSON.stringify(report)}`);
+	assert.ok(
+		report.documentOverflow <= 0,
+		`${label} overflows the viewport at ${width}px (${report.documentOverflow}px)`,
+	);
+	assert.ok(
+		report.mainOverflow <= 0,
+		`${label} overflows the workspace at ${width}px (${report.mainOverflow}px)`,
+	);
+	assert.ok(report.surfaceWithinMain, `${label} surface escapes the workspace at ${width}px`);
+	if (compact) {
+		assert.ok(report.surfaceOverflow <= 0, `${label} cards overflow internally at ${width}px (${report.surfaceOverflow}px)`);
+		assert.equal(report.childOverflow, 0, `${label} card content escapes its surface at ${width}px`);
+	} else {
+		assert.ok(
+			report.surfaceOverflow <= 1 || report.scrollWrapper?.overflowX === "auto" || report.scrollWrapper?.overflowX === "scroll",
+			`${label} table overflow is not contained by a horizontal scroll wrapper at ${width}px`,
+		);
+		if (report.scrollWrapper)
+			assert.ok(report.scrollWrapper.withinMain, `${label} scroll wrapper escapes the workspace at ${width}px`);
+	}
+	assert.equal(report.cardsVisible, compact, `${label} card layout mismatch at ${width}px`);
+	assert.equal(report.tableVisible, !compact, `${label} table layout mismatch at ${width}px`);
+}
+
+async function checkResponsiveInventoryBreakpoints(cdp, surfaces) {
+	const widths = [320, 402, 768, 1023, 1024, 1279, 1280, 1440];
+	for (const surface of surfaces)
+		for (const width of widths)
+			await assertResponsiveInventory(cdp, {
+				...surface,
+				width,
+				compact: width < surface.tableFrom,
+			});
+}
+
+async function checkSampleInventory(cdp) {
+	await waitFor(
+		async () =>
+			cdp.eval(`(() => {
+				const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Explore sample dashboard');
+				button?.click();
+				return Boolean(button);
+			})()`),
+		"sample hub",
+	);
+	await waitFor(async () => cdp.eval("document.querySelector('main.hub-main') !== null"), "sample workspace");
+	await checkResponsiveInventoryBreakpoints(cdp, [
+		{
+			label: "devices",
+			route: "devices",
+			cards: "[data-inventory-cards]",
+			table: "[data-inventory-table]",
+			tableFrom: 1024,
+		},
+	]);
+}
+
+function seedSyntheticProviders(dbPath) {
+	const db = new Database(dbPath);
+	try {
+		const checkedAt = new Date().toISOString();
+		const insert = db.prepare(
+			`INSERT OR REPLACE INTO providers (id, kind, driver, name, base_url, enabled, config_json)
+			 VALUES (?, ?, ?, ?, ?, 1, ?)`,
+		);
+		insert.run(
+			"t351-docker",
+			"docker",
+			"docker",
+			"Synthetic Docker",
+			"http://192.0.2.5:2375",
+			JSON.stringify({
+				reading: {
+					ok: true,
+					checkedAt,
+					detail: "4 containers reported.",
+					items: [
+						{
+							id: "container:plex",
+							name: "plex",
+							kind: "container",
+							status: "running",
+							detail: "Up 2 days",
+							labels: {
+								state: "running",
+								image: "plexinc/pms",
+								ports: "32400:32400",
+								stack: "media",
+								cpu: "12.5",
+								memory: "40.0",
+								memoryBytes: "838860800",
+							},
+						},
+						{
+							id: "container:sonarr",
+							name: "sonarr",
+							kind: "container",
+							status: "exited",
+							detail: "Exited 1 hour ago",
+							labels: {
+								state: "exited",
+								image: "linuxserver/sonarr",
+								ports: "8989:8989",
+								stack: "media",
+							},
+						},
+						{
+							id: "container:radarr",
+							name: "radarr",
+							kind: "container",
+							status: "running",
+							detail: "Up 4 days",
+							labels: {
+								state: "running",
+								health: "unhealthy",
+								image: "linuxserver/radarr",
+								ports: "7878:7878",
+								stack: "media",
+								cpu: "5.0",
+							},
+						},
+						{
+							id: "container:bazarr",
+							name: "bazarr",
+							kind: "container",
+							status: "restarting",
+							detail: "Restarting",
+							labels: {
+								state: "restarting",
+								image: "linuxserver/bazarr",
+								ports: "6767:6767",
+								stack: "tools",
+							},
+						},
+					],
+				},
+			}),
+		);
+		const statuses = ["Downloading", "Paused", "Queued"];
+		insert.run(
+			"t351-sab",
+			"media",
+			"sabnzbd",
+			"Synthetic SABnzbd",
+			"http://192.0.2.11:8080",
+			JSON.stringify({
+				reading: {
+					ok: true,
+					checkedAt,
+					detail: "9 items reported.",
+					items: Array.from({ length: 9 }, (_, index) => ({
+						id: `sabnzbd:transfer:nzo-${index}`,
+						name:
+							index === 0
+								? "Long.Documentary.Series.S01E01.2160p.REMUX"
+								: `Synthetic.Episode.${index}.1080p`,
+						kind: "transfer",
+						status: statuses[index % statuses.length],
+						detail: `${index + 1}.4 GB left`,
+						progress: 12 + index * 9,
+						...(index === 0 && { labels: { timeLeft: "11 min left" } }),
+					})),
+				},
+			}),
+		);
+	} finally {
+		db.close();
+	}
+}
+
+/** The sample has no containers or downloads list, so this needs the signed-in hub with saved readings. */
+async function checkSignedInInventory(cdp, dbPath) {
+	seedSyntheticProviders(dbPath);
+	await cdp.eval("window.location.hash = 'containers'");
+	await cdp.send("Page.reload");
+	await checkResponsiveInventoryBreakpoints(cdp, [
+		{
+			label: "signed-in devices",
+			route: "devices",
+			cards: "[data-inventory-cards]",
+			table: "[data-inventory-table]",
+			tableFrom: 1024,
+		},
+		{
+			label: "containers",
+			route: "containers",
+			cards: "[data-container-list]",
+			table: "[data-container-table]",
+			// It follows its card, which is 960 px wide in a window of about 1264.
+			tableFrom: 1279,
+		},
+		{
+			label: "downloads",
+			route: "downloads",
+			cards: "[data-queue-cards]",
+			table: 'table[aria-labelledby="downloads-queue-heading"]',
+			tableFrom: 1024,
+		},
+	]);
+}
+
 async function main() {
 	assert.ok(existsSync(serverEntry), `Missing ${serverEntry}; run the production build first`);
 	const temp = mkdtempSync(path.join(os.tmpdir(), "ancharr-t246-focus-"));
@@ -394,10 +653,11 @@ async function main() {
 		cdp.on("Fetch.requestPaused", ({ requestId, request }) => {
 			const local = new URL(request.url).origin === baseUrl;
 			if (!local) externalRequests.push(request.url);
+			// A reload drops the requests that still wait for this answer.
 			void cdp.send(local ? "Fetch.continueRequest" : "Fetch.failRequest", {
 				requestId,
 				...(local ? {} : { errorReason: "BlockedByClient" }),
-			});
+			}).catch(() => {});
 		});
 		await cdp.send("Fetch.enable", {
 			patterns: [{ urlPattern: "http://*/*" }, { urlPattern: "https://*/*" }],
@@ -412,6 +672,7 @@ async function main() {
 		});
 		await cdp.send("Page.navigate", { url: baseUrl });
 		await waitFor(async () => cdp.eval("document.readyState === 'complete'"), "initial page load");
+		await checkSampleInventory(cdp);
 		const signedIn = await cdp.eval(`(async () => {
 			const response = await fetch('/api/auth/sign-in/email', {
 				method: 'POST',
@@ -506,6 +767,7 @@ async function main() {
 			await assertLandmarkFocus(cdp, `Add device finishing action fallback ${suffix}`);
 		}
 		await checkHotkeyFocus(cdp);
+		await checkSignedInInventory(cdp, path.join(temp, "ancharr.db"));
 		await cdp.send("Emulation.setDeviceMetricsOverride", {
 			width: 1440,
 			height: 960,

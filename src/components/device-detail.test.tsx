@@ -9,6 +9,7 @@ import {
 	resolveDeviceReturn,
 } from "#/components/device-detail";
 import type { Provider } from "#/lib/adapters/providers";
+import { homeKinds } from "#/lib/discovery/self-description";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import { Route as DeviceDetailRoute } from "#/routes/_hub.devices.$deviceId";
@@ -304,6 +305,26 @@ it("keeps a Homebridge address distinct from NAS and compute readings", () => {
 	expect(model.connector).toBeUndefined();
 	expect(model.vitals).toBeUndefined();
 	expect(model.variant).toBe("direct");
+});
+
+it("never applies NAS readings to a non-storage home kind at the same address", () => {
+	for (const role of homeKinds) {
+		const model = deriveDeviceDetailModel({
+			host: { id: "home-device", name: "Home device", role, ip: "192.0.2.61" },
+			inventory: {},
+			sample: false,
+			providers: [synologyFresh],
+			now,
+		});
+		// A NAS is often saved as a server or a computer.
+		const canBeNas = ["NAS", "Server", "Computer"].includes(role);
+		expect(model.matchedNasProviders, role).toEqual(
+			canBeNas ? [synologyFresh] : [],
+		);
+		if (canBeNas) continue;
+		expect(model.hasStorage).toBe(false);
+		expect(model.variant).toBe("direct");
+	}
 });
 
 it("shows processor, memory and temperature only from a connection at the device's own address", () => {

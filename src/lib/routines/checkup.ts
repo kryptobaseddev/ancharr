@@ -81,6 +81,11 @@ export interface CheckupReport {
 	findings: CheckupFinding[];
 	/** Findings beyond the stored limit. They are in the counts. */
 	omittedFindings: number;
+	/**
+	 * Everyone who may open the checkup may know of the omitted findings. Checkups kept before
+	 * per-user proposals were left out do not say so, and nothing tells what they omitted.
+	 */
+	omittedAreShared?: true;
 }
 
 /** A stored checkup. Its ID opens it again. */
@@ -547,19 +552,11 @@ function untoldStorage(
 		}));
 }
 
-export function buildCheckup(input: CheckupInput): CheckupReport {
-	const providers = input.providers.map(asOfExport);
-	const coverage = coverageOf(input, providers);
-	const untold = untoldStorage(input, input.providers);
-	const counts = { ...input.counts };
-	for (const { severity } of untold) counts[severity]++;
-	const shown = sortFindings([...input.findings, ...untold]).slice(
-		0,
-		maxFindings,
-	);
-	const networkCurrent = coverage.some(
-		({ area, state }) => area === "network" && state === "current",
-	);
+/** The overall status and its headline, from the counts and the coverage alone. */
+function summarize(
+	counts: CheckupReport["counts"],
+	coverage: readonly Coverage[],
+): Pick<CheckupReport, "status" | "headline"> {
 	const gaps = coverage.filter(({ state }) => state !== "current").length;
 	const found = [
 		counts.critical && `${counts.critical} critical`,
@@ -583,6 +580,51 @@ export function buildCheckup(input: CheckupInput): CheckupReport {
 					? "incomplete"
 					: "clear",
 		headline,
+	};
+}
+
+/**
+ * The report as if it had never held the findings that `hidden` picks: list, counts and headline.
+ * Omitted findings that are not known to be shared cannot be asked about, so they go as well.
+ */
+export function withoutFindings<T extends CheckupReport>(
+	report: T,
+	hidden: (finding: CheckupFinding) => boolean,
+): T {
+	const findings = report.findings.filter((finding) => !hidden(finding));
+	const dropOmitted = report.omittedFindings > 0 && !report.omittedAreShared;
+	if (findings.length === report.findings.length && !dropOmitted) return report;
+	const counts = dropOmitted
+		? { critical: 0, warning: 0, info: 0 }
+		: { ...report.counts };
+	if (dropOmitted) for (const { severity } of findings) counts[severity]++;
+	else
+		for (const finding of report.findings)
+			if (hidden(finding)) counts[finding.severity]--;
+	return {
+		...report,
+		...summarize(counts, report.coverage),
+		counts,
+		findings,
+		omittedFindings: dropOmitted ? 0 : report.omittedFindings,
+	};
+}
+
+export function buildCheckup(input: CheckupInput): CheckupReport {
+	const providers = input.providers.map(asOfExport);
+	const coverage = coverageOf(input, providers);
+	const untold = untoldStorage(input, input.providers);
+	const counts = { ...input.counts };
+	for (const { severity } of untold) counts[severity]++;
+	const shown = sortFindings([...input.findings, ...untold]).slice(
+		0,
+		maxFindings,
+	);
+	const networkCurrent = coverage.some(
+		({ area, state }) => area === "network" && state === "current",
+	);
+	return {
+		...summarize(counts, coverage),
 		counts,
 		coverage,
 		findings: shown.map((finding) =>

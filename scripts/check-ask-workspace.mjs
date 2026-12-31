@@ -390,6 +390,277 @@ async function run(browser, engine, width) {
 	}
 }
 
+/** The sample's Hub AI page with a long conversation: the question box stays in reach, and wide screens are used. */
+async function runPage(browser, engine, width) {
+	const tag = `page-${engine}-${width}`;
+	const phone = width < 768;
+	const height = phone ? (width === 320 ? 568 : 874) : 900;
+	const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block" });
+	const writes = [];
+	const errors = [];
+	await context.route("**/*", (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		const outside = url.origin !== base && !["data:", "blob:"].includes(url.protocol);
+		if (outside || request.method() !== "GET" || /^\/api\/(ai|actions)/.test(url.pathname))
+			writes.push(`${request.method()} ${url.href}`);
+		return outside ? route.abort() : route.continue();
+	});
+	const page = await context.newPage();
+	page.on("pageerror", (error) => errors.push(String(error)));
+	const ok = (name, pass, detail) => record(`${tag} ${name}`, pass, detail);
+	const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	const question = page.getByLabel("Your question");
+	/** Empty when the box and its button are on screen, above the tab bar, and take a tap. */
+	const covered = () =>
+		page.evaluate(() => {
+			const field = document.querySelector('[aria-label="Your question"]');
+			const tabs = document.querySelector(".hub-tabs").getBoundingClientRect();
+			const floor = tabs.height ? tabs.top : innerHeight;
+			return [field, field.form.querySelector("button")]
+				.filter((node) => {
+					const box = node.getBoundingClientRect();
+					const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+					return box.top < 0 || box.bottom > floor || !node.contains(hit);
+				})
+				.map((node) => `${node.tagName} at ${Math.round(node.getBoundingClientRect().top)}, floor ${Math.round(floor)}`)
+				.join(" | ");
+		});
+	const sideways = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+	try {
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await page.goto(`${base}/`);
+		await page.getByRole("button", { name: "Explore sample dashboard" }).click();
+		await page.locator(".ask-launcher-open").waitFor();
+		const before = writes.length;
+		await page.evaluate(() => { window.location.hash = "ai"; });
+		// The page opens with a whole example conversation; one more answer makes it long.
+		const turns = page.locator('[role="log"] [data-turn]');
+		await turns.first().waitFor();
+		const opening = await turns.count();
+		await page.getByRole("button", { name: STATUS }).click();
+		await turns.nth(opening + 1).waitFor();
+		await settle();
+		ok("the question box is in reach when the page opens", !(await covered()), await covered());
+
+		// Ask by keyboard alone; the box keeps focus for the next question.
+		await question.focus();
+		for (const text of ["What is my IP?", STATUS, "And the backups?"]) {
+			await page.keyboard.type(text);
+			await page.keyboard.press("Enter");
+			await settle();
+		}
+		ok("Enter asks, empties the box and keeps focus in it",
+			(await turns.count()) === opening + 8 && (await question.inputValue()) === "" && (await question.evaluate((node) => node === document.activeElement)),
+			`${await turns.count()} turns`);
+		const [answer, box] = [await turns.last().boundingBox(), await question.boundingBox()];
+		ok("the newest answer is shown above the box", answer.y >= 0 && answer.y + answer.height <= box.y, `${answer.y + answer.height} vs ${box.y}`);
+		for (const part of [0, 0.5, 1]) {
+			await page.evaluate((at) => scrollTo(0, (document.documentElement.scrollHeight - innerHeight) * at), part);
+			await settle();
+			ok(`the question box is in reach at ${part * 100}% of a long conversation`, !(await covered()), await covered());
+		}
+		ok("no sideways scroll", (await sideways()) <= 0, String(await sideways()));
+
+		// Tab to the button and send with it, then walk back through the conversation.
+		await question.focus();
+		await page.keyboard.type("One more");
+		const tab = engine === "webkit" ? "Alt+Tab" : "Tab";
+		await page.keyboard.press(tab);
+		ok("Tab goes from the box to Ask", (await page.evaluate(() => document.activeElement.textContent)) === "Ask");
+		await page.keyboard.press("Enter");
+		await settle();
+		ok("Ask sends by keyboard", (await turns.count()) === opening + 10, String(await turns.count()));
+		const hidden = [];
+		let stops = 0;
+		for (; stops < 40; stops++) {
+			await page.keyboard.press(`Shift+${tab}`);
+			await settle();
+			const seen = await page.evaluate(() => {
+				const node = document.activeElement;
+				if (!node.closest(".hub-body")) return "left";
+				const box = node.getBoundingClientRect();
+				const at = (y) => (node.closest("label") ?? node).contains(document.elementFromPoint(box.x + box.width / 2, y));
+				return at(box.top + 2) && at(box.bottom - 2) ? "" : `${node.tagName} ${node.textContent.slice(0, 24)}`;
+			});
+			if (seen === "left") break;
+			if (seen) hidden.push(seen);
+		}
+		ok("no control that Tab reaches is covered", stops > 8 && stops < 40 && hidden.length === 0, `${stops} stops ${hidden.join(" | ")}`);
+
+		// A click into a text field that is cut off at the top must not move the page under the pointer.
+		await page.evaluate(() => {
+			const label = document.createElement("label");
+			label.id = "t359-cut";
+			label.style.display = "block";
+			label.innerHTML = '<p style="height:60px">Cut off</p><textarea style="height:80px;width:100%"></textarea>';
+			document.querySelector('[role="log"]').parentElement.before(label);
+			const end = document.createElement("div");
+			end.id = "t359-room";
+			end.style.height = "2000px";
+			label.after(end);
+			scrollBy({ top: label.getBoundingClientRect().top + 30, behavior: "instant" });
+		});
+		await settle();
+		const spot = await page.locator("#t359-cut textarea").boundingBox();
+		const still = await page.evaluate(() => scrollY);
+		await page.mouse.click(spot.x + 20, spot.y + 40);
+		await settle();
+		ok("a click into a cut-off text field does not move the page",
+			(await page.evaluate(() => document.activeElement.tagName)) === "TEXTAREA" && (await page.evaluate(() => scrollY)) === still,
+			`${still} to ${await page.evaluate(() => scrollY)}`);
+		await page.evaluate(() => { document.querySelector("#t359-cut").remove(); document.querySelector("#t359-room").remove(); });
+
+		if (phone) {
+			// A phone's keyboard shrinks only the visible part of the page. No engine here can open one.
+			const keyboard = (open) =>
+				page.evaluate((taken) => {
+					if (taken) Object.defineProperty(visualViewport, "height", { configurable: true, value: innerHeight - taken });
+					else delete visualViewport.height;
+					visualViewport.dispatchEvent(new Event("resize"));
+				}, open ? 260 : 0);
+			await page.evaluate(() => scrollTo(0, 200));
+			await keyboard(true);
+			await settle();
+			const above = await question.boundingBox();
+			ok("the phone's keyboard does not cover the box", above.y >= 0 && above.y + above.height <= height - 260, JSON.stringify(above));
+			await question.focus();
+			await page.keyboard.type("With the keyboard open");
+			await page.keyboard.press("Enter");
+			await settle();
+			const [last, field] = [await turns.last().boundingBox(), await question.boundingBox()];
+			ok("an answer that comes with the keyboard open is shown above the box", last.y >= 0 && last.y + last.height <= field.y, `${JSON.stringify(last)} vs ${field.y}`);
+			await keyboard(false);
+			await settle();
+			ok("the box returns above the tab bar", !(await covered()), await covered());
+			if (engine === "chromium") {
+				const cdp = await context.newCDPSession(page);
+				await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 47, bottom: 34 } });
+				await settle();
+				ok("the box clears the tab bar and the home indicator", !(await covered()), await covered());
+			}
+		} else {
+			const place = await page.evaluate(() => {
+				const main = document.querySelector(".hub-main");
+				const style = getComputedStyle(main);
+				const edge = main.getBoundingClientRect();
+				const box = (node) => node.getBoundingClientRect().toJSON();
+				return {
+					left: edge.left + Number.parseFloat(style.paddingLeft),
+					right: edge.right - Number.parseFloat(style.paddingRight),
+					form: box(document.querySelector('[aria-label="Your question"]').form),
+					log: box(document.querySelector('[role="log"]')),
+					help: box(document.querySelector('[aria-label="Example questions"]')),
+					line: Math.max(...[...document.querySelectorAll('[role="log"] article > p[aria-hidden]')].map((node) => node.getBoundingClientRect().width)),
+				};
+			});
+			ok("the workspace fills the page", Math.abs(place.form.left - place.left) <= 1 && Math.abs(place.right - place.form.right) <= 1, JSON.stringify(place));
+			ok("lines of text stay readable", place.line <= 680, String(place.line));
+			if (width >= 1280)
+				ok("the example questions stand beside the conversation, up to the page's edge",
+					place.help.left > place.log.right && Math.abs(place.right - place.help.right) <= 1 && place.log.width >= 600, JSON.stringify(place));
+		}
+		if (engine === "chromium") {
+			await page.evaluate(() => scrollTo(0, 0));
+			await settle();
+			await page.screenshot({ path: path.join(root, ".output", `t359-${width}.png`) });
+		}
+		ok("the sample sent no write, reached no model and had no page error", writes.length === before && errors.length === 0, [...writes.slice(before), ...errors].join(" | "));
+	} catch (error) {
+		ok("flow", false, String(error).split("\n").slice(0, 4).join(" | "));
+		await page.screenshot({ path: path.join(root, ".output", `t359-${tag}-failed.png`) }).catch(() => {});
+	} finally {
+		await context.close();
+	}
+}
+
+/** The sample page's composer stays on screen; it must not cover the form or the approval it asks for. */
+async function runCards(browser, engine, width, height) {
+	const tag = `cards-${engine}-${width}x${height}`;
+	const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block" });
+	const writes = [];
+	await context.route("**/*", (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (url.origin !== base && !["data:", "blob:"].includes(url.protocol)) return route.abort();
+		if (request.method() !== "GET" || /^\/api\/(ai|actions)/.test(url.pathname))
+			writes.push(`${request.method()} ${url.pathname}`);
+		return route.continue();
+	});
+	const page = await context.newPage();
+	const ok = (name, pass, detail) => record(`${tag} ${name}`, pass, detail);
+	const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	const log = page.getByRole("log");
+	/** Empty when both ends of each control are on screen and take a tap. */
+	const covered = async (...controls) => {
+		await settle();
+		const hidden = [];
+		for (const control of controls)
+			hidden.push(await control.evaluate((node) => {
+				const shown = node.closest("label") ?? node;
+				const box = shown.getBoundingClientRect();
+				const at = (y) => shown.contains(document.elementFromPoint(box.x + box.width / 2, y));
+				const composer = document.querySelector(".ask-composer").getBoundingClientRect();
+				return at(box.top + 2) && at(box.bottom - 2) ? "" : `${shown.textContent || node.tagName} ${Math.round(box.top)}-${Math.round(box.bottom)}, box at ${Math.round(composer.top)}`;
+			}));
+		return hidden.filter(Boolean).join(" | ");
+	};
+	const shot = (name) => page.screenshot({ path: path.join(root, ".output", `t352-${tag}-${name}.png`) });
+	try {
+		await page.goto(`${base}/`);
+		await page.getByRole("button", { name: "Explore sample dashboard" }).click();
+		await page.locator(".ask-launcher-open").waitFor();
+		const before = writes.length;
+		await page.evaluate(() => { window.location.hash = "ai"; });
+		// The page opens with an example that is already planned; this is a second one.
+		// A longer conversation first, so the cards arrive where the page already scrolls.
+		await page.getByRole("button", { name: STATUS }).click();
+		await log.getByText("Media pool").waitFor();
+		await page.getByRole("button", { name: ROUTE }).click();
+		const next = log.getByRole("button", { name: "Continue" });
+		await next.waitFor();
+		let hidden = await covered(next);
+		await shot("form");
+		ok("the form arrives with Continue clear of the composer", !hidden, hidden);
+		const name = log.getByLabel("Name before .home.example");
+		// Tab brings every control of the form out from behind the composer.
+		await name.focus();
+		const reached = [await covered(name)];
+		const radios = log.getByRole("radio");
+		const tab = engine === "webkit" ? "Alt+Tab" : "Tab";
+		await page.keyboard.press(tab);
+		for (let at = 0; at < await radios.count(); at++) {
+			if (at) await page.keyboard.press("ArrowDown");
+			reached.push(await covered(page.locator(":focus")));
+		}
+		await page.keyboard.press(tab);
+		ok("Tab goes on to Continue", await next.evaluate((node) => node === document.activeElement));
+		reached.push(await covered(next));
+		ok("every form control is clear of the composer when the keyboard reaches it", !reached.some(Boolean), reached.filter(Boolean).join(" | "));
+		await name.fill("jellyfin");
+		await name.press("Enter");
+		await log.getByRole("alert").waitFor();
+		hidden = await covered(log.getByRole("alert"), next);
+		ok("a refused answer leaves its message and Continue clear of the composer", !hidden, hidden);
+		await name.fill("movies");
+		await log.getByRole("radio", { name: /Gateway/ }).check();
+		await next.click();
+		const approve = log.getByRole("button", { name: "Approve movies.home.example in the example" });
+		await approve.waitFor();
+		hidden = await covered(approve, log.getByRole("button", { name: "Decline movies.home.example" }));
+		await shot("plan");
+		ok("the plan arrives with Approve and Decline clear of the composer", !hidden, hidden);
+		await approve.click();
+		await log.getByText("Approved in the example").waitFor();
+		ok("the example approval sent no write", writes.length === before, writes.slice(before).join(" "));
+	} catch (error) {
+		ok("flow", false, String(error).split("\n").slice(0, 4).join(" | "));
+		await shot("failed").catch(() => {});
+	} finally {
+		await context.close();
+	}
+}
+
 /** A signed-in administrator with no AI provider: the workspace around the real Hub AI. */
 async function runAdmin(browser, width) {
 	const tag = `admin-${width}`;
@@ -457,16 +728,159 @@ async function runAdmin(browser, width) {
 				? place.x === 0 && place.width === width && place.height === height
 				: place.width === 440 && Math.round(place.x + place.width) === width,
 			JSON.stringify(place));
+		ok(width < 1280 ? "over the page the workspace is a modal dialog" : "beside the page the workspace is not modal",
+			(await drawer.getAttribute("aria-modal")) === (width < 1280 ? "true" : null) &&
+				(await drawer.getAttribute("role")) === (width < 1280 ? "dialog" : null));
 		// The real Hub AI loads inside it, with the page context it would send.
 		const summary = drawer.locator("summary", { hasText: "Looking at: Overview" });
 		await summary.waitFor();
+		// Its rows arrive with what they read; the Tab order is counted once they are there.
+		await page.waitForLoadState("networkidle");
+		if (width >= 768 && width < 1280) {
+			const behind = page.locator(".hub-body").getByRole("button", { name: "Add device", exact: true }).first();
+			await behind.waitFor();
+			const focusable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+			const stopCount = await drawer.locator(focusable).evaluateAll((nodes) =>
+				nodes.filter((node) => node.checkVisibility()).length);
+			const visited = [];
+			for (let stop = 0; stop < stopCount; stop++) {
+				await page.keyboard.press("Tab");
+				visited.push(await page.evaluate((selector) => {
+					const panel = document.querySelector(".ask-drawer");
+					const active = document.activeElement;
+					const behind = [...document.querySelectorAll(".hub-body button")]
+						.find((node) => node.textContent.trim() === "Add device");
+					return {
+						inside: panel.contains(active),
+						behind: active === behind,
+						index: [...panel.querySelectorAll(selector)]
+							.filter((node) => node.checkVisibility()).indexOf(active),
+					};
+				}, focusable));
+			}
+			ok("Tab visits every drawer control without reaching the page behind",
+				stopCount > 0 && visited.every((stop) => stop.inside && !stop.behind && stop.index >= 0) &&
+					new Set(visited.map((stop) => stop.index)).size === stopCount,
+				`${stopCount} controls: ${visited.map((stop) => stop.index).join(", ")}`);
+			await page.keyboard.press("Tab");
+			const forward = await page.evaluate(() => document.activeElement?.textContent === "Collapse");
+			await page.keyboard.press("Shift+Tab");
+			const back = await drawer.locator(focusable).evaluateAll((nodes) => {
+				const visible = nodes.filter((node) => node.checkVisibility());
+				return document.activeElement === visible.at(-1);
+			});
+			ok("Tab and Shift+Tab wrap without leaving the drawer", forward && back, await active());
+		}
+		if (width >= 768) {
+			const modal = width < 1280;
+			const behind = page.locator(".hub-body").getByRole("button", { name: "Add device", exact: true }).first();
+			await behind.waitFor();
+			// A control that is hidden, removed or disabled while in use must not drop focus on the page.
+			const settle = () => page.evaluate(() =>
+				new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+			const held = () => page.evaluate(() => {
+				const at = document.activeElement;
+				return document.querySelector(".ask-drawer").contains(at) && at.checkVisibility() && !at.matches(":disabled");
+			});
+			const providers = drawer.getByRole("heading", { name: "AI providers", exact: true });
+			await enter(drawer.getByRole("button", { name: /^Provider settings/ }));
+			await providers.waitFor();
+			await settle();
+			ok("opening Provider settings by keyboard keeps focus in the drawer", await held(), await active());
+			if (modal) {
+				const settingsStops = [];
+				for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+					await page.keyboard.press(key);
+					settingsStops.push(await held());
+				}
+				ok("Tab and Shift+Tab stay in the drawer in Provider settings", settingsStops.every(Boolean), settingsStops.join(", "));
+				await behind.evaluate((node) => node.focus());
+				await settle();
+				ok("a control on the page behind cannot keep focus", await held(), await active());
+			}
+			await page.keyboard.press("Escape");
+			ok("Escape still collapses from Provider settings and returns focus to the Ask button",
+				!(await drawer.isVisible()) && (await active()).includes("back to the open conversation"), await active());
+			await page.keyboard.press("Enter");
+			ok("restoring returns to Provider settings with focus on the heading",
+				(await providers.isVisible()) && (await active()).startsWith("H2"), await active());
+			await enter(drawer.getByRole("button", { name: "Back to Hub AI" }));
+			await summary.waitFor();
+			await settle();
+			ok("leaving Provider settings by keyboard keeps focus in the drawer", await held(), await active());
+			const refresh = drawer.getByRole("button", { name: "Refresh activity" });
+			await refresh.focus();
+			await context.setOffline(true);
+			await drawer.locator("button:disabled", { hasText: "Refresh activity" }).waitFor();
+			await settle();
+			ok("a control disabled while focused keeps focus in the drawer", await held(), await active());
+			await context.setOffline(false);
+			await drawer.locator("button:enabled", { hasText: "Refresh activity" }).waitFor();
+
+			// The pointer: off the page while the drawer covers it, free to use the page beside it.
+			await page.evaluate(() => {
+				window.pageClicks = [];
+				document.addEventListener("click", ({ target }) => {
+					if (!target.closest(".ask-drawer, .ask-cover")) window.pageClicks.push(target.outerHTML.slice(0, 80));
+				}, true);
+			});
+			const railNetwork = page.locator(".hub-rail nav button").nth(1);
+			// The first page control the drawer leaves in sight.
+			const beside = page.locator(".hub-body button").nth(await page.locator(".hub-body button").evaluateAll((nodes, edge) =>
+				nodes.findIndex((node) => node.checkVisibility() && node.getBoundingClientRect().left + 12 < edge), width - 440));
+			for (const [name, control] of [["page", beside], ["navigation", railNetwork]]) {
+				await control.scrollIntoViewIfNeeded();
+				const box = await control.boundingBox();
+				const x = box.x + Math.min(box.width / 2, 12);
+				const y = box.y + box.height / 2;
+				assert.ok(x < width - 440, "the pointer check needs a point beside the drawer");
+				const reached = await control.evaluate((node, at) => node.contains(document.elementFromPoint(...at)), [x, y]);
+				if (!modal) {
+					ok(`a ${name} control beside the drawer stays in reach of the pointer`, reached);
+					continue;
+				}
+				const hash = await page.evaluate(() => location.hash);
+				await page.evaluate(() => { window.pageClicks = []; });
+				await page.mouse.click(x, y);
+				await settle();
+				const clicks = await page.evaluate(() => window.pageClicks);
+				ok(`a click over a ${name} control behind the drawer only collapses the drawer`,
+					!reached && clicks.length === 0 && !(await drawer.isVisible()) &&
+						(await page.evaluate(() => location.hash)) === hash && (await active()).includes("back to the open conversation"),
+					`${x},${y} ${reached} ${clicks.join(" ")} ${await active()}`);
+				await page.keyboard.press("Enter");
+				await summary.waitFor();
+			}
+			if (!modal) {
+				// Focus the owner puts on the page stays there, whatever changes in the drawer.
+				await refresh.focus();
+				await behind.focus();
+				await context.setOffline(true);
+				await drawer.locator("button:disabled", { hasText: "Refresh activity" }).waitFor();
+				await settle();
+				ok("focus moved to the page beside the drawer is left there", !(await held()) && (await active()) !== "BODY:", await active());
+				await context.setOffline(false);
+				await drawer.locator("button:enabled", { hasText: "Refresh activity" }).waitFor();
+				await refresh.focus();
+				await page.locator(".hub-page-title h1").click();
+				await settle();
+				await context.setOffline(true);
+				await drawer.locator("button:disabled", { hasText: "Refresh activity" }).waitFor();
+				await settle();
+				ok("a click on the page's own text is not pulled back into the drawer", !(await held()), await active());
+				await context.setOffline(false);
+				await drawer.locator("button:enabled", { hasText: "Refresh activity" }).waitFor();
+			}
+		}
 		await enter(summary);
 		ok("the attached context can be opened and read",
 			(await drawer.getByText("Nothing selected").isVisible()) &&
-				(await drawer.getByText("It reads them on the hub; nothing else on this screen is sent.").isVisible()));
+				(await drawer.getByText("Related hub knowledge and the memory administrators share may go with it.", { exact: false }).isVisible()));
 		await enter(drawer.getByRole("button", { name: "Clear page context" }));
 		ok("cleared context says so and keeps focus on the same control",
 			(await drawer.getByText("No page attached").isVisible()) && (await active()).includes("Attach this page"), await active());
+		ok("cleared context says shared knowledge and memory may still be sent",
+			await drawer.getByText("Related hub knowledge and the memory administrators share may still go with a question.").isVisible());
 		ok("the heading stops naming the page", (await drawer.locator("h2").innerText()) === "Ask Hub AI");
 		await page.keyboard.press("Enter");
 		await summary.waitFor();
@@ -533,12 +947,16 @@ try {
 	}
 	for (const engine of (process.env.T352_ENGINES ?? "chromium,webkit").split(",")) {
 		browser = await playwright[engine].launch({ headless: true });
-		for (const width of (process.env.T352_WIDTHS ?? "320,402,768,1440").split(","))
-			await run(browser, engine, Number(width));
+		if (!process.env.T359_ONLY)
+			for (const width of (process.env.T352_WIDTHS ?? "320,402,768,1440").split(","))
+				await run(browser, engine, Number(width));
+		for (const width of [320, 402, 768, 1280, 1440]) await runPage(browser, engine, width);
+		for (const [width, height] of [[320, 568], [402, 800], [768, 1024], [1024, 768], [1440, 960]])
+			await runCards(browser, engine, width, height);
 		await browser.close();
 		browser = undefined;
 	}
-	if (!process.env.T352_SKIP_ADMIN) {
+	if (!process.env.T352_SKIP_ADMIN && !process.env.T359_ONLY) {
 		const setup = await fetch(`${base}/api/setup`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", Origin: base },
@@ -546,7 +964,8 @@ try {
 		});
 		assert.equal(setup.status, 201, `synthetic account setup failed (${setup.status})`);
 		browser = await playwright.chromium.launch({ headless: true });
-		for (const width of [402, 1440]) await runAdmin(browser, width);
+		for (const width of (process.env.T352_ADMIN_WIDTHS ?? "402,768,1024,1279,1280,1440").split(","))
+			await runAdmin(browser, Number(width));
 		await browser.close();
 		browser = undefined;
 	}

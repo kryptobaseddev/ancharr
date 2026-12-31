@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { deviceCategory } from "#/lib/discovery/device-category";
 import type { HubHost } from "./hub-data";
 import { Input } from "./ui/input";
@@ -23,6 +23,10 @@ export function useDeviceFilter<
 		(value) => !category || deviceCategory(value) === category,
 	);
 	const role = visibleRoles.includes(chosenRole) ? chosenRole : "";
+	useEffect(() => {
+		if (chosenCategory && !category) setCategory("");
+		if (chosenRole && !role) setRole("");
+	}, [category, chosenCategory, chosenRole, role]);
 	const suffix = scope ? ` · ${scope}` : "";
 	const filtered = useMemo(
 		() =>

@@ -1032,7 +1032,7 @@ export function pageScreens(hash: string, access: NavAccess) {
 					: [Connections, SourceSuggestions]
 				: [];
 		case "ai":
-			return !sample && signedIn && isAdmin ? [HubAI] : [];
+			return sample ? [HubAISample] : signedIn && isAdmin ? [HubAI] : [];
 		case "settings":
 			return !sample && signedIn ? [AccountSettings] : [];
 		case "admin":
@@ -1210,6 +1210,14 @@ export async function removeWorkspaceQueries(
 	for (const queryKey of keys) queryClient.removeQueries({ queryKey });
 }
 
+/** What this page load has seen of sign-in. Only effects and event handlers write it, never the server. */
+const visit = {
+	/** A real account, not the sample's anonymous one, was open. */
+	account: false,
+	/** Its person signed out here themselves. */
+	signedOut: false,
+};
+
 /** Private records and sample interactions are discarded when switching workspaces. */
 export function Hub() {
 	const sessionState = authClient.useSession();
@@ -1343,7 +1351,10 @@ export function Hub() {
 	}, [session?.user.isAnonymous]);
 
 	useEffect(() => {
-		if (userId) setAddingAccount(false);
+		if (!userId) return;
+		setAddingAccount(false);
+		visit.account = true;
+		visit.signedOut = false;
 	}, [userId]);
 
 	const expireSession = useCallback(() => {
@@ -1419,6 +1430,7 @@ export function Hub() {
 	async function signOut() {
 		const result = await authClient.signOut();
 		if (result.error) throw new Error(result.error.message);
+		visit.signedOut = true;
 		if (userId) await removeArchive(userId);
 		await clearBrowserPush().catch(() => undefined);
 		setShowSample(false);
@@ -1463,7 +1475,7 @@ export function Hub() {
 				initialNotice={
 					oauthExpired
 						? "The application’s sign-in request expired. Go back to it and start again."
-						: expired
+						: expired || (visit.account && !visit.signedOut)
 							? "Your session expired. Sign in again to open your workspace."
 							: undefined
 				}
@@ -1597,7 +1609,7 @@ export function HubAIView({
 	const header = <PageHeader title="Hub AI" embedded={embedded} />;
 	if (sample)
 		return (
-			<section className="max-w-2xl space-y-4">
+			<section className="@container space-y-4">
 				{!embedded && header}
 				{/* The sample never reaches a model, a provider or the database. */}
 				<SuspenseBoundary
@@ -1614,7 +1626,7 @@ export function HubAIView({
 						onAttachContext={onAttachContext}
 					/>
 				</SuspenseBoundary>
-				<p className="text-(--ancharr-secondary)">
+				<p className="max-w-prose text-(--ancharr-secondary)">
 					Hub AI works with your private knowledge base and providers. This
 					sample contains example inventory only.
 				</p>
@@ -2145,11 +2157,7 @@ export function Workspace({
 	function preloadPage(hash: string) {
 		for (const screen of pageScreens(hash, navAccess)) void screen.preload();
 	}
-	const askScreens = [
-		InlineAskPanel,
-		...(sample ? [HubAISample] : []),
-		...pageScreens("ai", navAccess),
-	];
+	const askScreens = [InlineAskPanel, ...pageScreens("ai", navAccess)];
 	// Whatever is listed here may only change with a deferred value: a wait in an urgent render
 	// would blank the hub. So a knowledge problem, which can clear at any time, has no say.
 	useScreens([
@@ -2159,6 +2167,34 @@ export function Workspace({
 	]);
 	// Someone who moved on into the previous page while waiting must not lose their place.
 	const lastFocus = useRef<Element | null>(null);
+	const lastInput = useRef<"key" | "radio arrow" | "pointer">("key");
+	// On the window: after a click Safari sends the next key to the page itself.
+	useEffect(() => {
+		const onKey = ({ key, target }: KeyboardEvent) => {
+			// WebKit drops :focus-visible when arrow keys step through a radio group.
+			lastInput.current =
+				target instanceof HTMLInputElement &&
+				target.type === "radio" &&
+				/^Arrow/.test(key)
+					? "radio arrow"
+					: "key";
+		};
+		const onPointer = () => {
+			lastInput.current = "pointer";
+		};
+		// The pressed field has its focus by now; what the app focuses next is kept in view again.
+		const onClick = () => {
+			lastInput.current = "key";
+		};
+		window.addEventListener("keydown", onKey, true);
+		window.addEventListener("pointerdown", onPointer, true);
+		window.addEventListener("click", onClick, true);
+		return () => {
+			window.removeEventListener("keydown", onKey, true);
+			window.removeEventListener("pointerdown", onPointer, true);
+			window.removeEventListener("click", onClick, true);
+		};
+	}, []);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when another page has replaced the last one
 	useEffect(() => {
 		// Whoever scrolled the last page while waiting starts the new one at its top, or at the
@@ -4464,7 +4500,10 @@ export function Workspace({
 				aria-busy={target !== route || undefined}
 				onFocus={(event) => {
 					lastFocus.current = event.target;
-					keepClear(event.target);
+					// Browsers call a clicked text field keyboard focus too; the page stays under the pointer.
+					if (lastInput.current !== "pointer")
+						keepClear(event.target, lastInput.current === "radio arrow");
+					if (lastInput.current === "radio arrow") lastInput.current = "key";
 				}}
 				tabIndex={-1}
 				className="hub-main"
