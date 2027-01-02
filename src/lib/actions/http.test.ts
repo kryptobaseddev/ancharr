@@ -70,7 +70,7 @@ async function fixture() {
 			}),
 		);
 	}
-	return { request, propose, sqlite, engine };
+	return { request, propose, sqlite, engine, runtime };
 }
 
 /** Deciding this proposal gets exactly the public answer an ID nobody ever filed gets. */
@@ -508,4 +508,30 @@ it("answers for another organization's proposal as for an unknown ID", async () 
 	expect(
 		(await request({ approve: guide.reject, planHash: guide.planHash })).status,
 	).toBe(200);
+});
+
+it("loads the knowledge base before it reads what a waiting plan would replace", async () => {
+	const { request, propose, runtime, engine } = await fixture();
+	const { reject: id } = await propose("kb_record_fact", fact);
+	const shown = async () => {
+		const response = await request();
+		expect(response.status).toBe(200);
+		return (await response.json()).jobs.find(
+			(job: { id: string }) => job.id === id,
+		);
+	};
+	// As after a start: nothing is loaded.
+	await runtime.closePrimary();
+	const card = await shown();
+	expect(card).toHaveProperty("current", null);
+	expect(card).not.toHaveProperty("currentUnread");
+
+	// Unavailable, the list still answers and the card says so.
+	await runtime.closePrimary();
+	const load = vi
+		.spyOn(runtime, "ensurePrimary")
+		.mockRejectedValue(new Error("unavailable"));
+	await expect(engine.ensureKnowledgeBaseLoaded()).rejects.toThrow();
+	expect(await shown()).toHaveProperty("currentUnread", true);
+	load.mockRestore();
 });

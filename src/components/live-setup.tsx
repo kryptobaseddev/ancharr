@@ -226,8 +226,10 @@ export default function LiveSetup({
 							Try again
 						</Button>
 					</>
-				) : (
+				) : online ? (
 					<output className="block text-sm">Loading setup…</output>
+				) : (
+					<p className="text-sm">You are offline. Reconnect to load setup.</p>
 				)}
 				{earlier && back}
 				{/* Never behind the answer: setup by hand works without this status. */}

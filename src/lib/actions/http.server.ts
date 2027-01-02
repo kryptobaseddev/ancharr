@@ -12,6 +12,7 @@ import { authorize } from "#/lib/auth.server";
 import type { AuthSession } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
 import { AGENT_CHANGE_ACTION } from "#/lib/kb/akb/agent-lane.server";
+import { ensureKnowledgeBaseLoaded } from "#/lib/kb/engine.server";
 import type { ActionDeps } from "#/lib/mcp/action";
 import { canUndo, ownerNeeds, undoChange } from "#/lib/mcp/hub-actions.server";
 import {
@@ -183,6 +184,9 @@ async function respond(
 			const tagging = tailscaleTaggingEnabled();
 			const restart = dockerRestartAvailable();
 			const jobs = listJobs().filter(proposalVisibleToOwner);
+			// After a start nothing is loaded yet. Without it a card says what it could not read.
+			if (jobs.some(({ status }) => status === "pending"))
+				await ensureKnowledgeBaseLoaded().catch(() => undefined);
 			const rejectable = rejectionTargets();
 			const actions = actionRegistry
 				.filter(

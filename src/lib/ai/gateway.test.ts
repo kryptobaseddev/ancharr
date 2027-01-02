@@ -509,6 +509,58 @@ it("only proposes while the answer streams, and names the notes of the whole con
 	]);
 });
 
+it("files no proposal when the request closes during its tool call", async () => {
+	const { fake, chat, sqlite, saveKey } = await hub();
+	await saveKey({ ...cloud, apiKey: privateKey });
+	const tools = await import("#/lib/mcp/tools");
+	const action = tools.assistantActions.find(
+		({ name }) => name === "preference_note",
+	);
+	const propose = action?.propose;
+	if (!action || !propose) throw new Error("Missing proposal action");
+	let markStarted = () => {};
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	let finishTool = () => {};
+	const finishing = new Promise<void>((resolve) => {
+		finishTool = resolve;
+	});
+	let markSettled = () => {};
+	const settled = new Promise<void>((resolve) => {
+		markSettled = resolve;
+	});
+	vi.spyOn(action, "propose").mockImplementationOnce(async (...args) => {
+		markStarted();
+		await finishing;
+		try {
+			return await propose(...args);
+		} finally {
+			markSettled();
+		}
+	});
+	fake.setResponses([
+		{
+			toolCalls: [
+				{
+					name: "preference_note",
+					input: { topic: "pace", value: "Slow" },
+				},
+			],
+		},
+		{ text: "Done" },
+	]);
+	const controller = new AbortController();
+	const response = await chat(turn, undefined, controller.signal);
+	const output = response.text();
+	await started;
+	controller.abort();
+	finishTool();
+	await settled;
+	await output;
+	expect(sqlite.prepare("SELECT id FROM jobs").all()).toEqual([]);
+});
+
 const off = "You switched this AI model off, so this answer stops here.";
 
 it("sends nothing when consent is withdrawn while the context is read", async () => {

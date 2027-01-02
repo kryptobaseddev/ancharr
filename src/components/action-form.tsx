@@ -261,6 +261,7 @@ export function ActionFormCard({
 		}
 	}
 
+	const question = showHidden(form.question);
 	const select =
 		"h-11 w-full appearance-none rounded-md border border-input bg-transparent pr-10 pl-3 text-base md:text-sm dark:bg-input/30";
 	return (
@@ -288,14 +289,26 @@ export function ActionFormCard({
 					}}
 				>
 					<p id={`${id}-card`} className="font-semibold">
-						{form.question}
+						{question.text}
 					</p>
+					{question.found && (
+						<p className="text-sm text-(--ancharr-warning)">
+							The question above holds hidden characters that can change how it
+							reads. Each is written out as ⟦U+…⟧ here.
+						</p>
+					)}
 					{form.fields.map(({ name, kind, hint, required, options }) => {
 						// Apart from the card's own ids, whatever a field is called.
 						const fieldId = `${id}-f-${name}`;
 						const invalid = problem?.field === name || undefined;
+						// An input shows its value as it is, so a hidden character is written out below it.
+						const written = showHidden(entries[name]);
 						const describedBy =
-							[hint && `${fieldId}-hint`, invalid && `${id}-problem`]
+							[
+								hint && `${fieldId}-hint`,
+								written.found && `${fieldId}-hidden`,
+								invalid && `${id}-problem`,
+							]
 								.filter(Boolean)
 								.join(" ") || undefined;
 						const choices =
@@ -356,6 +369,14 @@ export function ActionFormCard({
 										{hint}
 									</p>
 								)}
+								{written.found && (
+									<p
+										id={`${fieldId}-hidden`}
+										className="text-sm wrap-anywhere text-(--ancharr-warning)"
+									>
+										This holds hidden characters: {written.text}
+									</p>
+								)}
 							</div>
 						);
 					})}
@@ -376,7 +397,7 @@ export function ActionFormCard({
 							role="alert"
 							className="text-sm text-destructive"
 						>
-							{problem.text}
+							{showHidden(problem.text).text}
 						</p>
 					)}
 					{disabled && (

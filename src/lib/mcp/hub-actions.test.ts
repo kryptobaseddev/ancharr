@@ -175,6 +175,25 @@ async function setup() {
 	};
 }
 
+/** As many proposals as the assistant filed in this person's chats, without the plans themselves. */
+const fileProposals = (
+	t: Awaited<ReturnType<typeof setup>>,
+	total: number,
+	userId = "u-admin",
+) =>
+	t.db
+		.insert(t.schema.auditLog)
+		.values(
+			Array.from({ length: total }, (_, n) => ({
+				actor: "hub-ai",
+				action: "actions.propose",
+				outcome: "ok",
+				target: `filed-${n}`,
+				userId,
+			})),
+		)
+		.run();
+
 const radarr = {
 	driver: "radarr",
 	name: "Radarr",
@@ -264,6 +283,44 @@ it("adds, edits, checks, schedules and deletes a connection, with the key only o
 	expect(t.providers()).toHaveLength(1);
 	expect((await t.approve(removal.id)).body.job.status).toBe("succeeded");
 	expect(t.providers()).toEqual([]);
+});
+
+it("names the connection in the audit of each assistant check, whatever comes of it", async () => {
+	const t = await setup();
+	await t.decided("connection_save", radarr, { credential: { token: KEY } });
+	const [{ id }] = t.providers();
+	const audits = () =>
+		t.db
+			.select()
+			.from(t.schema.auditLog)
+			.all()
+			.filter(({ action }) => action === "provider.poll")
+			.map(({ actor, outcome, target, userId }) => [
+				actor,
+				outcome,
+				target,
+				userId,
+			]);
+	const row = (outcome: string) => ["hub-ai", outcome, id, "u-admin"];
+	expect((await t.ask("connection_check", { id })).ok).toBe(false);
+	expect(audits()).toEqual([row("error")]);
+	t.fetch.mockImplementation((async (input: string | URL) =>
+		/\/(queue|wanted\/missing|history)$/.test(new URL(input).pathname)
+			? Response.json({ records: [], totalRecords: 0 })
+			: Response.json([])) as never);
+	expect((await t.ask("connection_check", { id })).ok).toBe(true);
+	expect(audits()).toEqual([row("error"), row("ok")]);
+	// Refused before anything is sent.
+	t.db.update(t.schema.providers).set({ enabled: false }).run();
+	await expect(t.ask("connection_check", { id })).rejects.toMatchObject({
+		status: 409,
+	});
+	expect(audits()).toEqual([row("error"), row("ok"), row("denied")]);
+	// An ID nobody saved is the assistant's own text, so it is not written down.
+	await expect(
+		t.ask("connection_check", { id: "made-up" }),
+	).rejects.toMatchObject({ status: 404 });
+	expect(audits()).toHaveLength(3);
 });
 
 it("renames and re-keys a connection saved by name, and accepts no other name", async () => {
@@ -970,6 +1027,11 @@ it("asks for a change's details as a form read from that change's own schema, an
 		{ action: "kb_record_fact", question, values: { title: 7 } },
 		400,
 	);
+	// A choice is one of its options, not just any text.
+	await refused(
+		{ action: "kb_record_fact", question, values: { category: "no-option" } },
+		400,
+	);
 	await refused({ action: "kb_record_fact", question: "" }, 400);
 	// A change whose required input is a list or a record is not offered as a form.
 	const nested = t.tools.assistantActions.find((action) => {
@@ -1033,7 +1095,7 @@ it("turns a submitted form into a plan that waits for the owner's approval of it
 	expect((await t.knowledge()).facts).toHaveLength(2);
 });
 
-it("gives the last place of the day to one of two knowledge plans filed at the same moment", async () => {
+it("gives the last place of the day to one of two plans filed at the same moment", async () => {
 	const t = await setup();
 	const note = (slug: string) => ({
 		fact: {
@@ -1045,23 +1107,11 @@ it("gives the last place of the day to one of two knowledge plans filed at the s
 		},
 	});
 	const filed = () => t.db.select().from(t.schema.jobs).all();
-	const fill = async () => {
+	const fill = () => {
 		t.db.delete(t.schema.jobSteps).run();
 		t.db.delete(t.schema.jobs).run();
-		await t.ask("kb_save", note("first"));
-		const [row] = filed();
-		for (let n = 1; n < 99; n++)
-			t.db
-				.insert(t.schema.jobs)
-				.values({
-					...row,
-					id: crypto.randomUUID(),
-					target: `fact:n${n}`,
-					idempotencyKey: `n${n}`,
-					planHash: `n${n}`,
-				})
-				.run();
-		expect(filed()).toHaveLength(99);
+		t.db.delete(t.schema.auditLog).run();
+		fileProposals(t, 99);
 	};
 	// Each pair asks while 99 are filed: both see room, and only the journal's own count decides.
 	for (const pair of [
@@ -1077,8 +1127,12 @@ it("gives the last place of the day to one of two knowledge plans filed at the s
 			["preference_note", { topic: "scan-pace", value: "Scan slowly" }],
 			["preference_note", { topic: "quiet-hours", value: "None at night" }],
 		],
+		[
+			["kb_save", note("one")],
+			["setup_guide_set", { goals: ["media"] }],
+		],
 	] as const) {
-		await fill();
+		fill();
 		const results = await Promise.allSettled(
 			pair.map(([name, input]) => t.ask(name, input)),
 		);
@@ -1092,7 +1146,7 @@ it("gives the last place of the day to one of two knowledge plans filed at the s
 			status: 409,
 			message: expect.stringContaining("which is the limit"),
 		});
-		expect(filed(), names).toHaveLength(100);
+		expect(filed(), names).toHaveLength(1);
 	}
 });
 
@@ -1684,7 +1738,12 @@ it("only proposes watching more, from chat as from anywhere else, and the owner'
 			),
 		t.stillAdmin,
 	);
-	expect((await late()).job?.status).toBe("pending");
+	const filed = t.db.select().from(t.schema.jobs).all();
+	await expect(late()).rejects.toMatchObject({
+		status: 409,
+		message: "This chat request has ended. Ask again.",
+	});
+	expect(t.db.select().from(t.schema.jobs).all()).toEqual(filed);
 	// Signed out, banned or no longer an administrator while the answer still runs.
 	const camera = {
 		host: { id: "c", name: "C", role: "Camera", ip: "192.168.1.44" },
@@ -2347,66 +2406,179 @@ it("keeps a preference the assistant noted before as its own, keeps one the owne
 	expect(await answer()).toBeUndefined();
 });
 
-it("limits a note's length and how many knowledge plans the assistant files in a day, and says so in the briefing", async () => {
+it("limits a note's length", async () => {
 	const t = await setup();
-	const note = (slug: string, content = "Short.") => ({
-		fact: { slug, title: "Note", category: "caveat", summary: "S", content },
-	});
 	await expect(
-		t.ask("kb_save", note("long", "x".repeat(4000))),
+		t.ask("kb_save", {
+			fact: {
+				slug: "long",
+				title: "Note",
+				category: "caveat",
+				summary: "S",
+				content: "x".repeat(4000),
+			},
+		}),
 	).rejects.toMatchObject({ status: 400 });
-	// A hundred plans in the last day, none of them decided: each is a journal row and a card.
-	expect((await t.ask("kb_save", note("first"))).status).toBe("pending");
-	const [row] = t.db.select().from(t.schema.jobs).all();
-	expect(row.status).toBe("pending");
-	for (let n = 1; n < 100; n++)
-		t.db
-			.insert(t.schema.jobs)
-			.values({
-				...row,
-				id: crypto.randomUUID(),
-				target: `fact:n${n}`,
-				idempotencyKey: `n${n}`,
-				planHash: `n${n}`,
-			})
-			.run();
+});
+
+it("holds every proposal tool of the assistant to one daily limit for each person and organization", async () => {
+	const t = await setup();
+	const journal = await import("#/lib/actions/journal.server");
+	const { closeOrganization, controlSqlite, runInOrganization } = await import(
+		"#/db"
+	);
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
 	const { currentBriefing } = await import("#/lib/routines/engine.server");
+	const limit = (id: string) =>
+		runAsSignedInUser(
+			{ user: { id } },
+			async () => (await currentBriefing()).assistant.limit,
+		);
+	const caddy = { driver: "caddy", name: "Edge" };
+	await t.decided("connection_save", {
+		...caddy,
+		baseUrl: "http://192.168.1.9:2019",
+	});
+	await t.decided("custom_check_propose", stopped);
+	const [{ id }] = t.providers();
+	const { listChecks } = await import("#/lib/routines/engine.server");
+	const fact = {
+		title: "Another note",
+		category: "caveat",
+		summary: "Short note",
+		content: "Long enough.",
+	};
+	const first = { fact: { slug: "first", ...fact } };
+	const waiting = await t.ask("kb_save", first);
+	expect(journal.proposedToday("u-admin")).toBe(3);
+	expect(await limit("u-admin")).toBeNull();
+	fileProposals(t, 97);
+	const inputs: Record<string, unknown> = {
+		connection_save: { ...caddy, baseUrl: "http://192.168.1.8:2019" },
+		connection_schedule: { id, intervalMinutes: 15 },
+		connection_delete_propose: { id },
+		kb_save: { fact: { slug: "more", ...fact } },
+		kb_delete_propose: { ref: "fact:backup" },
+		preference_note: { topic: "scan-pace", value: "Scan slowly" },
+		preference_propose: { topic: "quiet-hours", value: "None at night" },
+		custom_check_propose: { ...stopped, title: "Another check" },
+		custom_check_delete_propose: { id: listChecks()[0].id },
+		routine_configure_propose: { id: "storage-capacity", intervalMinutes: 15 },
+		setup_guide_set: { goals: ["media"] },
+		setup_run_propose: { op: "start", range: "192.168.1.0/30" },
+		kb_record_fact: fact,
+		kb_add_device: {
+			deviceName: "Camera",
+			hostId: "camera",
+			ip: "192.168.1.44",
+			adminPort: 443,
+			adminScheme: "https",
+			role: "Camera",
+		},
+	};
 	const filed = () => t.db.select().from(t.schema.jobs).all().length;
-	expect(filed()).toBe(100);
-	for (const [name, input] of [
-		["kb_save", note("more")],
-		[
-			"kb_save",
-			{ host: { id: "c", name: "C", role: "Camera", ip: "192.168.1.44" } },
-		],
-		["preference_note", { topic: "scan-pace", value: "Scan slowly" }],
-	] as const)
-		await expect(t.ask(name, input), name).rejects.toMatchObject({
-			status: 409,
-			message: expect.stringContaining("100 knowledge entries and preferences"),
-		});
+	const before = filed();
+	const reached = {
+		status: 409,
+		message: expect.stringContaining("100 proposals"),
+	};
+	const names = t.tools.assistantActions
+		.filter(({ risk }) => risk === "write")
+		.map(({ name }) => name);
+	expect(names).toEqual(expect.arrayContaining(Object.keys(inputs)));
+	/** The rest need a live service to plan. All of them file through this one function. */
+	const fileDirectly = (action: string, userId = "u-admin") =>
+		runAsSignedInUser(
+			{ user: { id: userId } },
+			async () =>
+				runAsAssistant(() =>
+					journal.proposeAction({
+						action,
+						version: 1,
+						actor: "hub-ai",
+						target: action,
+						input: {},
+						current: null,
+						execute: () => undefined,
+					}),
+				),
+			async () => true,
+		);
+	for (const name of names)
+		await expect(
+			inputs[name] ? t.ask(name, inputs[name]) : fileDirectly(name),
+			name,
+		).rejects.toMatchObject(reached);
 	// Refused before anything is filed.
-	expect(filed()).toBe(100);
+	expect(filed()).toBe(before);
 	// A plan that already waits is found again at the limit: it adds no row.
-	expect(await t.ask("kb_save", note("first"))).toMatchObject({
-		id: row.id,
+	expect(await t.ask("kb_save", first)).toMatchObject({
+		id: waiting.id,
 		status: "pending",
 	});
-	expect(filed()).toBe(100);
-	expect((await currentBriefing()).assistant.limit).toContain(
-		"100 knowledge proposals a day",
-	);
-	// Other proposals are not knowledge entries and are not counted here.
-	expect((await t.ask("setup_guide_set", { goals: ["media"] })).status).toBe(
+	expect(filed()).toBe(before);
+	expect(await limit("u-admin")).toContain("100 proposals a day");
+	// Another administrator, and the same one in another organization, have their own.
+	expect(await limit("u-second")).toBeNull();
+	expect((await fileDirectly("setup_guide_set", "u-second")).status).toBe(
 		"pending",
 	);
+	controlSqlite.exec(`
+		CREATE TABLE organization (id TEXT PRIMARY KEY, createdAt TEXT);
+		INSERT INTO organization VALUES ('cabin', '2027-01-01');
+	`);
+	expect(
+		(await runInOrganization("cabin", () => fileDirectly("setup_guide_set")))
+			.status,
+	).toBe("pending");
+	closeOrganization("cabin");
+	controlSqlite.exec("DROP TABLE organization");
+	// A form the owner sends, and Ancharr's own work, are not the assistant's asking.
+	expect(
+		await t.call({
+			form: { action: "setup_guide_set", input: inputs.setup_guide_set },
+		}),
+	).toMatchObject({ status: 200, body: { job: { status: "pending" } } });
+	const { job } = await t.tools.invokeAction(
+		"routine_configure_propose",
+		inputs.routine_configure_propose,
+		"hub-ai",
+	);
+	expect(job?.status).toBe("pending");
+	expect(journal.proposedToday("u-admin")).toBe(100);
 	// Plans older than a day make room again.
 	t.db
-		.update(t.schema.jobs)
+		.update(t.schema.auditLog)
 		.set({ createdAt: new Date(Date.now() - 25 * 60 * 60_000) })
 		.run();
-	expect((await currentBriefing()).assistant.limit).toBeNull();
-	expect((await t.ask("kb_save", note("more"))).status).toBe("pending");
+	expect(await limit("u-admin")).toBeNull();
+	expect((await t.ask("kb_save", inputs.kb_save)).status).toBe("pending");
+});
+
+it("lists every waiting approval, however much newer history there is", async () => {
+	const t = await setup();
+	const waiting = await t.ask("connection_save", radarr);
+	const [row] = t.db.select().from(t.schema.jobs).all();
+	t.db
+		.insert(t.schema.jobs)
+		.values(
+			Array.from({ length: 101 }, (_, n) => ({
+				...row,
+				id: crypto.randomUUID(),
+				status: "failed" as const,
+				createdAt: new Date(row.createdAt.getTime() + n + 1),
+				idempotencyKey: `n${n}`,
+				planHash: `n${n}`,
+			})),
+		)
+		.run();
+	const { jobs } = (await t.call()).body as { jobs: { id: string }[] };
+	// The newest first, and the history still ends after a hundred.
+	expect(jobs).toHaveLength(101);
+	expect(jobs.at(-1)).toMatchObject({ id: waiting.id, status: "pending" });
+	expect((await t.approve(waiting.id)).status).toBe(400);
 });
 
 it("settles a save that a crash left open by what its own run wrote", async () => {
@@ -2483,6 +2655,122 @@ it("settles a save that a crash left open by what its own run wrote", async () =
 	await settleOpenSaves();
 	expect(status()).toBe("succeeded");
 	expect((await t.undo(busy)).status).toBe(200);
+});
+
+it("settles an approved save after a crash by what became of its proposal", async () => {
+	const t = await setup();
+	const journal = await import("#/lib/actions/journal.server");
+	const { settleOpenSaves } = await import("#/lib/kb/akb/chat-saves.server");
+	const { sqlite } = await import("#/db");
+	const entry = (slug: string) => ({
+		fact: {
+			slug,
+			title: "Crash",
+			category: "caveat",
+			summary: "S",
+			content: `The note ${slug}.`,
+		},
+	});
+	const reject = async (id: string) => {
+		const { jobs } = (await t.call()).body;
+		const { planHash } = jobs.find((job: { id: string }) => job.id === id);
+		expect((await t.call({ reject: id, planHash })).status).toBe(200);
+	};
+	const crash = (id: string, status = "running") =>
+		sqlite
+			.prepare("UPDATE jobs SET status=?, result_json=NULL WHERE id=?")
+			.run(status, id);
+	const published = await t.decided("kb_save", entry("published"));
+	const corrected = await t.decided("kb_save", entry("corrected"));
+	const open = await t.ask("kb_save", entry("open"));
+	const gone = await t.ask("kb_save", entry("gone"));
+	const cut = await t.ask("kb_save", entry("cut"));
+	await reject(cut.id);
+	const declined = await t.ask("kb_save", entry("declined"));
+	await reject(declined.id);
+	const settled = () => [
+		journal.readJob(declined.id),
+		t.db
+			.select()
+			.from(t.schema.jobSteps)
+			.all()
+			.filter(({ jobId }) => jobId === declined.id),
+	];
+	const before = settled();
+	crash(published.id);
+	// An earlier version counted this one as failed.
+	crash(corrected.id, "failed");
+	crash(open.id);
+	// The knowledge base does not know this one, such as after an older copy was put back.
+	crash(gone.id);
+	sqlite
+		.prepare("UPDATE audit_log SET user_id='u-other' WHERE target=?")
+		.run(gone.id);
+	// The crash came after the knowledge base rejected it and before the journal said so.
+	crash(cut.id);
+	sqlite
+		.prepare("DELETE FROM job_steps WHERE job_id=? AND name='akb'")
+		.run(cut.id);
+	const audited = t.db.select().from(t.schema.auditLog).all().length;
+
+	await settleOpenSaves();
+	const { jobs } = (await t.call()).body as {
+		jobs: { id: string; status: string; result: unknown; canUndo: boolean }[];
+	};
+	const state = (id: string) => {
+		const job = jobs.find((found) => found.id === id);
+		return [job?.status, job?.result, job?.canUndo];
+	};
+	for (const { id } of [published, corrected])
+		expect(state(id)).toEqual([
+			"succeeded",
+			expect.objectContaining({ undo: { kind: "knowledge", runId: id } }),
+			true,
+		]);
+	// It still waits there, so nothing was saved and the same may be proposed again.
+	expect(state(open.id)).toEqual([
+		"failed",
+		{ error: "Nothing was saved" },
+		false,
+	]);
+	expect(state(gone.id)).toEqual(["unverified", null, false]);
+	expect(state(cut.id)).toEqual(["failed", { rejected: true }, false]);
+	// What the owner declined stays exactly as it was.
+	expect(settled()).toEqual(before);
+	// The owner decided all of these, so none reads as the assistant's own change.
+	expect(
+		t.db
+			.select()
+			.from(t.schema.auditLog)
+			.all()
+			.slice(audited)
+			.map(({ actor, action, target }) => [actor, action, target])
+			.sort(),
+	).toEqual(
+		[published, corrected, open, gone, cut]
+			.map(({ id }) => ["ui", "actions.approve", id])
+			.sort(),
+	);
+	expect((await t.ask("kb_save", entry("open"))).id).not.toBe(open.id);
+	// The decline still holds the same proposal off outside the owner's chat.
+	const { runAsAssistant, runAsSignedInUser } = await import(
+		"#/lib/audit-context.server"
+	);
+	await expect(
+		runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			runAsAssistant(() =>
+				t.tools.invokeAction("kb_save", entry("cut"), "hub-ai"),
+			),
+		),
+	).rejects.toMatchObject({
+		message: expect.stringContaining("The owner declined this"),
+	});
+	expect((await t.undo(open.id)).status).toBeGreaterThanOrEqual(400);
+	expect((await t.undo(corrected.id)).status).toBe(200);
+	expect((await t.undo(published.id)).status).toBe(200);
+	expect((await t.knowledge()).facts.map(({ slug }) => slug)).toEqual([
+		"backup",
+	]);
 });
 
 it("files a scheduled run's proposal for Ancharr itself, which any administrator may approve", async () => {

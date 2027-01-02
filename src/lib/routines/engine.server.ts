@@ -27,10 +27,15 @@ import {
 } from "#/lib/actions/assistant-changes";
 import {
 	ActionFailure,
+	PROPOSALS_PER_DAY,
 	proposalVisibleToOwner,
+	proposedToday,
 } from "#/lib/actions/journal.server";
 import { listPublicProviders } from "#/lib/adapters/registry.server";
-import { runWithoutSignedInUser } from "#/lib/audit-context.server";
+import {
+	auditUserId,
+	runWithoutSignedInUser,
+} from "#/lib/audit-context.server";
 import {
 	attemptsSince,
 	lastLookAt,
@@ -45,10 +50,6 @@ import {
 	thresholds,
 } from "#/lib/curator/types";
 import { approvedRanges } from "#/lib/discovery/approved-scope.server";
-import {
-	PROPOSALS_PER_DAY,
-	proposedToday,
-} from "#/lib/kb/akb/chat-saves.server";
 import {
 	primaryArchive,
 	primaryCounts,
@@ -530,8 +531,8 @@ function assistantReport(now = Date.now()): HubBriefing["assistant"] {
 		})),
 		total: rows.length,
 		limit:
-			proposedToday(now) >= PROPOSALS_PER_DAY
-				? `The assistant reached its limit of ${PROPOSALS_PER_DAY} knowledge proposals a day. It can propose more tomorrow.`
+			proposedToday(auditUserId(), now) >= PROPOSALS_PER_DAY
+				? `The assistant reached its limit of ${PROPOSALS_PER_DAY} proposals a day for you. It can propose more tomorrow.`
 				: null,
 	};
 }

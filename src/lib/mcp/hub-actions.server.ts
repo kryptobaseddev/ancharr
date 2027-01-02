@@ -39,6 +39,7 @@ import {
 import type { Change } from "#/lib/actions/watching";
 import { dockerRestartTokenConflict } from "#/lib/adapters/docker-token.server";
 import type { OriginPin } from "#/lib/adapters/named-origin";
+import { CERTIFICATE_CHANGED } from "#/lib/adapters/pinned-fetch.server";
 import { ProviderError } from "#/lib/adapters/provider-fetch.server";
 import {
 	type Driver,
@@ -78,8 +79,6 @@ import {
 } from "#/lib/kb/akb/agent-undo.server";
 import {
 	PREFERENCE_NOTE_ACTION,
-	PROPOSALS_PER_DAY,
-	proposedToday,
 	SAVE_ENTRY_ACTION,
 } from "#/lib/kb/akb/chat-saves.server";
 import {
@@ -205,6 +204,10 @@ const same = (a: unknown, b: unknown) =>
 	JSON.stringify(a) === JSON.stringify(b);
 
 const agent = (actor: ActionActor) => (actor === "ui" ? "ui" : "hub-ai");
+
+/** Setup never replaces a saved connection, so a new certificate needs a new one. */
+const CONFIRM_CERTIFICATE =
+	"Ancharr sent no key to the changed certificate. Ask the owner whether they renewed it. If not, another device may answer at this address. If they did, they remove this connection in Connections, run setup for this device again and enter the key on its card. If their own certificate authority issued it, they can add its root certificate to Ancharr instead (NODE_EXTRA_CA_CERTS) and check again.";
 
 /** Connection errors are fixed text, so the assistant may read them. */
 function refused(error: unknown): never {
@@ -533,19 +536,6 @@ const NOTE_LENGTH = 4000;
  * Write the entry through the agent lane, which publishes only what nobody has confirmed. What it
  * holds, such as the owner's own record, a decision or a new address, becomes a proposal.
  */
-/**
- * Plans cost the owner a decision each and the journal a row each, so a day holds only so many.
- * The journal asks this under its write lock, so two plans filed at once cannot both take the last
- * place, and a plan that already waits is found again without being counted.
- */
-function withinDailyProposals() {
-	if (proposedToday() >= PROPOSALS_PER_DAY)
-		throw new ActionFailure(
-			409,
-			`You put ${PROPOSALS_PER_DAY} knowledge entries and preferences before the owner in the last day, which is the limit. Tell them, and wait for their decisions`,
-		);
-}
-
 async function saveEntry(raw: unknown, actor: ActionActor) {
 	const input = editInput.parse(raw);
 	await ensureKnowledgeBaseLoaded();
@@ -566,7 +556,6 @@ async function saveEntry(raw: unknown, actor: ActionActor) {
 	return proposePrimaryAction(() => ({
 		...plan,
 		...planEntry(input),
-		...(actor === "hub-ai" && { admit: withinDailyProposals }),
 	}));
 }
 
@@ -637,10 +626,9 @@ async function notePreference(raw: unknown, actor: ActionActor) {
 		);
 	if (held?.value === input.value)
 		throw new ActionFailure(409, "Nothing would change");
-	return proposeAction({
-		...planPreference(PREFERENCE_NOTE_ACTION, input, actor, held),
-		admit: withinDailyProposals,
-	});
+	return proposeAction(
+		planPreference(PREFERENCE_NOTE_ACTION, input, actor, held),
+	);
 }
 
 /** The owner confirmed these exact words, so they are saved as the owner's. */
@@ -871,9 +859,25 @@ const actions: Action[] = [
 				undefined,
 				"manual",
 				agent(actor),
-			).catch(refused);
+			).catch((error) => {
+				// The check names its connection itself, unless it was refused or dropped.
+				if (listPublicProviders().some((entry) => entry.id === id))
+					auditAction(
+						agent(actor),
+						"provider.poll",
+						error instanceof ProviderError ? "denied" : "error",
+						id,
+					);
+				return refused(error);
+			});
 			const { ok, detail, checkedAt, items } = reading;
-			return { ok, detail, checkedAt, items: items.length };
+			return {
+				ok,
+				detail,
+				checkedAt,
+				items: items.length,
+				...(detail === CERTIFICATE_CHANGED && { next: CONFIRM_CERTIFICATE }),
+			};
 		},
 		"connections.check",
 	),

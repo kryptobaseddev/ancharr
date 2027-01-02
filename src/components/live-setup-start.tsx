@@ -165,7 +165,7 @@ export function ModelSection({
 		<ModelChoice
 			userId={userId}
 			settings={data}
-			failed={isError}
+			failed={isError || (!online && data === undefined)}
 			onSaved={(next, startedBy) => {
 				if (isPrivateWriteCurrent(startedBy))
 					cache.setQueryData(queryKey, next);

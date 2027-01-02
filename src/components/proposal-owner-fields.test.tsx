@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import type { Job } from "./action-journal";
 import { AssistantChanges } from "./assistant-changes";
 import { ProposalActions } from "./hub-ai";
+import { ProposalOwnerFields } from "./proposal-owner-fields";
 
 const job: Job = {
 	id: "00000000-0000-4000-8000-000000000001",
@@ -102,4 +103,24 @@ it("asks for the device name before a Tailscale tag, and for nothing when approv
 	);
 	for (const needs of [null, undefined])
 		expect(render(needs)).not.toMatch(/<form|<input/);
+});
+
+it("gives two cards of one job their own inputs and labels", () => {
+	const needs = {
+		key: "required" as const,
+		identity: true,
+		deviceName: "nas.example.org",
+	};
+	const html = renderToStaticMarkup(
+		<>
+			<ProposalOwnerFields job={{ ...job, needs }} />
+			<ProposalOwnerFields job={{ ...job, needs }} />
+		</>,
+	);
+	const all = (pattern: RegExp) =>
+		[...html.matchAll(pattern)].map((match) => match[1]);
+	const ids = all(/<input[^>]*\bid="([^"]+)"/g);
+	expect(ids).toHaveLength(6);
+	expect(new Set(ids).size).toBe(6);
+	expect(all(/<label[^>]*\bfor="([^"]+)"/g)).toEqual(ids);
 });

@@ -597,3 +597,57 @@ it("streams on a timer that stops with the answer", async () => {
 	expect(vi.getTimerCount()).toBe(0);
 	await act(async () => tree.unmount());
 });
+
+it("shows a question drafted elsewhere in the box and never sends it", async () => {
+	const send = vi.fn();
+	const consumed = vi.fn();
+	const access = { sample: true, signedIn: false, isAdmin: false };
+	const onContainers = buildAssistantContext({ page: "containers", access });
+	const conversation = (
+		draft: string,
+		draftId: number,
+		context?: AssistantContext,
+	) => (
+		<HubAISampleConversation
+			state={initialSampleState}
+			send={send}
+			draft={draft}
+			draftId={draftId}
+			context={context}
+			onConsumeHandoff={consumed}
+		/>
+	);
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(conversation("On Network: why?", 1, onNetwork));
+	});
+	const box = () =>
+		tree.root.find(
+			({ type, props }) =>
+				type === "input" && props["aria-label"] === "Your question",
+		).props;
+	const show = (...next: Parameters<typeof conversation>) =>
+		act(async () => tree.update(conversation(...next)));
+	expect(box().value).toBe("On Network: why?");
+	// The prefix follows the page, and goes with the cleared context.
+	await show("On Network: why?", 1, onContainers);
+	expect(box().value).toBe("On Containers: why?");
+	await show("On Network: why?", 1);
+	expect(box().value).toBe("why?");
+	// A new handoff replaces it; one without a question leaves it.
+	await show("What changed?", 2);
+	expect(box().value).toBe("What changed?");
+	await show("", 3);
+	expect(box().value).toBe("What changed?");
+	expect(send).not.toHaveBeenCalled();
+	expect(consumed).not.toHaveBeenCalled();
+	// Once sent, it is taken from the page that handed it over, so it cannot come back.
+	await act(async () =>
+		tree.root
+			.find(({ props }) => props.className?.includes?.("ask-composer"))
+			.props.onSubmit({ preventDefault() {} }),
+	);
+	expect(send).toHaveBeenCalledOnce();
+	expect(consumed).toHaveBeenCalledOnce();
+	await act(async () => tree.unmount());
+});

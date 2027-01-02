@@ -222,6 +222,7 @@ export function MediaRequests({
 	const connections = query.data?.connections ?? [];
 	const jobs = query.data?.jobs ?? [];
 	const busy = mutating || query.isFetching || !online;
+	const offlineEmpty = !online && !query.data;
 
 	async function refresh(): Promise<OverseerrJob[] | undefined> {
 		if (!online) return undefined;
@@ -533,13 +534,15 @@ export function MediaRequests({
 				<div>
 					<h2 className="hub-heading">Media requests</h2>
 					<p className="hub-caption">
-						{query.isPending
-							? "Loading…"
-							: query.isError
-								? "Request state unavailable"
-								: connections.length === 0
-									? "Overseerr is not connected"
-									: `${rows?.length ?? 0} pending · Overseerr`}
+						{offlineEmpty
+							? "Offline · Request state unavailable"
+							: query.isPending
+								? "Loading…"
+								: query.isError
+									? "Request state unavailable"
+									: connections.length === 0
+										? "Overseerr is not connected"
+										: `${rows?.length ?? 0} pending · Overseerr`}
 					</p>
 				</div>
 				<div className="flex items-center gap-2">
@@ -581,11 +584,17 @@ export function MediaRequests({
 				</output>
 			)}
 
-			{query.isPending && (
+			{offlineEmpty ? (
+				<section className="hub-card">
+					<p className="hub-caption">
+						You are offline. Reconnect to load Overseerr requests.
+					</p>
+				</section>
+			) : query.isPending ? (
 				<section className="hub-card" aria-busy="true" aria-live="polite">
 					<p className="hub-caption">Loading Overseerr requests…</p>
 				</section>
-			)}
+			) : null}
 
 			{mutating && (
 				<output className="hub-caption block">

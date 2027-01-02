@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { type ReactElement, useId } from "react";
 import { type Job, showHidden } from "./action-journal";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -32,11 +32,12 @@ export function ProposalOwnerFields({
 	job: Job;
 }): ReactElement | null {
 	const { needs } = job;
+	const id = useId();
 	if (!needs) return null;
 	const required = needs.key === "required";
 	// Names and addresses come from records anyone on the network could have shaped.
 	const plain = (text = "") => showHidden(text).text;
-	const field = (name: string) => `${name}-${job.id}`;
+	const field = (name: string) => `${id}-${name}`;
 	return (
 		<div className="mb-3 space-y-3">
 			{needs.sentTo && (

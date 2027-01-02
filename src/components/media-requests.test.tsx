@@ -7,6 +7,7 @@ import {
 } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
+import { setOnlineStatusForTests } from "#/lib/offline-status";
 import { removeWorkspaceQueries } from "./hub";
 import { mediaRequestsQueryKey } from "./media-model";
 import {
@@ -35,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	setOnlineStatusForTests(undefined);
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
@@ -146,6 +148,47 @@ it("classifies connection freshness and neverSent jobs accurately", () => {
 		),
 	).toBe(false);
 	expect(neverSent(makeJob({ status: "unverified" }))).toBe(false);
+});
+
+it("shows a cold-offline empty state and keeps cached requests visible", async () => {
+	setOnlineStatusForTests(false);
+	const fetchMock = vi.fn();
+	vi.stubGlobal("fetch", fetchMock);
+	const queryClient = new QueryClient();
+	let renderer: ReactTestRenderer | undefined;
+	await act(async () => {
+		renderer = create(
+			<QueryClientProvider client={queryClient}>
+				<MediaRequests
+					userId="admin-offline"
+					onUnauthorized={() => undefined}
+					openDownloads={() => undefined}
+					now={NOW}
+				/>
+			</QueryClientProvider>,
+		);
+	});
+	if (!renderer) throw new Error("renderer missing");
+	const mounted = renderer;
+
+	expect(textContent(mounted)).toContain(
+		"You are offline. Reconnect to load Overseerr requests.",
+	);
+	expect(textContent(mounted)).not.toContain("Loading Overseerr requests");
+	expect(fetchMock).not.toHaveBeenCalled();
+
+	await act(async () => {
+		queryClient.setQueryData(mediaRequestsQueryKey("admin-offline"), {
+			connections: [makeConnection()],
+			requests: [makeRow()],
+			jobs: [],
+		});
+	});
+	await vi.waitFor(() =>
+		expect(textContent(mounted)).toContain("Movie request #7"),
+	);
+	expect(textContent(mounted)).not.toContain("Reconnect to load Overseerr");
+	await act(async () => mounted.unmount());
 });
 
 it("completes the policy-guarded propose -> confirm -> verified outcome flow via TanStack Query", async () => {

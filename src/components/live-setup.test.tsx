@@ -12,6 +12,7 @@ import {
 	resetOfflineSnapshotStateForTests,
 	setActiveSnapshotOwner,
 } from "#/lib/offline-snapshot";
+import { setOnlineStatusForTests } from "#/lib/offline-status";
 import LiveSetup from "./live-setup";
 import {
 	choiceQuestion,
@@ -146,6 +147,34 @@ it("loads, then offers one start action with the scan scope", () => {
 	expect(folded).toContain('href="#connections"');
 	expect(folded).toContain("Options and limits");
 	expect(folded).not.toMatch(/^[^>]*open/);
+});
+
+it("shows cold-offline setup states and keeps cached setup content", () => {
+	setOnlineStatusForTests(false);
+	const empty = live();
+	expect(empty).toContain("You are offline. Reconnect to load setup.");
+	expect(empty).not.toContain("Loading setup…");
+
+	const cached = live({
+		view: null,
+		suggestedRange: "192.168.50.0/24",
+		excludedRanges: [],
+	});
+	expect(cached).toContain("Start setup");
+	expect(cached).not.toContain("Reconnect to load setup");
+
+	const client = new QueryClient();
+	const model = (settings?: AISettings) => {
+		if (settings) client.setQueryData(["setup-model", "owner"], settings);
+		return renderToStaticMarkup(
+			<QueryClientProvider client={client}>
+				<ModelSection userId="owner" onUnauthorized={none} />
+			</QueryClientProvider>,
+		);
+	};
+	expect(model()).toContain("Could not be checked.");
+	expect(model()).not.toContain("Checking…");
+	expect(model(privateSettings)).toContain("Ollama · llama3.2");
 });
 
 it("reopens on the run the hub is holding, not on Start", () => {
@@ -1897,6 +1926,7 @@ const snapshotOwner = (userId: string, sessionId: string) => ({
 });
 
 afterEach(() => {
+	setOnlineStatusForTests(undefined);
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	resetOfflineSnapshotStateForTests();

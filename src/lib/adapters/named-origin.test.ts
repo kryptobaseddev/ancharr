@@ -946,6 +946,60 @@ it("follows a valid renewal silently, and after that keeps only the same key whe
 	expect(stored().pin?.trusted).toBeUndefined();
 }, 20_000);
 
+it("tells the assistant what to do about a changed certificate, and sends the key to no other", async () => {
+	const { db, registry, stored } = await database();
+	const lab = await swappable(certificate(false), authority().ca);
+	const { provider } = registry.saveProvider(
+		{
+			action: "save",
+			driver: "radarr",
+			name: "Radarr",
+			baseUrl: "https://radarr.home.lan",
+			token: "synthetic-key",
+		},
+		"hub-ai",
+		lab.pin,
+	);
+	const poll = registry.pollProvider;
+	vi.spyOn(registry, "pollProvider").mockImplementation((id, _deps, ...rest) =>
+		poll(
+			id,
+			{
+				reach: lab.reach,
+				readMedia: async (config, request) => {
+					await request("/a", { headers: { "X-Api-Key": config.token ?? "" } });
+					return [];
+				},
+			},
+			...rest,
+		),
+	);
+	const { hubActions } = await import("#/lib/mcp/hub-actions.server");
+	const check = () =>
+		hubActions
+			.find(({ name }) => name === "connection_check")
+			?.read?.({ id: provider.id }, "hub-ai");
+	const fine = await check();
+	expect(fine).toMatchObject({ ok: true });
+	expect(fine).not.toHaveProperty("next");
+	const { pin, credentialsEnc } = stored();
+	lab.server.setSecureContext(certificate(false));
+	expect(await check()).toMatchObject({
+		ok: false,
+		detail: CERTIFICATE_CHANGED,
+		next: expect.stringMatching(/remove this connection .* run setup/),
+	});
+	expect(lab.received).toEqual(["synthetic-key"]);
+	expect(stored()).toMatchObject({ pin, credentialsEnc });
+	const { auditLog } = await import("#/db/schema");
+	expect(db.select().from(auditLog).all().at(-1)).toMatchObject({
+		actor: "hub-ai",
+		action: "provider.poll",
+		outcome: "error",
+		target: provider.id,
+	});
+}, 20_000);
+
 it("opens a credential only for the origin, address and key it was sealed to, inside approved ranges", async () => {
 	const { db, providers, registry, stored, approve } = await database();
 	const save = {

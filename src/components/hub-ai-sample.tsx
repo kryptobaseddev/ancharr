@@ -26,7 +26,11 @@ import {
 	turnDone,
 } from "./hub-ai-sample-model";
 import { sourceAge } from "./hub-ai-sources";
-import { type AssistantContext, AssistantContextBanner } from "./hub-assistant";
+import {
+	type AssistantContext,
+	AssistantContextBanner,
+	followDraft,
+} from "./hub-assistant";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -298,18 +302,41 @@ function Turn({ turn, send }: { turn: SampleTurn; send: Send }) {
 export function HubAISampleConversation({
 	state,
 	send,
+	draft: handed = "",
+	draftId,
 	context,
 	onClearContext,
 	onAttachContext,
+	onConsumeHandoff,
 }: {
 	state: SampleState;
 	send: Send;
+	/** A question drafted elsewhere; the visitor still sends it. */
+	draft?: string;
+	/** New with every handoff, so the same draft can be handed over twice. */
+	draftId?: number;
 	/** The page the visitor is on; absent once they cleared it. */
 	context?: AssistantContext;
 	onClearContext?: () => void;
 	onAttachContext?: () => void;
+	/** The handed-over question was sent, so it must not come back. */
+	onConsumeHandoff?: () => void;
 }): ReactElement {
-	const [draft, setDraft] = useState("");
+	const [draft, setDraft] = useState(handed);
+	const lastDraftId = useRef(draftId);
+	useEffect(() => {
+		if (draftId === lastDraftId.current) return;
+		lastDraftId.current = draftId;
+		// Opened without a question, it keeps what the visitor was typing.
+		if (handed) setDraft(handed);
+	}, [handed, draftId]);
+	const lastContext = useRef(context);
+	useEffect(() => {
+		const previous = lastContext.current;
+		lastContext.current = context;
+		if (previous !== context)
+			setDraft((text) => followDraft(text, previous, context));
+	}, [context]);
 	const log = useRef<HTMLDivElement>(null);
 	const end = useRef<HTMLDivElement>(null);
 	const composer = useRef<HTMLFormElement>(null);
@@ -421,6 +448,7 @@ export function HubAISampleConversation({
 					if (!draft.trim()) return;
 					ask(draft);
 					setDraft("");
+					onConsumeHandoff?.();
 				}}
 			>
 				<Input

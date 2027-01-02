@@ -676,6 +676,37 @@ function revokeTrustedDevices(userId: string): void {
 		.run(userId);
 }
 
+/**
+ * The session the endpoint will use. Better Auth reads one in an Authorization header only after
+ * Ancharr's own checks, and then it wins over a cookie, so it is read here the same way first. It
+ * also takes the place of a cookie's session read before, which the endpoint would use otherwise.
+ */
+async function requestSession(
+	ctx: Parameters<typeof getSessionFromCtx>[0],
+): ReturnType<typeof getSessionFromCtx> {
+	if (
+		ctx.request?.headers.has("authorization") ||
+		ctx.headers?.has("authorization")
+	) {
+		for (const { handler } of bearerPlugin.hooks.before) {
+			const read = (await handler({
+				...ctx,
+				returnHeaders: false,
+			} as Parameters<typeof handler>[0])) as
+				| { context?: { headers?: Headers } }
+				| undefined;
+			if (read?.context?.headers) {
+				const session = (await auth.api.getSession({
+					headers: read.context.headers,
+				})) as Awaited<ReturnType<typeof getSessionFromCtx>>;
+				ctx.context.session = session;
+				return session;
+			}
+		}
+	}
+	return ctx.context.session ?? getSessionFromCtx(ctx);
+}
+
 /** Everything that adds or changes a way to sign in, for oneself or for somebody else. */
 const signInMethodPaths = new Set([
 	"/passkey/generate-register-options",
@@ -951,6 +982,7 @@ const baseOptions = {
 				(ctx.path === "/admin/create-user" ||
 					ctx.path.startsWith("/organization/"));
 			if (browserOrganizationWrite) {
+				// Only a page can show another organization than the session has open; a device shows none.
 				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
 				const activeOrganization = session
 					? sessionOrganization(
@@ -1009,7 +1041,7 @@ const baseOptions = {
 				oauthConsentPaths.has(ctx.path) ||
 				deviceApprovalPaths.includes(ctx.path)
 			) {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				if (
 					session &&
 					!mayAuthorizeClients(session.user.id, session.session.id)
@@ -1022,8 +1054,8 @@ const baseOptions = {
 
 			// Otherwise a machine's session could make itself a way to sign in, and come back as a person.
 			if (signInMethodPaths.has(ctx.path)) {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
-				// A session in a header is not read yet here, and no browser page sends one.
+				const session = await requestSession(ctx);
+				// No browser page sends a session in a header.
 				if (
 					ctx.request?.headers.has("authorization") ||
 					ctx.headers?.has("authorization") ||
@@ -1081,7 +1113,7 @@ const baseOptions = {
 				);
 			}
 			if (ctx.path === "/organization/leave") {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				const id = (ctx.body as { organizationId?: unknown } | undefined)
 					?.organizationId;
 				if (session && typeof id === "string")
@@ -1091,7 +1123,7 @@ const baseOptions = {
 			// T077: Protect against removing the user's final usable sign-in method.
 			// Only currently enabled OAuth providers count as usable methods.
 			if (ctx.path === "/passkey/delete-passkey") {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				const passkeyId = (ctx.body as { id?: unknown } | undefined)?.id;
 				if (session?.user.id && typeof passkeyId === "string" && passkeyId) {
 					assertNotRemovingFinalAuthMethod(
@@ -1103,7 +1135,7 @@ const baseOptions = {
 				}
 			}
 			if (ctx.path === "/unlink-account") {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				const body = (ctx.body ?? {}) as {
 					providerId?: unknown;
 					accountId?: unknown;
@@ -1127,13 +1159,13 @@ const baseOptions = {
 			}
 			// T086/T087: Explicit social account linking requires a signed-in, fresh session.
 			if (ctx.path === "/link-social") {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				if (session?.session) {
 					assertFreshSession(session.session.createdAt, sessionPolicy.freshAge);
 				}
 			}
 			if (ctx.path === "/delete-user") {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				if (session?.user.id) {
 					assertCanDeleteUser(sqlite, session.user.id, OWNER_ROLE);
 					const body = (ctx.body ?? {}) as {
@@ -1176,7 +1208,7 @@ const baseOptions = {
 				ctx.path === "/phone-number/send-otp" ||
 				ctx.path === "/phone-number/verify"
 			) {
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				const session = await requestSession(ctx);
 				if (session?.session) {
 					assertFreshSession(session.session.createdAt, sessionPolicy.freshAge);
 				}

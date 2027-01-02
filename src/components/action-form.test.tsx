@@ -506,3 +506,50 @@ it("says what it could not read, and whose word the notes are", () => {
 	);
 	expect(filed).not.toContain("the assistant had read");
 });
+
+it("writes out hidden characters in the question, a filled-in value and a refusal", async () => {
+	vi.stubGlobal("document", { getElementById: () => null });
+	let tree!: ReactTestRenderer;
+	await act(async () => {
+		tree = create(
+			<ActionFormCard
+				form={{
+					...form,
+					question: "Safe\u202Etxt.exe?",
+					values: { ...form.values, title: "Back\u200Bup" },
+				}}
+				file={() =>
+					Promise.reject(
+						Response.json({ error: "No note bad\u2066id" }, { status: 400 }),
+					)
+				}
+				review={() => null}
+			/>,
+		);
+	});
+	expect(text(tree)).toContain("Safe⟦U+202E⟧txt.exe?");
+	expect(text(tree)).toContain("The question above holds hidden characters");
+	expect(text(tree)).toContain("This holds hidden characters: Back⟦U+200B⟧up");
+	const title = tree.root.findAll(
+		({ type, props }) => type === "input" && props.value === "Back\u200Bup",
+	)[0];
+	expect(title.props["aria-describedby"]).toContain("-f-title-hidden");
+	await act(async () =>
+		tree.root.findByType("form").props.onSubmit({ preventDefault() {} }),
+	);
+	expect(text(tree)).toContain("No note bad⟦U+2066⟧id.");
+	expect(text(tree)).not.toMatch(/[\u202E\u200B\u2066]/);
+	await act(async () => tree.unmount());
+});
+
+it("says nothing about hidden characters in a plain form", () => {
+	expect(
+		renderToStaticMarkup(
+			<ActionFormCard
+				form={form}
+				file={() => new Promise(() => {})}
+				review={() => null}
+			/>,
+		),
+	).not.toContain("hidden characters");
+});

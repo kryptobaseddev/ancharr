@@ -1302,7 +1302,11 @@ function ownerForm(
 	};
 	for (const [key, value] of Object.entries(values)) {
 		const field = fields.find((entry) => entry.name === key);
-		if (!field || typeof value !== expected[field.kind])
+		if (
+			!field ||
+			typeof value !== expected[field.kind] ||
+			(field.kind === "choice" && !field.options?.includes(String(value)))
+		)
 			throw new ActionFailure(400, `No such form value: ${key}`);
 	}
 	return { action: name, question, fields, values };

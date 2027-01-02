@@ -1,16 +1,18 @@
-import { and, eq, gte, inArray, or } from "drizzle-orm";
+import { and, asc, eq, gte, ne, or } from "drizzle-orm";
 import { db, onDatabaseOpen, sqlite } from "#/db";
-import { jobs } from "#/db/schema";
-import { readJob, settleAction } from "#/lib/actions/journal.server";
+import { auditLog, jobSteps, jobs } from "#/db/schema";
+import {
+	readJob,
+	recordRunningStep,
+	settleAction,
+} from "#/lib/actions/journal.server";
 import { CHAT_RUN } from "../unconfirmed";
-import { publishingAgent } from "./actors.server";
+import { hubAiActor, publishingAgent } from "./actors.server";
 import { findChange } from "./changes.server";
 import { withPrimary } from "./runtime.server";
 
 export const SAVE_ENTRY_ACTION = "kb_save";
 export const PREFERENCE_NOTE_ACTION = "preference_note";
-/** How many knowledge entries and noticed preferences the assistant may put before the owner in a day. */
-export const PROPOSALS_PER_DAY = 100;
 const step = "save";
 const runOf = (jobId: string) => `${CHAT_RUN}${jobId}`;
 const leaseMs = 60_000;
@@ -33,52 +35,90 @@ function beating(id: string) {
 }
 
 /**
- * What the assistant filed for the knowledge base in the last day, decided or not. Every one is a
- * row in the journal and a card for the owner, so their number is bounded whatever becomes of them.
- */
-export function proposedToday(now = Date.now()): number {
-	return db
-		.select({ id: jobs.id })
-		.from(jobs)
-		.where(
-			and(
-				inArray(jobs.action, [SAVE_ENTRY_ACTION, PREFERENCE_NOTE_ACTION]),
-				eq(jobs.actor, "hub-ai"),
-				gte(jobs.createdAt, new Date(now - 24 * 60 * 60_000)),
-			),
-		)
-		.all().length;
-}
-
-/**
- * Close one save by what AKB holds under this job's own run, whatever the process saw of it. AKB
- * decides over the journal: a save counted as failed is corrected once its write turns up.
+ * Close one save by what AKB holds under this job's own run or its approved proposal, whatever the
+ * process saw of it. AKB decides over the journal: a save counted as failed is corrected once its
+ * write turns up. Only an approved proposal that AKB no longer holds leaves it unverified.
  */
 async function settle(id: string) {
-	const change = await withPrimary(({ kb }) =>
-		findChange(kb, publishingAgent("chat").id, `${runOf(id)}:${step}`),
-	);
+	// Only a proposal filed in AKB has its change there as the detail of its audit row.
+	const proposal = db
+		.select({ userId: auditLog.userId })
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.target, id),
+				eq(auditLog.action, SAVE_ENTRY_ACTION),
+				eq(auditLog.actor, "hub-ai"),
+				eq(auditLog.outcome, "ok"),
+				ne(auditLog.detail, ""),
+			),
+		)
+		.orderBy(asc(auditLog.id))
+		.get();
+	const { own, approved } = await withPrimary(async ({ kb }) => ({
+		own: await findChange(
+			kb,
+			publishingAgent("chat").id,
+			`${runOf(id)}:${step}`,
+		),
+		approved:
+			proposal &&
+			(await findChange(kb, hubAiActor(proposal.userId ?? undefined).id, id)),
+	}));
+	const [change, runId] =
+		approved?.status === "published" ? [approved, id] : [own, runOf(id)];
 	const published = change?.status === "published";
+	const rejected = approved?.status === "rejected";
 	const { target = "", status } = readJob(id) ?? {};
-	if (status === (published ? "succeeded" : "failed")) return published;
+	// Only proof of the write corrects a failure, such as the owner's own decline.
+	if (status !== "running" && !(status === "failed" && published)) return;
+	// A new proposal of the same is held off by this step, which the crash may have cut off.
+	if (rejected && !hasRejection(id))
+		recordRunningStep(id, "akb", "rejected", approved.id);
 	settleAction(
 		id,
 		{
-			status: published ? "succeeded" : "failed",
-			applied: published ? "accepted" : "rejected",
 			resourceId: target,
-			result: published
+			...(published
 				? {
-						ref: target,
-						created: change.ops.some(({ op }) => op === "create"),
-						undo: { kind: "knowledge", runId: runOf(id) },
+						status: "succeeded",
+						applied: "accepted",
+						result: {
+							ref: target,
+							created: change.ops.some(({ op }) => op === "create"),
+							undo: { kind: "knowledge", runId },
+						},
 					}
-				: { error: "Nothing was saved" },
+				: proposal && !approved
+					? { status: "unverified", applied: "unknown", result: null }
+					: {
+							status: "failed",
+							applied: "rejected",
+							result: rejected
+								? { rejected: true }
+								: { error: "Nothing was saved" },
+						}),
 		},
-		"hub-ai",
-		published ? ["running", "failed"] : ["running"],
+		// The owner decided a proposal. What the assistant saved by itself in the past was its own.
+		proposal ? "ui" : "hub-ai",
+		["running", "failed"],
 	);
-	return published;
+}
+
+function hasRejection(id: string) {
+	return Boolean(
+		db
+			.select({ id: jobSteps.id })
+			.from(jobSteps)
+			.where(
+				and(
+					eq(jobSteps.jobId, id),
+					eq(jobSteps.name, "akb"),
+					eq(jobSteps.status, "rejected"),
+				),
+			)
+			.get(),
+	);
 }
 
 /**

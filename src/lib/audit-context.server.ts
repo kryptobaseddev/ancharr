@@ -155,6 +155,12 @@ export function inAdminChat(): boolean {
 	return Boolean(request?.stillAdmin && !request.ended);
 }
 
+/** Whether this is work that an administrator's chat left running after its request ended. */
+export function adminChatEnded(): boolean {
+	const request = context.getStore()?.request;
+	return Boolean(request?.stillAdmin && request.ended);
+}
+
 /** Remember which unconfirmed notes an assistant was shown while answering this request. */
 export function notesRead(refs: readonly string[]): void {
 	const notes = context.getStore()?.request.notes;

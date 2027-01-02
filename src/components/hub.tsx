@@ -1621,9 +1621,12 @@ export function HubAIView({
 				>
 					<HubAISample
 						opened={!embedded}
+						draft={handoff?.draft ?? draft}
+						draftId={handoff?.id}
 						context={handoff?.context}
 						onClearContext={onClearContext}
 						onAttachContext={onAttachContext}
+						onConsumeHandoff={onConsumeHandoff}
 					/>
 				</SuspenseBoundary>
 				<p className="max-w-prose text-(--ancharr-secondary)">

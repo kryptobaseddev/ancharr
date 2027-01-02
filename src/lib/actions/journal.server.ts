@@ -1,9 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	gt,
+	gte,
+	inArray,
+	lte,
+	ne,
+	sql,
+} from "drizzle-orm";
 
 import { db } from "#/db";
 import { auditLog, jobSteps, jobs } from "#/db/schema";
 import {
+	adminChatEnded,
 	auditUserId,
 	inAdminChat,
 	inOwnerForm,
@@ -30,11 +43,6 @@ export interface WritePlan {
 	issuer?: string;
 	/** How long the owner may take to decide. Only for plans bound to the exact records they change. */
 	expiresInMs?: number;
-	/**
-	 * Asked under the write lock right before a new row is filed, never for a plan that is already
-	 * waiting. It throws to refuse the row, so a limit on rows cannot be passed by two at once.
-	 */
-	admit?: () => void;
 }
 
 /** Errors with public messages and no rejected inputs. */
@@ -57,6 +65,31 @@ export function auditAction(
 	db.insert(auditLog)
 		.values({ actor, action, outcome, target, userId: auditUserId() })
 		.run();
+}
+
+/** How many proposals the assistant may file for one person in one organization in a day. */
+export const PROPOSALS_PER_DAY = 100;
+const CHAT_PROPOSAL = "actions.propose";
+
+/**
+ * What the assistant filed in this person's chats in the last day, decided or not. Each organization
+ * has its own database. Forms a person sends and Ancharr's own background work are not counted.
+ */
+export function proposedToday(userId: string | null, now = Date.now()): number {
+	if (!userId) return 0;
+	const filed = db
+		.select({ total: count() })
+		.from(auditLog)
+		.where(
+			and(
+				eq(auditLog.action, CHAT_PROPOSAL),
+				eq(auditLog.actor, "hub-ai"),
+				eq(auditLog.userId, userId),
+				gte(auditLog.createdAt, new Date(now - 24 * 60 * 60_000)),
+			),
+		)
+		.get();
+	return filed?.total ?? 0;
 }
 
 const PER_USER_ACTIONS = new Set([
@@ -251,15 +284,27 @@ function expire() {
 		.run();
 }
 
-/** The owner alone gets job arguments and the hash needed for approval. */
+/**
+ * Everything that waits for approval, and the newest 100 others. The owner alone gets job arguments
+ * and the hash needed for approval.
+ */
 export function listJobs() {
 	expire();
-	const rows = db
+	const waiting = db
 		.select()
 		.from(jobs)
+		.where(eq(jobs.status, "pending"))
+		.all();
+	const history = db
+		.select()
+		.from(jobs)
+		.where(ne(jobs.status, "pending"))
 		.orderBy(desc(jobs.createdAt))
 		.limit(100)
 		.all();
+	const rows = [...waiting, ...history].sort(
+		(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+	);
 	const steps = db
 		.select()
 		.from(jobSteps)
@@ -410,6 +455,9 @@ export function previewSeenAt(proposedAt: Date | undefined): string {
 
 export function proposeAction(plan: WritePlan) {
 	assertSafeKnowledge(plan.input);
+	// A tool call left running has nobody to answer, and would pass the daily limit uncounted.
+	if (plan.actor === "hub-ai" && adminChatEnded())
+		throw new ActionFailure(409, "This chat request has ended. Ask again.");
 	const result = db.transaction(
 		() => {
 			expire();
@@ -435,7 +483,13 @@ export function proposeAction(plan: WritePlan) {
 					409,
 					`The owner declined this on ${declined.toISOString()}. Do not propose it again before ${new Date(declined.getTime() + DECLINE_HOLD_MS).toISOString()}.`,
 				);
-			plan.admit?.();
+			// Counted under the write lock, so two plans filed at once cannot both take the last place.
+			const chat = plan.actor === "hub-ai" && inAdminChat() && !inOwnerForm();
+			if (chat && proposedToday(auditUserId()) >= PROPOSALS_PER_DAY)
+				throw new ActionFailure(
+					409,
+					`You put ${PROPOSALS_PER_DAY} proposals before the owner in the last day, which is the limit. Tell them, and wait for their decisions`,
+				);
 			const id = randomUUID();
 			const createdAt = new Date();
 			const expiresAt = new Date(
@@ -456,6 +510,7 @@ export function proposeAction(plan: WritePlan) {
 				.returning()
 				.get();
 			step(id, "preview", "pending");
+			if (chat) auditAction("hub-ai", CHAT_PROPOSAL, "ok", id);
 			return jobReceipt(row);
 		},
 		{ behavior: "immediate" },

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it, vi } from "vitest";
-import { HubAIView } from "./hub";
+import { HubAIView, pageScreens } from "./hub";
 import { ProviderChangedNotice, providerChanged, sameModel } from "./hub-ai";
 import {
 	askOpener,
@@ -405,6 +405,25 @@ it("nests its headings below the page instead of adding a second page title", ()
 	// The panel around it has the heading; the example adds none of the page's own.
 	expect(html).toContain("example inventory only");
 	expect(html).not.toMatch(/<h[12]/);
+});
+
+it("hands a drafted question to the example", async () => {
+	const access = { sample: true, signedIn: false, isAdmin: false };
+	await Promise.all(pageScreens("ai", access).map(({ preload }) => preload()));
+	const html = renderToStaticMarkup(
+		<HubAIView
+			embedded
+			sample
+			signedIn
+			isAdmin
+			handoff={{ id: 1, draft: "Why is bay 3 warm?" }}
+			onSample={() => {}}
+			onKnowledge={() => {}}
+			onApproved={async () => {}}
+			onUnauthorized={() => {}}
+		/>,
+	);
+	expect(html).toContain('value="Why is bay 3 warm?"');
 });
 
 it("keeps Ask inline while reusing preview and explicit approval controls", () => {
