@@ -889,6 +889,74 @@ it("maps every Anthropic chat failure without exposing its response", async () =
 	expect(limited).toContain("The provider is rate limiting this key");
 });
 
+it.each([
+	"claude-opus-5-6",
+	"claude-sonnet-5-6",
+])("sends the chosen reasoning level to %s", async (model) => {
+	const { fake, chat, adapter, settings } = await hub();
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({
+			data: [
+				{
+					id: model,
+					capabilities: { effort: { supported: true, high: true } },
+				},
+			],
+			has_more: false,
+		}),
+	);
+	fake.setResponses([{ text: "OK" }]);
+	const { handleAISettings } = await import("./settings.server");
+	const saved = await handleAISettings(
+		new Request("https://hub.example.org/api/ai/settings?test", {
+			method: "POST",
+			headers: sessionHeaders("admin"),
+			body: JSON.stringify({
+				provider: "anthropic",
+				model,
+				cloudContextAllowed: true,
+				apiKey: privateKey,
+				reasoning: "high",
+			}),
+		}),
+	);
+	expect(await saved.json()).toMatchObject({ ok: true });
+	expect(await (await settings()).json()).toMatchObject({ reasoning: "high" });
+	adapter.mockRestore();
+	let sent: unknown;
+	vi.mocked(fetch).mockImplementationOnce(async (_input, init) => {
+		sent = JSON.parse(String(init?.body));
+		return Response.json({ error: {} }, { status: 401 });
+	});
+	await (await chat()).text();
+	expect(sent).toMatchObject({
+		model,
+		thinking: { type: "adaptive" },
+		output_config: { effort: "high" },
+	});
+});
+
+it("keeps the text on the last part of an Ollama answer", async () => {
+	const { settings, pass, chat, adapter } = await hub();
+	await settings(local);
+	expect(await pass()).toMatchObject({ ok: true });
+	adapter.mockRestore();
+	const part = (content: string, done: boolean) =>
+		`${JSON.stringify({ model: local.model, message: { role: "assistant", content }, done })}\n`;
+	vi.mocked(fetch).mockResolvedValueOnce(
+		new Response(part("The mirror is ", false) + part("healthy.", true)),
+	);
+	const text = (await (await chat()).text())
+		.split("\n")
+		.filter((line) => line.startsWith("data: "))
+		.map(
+			(line) => JSON.parse(line.slice(6)) as { type: string; delta?: string },
+		)
+		.map((chunk) => (chunk.type === "TEXT_MESSAGE_CONTENT" ? chunk.delta : ""))
+		.join("");
+	expect(text).toBe("The mirror is healthy.");
+});
+
 it("distinguishes Ollama connection and missing-model chat failures", async () => {
 	const { settings, pass, chat, adapter } = await hub();
 	await settings(local);
@@ -910,6 +978,11 @@ it("distinguishes Ollama connection and missing-model chat failures", async () =
 	);
 	const crashed = await (await chat()).text();
 	expect(crashed).toContain("Ollama stopped or ran out of memory");
+	vi.mocked(fetch).mockResolvedValueOnce(
+		Response.json({ error: "server busy" }, { status: 503 }),
+	);
+	const busy = await (await chat()).text();
+	expect(busy).toContain("The model could not respond");
 	vi.mocked(fetch).mockResolvedValueOnce(
 		Response.json(
 			{ error: `${local.model} does not support tools` },

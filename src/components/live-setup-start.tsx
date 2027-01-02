@@ -70,12 +70,15 @@ export function ModelChoice({
 	userId,
 	settings,
 	failed,
+	offline = false,
 	onSaved,
 	onUnauthorized,
 }: {
 	userId: string;
 	settings?: AISettings;
 	failed: boolean;
+	/** The hub cannot be asked now, and nothing is saved here. */
+	offline?: boolean;
 	/** With the token of the request that saved them. */
 	onSaved: (settings: AISettings, startedBy: PrivateSnapshotReadToken) => void;
 	onUnauthorized: () => void;
@@ -93,13 +96,15 @@ export function ModelChoice({
 			<div className="flex flex-wrap items-center gap-x-3">
 				<p className="min-w-0 text-sm wrap-anywhere">
 					<span className="font-semibold">AI model:</span>{" "}
-					{failed
-						? "Could not be checked. Setup works without a model."
-						: !settings
-							? "Checking…"
-							: ready
-								? `${providerNames[settings.provider]} · ${settings.model}`
-								: "Optional. Setup works without a model."}
+					{offline
+						? "You are offline. Reconnect to choose a model. Setup works without one."
+						: failed
+							? "Could not be checked. Setup works without a model."
+							: !settings
+								? "Checking…"
+								: ready
+									? `${providerNames[settings.provider]} · ${settings.model}`
+									: "Optional. Setup works without a model."}
 				</p>
 				{settings && (
 					<Button
@@ -165,7 +170,8 @@ export function ModelSection({
 		<ModelChoice
 			userId={userId}
 			settings={data}
-			failed={isError || (!online && data === undefined)}
+			failed={isError}
+			offline={!online && data === undefined}
 			onSaved={(next, startedBy) => {
 				if (isPrivateWriteCurrent(startedBy))
 					cache.setQueryData(queryKey, next);

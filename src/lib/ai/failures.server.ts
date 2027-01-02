@@ -153,6 +153,8 @@ export function providerFailureCause(
 		type === "RESOURCE_EXHAUSTED"
 	)
 		return "rate-limited";
+	// Ollama itself answered, so it is running.
+	if (provider === "ollama" && (http === 500 || http === 503)) return undefined;
 	if (
 		http === 408 ||
 		(typeof http === "number" && http >= 500) ||

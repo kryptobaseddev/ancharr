@@ -171,6 +171,41 @@ export const sameModel = (a: ChatModel, b: ChatModel): boolean =>
 	// Only for Ollama does the address decide where a conversation goes.
 	(a.provider !== "ollama" || a.ollamaOrigin === b.ollamaOrigin);
 
+/** One entry per question and per whole answer: an answer with tool calls arrives as one message for each model call. */
+export function chatTurns<
+	Message extends { role: string; parts: readonly unknown[] },
+>(messages: readonly Message[]): Message[] {
+	const turns: Message[] = [];
+	for (const message of messages) {
+		const last = turns.at(-1);
+		if (last?.role === "assistant" && message.role === "assistant")
+			turns[turns.length - 1] = {
+				...last,
+				parts: [...last.parts, ...message.parts],
+			};
+		else turns.push(message);
+	}
+	return turns;
+}
+
+/** The text of a turn; what follows a tool call starts a new paragraph. */
+export function turnText(
+	parts: readonly { type: string; content?: unknown }[],
+): string {
+	let text = "";
+	let joined = true;
+	for (const part of parts) {
+		if (part.type !== "text") {
+			joined = false;
+			continue;
+		}
+		if (!joined && text.trim()) text += "\n\n";
+		text += part.content;
+		joined = true;
+	}
+	return text.trimEnd();
+}
+
 /** Whether the hub refused a turn because the saved provider is not the conversation's own. */
 export async function providerChanged(response: Response): Promise<boolean> {
 	if (response.status !== 409) return false;
@@ -1118,6 +1153,7 @@ function Conversation({
 	}, [context]);
 
 	let asked = -1;
+	const turns = chatTurns(messages);
 	const starters = contextualDrafts(context);
 	const hasReply = messages.some(
 		(message) =>
@@ -1147,20 +1183,14 @@ function Conversation({
 						))}
 					</div>
 				)}
-				{messages.map((message, index) => {
-					const text = message.parts
-						.map((part) => (part.type === "text" ? part.content : ""))
-						.join("");
-					// A form the assistant asked for shows once, after the last part of its answer.
+				{turns.map((message, index) => {
+					const text = turnText(message.parts);
 					const forms =
-						message.role === "assistant" &&
-						messages[index + 1]?.role !== "assistant"
-							? turnForms(messages, index)
-							: [];
+						message.role === "assistant" ? turnForms(turns, index) : [];
 					if (!text && !forms.length) return null;
 					if (message.role === "assistant") {
-						const streaming = isLoading && index === messages.length - 1;
-						const sources = answerSources(messages, index);
+						const streaming = isLoading && index === turns.length - 1;
+						const sources = answerSources(turns, index);
 						return (
 							<div key={message.id} className="space-y-2">
 								{text && (

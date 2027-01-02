@@ -681,9 +681,10 @@ function revokeTrustedDevices(userId: string): void {
  * Ancharr's own checks, and then it wins over a cookie, so it is read here the same way first. It
  * also takes the place of a cookie's session read before, which the endpoint would use otherwise.
  */
-async function requestSession(
+/** The session a usable header names: null when it names none, undefined without such a header. */
+async function headerSession(
 	ctx: Parameters<typeof getSessionFromCtx>[0],
-): ReturnType<typeof getSessionFromCtx> {
+): Promise<Awaited<ReturnType<typeof getSessionFromCtx>> | undefined> {
 	if (
 		ctx.request?.headers.has("authorization") ||
 		ctx.headers?.has("authorization")
@@ -704,7 +705,16 @@ async function requestSession(
 			}
 		}
 	}
-	return ctx.context.session ?? getSessionFromCtx(ctx);
+	return undefined;
+}
+
+async function requestSession(
+	ctx: Parameters<typeof getSessionFromCtx>[0],
+): ReturnType<typeof getSessionFromCtx> {
+	const sent = await headerSession(ctx);
+	return sent !== undefined
+		? sent
+		: (ctx.context.session ?? getSessionFromCtx(ctx));
 }
 
 /** Everything that adds or changes a way to sign in, for oneself or for somebody else. */
@@ -976,30 +986,6 @@ const baseOptions = {
 					});
 				}
 			}
-			const browserOrganizationWrite =
-				ctx.request &&
-				!["GET", "HEAD"].includes(ctx.request.method) &&
-				(ctx.path === "/admin/create-user" ||
-					ctx.path.startsWith("/organization/"));
-			if (browserOrganizationWrite) {
-				// Only a page can show another organization than the session has open; a device shows none.
-				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
-				const activeOrganization = session
-					? sessionOrganization(
-							session.user,
-							session.session.activeOrganizationId,
-						)?.id
-					: undefined;
-				if (
-					activeOrganization &&
-					ctx.request?.headers.get("X-Ancharr-Expected-Organization") !==
-						activeOrganization
-				)
-					throw new APIError("CONFLICT", {
-						message:
-							"Another organization is open now, or Ancharr was updated. Reload this page before you change anything.",
-					});
-			}
 			if (
 				!bearerEnabled &&
 				!oauthAuthorizationHeaderPaths.has(ctx.path) &&
@@ -1009,6 +995,33 @@ const baseOptions = {
 				throw new APIError("FORBIDDEN", {
 					message: "Bearer sessions are not enabled",
 				});
+			const browserOrganizationWrite =
+				ctx.request &&
+				!["GET", "HEAD"].includes(ctx.request.method) &&
+				(ctx.path === "/admin/create-user" ||
+					ctx.path.startsWith("/organization/"));
+			if (browserOrganizationWrite) {
+				const sent = await headerSession(ctx);
+				const session = sent !== undefined ? sent : await requestSession(ctx);
+				const expected = ctx.request?.headers.get(
+					"X-Ancharr-Expected-Organization",
+				);
+				// Only a page can show another organization than the session has open. A device, whose session
+				// came in the header, shows none and need not name one; a wrong name is refused. Any other
+				// Authorization header, such as a proxy's Basic sign-in, leaves the cookie's page a page.
+				const device = expected === null && !!sent;
+				const activeOrganization = session
+					? sessionOrganization(
+							session.user,
+							session.session.activeOrganizationId,
+						)?.id
+					: undefined;
+				if (activeOrganization && !device && expected !== activeOrganization)
+					throw new APIError("CONFLICT", {
+						message:
+							"Another organization is open now, or Ancharr was updated. Reload this page before you change anything.",
+					});
+			}
 
 			if (ctx.path === "/oauth2/register")
 				enforceDynamicRegistrationPolicy(ctx.body);

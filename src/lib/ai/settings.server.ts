@@ -337,7 +337,13 @@ async function verify(
 			if (config.reasoning && !levels?.includes(config.reasoning))
 				return "reasoning";
 		}
-		await setupModelReply(config, "Reply with OK.", signal, 128);
+		// Reasoning counts as output, so a high level needs room before it answers.
+		await setupModelReply(
+			config,
+			"Reply with OK.",
+			signal,
+			config.reasoning ? 4096 : 128,
+		);
 	} catch (error) {
 		return error instanceof CheckFailure || error instanceof ProviderFailure
 			? error.cause

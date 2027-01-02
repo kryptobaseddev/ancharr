@@ -551,6 +551,11 @@ it("refuses fields, operators and values outside the contract on every surface",
 		"&list=containers&filter=port:eq:",
 		"&list=containers&filter=port:eq:%2080",
 		`&q=${"x".repeat(257)}`,
+		"&search=plex",
+		"&q=nas&Limit=5",
+		"&q=nas&q=plex",
+		"&limit=5&limit=6",
+		"&list=inventory&list=containers",
 	]) {
 		const response = await get(`?format=search${path}`);
 		expect(response.status, path).toBe(400);

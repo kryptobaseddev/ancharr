@@ -96,6 +96,7 @@ import {
 	type ServiceReceipt,
 } from "./device-receipt";
 import { dialogFocusTarget } from "./dialog-focus";
+import { DnsDriftCheck } from "./dns-drift-check";
 import { GettingStarted, LiveSetup } from "./getting-started";
 import {
 	exitWizard,
@@ -2823,13 +2824,14 @@ export function Workspace({
 				label: PAGE_LABELS[name],
 				type: "View",
 				// The name it had before, which people still type.
-				formerly: name === "services" ? "Services" : "",
+				also: name === "services" ? "Services" : "",
 				preload: () => preloadPage(name),
 				action: () => go(name),
 			})),
 			...hosts.map((h) => ({
 				label: h.name,
 				type: h.ip,
+				also: h.aliasIps?.join(" ") ?? "",
 				preload: DeviceDetail.preload,
 				action: () => device(h),
 			})),
@@ -2852,7 +2854,7 @@ export function Workspace({
 					]),
 			})),
 		].filter((entry) =>
-			`${entry.label} ${entry.type} ${"formerly" in entry ? entry.formerly : ""}`
+			`${entry.label} ${entry.type} ${"also" in entry ? entry.also : ""}`
 				.toLowerCase()
 				.includes(query.toLowerCase().trim()),
 		);
@@ -2981,6 +2983,7 @@ export function Workspace({
 			) : (
 				!network && <p className="hub-caption">No network profile recorded.</p>
 			)}
+			{!sample && isAdmin && <DnsDriftCheck onUnauthorized={onUnauthorized} />}
 		</section>
 	);
 

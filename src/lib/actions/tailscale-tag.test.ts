@@ -495,6 +495,56 @@ it.each([
 	expect(t.jobs()[0]?.status).toBe("pending");
 });
 
+it("refuses a tagging token that another organization saved, and names nothing of it", async () => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	t.state.calls.length = 0;
+	const { db, runInOrganization, controlSqlite } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	controlSqlite.exec(`
+		CREATE TABLE IF NOT EXISTS organization (id TEXT PRIMARY KEY, name TEXT, slug TEXT, createdAt TEXT);
+		INSERT INTO organization (id, name, slug, createdAt) VALUES ('cabin', 'Cabin', 'cabin', '2');
+	`);
+	const save = (token: string) =>
+		runInOrganization("cabin", () =>
+			db
+				.insert(providers)
+				.values({
+					id: "cabin-adguard",
+					kind: "infra",
+					driver: "adguard",
+					name: "Cabin AdGuard",
+					baseUrl: "https://192.168.9.40:3000",
+					configJson: JSON.stringify({
+						credentialsEnc: sealSecret(
+							JSON.stringify({ token }),
+							"provider:cabin-adguard",
+						),
+					}),
+				})
+				.run(),
+		);
+	save("another-key-entirely");
+	expect((await t.call({ tailscaleTagPreview: t.pick })).status).toBe(200);
+	runInOrganization("cabin", () => db.delete(providers).run());
+	t.state.calls.length = 0;
+	save(TAG_TOKEN);
+
+	for (const body of [
+		{ tailscaleTagPreview: t.pick },
+		{ approve: job.id, planHash: job.planHash },
+	]) {
+		const answer = await t.call(body);
+		expect(answer.status).toBe(409);
+		const text = await answer.text();
+		expect(text).not.toContain(TAG_TOKEN);
+		expect(text).not.toMatch(/cabin/i);
+	}
+	expect(t.state.calls).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
 it("refuses a tagging token saved on another Tailscale provider distinct from the one being read", async () => {
 	const t = await setup();
 	const { job } = await (await t.propose()).json();

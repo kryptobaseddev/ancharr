@@ -395,6 +395,14 @@ export const capabilityMatrix: CapabilityRow[] = [
 			"POST /api/providers action=withdraw-range, action=never-contact, action=lift-exception, action=range-effect",
 		status: owner("The owner alone decides which networks Ancharr contacts."),
 	},
+	{
+		area: "Network",
+		setting: "Compare a public name with the home's public address",
+		surface: "POST /api/dns-drift",
+		status: owner(
+			"The owner starts this check and names the address it reads. It changes nothing.",
+		),
+	},
 	// Agent keys
 	{
 		area: "Agent keys",

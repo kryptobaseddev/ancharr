@@ -247,7 +247,7 @@ function openTagToken(readToken: string): string {
 	if (!token || reusedReadToken || reusedHostToken || reusedSavedToken)
 		throw new ActionFailure(
 			409,
-			"Tailscale tagging requires a dedicated write token distinct from saved provider credentials and other host write tokens",
+			"Tailscale tagging requires a dedicated write token distinct from the saved credentials of every organization and other host write tokens",
 		);
 	return token;
 }

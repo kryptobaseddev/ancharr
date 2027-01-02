@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "#/db";
+import { db, organizationIds, runInOrganization } from "#/db";
 import { auditLog, providers as providersTable } from "#/db/schema";
 import { ActionFailure, auditAction } from "#/lib/actions/journal.server";
 import { runAsSignedInUser } from "#/lib/audit-context.server";
@@ -760,11 +760,23 @@ export function savedCredentialCarries(key: string): boolean {
 	return savedDockerRestartCredentialConflict(key) !== null;
 }
 
-/** Refuse Tailscale write key reuse by any saved provider connection, regardless of driver or scheme. */
+/**
+ * Refuse Tailscale write key reuse by any saved provider connection of any organization, regardless
+ * of driver or scheme: the key is the whole hub's, so each organization's connections count.
+ */
 export function savedTailscaleTagCredentialConflict(
 	tagToken = process.env.ANCHARR_TAILSCALE_TAG_TOKEN,
 ): string | null {
 	if (!tagToken?.trim()) return null;
+	for (const id of organizationIds()) {
+		const conflict = runInOrganization(id, () => tagConflictHere(tagToken));
+		if (conflict) return conflict;
+	}
+	return null;
+}
+
+/** The same for the connections of the current organization. */
+function tagConflictHere(tagToken: string): string | null {
 	for (const row of db.select().from(providersTable).all()) {
 		const rawConfig = row.configJson.trim();
 		let parsedRaw: unknown;

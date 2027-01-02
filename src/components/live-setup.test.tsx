@@ -172,9 +172,10 @@ it("shows cold-offline setup states and keeps cached setup content", () => {
 			</QueryClientProvider>,
 		);
 	};
-	expect(model()).toContain("Could not be checked.");
-	expect(model()).not.toContain("Checking…");
+	expect(model()).toContain("You are offline. Reconnect to choose a model.");
+	expect(model()).not.toMatch(/Could not be checked|Checking…/);
 	expect(model(privateSettings)).toContain("Ollama · llama3.2");
+	expect(model()).not.toContain("You are offline");
 });
 
 it("reopens on the run the hub is holding, not on Start", () => {

@@ -27,7 +27,7 @@ it("discovers installed-version TanStack skills through the pinned Intent CLI", 
 	expect(catalog.skills).toContainEqual(
 		expect.objectContaining({
 			use: "@tanstack/ai#ai-core",
-			packageVersion: "1.15.0",
+			packageVersion: "1.17.0",
 		}),
 	);
 	expect(

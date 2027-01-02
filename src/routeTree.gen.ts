@@ -15,6 +15,7 @@ import { Route as McpRouteImport } from './routes/mcp'
 import { Route as HubIndexRouteImport } from './routes/_hub.index'
 import { Route as ApiActionsRouteImport } from './routes/api.actions'
 import { Route as ApiAgentKeysRouteImport } from './routes/api.agent-keys'
+import { Route as ApiDnsDriftRouteImport } from './routes/api.dns-drift'
 import { Route as ApiHealthRouteImport } from './routes/api.health'
 import { Route as ApiKbRouteImport } from './routes/api.kb'
 import { Route as ApiOrganizationRouteImport } from './routes/api.organization'
@@ -64,6 +65,11 @@ const ApiActionsRoute = ApiActionsRouteImport.update({
 const ApiAgentKeysRoute = ApiAgentKeysRouteImport.update({
   id: '/api/agent-keys',
   path: '/api/agent-keys',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDnsDriftRoute = ApiDnsDriftRouteImport.update({
+  id: '/api/dns-drift',
+  path: '/api/dns-drift',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiHealthRoute = ApiHealthRouteImport.update({
@@ -181,6 +187,7 @@ export interface FileRoutesByFullPath {
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
+  '/api/dns-drift': typeof ApiDnsDriftRoute
   '/api/health': typeof ApiHealthRoute
   '/api/kb': typeof ApiKbRoute
   '/api/organization': typeof ApiOrganizationRoute
@@ -208,6 +215,7 @@ export interface FileRoutesByTo {
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
+  '/api/dns-drift': typeof ApiDnsDriftRoute
   '/api/health': typeof ApiHealthRoute
   '/api/kb': typeof ApiKbRoute
   '/api/organization': typeof ApiOrganizationRoute
@@ -238,6 +246,7 @@ export interface FileRoutesById {
   '/mcp': typeof McpRoute
   '/api/actions': typeof ApiActionsRoute
   '/api/agent-keys': typeof ApiAgentKeysRoute
+  '/api/dns-drift': typeof ApiDnsDriftRoute
   '/api/health': typeof ApiHealthRoute
   '/api/kb': typeof ApiKbRoute
   '/api/organization': typeof ApiOrganizationRoute
@@ -269,6 +278,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
+    | '/api/dns-drift'
     | '/api/health'
     | '/api/kb'
     | '/api/organization'
@@ -296,6 +306,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
+    | '/api/dns-drift'
     | '/api/health'
     | '/api/kb'
     | '/api/organization'
@@ -325,6 +336,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/api/actions'
     | '/api/agent-keys'
+    | '/api/dns-drift'
     | '/api/health'
     | '/api/kb'
     | '/api/organization'
@@ -355,6 +367,7 @@ export interface RootRouteChildren {
   McpRoute: typeof McpRoute
   ApiActionsRoute: typeof ApiActionsRoute
   ApiAgentKeysRoute: typeof ApiAgentKeysRoute
+  ApiDnsDriftRoute: typeof ApiDnsDriftRoute
   ApiHealthRoute: typeof ApiHealthRoute
   ApiKbRoute: typeof ApiKbRoute
   ApiOrganizationRoute: typeof ApiOrganizationRoute
@@ -419,6 +432,13 @@ declare module '@tanstack/react-router' {
       path: '/api/agent-keys'
       fullPath: '/api/agent-keys'
       preLoaderRoute: typeof ApiAgentKeysRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/dns-drift': {
+      id: '/api/dns-drift'
+      path: '/api/dns-drift'
+      fullPath: '/api/dns-drift'
+      preLoaderRoute: typeof ApiDnsDriftRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/health': {
@@ -589,6 +609,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpRoute: McpRoute,
   ApiActionsRoute: ApiActionsRoute,
   ApiAgentKeysRoute: ApiAgentKeysRoute,
+  ApiDnsDriftRoute: ApiDnsDriftRoute,
   ApiHealthRoute: ApiHealthRoute,
   ApiKbRoute: ApiKbRoute,
   ApiOrganizationRoute: ApiOrganizationRoute,

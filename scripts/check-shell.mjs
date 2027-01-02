@@ -78,6 +78,7 @@ const answers = {
 				name: "Example server " + (index + 1),
 				role: "Server",
 				ip: "192.0.2." + (20 + index),
+				...(index === 2 && { aliasIps: ["198.51.100.42"] }),
 			})),
 			services: [{ id: "wiki", name: "Example wiki", category: "Tools", host: "server-1", ip: "192.0.2.20", port: 8080, url: "http://192.0.2.20:8080" }],
 		},
@@ -379,6 +380,8 @@ async function runPages(browser, engine, width, role) {
 			await page.keyboard.press("Alt+KeyK");
 			await page.getByRole("dialog").getByLabel("Search dashboard").fill("services");
 			record(tag + " search finds Apps by its old name", (await page.getByRole("dialog").getByRole("button", { name: /^Apps/ }).count()) > 0);
+			await page.getByRole("dialog").getByLabel("Search dashboard").fill("198.51.100.42");
+			record(tag + " search finds a device by its other address", (await page.getByRole("dialog").getByRole("button", { name: /^Example server 3/ }).count()) === 1);
 			await closeDialog(page);
 			await goTo(page, "devices", "Devices");
 			await page.evaluate(() => { location.hash = "devices/nas"; });

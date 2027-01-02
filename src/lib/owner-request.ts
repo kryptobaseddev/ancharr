@@ -25,6 +25,7 @@ type ApiPath =
 	| "/api/pins"
 	| `/api/pins?entity=${string}`
 	| "/api/providers"
+	| "/api/dns-drift"
 	| `/api/docker/logs?${string}`
 	| "/api/routines";
 

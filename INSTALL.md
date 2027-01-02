@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.37.1) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.38.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.37.1 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.38.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.37.1' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.38.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -140,6 +140,18 @@ Optional, on a Linux host or NAS. A container cannot see which hardware (MAC) ad
 In **Overview**, open **Local network**. Review and save your private DNS zone and, if available, the proxy’s private IPv4 address. This step records the network profile without contacting any provider. You can add the proxy address later.
 
 Pair supported read-only connections (DNS, reverse proxy, Docker, media, `*arr`, downloads, storage export, Home Assistant, or Tailscale) under **Connections** (on phone, **More → Connections**). For Home Assistant, choose **Group devices by room** only if the token belongs to an administrator there; without it, devices are listed without rooms. **Save what devices are doing** is off by default. People, device trackers and presence are never saved. Add a device or service from **Infrastructure → Devices** or **Services**, choose **Set up private route**, and review the DNS and HTTPS changes before approving. Existing conflicting records are preserved. See [private route requirements](README.md#create-a-private-route). Tailscale is optional and does not configure DNS or publish the hub.
+
+### Check dynamic DNS drift manually
+
+Under **Connections → Local network → Dynamic DNS drift**, an administrator can enter a public hostname, an observation source URL and the name of the updater already in use. The source must allow a credential-free GET and return JSON with this exact shape:
+
+```json
+{"address":"1.1.1.1","observedAt":"2026-01-01T00:00:00Z"}
+```
+
+`observedAt` is the source's UTC observation time. An observation older than 15 minutes, or more than 5 minutes in the future, is stale. Otherwise Ancharr compares an observed IPv4 address with the A answers, or an IPv6 address with the AAAA answers, and reports match or drift with the source and both timestamps. Observed and DNS addresses must be public; private, special-use or split-horizon answers produce no drift conclusion. An unavailable source or DNS answer also produces no drift conclusion.
+
+The check runs only when selected. URL credentials, query strings and fragments are rejected. Every observation-source DNS answer must be outside local, private, link-local and other blocked special-use ranges; direct Docker daemon ports 2375/2376 are also refused. Ancharr connects only to the validated address and refuses redirects. A device at home with a public IPv6 address counts as public, so name only a source you trust. The entries and result stay in browser memory; Ancharr does not save them to the KB or action journal, emit an event, schedule another check, or change DNS or the configured updater. Drift guidance names that updater so the owner can inspect it directly.
 
 Manage accounts and scoped MCP agent keys under **Avatar menu → Admin settings**, and configure optional local Ollama or BYOK cloud chat under **Hub AI** (built-in routines and quick actions run locally without an AI key). See [command line and supported systems](README.md#supported-systems-agent-tools-and-boundaries) for MCP CLI usage and boundaries.
 

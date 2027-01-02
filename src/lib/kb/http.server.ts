@@ -112,6 +112,16 @@ function strictNumber(raw: string | null): number {
 	return Number(raw);
 }
 
+const searchParameters = new Set([
+	"format",
+	"list",
+	"q",
+	"filter",
+	"sort",
+	"limit",
+	"offset",
+]);
+
 /** ?list=&q=&filter=field:op:value&sort=field:direction&limit=&offset= as the search action's input. */
 function searchInput(params: URLSearchParams) {
 	const list = params.get("list") ?? "inventory";
@@ -128,7 +138,14 @@ function searchInput(params: URLSearchParams) {
 		const [field, ...rest] = (params.get("sort") ?? "").split(":");
 		return rest.length > 0 ? { field, direction: rest.join(":") } : { field };
 	})();
+	// Only filter may repeat. The action refuses this field, as it does any it does not know.
+	const unknown = [...params.keys()].filter(
+		(name) =>
+			!searchParameters.has(name) ||
+			(name !== "filter" && params.getAll(name).length > 1),
+	);
 	return {
+		...(unknown.length > 0 && { unknown }),
 		list,
 		search: params.get("q") ?? "",
 		filters: params.getAll("filter").map((text) => {
