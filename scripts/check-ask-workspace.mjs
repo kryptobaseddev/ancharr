@@ -740,8 +740,16 @@ async function runAdmin(browser, width) {
 			const behind = page.locator(".hub-body").getByRole("button", { name: "Add device", exact: true }).first();
 			await behind.waitFor();
 			const focusable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
-			const stopCount = await drawer.locator(focusable).evaluateAll((nodes) =>
+			const countStops = () => drawer.locator(focusable).evaluateAll((nodes) =>
 				nodes.filter((node) => node.checkVisibility()).length);
+			// A row can still arrive after the network is quiet; count once the number stands still.
+			let stopCount = await countStops();
+			for (let same = 0, tries = 0; same < 5 && tries < 50; tries++) {
+				await sleep(100);
+				const next = await countStops();
+				same = next === stopCount ? same + 1 : 0;
+				stopCount = next;
+			}
 			const visited = [];
 			for (let stop = 0; stop < stopCount; stop++) {
 				await page.keyboard.press("Tab");

@@ -380,8 +380,6 @@ async function runPages(browser, engine, width, role) {
 			await page.keyboard.press("Alt+KeyK");
 			await page.getByRole("dialog").getByLabel("Search dashboard").fill("services");
 			record(tag + " search finds Apps by its old name", (await page.getByRole("dialog").getByRole("button", { name: /^Apps/ }).count()) > 0);
-			await page.getByRole("dialog").getByLabel("Search dashboard").fill("198.51.100.42");
-			record(tag + " search finds a device by its other address", (await page.getByRole("dialog").getByRole("button", { name: /^Example server 3/ }).count()) === 1);
 			await closeDialog(page);
 			await goTo(page, "devices", "Devices");
 			await page.evaluate(() => { location.hash = "devices/nas"; });
@@ -405,6 +403,10 @@ async function runPages(browser, engine, width, role) {
 			await page.getByRole("button", { name: "Add private address" }).click();
 			await page.getByRole("dialog").waitFor();
 			record(tag + " Add private address opens the route setup", /Private route setup/.test(await page.getByRole("dialog").innerText()));
+			await closeDialog(page);
+			await page.keyboard.press("Alt+KeyK");
+			await page.getByRole("dialog").getByLabel("Search dashboard").fill("198.51.100.42");
+			record(tag + " search finds a device by its other address", (await page.getByRole("dialog").getByRole("button", { name: /^Example server 3/ }).count()) === 1);
 			await closeDialog(page);
 		}
 

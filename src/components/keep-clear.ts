@@ -36,7 +36,9 @@ export function keepClear(target: Element, keyboard = false): void {
 			});
 			return;
 		}
-		for (const cover of covers) {
+		// The lowest first: clear of the tab bar, the control can end up behind the Ask button above it.
+		const edge = (cover: Element) => cover.getBoundingClientRect().top;
+		for (const cover of covers.sort((a, b) => edge(b) - edge(a))) {
 			const box = shown.getBoundingClientRect();
 			const over = cover.getBoundingClientRect();
 			if (

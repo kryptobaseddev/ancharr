@@ -54,6 +54,34 @@ it("scrolls a focused control out from behind the Ask button and the tab bar", (
 	expect(scrolledFor(rect(20, 790, 200, 834))).toEqual([46]);
 });
 
+it("does not leave a control behind the Ask button when it moves it clear of the tab bar", () => {
+	for (const covers of [
+		[tabs, ask],
+		[ask, tabs],
+	]) {
+		let top = 850;
+		vi.stubGlobal("window", {
+			innerHeight: 874,
+			scrollBy: (by: { top: number }) => {
+				top -= by.top;
+			},
+		});
+		const target = {
+			getBoundingClientRect: () =>
+				rect(31, top, 371, top + 44).getBoundingClientRect(),
+			matches: () => true,
+			closest: () => null,
+		} as unknown as Element;
+		vi.stubGlobal("requestAnimationFrame", (run: () => void) => run());
+		vi.stubGlobal("document", {
+			activeElement: target,
+			querySelectorAll: () => covers,
+		});
+		keepClear(target);
+		expect(top + 44).toBe(740 - 12);
+	}
+});
+
 it("scrolls a focused control out from behind the sample question", () => {
 	expect(
 		scrolledFor(rect(20, 730, 200, 774), { covers: [tabs, composer] }),
