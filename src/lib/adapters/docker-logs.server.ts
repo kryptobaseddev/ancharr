@@ -554,6 +554,7 @@ export async function readDockerContainerLogs(
 		process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim(),
 		process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim(),
 		process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim(),
+		process.env.ANCHARR_MASTER_KEY?.trim(),
 	].filter((value): value is string => Boolean(value));
 	const requestBytes = createProviderBytesRequest(origin, {
 		fetchImpl: saved.fetchImpl,

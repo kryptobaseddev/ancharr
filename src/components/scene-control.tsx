@@ -3,7 +3,9 @@ import { Check, CircleHelp, Lightbulb, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useOnlineStatus } from "#/lib/offline-status";
 import { sessionRequest } from "#/lib/owner-request";
+import { PinUnavailable } from "#/lib/pins/overview";
 import { OfflineReadOnlyNotice } from "./offline-notice";
+import type { PinProof } from "./pin-check";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
 
@@ -24,6 +26,8 @@ export interface SceneList {
 		kinds: string | null;
 		known: boolean;
 		reachable: boolean;
+		/** Turning it on also asks for a PIN. */
+		pin?: boolean;
 	}[];
 }
 
@@ -137,6 +141,9 @@ export function SceneControl({
 	const [done, setDone] = useState<SceneJob>();
 	const [working, setWorking] = useState(false);
 	const [notice, setNotice] = useState("");
+	const asking = useRef(false);
+	// The keypad is loaded with the first PIN, so that scenes never wait for it or fail with it.
+	const [keypad, setKeypad] = useState<typeof import("./pin-check")>();
 	const query = useQuery<{ list: SceneList; jobs: SceneJob[] }, unknown>({
 		queryKey: ["scene-control", userId ?? "current"],
 		enabled: online,
@@ -184,8 +191,44 @@ export function SceneControl({
 	}
 
 	async function confirm(job: SceneJob) {
+		const scene = query.data?.list.scenes.find(
+			({ providerId, sceneId }) =>
+				providerId === job.input.providerId && sceneId === job.input.sceneId,
+		);
+		let pin: PinProof | undefined;
+		if (scene?.pin) {
+			if (!online || working || asking.current) return;
+			// The button stays enabled under the keypad, so that the focus can go back to it.
+			asking.current = true;
+			setNotice("");
+			try {
+				const loaded = keypad ?? (await import("./pin-check"));
+				setKeypad(loaded);
+				const proof = await loaded.askForPin({
+					entityId: `scene:${scene.sceneId}`,
+					job: job.id,
+					planHash: job.planHash,
+					title: `Turn on ${scene.name}`,
+					subject: "Enter a PIN to turn on this scene once.",
+				});
+				// Closed without a PIN: the plan stays open and nothing was sent.
+				if (!proof) return;
+				pin = proof;
+			} catch (error) {
+				if (error instanceof Response && error.status === 401) onUnauthorized();
+				else
+					setNotice(
+						error instanceof PinUnavailable
+							? error.message
+							: "Could not ask for the PIN. Nothing was sent. Try again.",
+					);
+				return;
+			} finally {
+				asking.current = false;
+			}
+		}
 		const answer = await send<{ job: SceneJob }>(
-			{ approve: job.id, planHash: job.planHash },
+			{ approve: job.id, planHash: job.planHash, pin },
 			"Ancharr has no result for this scene. Its state below is what is recorded; it is not repeated.",
 		);
 		// Without an answer the journal knows whether anything was sent.
@@ -198,43 +241,46 @@ export function SceneControl({
 	}
 
 	return (
-		<SceneControlView
-			list={query.data?.list}
-			jobs={query.data?.jobs ?? []}
-			failed={query.isError}
-			busy={working || !online}
-			working={working}
-			notice={notice}
-			plan={plan}
-			done={done}
-			onAccess={(providerId, enabled) =>
-				void send(
-					{ sceneAccess: { providerId, enabled } },
-					"Could not change this. Check the connection first.",
-				)
-			}
-			onPropose={async (providerId, sceneId) => {
-				const answer = await send<{ job: SceneJob }>(
-					{ action: SCENE_ACTION, input: { providerId, sceneId } },
-					"Could not prepare this scene. Check the connection and try again.",
-				);
-				if (answer) setPlan(answer.job);
-			}}
-			onReview={setPlan}
-			onConfirm={(job) => void confirm(job)}
-			onDismiss={async (job) => {
-				const answer = await send(
-					{ reject: job.id, planHash: job.planHash },
-					"Could not dismiss this proposal.",
-				);
-				if (answer) setPlan(undefined);
-			}}
-			onClose={() => {
-				setPlan(undefined);
-				setDone(undefined);
-				setNotice("");
-			}}
-		/>
+		<>
+			{keypad && <keypad.PinHost />}
+			<SceneControlView
+				list={query.data?.list}
+				jobs={query.data?.jobs ?? []}
+				failed={query.isError}
+				busy={working || !online}
+				working={working}
+				notice={notice}
+				plan={plan}
+				done={done}
+				onAccess={(providerId, enabled) =>
+					void send(
+						{ sceneAccess: { providerId, enabled } },
+						"Could not change this. Check the connection first.",
+					)
+				}
+				onPropose={async (providerId, sceneId) => {
+					const answer = await send<{ job: SceneJob }>(
+						{ action: SCENE_ACTION, input: { providerId, sceneId } },
+						"Could not prepare this scene. Check the connection and try again.",
+					);
+					if (answer) setPlan(answer.job);
+				}}
+				onReview={setPlan}
+				onConfirm={(job) => void confirm(job)}
+				onDismiss={async (job) => {
+					const answer = await send(
+						{ reject: job.id, planHash: job.planHash },
+						"Could not dismiss this proposal.",
+					);
+					if (answer) setPlan(undefined);
+				}}
+				onClose={() => {
+					setPlan(undefined);
+					setDone(undefined);
+					setNotice("");
+				}}
+			/>
+		</>
 	);
 }
 
@@ -380,12 +426,19 @@ export function SceneControlView({
 					Ancharr checks the scene again, turns it on once and reads back what
 					Home Assistant reports. It cannot be undone from here.
 				</p>
+				{scene?.pin && (
+					<p className="hub-caption">It asks for a PIN before it turns on.</p>
+				)}
 				{problem}
 				<OfflineReadOnlyNotice message="Scenes cannot be turned on while offline." />
 				<Button
 					className="h-12 w-full"
 					disabled={busy || !ready}
-					onClick={() => onConfirm(plan)}
+					onClick={(event) => {
+						// Safari does not focus a clicked button, and the keypad gives the focus back.
+						event.currentTarget.focus();
+						onConfirm(plan);
+					}}
 				>
 					<Lightbulb aria-hidden />
 					{working ? "Waiting for Home Assistant…" : "Turn on scene"}
@@ -505,6 +558,7 @@ export function SceneControlView({
 															: scene.changes
 																? changesText(scene.changes)
 																: "Home Assistant does not say what it switches"}
+													{scene.pin && " · Asks for a PIN"}
 												</span>
 											</span>
 											<Button

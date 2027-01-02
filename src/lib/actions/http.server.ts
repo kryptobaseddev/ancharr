@@ -64,6 +64,12 @@ const command = z.union([
 			})
 			.optional(),
 		confirm: tailscaleTagConfirmSchema.optional(),
+		pin: z
+			.strictObject({
+				grant: z.string().min(1).max(128),
+				requestId: z.uuid(),
+			})
+			.optional(),
 	}),
 	z.strictObject({ reject: z.uuid(), planHash }),
 	// The answers to a form the assistant asked for, with the notes its conversation rested on.
@@ -319,6 +325,7 @@ async function respond(
 								session: viewer,
 								credential: data.credential,
 								confirm: data.confirm,
+								pin: data.pin,
 							},
 						),
 					}

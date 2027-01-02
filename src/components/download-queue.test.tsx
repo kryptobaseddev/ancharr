@@ -464,3 +464,103 @@ it.each([
 		expect(shown()).toHaveLength(count);
 	}
 });
+
+it.each([
+	["cards", 390],
+	["the table", 1280],
+])("resets a vanished state filter and stale search across queue transitions on %s", (_, width) => {
+	viewport(width);
+	const shown = (tree: ReactTestRenderer) =>
+		width < 1024 ? cardNames(tree) : tableNames(tree);
+	const makeProvider = (count: number, itemStatuses: string[]): Provider => ({
+		...sab(count),
+		reading: {
+			ok: true,
+			checkedAt: AT,
+			detail: `${count} items reported.`,
+			items: Array.from({ length: count }, (_, index) => ({
+				id: `sabnzbd:transfer:nzo-${index}`,
+				name: index === 1 ? "Concert.2030.FLAC" : `Episode.${index}.1080p`,
+				kind: "transfer" as const,
+				status: itemStatuses[index % itemStatuses.length],
+				detail: `${index + 1}.0 GB left`,
+				progress: 10 + index,
+			})),
+		},
+	});
+	const viewFor = (count: number, itemStatuses: string[]) => (
+		<DownloadsView
+			model={{
+				...model(count),
+				providers: [makeProvider(count, itemStatuses)],
+			}}
+			inspect={() => undefined}
+			onOpenRequests={() => undefined}
+			now={NOW}
+		/>
+	);
+	const tree = mount(viewFor(9, ["Downloading", "Paused", "Queued"]));
+	act(() =>
+		tree.root.findByProps({ "data-queue-state": "paused" }).props.onClick(),
+	);
+	expect(shown(tree)).toEqual([
+		"Concert.2030.FLAC",
+		"Episode.4.1080p",
+		"Episode.7.1080p",
+	]);
+
+	// Resuming the last paused transfer removes the Paused chip while keeping >8 rows:
+	// All immediately becomes active and rows + detail pane stay visible.
+	act(() => tree.update(viewFor(9, ["Downloading", "Queued"])));
+	expect(tree.root.findAllByProps({ "data-queue-state": "paused" })).toEqual(
+		[],
+	);
+	expect(
+		tree.root.findByProps({ "data-queue-state": "all" }).props["aria-pressed"],
+	).toBe(true);
+	expect(shown(tree)).toHaveLength(9);
+	expect(
+		tree.root.findAll((node) =>
+			String(node.props["aria-label"] ?? "").startsWith("Transfer details for"),
+		),
+	).toHaveLength(1);
+
+	// When paused transfers later reappear, the cleared state does not snap back to Paused.
+	act(() => tree.update(viewFor(9, ["Downloading", "Paused", "Queued"])));
+	expect(
+		tree.root.findByProps({ "data-queue-state": "all" }).props["aria-pressed"],
+	).toBe(true);
+	expect(
+		tree.root.findByProps({ "data-queue-state": "paused" }).props[
+			"aria-pressed"
+		],
+	).toBe(false);
+	expect(shown(tree)).toHaveLength(9);
+
+	// Apply both search and state, drop to <=8 rows (hiding controls), then rise back to >8:
+	// stale search and state do not silently re-apply.
+	act(() =>
+		tree.root.findByProps({ "data-queue-state": "paused" }).props.onClick(),
+	);
+	act(() =>
+		tree.root
+			.findByProps({ "data-queue-search": true })
+			.findByType("input")
+			.props.onChange({ target: { value: "concert" } }),
+	);
+	expect(shown(tree)).toEqual(["Concert.2030.FLAC"]);
+
+	act(() => tree.update(viewFor(7, ["Downloading", "Paused", "Queued"])));
+	expect(tree.root.findAllByProps({ "data-queue-search": true })).toEqual([]);
+	expect(shown(tree)).toHaveLength(7);
+
+	act(() => tree.update(viewFor(9, ["Downloading", "Paused", "Queued"])));
+	expect(
+		tree.root.findByProps({ "data-queue-search": true }).findByType("input")
+			.props.value,
+	).toBe("");
+	expect(
+		tree.root.findByProps({ "data-queue-state": "all" }).props["aria-pressed"],
+	).toBe(true);
+	expect(shown(tree)).toHaveLength(9);
+});

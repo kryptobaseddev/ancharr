@@ -466,10 +466,52 @@ it("adds a connection that needs no key only once the owner approves, and undo r
 	).toBe("pending");
 	expect(t.providers()).toEqual([]);
 	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", undefined);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", restartToken);
+	const tailscaleConflict = await t.approve(pendingDocker.id, {
+		credential: { token: `Bearer ${restartToken}==` },
+	});
+	expect(tailscaleConflict.status).toBe(409);
+	expect(JSON.stringify(tailscaleConflict.body)).toContain("must differ");
+	expect(JSON.stringify(tailscaleConflict.body)).not.toContain(restartToken);
+	expect(
+		t.db
+			.select()
+			.from(t.schema.jobs)
+			.all()
+			.find(({ id }) => id === pendingDocker.id)?.status,
+	).toBe("pending");
+	expect(t.providers()).toEqual([]);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", undefined);
 	const okDocker = await t.approve(pendingDocker.id, {
 		credential: { token: distinctToken },
 	});
 	expect(okDocker.body.job.status).toBe("succeeded");
+
+	// Tailscale write token is also refused when approving non-Docker HTTPS and Tailscale connections.
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", restartToken);
+	const pendingHttps = await t.ask("connection_save", {
+		driver: "adguard",
+		name: "HTTPS AdGuard",
+		baseUrl: "https://192.168.1.40:3000",
+		enterKey: true,
+	});
+	const httpsTsConflict = await t.approve(pendingHttps.id, {
+		credential: { identity: "admin", token: `Bearer ${restartToken}==` },
+	});
+	expect(httpsTsConflict.status).toBe(409);
+	expect(JSON.stringify(httpsTsConflict.body)).toContain("must differ");
+	expect(JSON.stringify(httpsTsConflict.body)).not.toContain(restartToken);
+	expect(
+		t.db
+			.select()
+			.from(t.schema.jobs)
+			.all()
+			.find(({ id }) => id === pendingHttps.id)?.status,
+	).toBe("pending");
+	expect(t.providers().some(({ name }) => name === "HTTPS AdGuard")).toBe(
+		false,
+	);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", undefined);
 });
 
 it("files what the assistant wants recorded as a plan, and records it only when the owner approves", async () => {

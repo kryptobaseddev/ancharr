@@ -699,6 +699,44 @@ describe("T011 upgrade-local.sh mock-Docker safety and rollback paths", () => {
 		}
 	});
 
+	it("archives PINs with their latest changes, and refuses a damaged PIN file", async () => {
+		for (const damaged of [false, true]) {
+			const { env, data } = await activeVolume();
+			const file = path.join(data, "pins.db");
+			const pins = damaged ? undefined : new Database(file);
+			if (damaged) writeFileSync(file, "Private fixture");
+			pins?.pragma("journal_mode=WAL");
+			pins?.pragma("wal_autocheckpoint=0");
+			pins?.exec("CREATE TABLE p (id INTEGER); INSERT INTO p VALUES (7)");
+			try {
+				const result = runUpgrade(env, { MOCK_DATA_DIR: data });
+				expect(result.status, result.stderr).toBe(damaged ? 1 : 0);
+				expect(result.stderr).not.toContain("Private fixture");
+				if (damaged) {
+					expect(result.stderr).toContain("failed verification");
+					expect(readFileSync(env.logFile, "utf8")).not.toContain("tar -czf");
+					continue;
+				}
+			} finally {
+				pins?.close();
+			}
+			const name = readdirSync(env.backupRoot).find(
+				(entry) => !entry.endsWith(".env"),
+			);
+			const restored = path.join(env.dir, "restored-pins");
+			mkdirSync(restored);
+			const tar = path.join(env.backupRoot, name ?? "", "data.tar.gz");
+			expect(
+				spawnSync("tar", ["-xzf", tar, "-C", restored, "./pins.db"]).status,
+			).toBe(0);
+			const copy = new Database(path.join(restored, "pins.db"), {
+				fileMustExist: true,
+			});
+			expect(copy.prepare("SELECT id FROM p").all()).toEqual([{ id: 7 }]);
+			copy.close();
+		}
+	});
+
 	it("leaves a fresh volume empty and refuses an orphaned primary sidecar", () => {
 		for (const orphan of [false, true]) {
 			const env = createMockEnv({ hasContainer: false });

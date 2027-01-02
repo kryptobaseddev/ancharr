@@ -12,17 +12,17 @@ Install the published Linux AMD64 or ARM64 image from GitHub Container Registry 
 
 ## Install from GHCR
 
-On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.36.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
+On the Docker host, download the [release source](https://github.com/kryptobaseddev/ancharr/releases/tag/v0.37.0) and extract it, or run the following in a new directory's parent. Keep the checkout for Compose and recovery.
 
 ```sh
-git clone --branch v0.36.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
+git clone --branch v0.37.0 --depth 1 https://github.com/kryptobaseddev/ancharr.git
 cd ancharr
 ```
 
 From the release root, create a private Compose file of settings and start the prebuilt image. The first command refuses to overwrite an existing `.env`. For a custom installation, set the image and any port, origin or volume overrides in that file before startup. Unset conflicting shell overrides first.
 
 ```sh
-(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.36.0' > .env) &&
+(umask 077 && set -C && printf '%s\n' 'ANCHARR_IMAGE=ghcr.io/kryptobaseddev/ancharr:v0.37.0' > .env) &&
   docker compose up -d --no-build --pull always
 ```
 
@@ -160,6 +160,7 @@ Version 0.4.0 moves all your knowledge into one new knowledge base. This happens
 - **Update this checkout first.** Run the upgrade script that comes with 0.4.0. The one from 0.3 does not notice when your knowledge could not be imported, and cannot say why.
 - **Your way back.** The upgrade script leaves your old volumes as they are and also saves a backup archive of them. Keep both. Its `rollback` command starts 0.3 again on the old volumes. Ancharr itself has no way back.
 - **Restore both databases together.** From 0.4.0 on, `ancharr.db` and `akb-primary.db` belong together. Always restore them from the same backup. If only the knowledge base is older, Ancharr opens it and tells administrators from when on changes are missing. If the two went separate ways, Ancharr refuses the knowledge base and changes nothing.
+- **Keep `pins.db` with them.** Home PINs, their waiting times and the list of scenes that ask for one are in `pins.db` in the same folder. The upgrade script checks and saves it. Without this file the PINs are gone and scenes no longer ask for one.
 - **Free disk space.** The import first saves a copy of your current database in a new, dated folder under `knowledge-backups` in the data folder, checks that the copy holds every record, and only then imports. It needs free space of about three times the size of `ancharr.db` and its `-wal` file together, plus 8 MiB. The upgrade script also needs room for the backup archive and for a second set of volumes. Ancharr never replaces or removes the copy that the import made.
 - **If the import cannot finish,** nothing is changed. The upgrade script notices it, says why and what to do, and starts your previous version again on the old volumes. For example, it names the file in `/kb` that could not be read. Correct such a file before anything else, because version 0.3 may not start with it either. If the script gives no reason, check free space and the files in `/kb` before you try again. If you upgraded without the script, 0.4.0 keeps running: Ancharr shows *Knowledge is not available* and **Try again**, and connections, routines and settings still work. Only administrators see the reason and can try again; members read that an administrator has to look at it. The reasons are: not enough free disk space; knowledge files that cannot be read; a database and knowledge base that come from different backups; a knowledge base file that this database has never used; a knowledge base made by another version that needs a conversion; another Ancharr opening the same data folder; or an import that could not be verified.
 - **Notices after the import** appear to administrators on the Knowledge page until they dismiss them, and the most important one also shows as a line on the briefing. Dismissing one keeps its records and the backup. The cards about imported records and records left out name the backup folder, for example *The full backup is in your data folder under `knowledge-backups/…`*.

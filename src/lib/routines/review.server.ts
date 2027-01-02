@@ -46,6 +46,7 @@ export async function currentReview(
 	);
 	const waiting = pendingApprovals(now);
 	const resolved = listFindings({ status: "resolved", limit: 20 });
+	const history = listCheckups();
 	const approvals =
 		reader === "admin"
 			? waiting
@@ -67,6 +68,7 @@ export async function currentReview(
 		otherApprovals: waiting.length - approvals.length,
 		questions: openQuestions(),
 		setupQuestions: openSetupQuestions(),
-		checkups: listCheckups(),
+		checkups: history.checkups,
+		checkupsCursor: history.nextCursor,
 	});
 }

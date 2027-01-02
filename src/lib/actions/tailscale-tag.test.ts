@@ -120,6 +120,7 @@ async function setup(options: { flag?: string | null; role?: string } = {}) {
 	vi.stubEnv("ANCHARR_KB_DIR", dir);
 	vi.stubEnv("ANCHARR_MASTER_KEY", "0123456789abcdef".repeat(4));
 	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TAG_TOKEN);
+	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", undefined);
 	if (options.flag !== null)
 		vi.stubEnv("ANCHARR_TAILSCALE_TAGGING", options.flag ?? "true");
 	writeFileSync(
@@ -358,10 +359,229 @@ it("keeps tagging unavailable without a dedicated write token", async () => {
 	expect(t.state.calls).toEqual([]);
 });
 
+it("restricts the host write token and every tag write path to the home organization", async () => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	const stored = t.jobs().find((candidate) => candidate.id === job.id);
+	if (!stored) throw new Error("Missing synthetic proposal");
+	t.state.calls.length = 0;
+	const { runInOrganization } = await import("#/db");
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const {
+		approveTailscaleTag,
+		previewTailscaleTag,
+		proposeTailscaleTag,
+		tailscaleTaggingAvailable,
+		tailscaleTaggingEnabled,
+	} = await import("./tailscale-tag.server");
+
+	await runInOrganization("cabin", () =>
+		runAsSignedInUser({ user: { id: "u-admin" } }, async () => {
+			expect(tailscaleTaggingEnabled()).toBe(false);
+			expect(tailscaleTaggingAvailable()).toBe(false);
+			await expect(
+				previewTailscaleTag(t.pick, { tailscaleFetch: t.tailscaleFetch }),
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				proposeTailscaleTag({ ...t.pick, revision: "0".repeat(64) }, "ui", {
+					tailscaleFetch: t.tailscaleFetch,
+				}),
+			).rejects.toMatchObject({ status: 404 });
+			await expect(
+				approveTailscaleTag(
+					job.id,
+					job.planHash,
+					{ inputJson: stored.inputJson, status: "pending" },
+					{ tailscaleFetch: t.tailscaleFetch },
+				),
+			).rejects.toMatchObject({ status: 404 });
+		}),
+	);
+	expect(t.state.calls).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
+it("fails closed while certificate checks are turned off", async () => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+	t.state.calls.length = 0;
+
+	const listed = await (await t.call()).json();
+	expect(listed.tailscaleTagging).toEqual({ available: false });
+	expect(listed.actions.map((a: { name: string }) => a.name)).not.toContain(
+		"tag_tailscale_nas",
+	);
+	expect((await t.call({ tailscaleTagPreview: t.pick })).status).toBe(404);
+	expect(
+		(await t.call({ approve: job.id, planHash: job.planHash })).status,
+	).toBe(404);
+	expect(t.state.calls).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
 it("refuses a tagging token that reuses the saved read token", async () => {
 	const t = await setup();
 	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TOKEN);
 	expect((await t.call({ tailscaleTagPreview: t.pick })).status).toBe(409);
+});
+
+it.each([
+	"docker",
+	"adguard",
+] as const)("refuses a tagging token saved for a plaintext %s provider", async (driver) => {
+	const t = await setup();
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	db.insert(providers)
+		.values({
+			id: "plaintext-1",
+			kind: "infra",
+			driver,
+			name: "Plaintext provider",
+			baseUrl: "http://192.168.1.40:3000",
+			configJson: JSON.stringify({
+				credentialsEnc: sealSecret(
+					JSON.stringify({ token: TAG_TOKEN }),
+					"provider:plaintext-1",
+				),
+			}),
+		})
+		.run();
+
+	expect((await t.call({ tailscaleTagPreview: t.pick })).status).toBe(409);
+	expect(t.state.calls).toEqual([]);
+});
+
+it.each([
+	"token",
+	"identity",
+] as const)("refuses a tagging token saved on an HTTPS non-Docker provider %s before fetching Tailscale", async (field) => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	t.state.calls.length = 0;
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	db.insert(providers)
+		.values({
+			id: "https-adguard-1",
+			kind: "infra",
+			driver: "adguard",
+			name: "HTTPS AdGuard",
+			baseUrl: "https://192.168.1.40:3000",
+			configJson: JSON.stringify({
+				credentialsEnc: sealSecret(
+					JSON.stringify({
+						token:
+							field === "token" ? `Bearer ${TAG_TOKEN}==` : "distinct-password",
+						identity: field === "identity" ? TAG_TOKEN : "admin",
+					}),
+					"provider:https-adguard-1",
+				),
+			}),
+		})
+		.run();
+
+	const previewRes = await t.call({ tailscaleTagPreview: t.pick });
+	expect(previewRes.status).toBe(409);
+	expect(await previewRes.text()).not.toContain(TAG_TOKEN);
+	const approveRes = await t.call({ approve: job.id, planHash: job.planHash });
+	expect(approveRes.status).toBe(409);
+	expect(await approveRes.text()).not.toContain(TAG_TOKEN);
+	expect(t.state.calls).toEqual([]);
+	expect(t.posts()).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
+it("refuses a tagging token saved on another Tailscale provider distinct from the one being read", async () => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	t.state.calls.length = 0;
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	const { sealSecret } = await import("#/lib/secrets.server");
+	db.insert(providers)
+		.values({
+			id: "ts-other",
+			kind: "vpn",
+			driver: "tailscale",
+			name: "Other Tailnet",
+			baseUrl: "https://api.tailscale.com",
+			configJson: JSON.stringify({
+				credentialsEnc: sealSecret(
+					JSON.stringify({ token: TAG_TOKEN }),
+					"provider:ts-other",
+				),
+			}),
+		})
+		.run();
+
+	const previewRes = await t.call({ tailscaleTagPreview: t.pick });
+	expect(previewRes.status).toBe(409);
+	expect(await previewRes.text()).not.toContain(TAG_TOKEN);
+	const approveRes = await t.call({ approve: job.id, planHash: job.planHash });
+	expect(approveRes.status).toBe(409);
+	expect(await approveRes.text()).not.toContain(TAG_TOKEN);
+	expect(t.state.calls).toEqual([]);
+	expect(t.posts()).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
+it.each([
+	"corrupt-envelope",
+	"malformed-config",
+] as const)("refuses tagging with the safe unavailable error and no fetch when another saved provider has unreadable credentials (%s)", async (mode) => {
+	const t = await setup();
+	const { job } = await (await t.propose()).json();
+	t.state.calls.length = 0;
+	const { db } = await import("#/db");
+	const { providers } = await import("#/db/schema");
+	db.insert(providers)
+		.values({
+			id: "broken-https-1",
+			kind: "infra",
+			driver: "adguard",
+			name: "Broken HTTPS AdGuard",
+			baseUrl: "https://192.168.1.41:3000",
+			configJson:
+				mode === "corrupt-envelope"
+					? JSON.stringify({ credentialsEnc: "not-valid-ciphertext" })
+					: "{broken-json",
+		})
+		.run();
+
+	const previewRes = await t.call({ tailscaleTagPreview: t.pick });
+	expect(previewRes.status).toBe(409);
+	const previewText = await previewRes.text();
+	expect(JSON.parse(previewText)).toEqual({
+		error: "Saved connection credentials are unavailable",
+	});
+	expect(previewText).not.toContain(TAG_TOKEN);
+	expect(previewText).not.toContain("not-valid-ciphertext");
+
+	const approveRes = await t.call({ approve: job.id, planHash: job.planHash });
+	expect(approveRes.status).toBe(409);
+	const approveText = await approveRes.text();
+	expect(JSON.parse(approveText)).toEqual({
+		error: "Saved connection credentials are unavailable",
+	});
+	expect(t.state.calls).toEqual([]);
+	expect(t.posts()).toEqual([]);
+	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
+it.each([
+	"ANCHARR_DOCKER_RESTART_TOKEN",
+	"ANCHARR_CADDY_ROUTE_TOKEN",
+] as const)("refuses reuse with %s before reading Tailscale", async (name) => {
+	const t = await setup();
+	vi.stubEnv(name, TAG_TOKEN);
+	const response = await t.call({ tailscaleTagPreview: t.pick });
+	expect(response.status).toBe(409);
+	expect(await response.text()).not.toContain(TAG_TOKEN);
+	expect(t.state.calls).toEqual([]);
 });
 
 it("does not tag after the admin role is removed during the final read", async () => {
@@ -381,6 +601,34 @@ it("does not tag after the admin role is removed during the final read", async (
 	expect((await approval).status).toBe(403);
 	expect(t.posts()).toEqual([]);
 	expect(t.jobs()[0]?.status).toBe("pending");
+});
+
+it("does not issue a proposal after the admin role is removed during its preview read", async () => {
+	const t = await setup();
+	const { preview } = await t.preview();
+	t.state.calls.length = 0;
+	let releaseRead: (() => void) | undefined;
+	t.state.getGate = new Promise<void>((resolve) => {
+		releaseRead = resolve;
+	});
+	const proposal = t.call({
+		action: "tag_tailscale_nas",
+		input: {
+			...preview.input,
+			revision: preview.revision,
+			acknowledgeOwnership: true,
+			confirmName: preview.confirmName,
+		},
+	});
+	await vi.waitFor(() => {
+		expect(t.state.calls.some((call) => call.method === "GET")).toBe(true);
+	});
+	t.sqlite.exec(`UPDATE "user" SET role='user' WHERE id='u-admin'`);
+	releaseRead?.();
+
+	expect((await proposal).status).toBe(403);
+	expect(t.jobs()).toEqual([]);
+	expect(t.posts()).toEqual([]);
 });
 
 it("is hidden and refused when the server flag is off", async () => {
@@ -426,12 +674,15 @@ it("lets the assistant propose a tag that only the owner's typed name can approv
 	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
 	const { preview } = await t.preview();
 	const asAssistant = (extra: object = {}) =>
-		runAsSignedInUser({ user: { id: "u-admin" } }, () =>
-			proposeTailscaleTag(
-				{ ...t.pick, revision: preview.revision, ...extra },
-				"hub-ai",
-				{ tailscaleFetch: t.tailscaleFetch },
-			),
+		runAsSignedInUser(
+			{ user: { id: "u-admin" } },
+			() =>
+				proposeTailscaleTag(
+					{ ...t.pick, revision: preview.revision, ...extra },
+					"hub-ai",
+					{ tailscaleFetch: t.tailscaleFetch },
+				),
+			async () => true,
 		);
 	// The model cannot supply the owner's confirmation.
 	await expect(
@@ -657,6 +908,31 @@ it("needs a recorded NAS host and a node from the saved connection's latest chec
 	expect(t.posts()).toEqual([]);
 });
 
+it.each([
+	["Synology", 200],
+	["UGREEN", 200],
+	["DSM", 200],
+	["Non-Synology NAS", 200],
+	["Storage network", 409],
+	["Not a Synology NAS", 409],
+	["Not an Unraid NAS", 409],
+	["Homebridge on NAS", 409],
+	["Server", 409],
+	["Computer", 409],
+	["Unknown device", 409],
+])("decides from the recorded role whether %s may be tagged: %i", async (role, status) => {
+	const t = await setup({ role });
+	const response = await t.call({ tailscaleTagPreview: t.pick });
+	expect(response.status).toBe(status);
+	if (status === 409) {
+		expect(await response.json()).toMatchObject({
+			error: "Host is not recorded as a NAS",
+		});
+		expect(t.state.calls).toEqual([]);
+	}
+	expect(t.posts()).toEqual([]);
+});
+
 it("goes stale on changed device, credentials or a different approving admin", async () => {
 	const t = await setup();
 	const { preview } = await t.preview();
@@ -699,18 +975,36 @@ it("goes stale on changed device, credentials or a different approving admin", a
 	expect(t.posts()).toEqual([]);
 });
 
-it("rejects replayed, expired and mismatched approvals", async () => {
+it("rejects mismatched, decided and expired approvals before any provider read", async () => {
 	const t = await setup();
 	const { job } = await (await t.propose()).json();
+	const stored = t.jobs().find((candidate) => candidate.id === job.id);
+	if (!stored) throw new Error("Missing synthetic proposal");
+	t.state.calls.length = 0;
 	expect(
 		(await t.call({ approve: job.id, planHash: "f".repeat(64) })).status,
 	).toBe(409);
+	expect(t.state.calls).toEqual([]);
 	t.sqlite.exec(`UPDATE jobs SET expires_at = 0 WHERE id = '${job.id}'`);
 	expect(
 		(await t.call({ approve: job.id, planHash: job.planHash })).status,
 	).toBe(409);
 	expect(t.jobs()[0].status).toBe("expired");
-	expect(t.posts()).toEqual([]);
+	expect(t.state.calls).toEqual([]);
+	// Even with a stale pending snapshot passed directly, a decided approval reads nothing.
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const { approveTailscaleTag } = await import("./tailscale-tag.server");
+	await expect(
+		runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			approveTailscaleTag(
+				job.id,
+				job.planHash,
+				{ inputJson: stored.inputJson, status: "pending" },
+				{ tailscaleFetch: t.tailscaleFetch },
+			),
+		),
+	).rejects.toMatchObject({ status: 409 });
+	expect(t.state.calls).toEqual([]);
 });
 
 it("serializes two admins' proposals for the same node to a single write", async () => {
@@ -750,6 +1044,7 @@ it("reports a refused write as failed and never retries", async () => {
 it("reports unknown outcomes as unverified with manual guidance", async () => {
 	for (const mode of [
 		"throw",
+		"408",
 		"500",
 		"readback-fails",
 		"accepted-not-tagged",
@@ -759,7 +1054,7 @@ it("reports unknown outcomes as unverified with manual guidance", async () => {
 		const t = await setup();
 		const { job } = await (await t.propose()).json();
 		if (mode === "throw") t.state.postThrows = true;
-		if (mode === "500") t.state.postStatus = 500;
+		if (mode === "408" || mode === "500") t.state.postStatus = Number(mode);
 		if (mode === "accepted-not-tagged") t.state.applyOnPost = false;
 		if (mode === "extra-tag")
 			t.state.afterPost = { tags: ["tag:nas", "tag:other"] };

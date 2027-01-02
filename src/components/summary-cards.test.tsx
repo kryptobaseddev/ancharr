@@ -501,6 +501,57 @@ it("sums up the NAS from its record and its connections", () => {
 	);
 });
 
+it("sums up a device whose role says storage before anything reports it", () => {
+	const summary = (role: string) =>
+		words(
+			<NasSummary
+				model={model([])}
+				inventory={{ hosts: [hosts[0], { ...hosts[1], role }], services }}
+				select={vi.fn()}
+				now={now}
+			/>,
+		);
+	for (const role of ["Storage", "UGREEN", "Synology", "DSM", "nas"])
+		expect([role, summary(role)]).toEqual([
+			role,
+			expect.stringMatching(
+				/^Media NAS details.*No connection reports this device yet\.$/,
+			),
+		]);
+	for (const role of [
+		"Synology router",
+		"Storage network",
+		"Not an Unraid NAS",
+		"Homebridge on NAS",
+		"Server",
+		"Computer",
+		"Unknown device",
+	])
+		expect([role, summary(role)]).toEqual([role, ""]);
+});
+
+it("never sums up NAS readings for a role that denies being a NAS", () => {
+	const nas = connection("synology", "Storage", "192.168.1.42", []);
+	const summary = (role: string, rest = {}) =>
+		words(
+			<NasSummary
+				model={model([nas])}
+				inventory={{ hosts: [{ ...hosts[1], role, ...rest }], services }}
+				select={vi.fn()}
+				now={now}
+			/>,
+		);
+	expect(summary("nas")).toContain("Storage check");
+	for (const role of ["NAS network", "Not a Synology NAS"]) {
+		expect(summary(role)).toBe("");
+		const recorded = summary(role, {
+			volumes: [{ name: "Volume 1", status: "healthy" }],
+		});
+		expect(recorded).toContain("Media NAS details");
+		expect(recorded).not.toContain("Storage check");
+	}
+});
+
 it("opens the connection, the network and the containers its rows are about", () => {
 	const names = [
 		connection("technitium", "Names", "192.168.1.2"),

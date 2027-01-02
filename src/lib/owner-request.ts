@@ -11,6 +11,7 @@ import { ANSWERED_ORGANIZATION_HEADER } from "#/lib/organization-access";
 
 type ApiPath =
 	| `/api/routines?checkup=${string}`
+	| `/api/routines?checkupCursor=${string}`
 	| "/api/setup?wizard"
 	| "/api/setup?proxy"
 	| "/api/agent-keys"
@@ -21,6 +22,8 @@ type ApiPath =
 	| "/api/ai/settings?models"
 	| `/api/ai/settings?agent${string}`
 	| "/api/actions"
+	| "/api/pins"
+	| `/api/pins?entity=${string}`
 	| "/api/providers"
 	| `/api/docker/logs?${string}`
 	| "/api/routines";

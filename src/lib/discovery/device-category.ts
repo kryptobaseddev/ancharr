@@ -1,10 +1,9 @@
-import { isBridgeRole } from "#/lib/match-providers";
-import { isStorageRole } from "#/lib/routines/catalog";
+import { isBridgeRole, isNasRole } from "#/lib/match-providers";
 
 /** A display category for saved roles and unconfirmed scan labels. */
 export function deviceCategory(role: string) {
 	if (isBridgeRole(role)) return "Smart-home bridge";
-	if (isStorageRole(role)) return "Storage appliance";
+	if (isNasRole(role)) return "Storage appliance";
 	if (
 		/\b(network appliance|router|switch|firewall|access point|gateway|dns|proxy)\b/i.test(
 			role,

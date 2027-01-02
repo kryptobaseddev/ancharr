@@ -313,15 +313,20 @@ function loadCaddy(id: string) {
 			409,
 			"ANCHARR_CADDY_ROUTE_TOKEN must differ from every key saved for a Docker or plain HTTP connection",
 		);
-	const restartToken = process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim();
-	if (
-		dockerRestartTokenConflict(token, restartToken) ||
-		dockerRestartTokenConflict(restartToken, token)
-	)
-		throw new ActionFailure(
-			409,
-			"ANCHARR_CADDY_ROUTE_TOKEN must differ from ANCHARR_DOCKER_RESTART_TOKEN",
-		);
+	for (const [name, other] of [
+		["ANCHARR_DOCKER_RESTART_TOKEN", process.env.ANCHARR_DOCKER_RESTART_TOKEN],
+		["ANCHARR_TAILSCALE_TAG_TOKEN", process.env.ANCHARR_TAILSCALE_TAG_TOKEN],
+	] as const) {
+		const otherToken = other?.trim();
+		if (
+			dockerRestartTokenConflict(token, otherToken) ||
+			dockerRestartTokenConflict(otherToken, token)
+		)
+			throw new ActionFailure(
+				409,
+				`ANCHARR_CADDY_ROUTE_TOKEN must differ from ${name}`,
+			);
+	}
 	return {
 		id: row.id,
 		driver: "caddy" as const,

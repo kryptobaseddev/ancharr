@@ -1,4 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	actionCatalogQueryKey,
@@ -11,10 +12,17 @@ import {
 import { sessionRequest } from "#/lib/owner-request";
 import { providersQueryKey } from "./connections";
 import { removeWorkspaceQueries } from "./hub";
-import { requestRoutines, routinesQueryKey } from "./routines";
+import { requestRoutines, routinesQueryKey, useRoutines } from "./routines";
 import { tailscaleTaggingCapabilityQueryKey } from "./tailscale-tagging";
 
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const mounted: ReactTestRenderer[] = [];
+
 afterEach(() => {
+	for (const tree of mounted.splice(0))
+		act(() => {
+			tree.unmount();
+		});
 	vi.unstubAllGlobals();
 });
 
@@ -24,6 +32,59 @@ function deferred<T>() {
 		resolve = resolvePromise;
 	});
 	return { promise, resolve };
+}
+
+const checkupTimes: Record<string, string> = {
+	x: "2026-12-30T12:05:00.000Z",
+	a: "2026-12-30T12:04:00.000Z",
+	b: "2026-12-30T12:03:00.000Z",
+	c: "2026-12-30T12:02:00.000Z",
+	d: "2026-12-30T12:01:00.000Z",
+};
+const checkupPage = (ids: string[], cursor: string | null) => ({
+	review: {
+		checkups: ids.map((id) => ({
+			id,
+			startedAt: checkupTimes[id],
+			status: "clear",
+			headline: id,
+		})),
+		checkupsCursor: cursor,
+	},
+});
+const json = (value: unknown) =>
+	new Response(JSON.stringify(value), {
+		status: 200,
+		headers: { "Content-Type": "application/json" },
+	});
+const checkupIds = (model: ReturnType<typeof useRoutines>) =>
+	model.data?.review?.checkups.map(({ id }) => id);
+
+function mountRoutines(client: QueryClient) {
+	let model: ReturnType<typeof useRoutines> | undefined;
+	function Harness() {
+		model = useRoutines({
+			userId: "u-admin",
+			sample: false,
+			archive: { version: 1, inventory: {}, facts: [] },
+			onUnauthorized: vi.fn(),
+		});
+		return null;
+	}
+	let tree: ReactTestRenderer | undefined;
+	act(() => {
+		tree = create(
+			<QueryClientProvider client={client}>
+				<Harness />
+			</QueryClientProvider>,
+		);
+	});
+	if (!tree) throw new Error("The routines hook did not mount");
+	mounted.push(tree);
+	return () => {
+		if (!model) throw new Error("The routines model is missing");
+		return model;
+	};
 }
 
 it("removes only the outgoing account's settled private queries", async () => {
@@ -171,4 +232,126 @@ it.each([
 		owner: "new-user",
 	});
 	expect(unauthorized).not.toHaveBeenCalled();
+});
+
+it("keeps loaded older checkups and their final cursor across a later refetch", async () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi
+			.fn()
+			.mockResolvedValueOnce(json(checkupPage(["a", "b"], "after-b")))
+			.mockResolvedValueOnce(
+				json({
+					checkups: checkupPage(["c", "d"], null).review.checkups,
+					nextCursor: null,
+				}),
+			)
+			.mockResolvedValueOnce(json(checkupPage(["a", "b"], "after-b"))),
+	);
+	const current = mountRoutines(client);
+	await act(async () => {
+		await vi.waitFor(() => expect(checkupIds(current())).toEqual(["a", "b"]));
+		await current().loadMoreCheckups();
+	});
+	expect(checkupIds(current())).toEqual(["a", "b", "c", "d"]);
+	expect(current().data?.review?.checkupsCursor).toBeNull();
+
+	await act(async () => {
+		await client.refetchQueries({
+			queryKey: routinesQueryKey("u-admin"),
+			exact: true,
+		});
+	});
+	expect(checkupIds(current())).toEqual(["a", "b", "c", "d"]);
+	expect(current().data?.review?.checkupsCursor).toBeNull();
+});
+
+it("merges a refetch and an in-flight older page without dropping or skipping rows", async () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	const older = deferred<Response>();
+	const fetchMock = vi
+		.fn()
+		.mockResolvedValueOnce(json(checkupPage(["a", "b"], "after-b")))
+		.mockImplementationOnce(() => older.promise)
+		.mockResolvedValueOnce(json(checkupPage(["x", "a"], "after-a")));
+	vi.stubGlobal("fetch", fetchMock);
+	const current = mountRoutines(client);
+	await act(async () => {
+		await vi.waitFor(() => expect(checkupIds(current())).toEqual(["a", "b"]));
+	});
+	let loading!: Promise<void>;
+	await act(async () => {
+		loading = current().loadMoreCheckups();
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+	});
+
+	await act(async () => {
+		await client.refetchQueries({
+			queryKey: routinesQueryKey("u-admin"),
+			exact: true,
+		});
+		await vi.waitFor(() =>
+			expect(checkupIds(current())).toEqual(["x", "a", "b"]),
+		);
+	});
+	expect(current().data?.review?.checkupsCursor).toBe("after-b");
+
+	older.resolve(
+		json({
+			checkups: checkupPage(["c", "d"], "after-d").review.checkups,
+			nextCursor: "after-d",
+		}),
+	);
+	await act(async () => {
+		await loading;
+	});
+	expect(checkupIds(current())).toEqual(["x", "a", "b", "c", "d"]);
+	expect(current().data?.review?.checkupsCursor).toBe("after-d");
+});
+
+it("keeps exhausted history when a refetch returns the same 20-row unreadable head", async () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	const unreadableHead = checkupPage([], "after-20-unreadable");
+	const fetchMock = vi
+		.fn()
+		.mockResolvedValueOnce(json(unreadableHead))
+		.mockResolvedValueOnce(
+			json({
+				checkups: checkupPage(["a", "b"], null).review.checkups,
+				nextCursor: null,
+			}),
+		)
+		.mockResolvedValueOnce(json(unreadableHead));
+	vi.stubGlobal("fetch", fetchMock);
+	const current = mountRoutines(client);
+	await act(async () => {
+		await vi.waitFor(() =>
+			expect(current().data?.review?.checkupsCursor).toBe(
+				"after-20-unreadable",
+			),
+		);
+		await current().loadMoreCheckups();
+	});
+	expect(checkupIds(current())).toEqual(["a", "b"]);
+	expect(current().data?.review?.checkupsCursor).toBeNull();
+
+	await act(async () => {
+		await client.refetchQueries({
+			queryKey: routinesQueryKey("u-admin"),
+			exact: true,
+		});
+	});
+	expect(checkupIds(current())).toEqual(["a", "b"]);
+	expect(current().data?.review?.checkupsCursor).toBeNull();
+	await act(async () => {
+		await current().loadMoreCheckups();
+	});
+	expect(fetchMock).toHaveBeenCalledTimes(3);
 });

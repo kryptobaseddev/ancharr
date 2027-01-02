@@ -172,16 +172,21 @@ function restartConfig(required = false): RestartConfig | null {
 			500,
 			"ANCHARR_DOCKER_RESTART_TOKEN must be a bearer token of at least 32 characters",
 		);
-	const caddyToken = process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim();
-	if (
-		caddyToken &&
-		(dockerRestartTokenConflict(caddyToken, token) ||
-			dockerRestartTokenConflict(token, caddyToken))
-	)
-		throw new ActionFailure(
-			409,
-			"ANCHARR_DOCKER_RESTART_TOKEN must differ from ANCHARR_CADDY_ROUTE_TOKEN",
-		);
+	for (const [name, other] of [
+		["ANCHARR_CADDY_ROUTE_TOKEN", process.env.ANCHARR_CADDY_ROUTE_TOKEN],
+		["ANCHARR_TAILSCALE_TAG_TOKEN", process.env.ANCHARR_TAILSCALE_TAG_TOKEN],
+	] as const) {
+		const otherToken = other?.trim();
+		if (
+			otherToken &&
+			(dockerRestartTokenConflict(otherToken, token) ||
+				dockerRestartTokenConflict(token, otherToken))
+		)
+			throw new ActionFailure(
+				409,
+				`ANCHARR_DOCKER_RESTART_TOKEN must differ from ${name}`,
+			);
+	}
 	const savedConflict = savedDockerRestartCredentialConflict(token);
 	if (savedConflict) throw new ActionFailure(409, savedConflict);
 	const ancharrId = configuredId(

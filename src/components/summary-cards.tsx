@@ -1,5 +1,10 @@
 import { type Provider, scheduleLabels } from "#/lib/adapters/providers";
-import { matchDeviceProviders, matchNasProviders } from "#/lib/match-providers";
+import {
+	acceptsNasReadings,
+	isNasRole,
+	matchDeviceProviders,
+	matchNasProviders,
+} from "#/lib/match-providers";
 import { relativeTime } from "./briefing";
 import { connectionHealth } from "./connection-health";
 import { DriverIcon } from "./connections";
@@ -46,7 +51,7 @@ const mainNas = (
 ): HubHost | undefined =>
 	hosts.find((host) => host.drives?.length || host.volumes?.length) ??
 	hosts.find((host) => matchNasProviders(host, providers).length > 0) ??
-	hosts.find((host) => /\bnas\b/i.test(host.role));
+	hosts.find((host) => isNasRole(host.role));
 
 /** "6 records", from a check that worked. A reading keeps 200 items at most. */
 function heldBy({ driver, reading }: Provider): string | undefined {
@@ -295,11 +300,13 @@ export function NasSummary({
 		sample: false,
 		now,
 	});
-	const sources = matchDeviceProviders(nas, providers, [
-		"synology",
-		"ugreen",
-		"docker",
-	]).map((provider) => ({
+	const sources = matchDeviceProviders(
+		nas,
+		providers,
+		acceptsNasReadings(nas.role)
+			? ["synology", "ugreen", "docker"]
+			: ["docker"],
+	).map((provider) => ({
 		provider,
 		health: connectionHealth(provider, now),
 	}));

@@ -34,6 +34,7 @@ export function ownerPrivateQueryKeys(ownerId: string) {
 		["downloads-control", ownerId],
 		["tailscale-tagging-capability", ownerId],
 		["scene-control", ownerId],
+		["pins", ownerId],
 	] as const;
 }
 

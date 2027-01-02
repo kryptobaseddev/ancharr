@@ -107,6 +107,11 @@ function failure(status: number, error: string): Response {
 	return Response.json({ ok: false, error }, { status, headers: noStore });
 }
 
+function strictNumber(raw: string | null): number {
+	if (raw === null || raw === "" || raw.trim() !== raw) return Number.NaN;
+	return Number(raw);
+}
+
 /** ?list=&q=&filter=field:op:value&sort=field:direction&limit=&offset= as the search action's input. */
 function searchInput(params: URLSearchParams) {
 	const list = params.get("list") ?? "inventory";
@@ -117,8 +122,12 @@ function searchInput(params: URLSearchParams) {
 		? searchLists[list as keyof typeof searchLists].fields
 		: {};
 	const count = (name: string) =>
-		params.has(name) ? Number(params.get(name) || Number.NaN) : undefined;
-	const [sortField, direction] = (params.get("sort") ?? "").split(":");
+		params.has(name) ? strictNumber(params.get(name)) : undefined;
+	const sort = (() => {
+		if (!params.has("sort")) return undefined;
+		const [field, ...rest] = (params.get("sort") ?? "").split(":");
+		return rest.length > 0 ? { field, direction: rest.join(":") } : { field };
+	})();
 	return {
 		list,
 		search: params.get("q") ?? "",
@@ -131,13 +140,11 @@ function searchInput(params: URLSearchParams) {
 				op,
 				value:
 					Object.hasOwn(fields, field) && fields[field].type === "number"
-						? Number(value || Number.NaN)
+						? strictNumber(value)
 						: value,
 			};
 		}),
-		...(sortField && {
-			sort: { field: sortField, ...(direction && { direction }) },
-		}),
+		...(sort && { sort }),
 		limit: count("limit"),
 		offset: count("offset"),
 	};

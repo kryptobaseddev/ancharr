@@ -1455,6 +1455,21 @@ it("offers distinct device categories and keeps the selected role through review
 		);
 		expect(deviceCategory(role)).toBe(category);
 	}
+	for (const [role, category] of [
+		["Synology router", "Network appliance"],
+		["DSM", "Storage appliance"],
+		["UGREEN NAS", "Storage appliance"],
+		["Non-Synology NAS", "Storage appliance"],
+		["Not a Synology NAS", "Other or unknown"],
+		["not_a_UGREEN-NAS", "Other or unknown"],
+		["Not an Unraid NAS", "Other or unknown"],
+		["Not a TrueNAS NAS", "Other or unknown"],
+		["Storage network", "Other or unknown"],
+		["NAS network", "Other or unknown"],
+		["Not a NAS, Synology", "Other or unknown"],
+		["Homebridge on NAS", "Smart-home bridge"],
+	])
+		expect([role, deviceCategory(role)]).toEqual([role, category]);
 	expect(html).toContain('value="9443"');
 	expect(html).toContain('id="device-ip"');
 });

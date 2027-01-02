@@ -1181,6 +1181,262 @@ it.each([
 	expect(observable).not.toContain(DOCKER_RESTART_TOKEN);
 });
 
+const TAILSCALE_TAG_TOKEN = "synthetic-tailscale-tag-key-".padEnd(44, "t");
+
+it("guards the Tailscale tag token on plaintext save, re-save, open and poll", async () => {
+	const { call, rows, audits } = await setup();
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", undefined);
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+		token: TAILSCALE_TAG_TOKEN,
+		identity: "admin",
+	});
+	expect(created.status).toBe(201);
+	const { provider } = (await created.json()) as { provider: { id: string } };
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TAILSCALE_TAG_TOKEN);
+
+	const refused = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Another Plaintext AdGuard",
+		baseUrl: "http://192.168.10.31:3000",
+		token: `Bearer ${TAILSCALE_TAG_TOKEN}==`,
+		identity: "admin",
+	});
+	expect(refused.status).toBe(409);
+	expect(rows()).toHaveLength(1);
+	const { openSavedConnection } = await import("./registry.server");
+	expect(() => openSavedConnection(provider.id)).toThrow(/must differ/);
+	const renamed = await call("POST", "admin", {
+		action: "save",
+		id: provider.id,
+		driver: "adguard",
+		name: "Renamed Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+	});
+	expect(renamed.status).toBe(409);
+
+	const fetchImpl = vi.fn<typeof fetch>(() =>
+		Promise.reject(new Error("Should never contact a plaintext provider")),
+	);
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{ fetchImpl },
+	);
+	expect(polled.status).toBe(200);
+	expect(JSON.stringify(await polled.json())).toContain("must differ");
+	expect(fetchImpl).not.toHaveBeenCalled();
+
+	const observable = JSON.stringify([
+		await refused.text(),
+		await renamed.text(),
+		rows(),
+		audits(),
+	]);
+	expect(observable).not.toContain(TAILSCALE_TAG_TOKEN);
+});
+
+it.each([
+	"token",
+	"identity",
+] as const)("guards the Tailscale tag token across HTTPS non-Docker and Tailscale providers on both-direction save, re-save, open and poll (%s)", async (field) => {
+	const { call, rows, audits } = await setup();
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", undefined);
+	const createdHttps = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "HTTPS AdGuard",
+		baseUrl: "https://192.168.10.32:3000",
+		token: field === "token" ? TAILSCALE_TAG_TOKEN : "distinct-password",
+		identity: field === "identity" ? TAILSCALE_TAG_TOKEN : "admin",
+	});
+	expect(createdHttps.status).toBe(201);
+	const { provider: httpsProvider } = (await createdHttps.json()) as {
+		provider: { id: string };
+	};
+	let tailscaleProviderId: string | null = null;
+	if (field === "token") {
+		const createdTs = await call("POST", "admin", {
+			action: "save",
+			driver: "tailscale",
+			name: "Saved Tailnet",
+			baseUrl: "https://api.tailscale.com",
+			token: TAILSCALE_TAG_TOKEN,
+		});
+		expect(createdTs.status).toBe(201);
+		tailscaleProviderId = (
+			(await createdTs.json()) as { provider: { id: string } }
+		).provider.id;
+	}
+	const initialCount = rows().length;
+
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TAILSCALE_TAG_TOKEN);
+	const {
+		openSavedConnection,
+		savedCredentialCarries,
+		savedDockerRestartCredentialConflict,
+		savedTailscaleTagCredentialConflict,
+	} = await import("./registry.server");
+	// Tailscale scan covers HTTPS non-Docker & Tailscale; Docker/Caddy helpers stay Docker/plaintext-scoped.
+	expect(savedTailscaleTagCredentialConflict(TAILSCALE_TAG_TOKEN)).toContain(
+		"must differ",
+	);
+	expect(savedCredentialCarries(TAILSCALE_TAG_TOKEN)).toBe(false);
+	expect(savedDockerRestartCredentialConflict(TAILSCALE_TAG_TOKEN)).toBeNull();
+
+	// Direction 1: saved first, then ANCHARR_TAILSCALE_TAG_TOKEN set -> re-save, open, and poll refuse.
+	expect(() => openSavedConnection(httpsProvider.id)).toThrow(/must differ/);
+	const renamedHttps = await call("POST", "admin", {
+		action: "save",
+		id: httpsProvider.id,
+		driver: "adguard",
+		name: "Renamed HTTPS AdGuard",
+		baseUrl: "https://192.168.10.32:3000",
+	});
+	expect(renamedHttps.status).toBe(409);
+	const resavedHttps = await call("POST", "admin", {
+		action: "save",
+		id: httpsProvider.id,
+		driver: "adguard",
+		name: "Re-keyed HTTPS AdGuard",
+		baseUrl: "https://192.168.10.32:3000",
+		token:
+			field === "token"
+				? `Bearer ${TAILSCALE_TAG_TOKEN}==`
+				: "other-distinct-password",
+		identity:
+			field === "identity" ? `Bearer ${TAILSCALE_TAG_TOKEN}==` : "admin",
+	});
+	expect(resavedHttps.status).toBe(409);
+	const fetchImpl = vi.fn<typeof fetch>(() =>
+		Promise.reject(
+			new Error("Should never contact a provider carrying the Tailscale key"),
+		),
+	);
+	const polledHttps = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: httpsProvider.id },
+		{ fetchImpl },
+	);
+	expect(polledHttps.status).toBe(200);
+	expect(JSON.parse(await polledHttps.text())).toMatchObject({
+		reading: {
+			ok: false,
+			detail: expect.stringContaining("must differ"),
+			items: [],
+		},
+	});
+	expect(fetchImpl).not.toHaveBeenCalled();
+
+	let renamedTsBody = "";
+	if (tailscaleProviderId) {
+		expect(() => openSavedConnection(tailscaleProviderId)).toThrow(
+			/must differ/,
+		);
+		const renamedTs = await call("POST", "admin", {
+			action: "save",
+			id: tailscaleProviderId,
+			driver: "tailscale",
+			name: "Renamed Tailnet",
+			baseUrl: "https://api.tailscale.com",
+		});
+		expect(renamedTs.status).toBe(409);
+		renamedTsBody = await renamedTs.text();
+		const polledTs = await call(
+			"POST",
+			"admin",
+			{ action: "poll", id: tailscaleProviderId },
+			{ fetchImpl },
+		);
+		expect(polledTs.status).toBe(200);
+		expect(JSON.parse(await polledTs.text())).toMatchObject({
+			reading: {
+				ok: false,
+				detail: expect.stringContaining("must differ"),
+				items: [],
+			},
+		});
+		expect(fetchImpl).not.toHaveBeenCalled();
+	}
+
+	// Direction 2: ANCHARR_TAILSCALE_TAG_TOKEN already set -> saving new HTTPS non-Docker or Tailscale refuses.
+	const refusedNewHttps = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "New HTTPS AdGuard",
+		baseUrl: "https://192.168.10.33:3000",
+		token:
+			field === "token" ? `Bearer ${TAILSCALE_TAG_TOKEN}==` : "distinct-pass",
+		identity:
+			field === "identity" ? `Bearer ${TAILSCALE_TAG_TOKEN}==` : "admin",
+	});
+	expect(refusedNewHttps.status).toBe(409);
+	const refusedNewTs = await call("POST", "admin", {
+		action: "save",
+		driver: "tailscale",
+		name: "Another Tailnet",
+		baseUrl: "https://api.tailscale.com",
+		token: `Bearer ${TAILSCALE_TAG_TOKEN}==`,
+	});
+	expect(refusedNewTs.status).toBe(409);
+	expect(rows()).toHaveLength(initialCount);
+
+	// Distinct credentials on HTTPS non-Docker still save cleanly.
+	const distinctHttps = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Distinct HTTPS AdGuard",
+		baseUrl: "https://192.168.10.34:3000",
+		token: "completely-distinct-token",
+		identity: "admin",
+	});
+	expect(distinctHttps.status).toBe(201);
+
+	const observable = JSON.stringify([
+		await renamedHttps.text(),
+		await resavedHttps.text(),
+		renamedTsBody,
+		await refusedNewHttps.text(),
+		await refusedNewTs.text(),
+		rows(),
+		audits(),
+	]);
+	expect(observable).not.toContain(TAILSCALE_TAG_TOKEN);
+});
+
+it("redacts the Tailscale tag token from provider poll errors", async () => {
+	const { call, ProviderError } = await setup();
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", TAILSCALE_TAG_TOKEN);
+	const created = await call("POST", "admin", {
+		action: "save",
+		driver: "adguard",
+		name: "Plaintext AdGuard",
+		baseUrl: "http://192.168.10.30:3000",
+		token: "distinct-password",
+		identity: "admin",
+	});
+	const { provider } = (await created.json()) as { provider: { id: string } };
+	const polled = await call(
+		"POST",
+		"admin",
+		{ action: "poll", id: provider.id },
+		{
+			readInfra: async () => {
+				throw new ProviderError(500, `provider echoed ${TAILSCALE_TAG_TOKEN}`);
+			},
+		},
+	);
+	const body = await polled.text();
+	expect(body).toContain("[redacted]");
+	expect(body).not.toContain(TAILSCALE_TAG_TOKEN);
+});
+
 const CADDY_ROUTE_TOKEN = "synthetic-caddy-route-key-".padEnd(44, "c");
 
 it("guards the Caddy route token on plaintext save, re-save, open and poll", async () => {

@@ -407,3 +407,38 @@ it.each([
 	press(tree, { children: "Clear search and filters" });
 	expect(shownIds(tree)).toEqual(["host:nas"]);
 });
+
+it.each([
+	["cards", 390],
+	["the table", 1280],
+])("displays alias IPs when searching by alias and keeps compact/desktop sort fields identical on %s", (_, width) => {
+	vi.useFakeTimers();
+	viewport(width);
+	const aliased: HubHost[] = [
+		{ ...host, aliasIps: ["100.64.0.42", "192.0.2.43"] },
+		fleet[1],
+	];
+	const tree = mount({ hosts: aliased, services: apps });
+	if (width < 1024) {
+		const options = tree.root
+			.findByProps({ "aria-label": "Sort inventory by" })
+			.findAllByType("option")
+			.map((option) => option.props.value);
+		// Exact 1:1 parity with desktop columns; no invisible aliasIps sort choice.
+		expect(options).toEqual([
+			"",
+			"name",
+			"type",
+			"address",
+			"detail",
+			"status",
+		]);
+	}
+	const input = tree.root.findByProps({ id: "inventory-filter" });
+	act(() => input.props.onChange({ target: { value: "100.64.0.42" } }));
+	act(() => {
+		vi.advanceTimersByTime(250);
+	});
+	expect(shownIds(tree)).toEqual(["host:nas"]);
+	expect(text(tree)).toContain("100.64.0.42, 192.0.2.43");
+});

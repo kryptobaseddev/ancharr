@@ -591,7 +591,7 @@ it("redacts known token, password, cookie, URL, PEM, and API-key shapes and stri
 		"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue12345";
 	const rawLogs = [
 		`\u001b[31mERROR\u001b[0m \u202eSpoofed\u202c connector=${connectorToken}`,
-		`server secrets ${restartToken} ${caddyToken} ${tailscaleToken}`,
+		`server secrets ${restartToken} ${caddyToken} ${tailscaleToken} ${TEST_MASTER_KEY}`,
 		"Authorization: Bearer super-secret-bearer-token-12345",
 		"Authorization: Basic YWRtaW46c3VwZXJzZWNyZXQ=",
 		"X-Api-Key: header-api-key-value-999",
@@ -640,6 +640,7 @@ it("redacts known token, password, cookie, URL, PEM, and API-key shapes and stri
 		restartToken,
 		caddyToken,
 		tailscaleToken,
+		TEST_MASTER_KEY,
 		"super-secret-bearer-token-12345",
 		"YWRtaW46c3VwZXJzZWNyZXQ=",
 		"header-api-key-value-999",

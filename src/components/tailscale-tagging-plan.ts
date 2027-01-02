@@ -1,8 +1,9 @@
 import type { Provider, ReadingItem } from "#/lib/adapters/providers";
+import { isNasRole } from "#/lib/match-providers";
 import type { HubHost } from "./hub-data";
 
 export function tagNasHostEligible(host: HubHost): boolean {
-	return host.status !== "planned" && /\b(nas|storage)\b/i.test(host.role);
+	return host.status !== "planned" && isNasRole(host.role);
 }
 
 export function tailscaleTagProviders(providers: Provider[]): Provider[] {

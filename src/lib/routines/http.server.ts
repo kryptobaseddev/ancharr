@@ -19,6 +19,7 @@ import { canManageHub } from "#/lib/organization.server";
 import { withoutProposals } from "./catalog";
 import {
 	checkupWithoutProposals,
+	listCheckups,
 	readCheckup,
 	runCheckup,
 } from "./checkup.server";
@@ -160,6 +161,15 @@ async function respond(
 				return json({
 					checkup: manages ? found : checkupWithoutProposals(found),
 				});
+			} catch (error) {
+				if (!(error instanceof ActionFailure)) throw error;
+				return json({ error: error.message }, error.status);
+			}
+		}
+		const cursor = url.searchParams.get("checkupCursor");
+		if (cursor !== null) {
+			try {
+				return json(listCheckups(20, cursor));
 			} catch (error) {
 				if (!(error instanceof ActionFailure)) throw error;
 				return json({ error: error.message }, error.status);

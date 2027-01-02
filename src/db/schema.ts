@@ -207,15 +207,19 @@ export const routineRuns = sqliteTable("routine_runs", {
 });
 
 /** Whole-home checkups (T317): dated snapshots that later routine runs never change. */
-export const checkups = sqliteTable("checkups", {
-	id: text("id").primaryKey(),
-	startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
-	status: text("status", {
-		enum: ["critical", "attention", "incomplete", "clear"],
-	}).notNull(),
-	headline: text("headline").notNull(),
-	reportJson: text("report_json").notNull(),
-});
+export const checkups = sqliteTable(
+	"checkups",
+	{
+		id: text("id").primaryKey(),
+		startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+		status: text("status", {
+			enum: ["critical", "attention", "incomplete", "clear"],
+		}).notNull(),
+		headline: text("headline").notNull(),
+		reportJson: text("report_json").notNull(),
+	},
+	(t) => [index("checkups_history_idx").on(t.startedAt, t.id)],
+);
 
 /** Discovery runs (T172). Rows survive restarts; a run left "running" is marked interrupted at boot. */
 export const discoveryRuns = sqliteTable("discovery_runs", {

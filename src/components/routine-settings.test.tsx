@@ -41,8 +41,10 @@ function makeModel(overrides: Partial<Model> = {}): Model {
 		failed: false,
 		retrying: false,
 		busy: false,
+		historyBusy: false,
 		notice: "",
 		send: vi.fn(async () => true),
+		loadMoreCheckups: vi.fn(async () => undefined),
 		retry: vi.fn(),
 		...overrides,
 	};

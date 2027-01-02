@@ -12,7 +12,13 @@ import {
 
 const rows = inventoryRows(
 	[
-		{ id: "nas", name: "Media NAS", role: "NAS", ip: "192.0.2.42" },
+		{
+			id: "nas",
+			name: "Media NAS",
+			role: "NAS",
+			ip: "192.0.2.42",
+			aliasIps: ["100.64.0.42", "192.0.2.43"],
+		},
 		{ id: "pc10", name: "PC 10", role: "Computer", ip: "192.0.2.10" },
 		{
 			id: "pc2",
@@ -95,6 +101,19 @@ it("matches every word of a search in any searched field, whatever the case", ()
 	expect(ids({ search: "media" })).toEqual(["host:nas", "service:plex"]);
 	expect(ids({ search: "container 32400" })).toEqual(["service:plex"]);
 	expect(ids({ search: "nothing here" })).toEqual([]);
+});
+
+it("searches, filters and returns every alias IP without changing the primary address", () => {
+	expect(ids({ search: "100.64.0.42" })).toEqual(["host:nas"]);
+	expect(
+		ids({
+			filters: [{ field: "aliasIps", op: "eq", value: "192.0.2.43" }],
+		}),
+	).toEqual(["host:nas"]);
+	expect(searchItem(inventorySearch, rows[0])).toMatchObject({
+		address: "192.0.2.42",
+		aliasIps: ["100.64.0.42", "192.0.2.43"],
+	});
 });
 
 it("applies every filter with the operators its field allows", () => {

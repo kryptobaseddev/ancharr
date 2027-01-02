@@ -4799,6 +4799,7 @@ it("refuses sealing privileged server tokens into a Docker setup credential slot
 	for (const variable of [
 		"ANCHARR_DOCKER_RESTART_TOKEN",
 		"ANCHARR_CADDY_ROUTE_TOKEN",
+		"ANCHARR_TAILSCALE_TAG_TOKEN",
 	] as const) {
 		vi.stubEnv(variable, privilegedToken);
 		const slotId = h.credentials.requestCredentialSlot({
@@ -4820,6 +4821,49 @@ it("refuses sealing privileged server tokens into a Docker setup credential slot
 			h.credentials.fillCredential(run.id, slotId, { token: distinctToken }),
 		).toEqual({ reference: slotId });
 	}
+	// ANCHARR_TAILSCALE_TAG_TOKEN is refused on any driver/scheme, including HTTPS non-Docker slots.
+	const { item: httpsWork } = h.store.upsertWork(
+		run.id,
+		"adguard:192.168.10.32:3000",
+		{
+			kind: "candidate",
+			driver: "adguard",
+			ip: "192.168.10.32",
+			port: 3000,
+			label: "HTTPS AdGuard",
+			confidence: 0.9,
+			detail: {},
+		},
+	);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", privilegedToken);
+	const httpsSlotId = h.credentials.requestCredentialSlot({
+		runId: run.id,
+		workId: httpsWork.id,
+		questionId: null,
+		driver: "adguard",
+		baseUrl: "https://192.168.10.32:3000",
+		tlsKeySha256: null,
+	});
+	expect(() =>
+		h.credentials.fillCredential(run.id, httpsSlotId, {
+			identity: "admin",
+			token: `Bearer ${privilegedToken}==`,
+		}),
+	).toThrow(/must differ/);
+	expect(() =>
+		h.credentials.fillCredential(run.id, httpsSlotId, {
+			identity: privilegedToken,
+			token: distinctToken,
+		}),
+	).toThrow(/must differ/);
+	expect(h.store.readCredentialSlot(httpsSlotId)?.filled).toBe(false);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", undefined);
+	expect(
+		h.credentials.fillCredential(run.id, httpsSlotId, {
+			identity: "admin",
+			token: distinctToken,
+		}),
+	).toEqual({ reference: httpsSlotId });
 });
 
 it("T207: reruns cleanly after whole-run undo, scrubs setup_credentials rows, and never reports unpersisted writes", async () => {

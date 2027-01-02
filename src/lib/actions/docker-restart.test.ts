@@ -814,11 +814,14 @@ it("contacts nothing while certificate checks are turned off for the server", as
 	await expectNotConfigured(t, 500);
 });
 
-it("refuses a restart key reused by the Caddy route endpoint", async () => {
+it.each([
+	"ANCHARR_CADDY_ROUTE_TOKEN",
+	"ANCHARR_TAILSCALE_TAG_TOKEN",
+] as const)("refuses a restart key reused by %s", async (otherName) => {
 	const t = await setup();
 	const lab = syntheticDocker();
 	const job = await proposedJob(t.propose(lab));
-	vi.stubEnv("ANCHARR_CADDY_ROUTE_TOKEN", RESTART_TOKEN);
+	vi.stubEnv(otherName, RESTART_TOKEN);
 	expect(t.restart.dockerRestartAvailable()).toBe(false);
 	lab.dockerFetch.mockClear();
 	lab.restartFetch.mockClear();
@@ -826,7 +829,7 @@ it("refuses a restart key reused by the Caddy route endpoint", async () => {
 		expect(refused.status).toBe(409);
 		const body = await refused.text();
 		expect(body).toContain(
-			"ANCHARR_DOCKER_RESTART_TOKEN must differ from ANCHARR_CADDY_ROUTE_TOKEN",
+			`ANCHARR_DOCKER_RESTART_TOKEN must differ from ${otherName}`,
 		);
 		expect(body).not.toContain(RESTART_TOKEN);
 	}

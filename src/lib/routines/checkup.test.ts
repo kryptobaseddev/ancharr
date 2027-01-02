@@ -13,6 +13,7 @@ import {
 import { evaluateAll, type Finding } from "./catalog";
 import {
 	buildCheckup,
+	type CheckupHistory,
 	type CheckupInput,
 	type CheckupReport,
 	withoutFindings,
@@ -597,7 +598,7 @@ it("keeps each checkup under its date and lets Hub AI open it again, but not sta
 	const providers = () => db.select().from(schema.providers).all();
 	const before = providers();
 	expect((await call("member", "", { action: "checkup" })).status).toBe(403);
-	expect(checkups.listCheckups()).toEqual([]);
+	expect(checkups.listCheckups()).toEqual({ checkups: [], nextCursor: null });
 	const { status, body } = await call("admin", "", { action: "checkup" });
 	expect(status).toBe(200);
 	const first = body.checkup;
@@ -624,7 +625,7 @@ it("keeps each checkup under its date and lets Hub AI open it again, but not sta
 		// biome-ignore lint/suspicious/noExplicitAny: tests read loose tool answers
 		(await tools.invokeAction(name, input, "hub-ai")).result as any;
 	expect(
-		(await read("checkups_list")).map(({ id }: { id: string }) => id),
+		(await read("checkups_list")).checkups.map(({ id }: { id: string }) => id),
 	).toEqual([second.id, first.id]);
 	const latest = await read("checkup_read");
 	expect(latest.id).toBe(second.id);
@@ -649,7 +650,7 @@ it("keeps each checkup under its date and lets Hub AI open it again, but not sta
 	await expect(read("checkup_read", { id: "nope" })).rejects.toMatchObject({
 		status: 404,
 	});
-	expect(checkups.listCheckups()).toHaveLength(2);
+	expect(checkups.listCheckups().checkups).toHaveLength(2);
 	expect(
 		tools.assistantActions
 			.filter(({ name }) => name.startsWith("checkup"))
@@ -671,13 +672,13 @@ it("keeps the checkups of one organization from another", async () => {
 	await runInOrganization("cabin", async () => {
 		expect(
 			(await tools.invokeAction("checkups_list", {}, "hub-ai")).result,
-		).toEqual([]);
+		).toEqual({ checkups: [], nextCursor: null });
 		await expect(
 			tools.invokeAction("checkup_read", { id }, "hub-ai"),
 		).rejects.toMatchObject({ status: 404 });
 	});
 	(await import("#/db")).closeOrganization("cabin");
-	expect(checkups.listCheckups()).toHaveLength(1);
+	expect(checkups.listCheckups().checkups).toHaveLength(1);
 });
 
 it("still keeps a dated result that is not healthy when the records cannot be read", async () => {
@@ -912,6 +913,78 @@ it("hides another person's proposal in checkups kept before it was left out, wit
 	expect(stored()).toEqual(before);
 });
 
+it("shows a member only the number of shared proposals, and nothing of a private one or of unknown cut findings", async () => {
+	const { checkups, tools, call, db, schema } = await setup();
+	const { runAsSignedInUser } = await import("#/lib/audit-context.server");
+	const propose = async (action: string, input: unknown) => {
+		const { job } = await runAsSignedInUser({ user: { id: "u-admin" } }, () =>
+			tools.invokeAction(action, input, "hub-ai"),
+		);
+		if (!job) throw new Error("No proposal");
+		return job;
+	};
+	const own = await propose("setup_guide_set", { goals: ["media"] });
+	const shared = await propose("routines_run_propose", {
+		routines: ["connection-health"],
+	});
+	const { id } = await checkups.runCheckup();
+	const { omittedAreShared: _, ...fresh } = JSON.parse(
+		db.select().from(schema.checkups).get()?.reportJson ?? "",
+	) as CheckupReport;
+	const sharedFinding = fresh.findings.find(({ fingerprint }) =>
+		fingerprint.includes(shared.id),
+	);
+	if (!sharedFinding) throw new Error("The shared finding was not kept");
+	// As it was kept before: one proposal for all administrators, one of a single person, and two
+	// findings beyond the limit that nobody can look up.
+	const headline = "1 critical · 2 warnings · 1 note";
+	db.update(schema.checkups)
+		.set({
+			status: "critical",
+			headline,
+			reportJson: JSON.stringify({
+				...fresh,
+				status: "critical",
+				headline,
+				counts: { critical: 1, warning: 2, info: 1 },
+				findings: [
+					{
+						...sharedFinding,
+						fingerprint: `pending-approvals:approval:${own.id}:waiting`,
+						severity: "critical",
+						title: "private proposal title",
+						detail: "private proposal detail",
+					},
+					{ ...sharedFinding, severity: "info" },
+				],
+				omittedFindings: 2,
+			} satisfies CheckupReport),
+		})
+		.run();
+
+	const page = (await call("member")).body.review.checkups;
+	const { checkup } = (await call("member", `?checkup=${id}`)).body;
+	const agent = async (action: string, input: object) =>
+		// biome-ignore lint/suspicious/noExplicitAny: tests read loose tool answers
+		(await tools.invokeAction(action, input, "mcp")).result as any;
+	const rows = (await agent("checkups_list", {})).checkups;
+	const read = await agent("checkup_read", { id });
+	for (const detail of [checkup, read])
+		expect(detail).toMatchObject({
+			counts: { critical: 0, warning: 0, info: 1 },
+			findings: [],
+			omittedFindings: 1,
+		});
+	for (const summary of [page[0], rows[0], checkup, read]) {
+		expect(summary.status).not.toMatch(/critical|attention/);
+		expect(summary.headline).toContain("1 note");
+		expect(summary.headline).not.toMatch(/critical|warning/);
+	}
+	for (const value of [page, rows, checkup, read])
+		for (const secret of [own.id, shared.id, "private proposal"])
+			expect(JSON.stringify(value)).not.toContain(secret);
+});
+
 it("keeps findings cut from an older checkup out of its summary, though none that it lists is hidden", async () => {
 	const { checkups, tools, call, db, schema } = await setup();
 	const { id } = await checkups.runCheckup();
@@ -938,29 +1011,415 @@ it("keeps findings cut from an older checkup out of its summary, though none tha
 	const before = stored();
 
 	const { status, headline } = fresh;
-	const summary = { id, status, headline };
-	for (const person of ["admin", "second", "member"]) {
-		expect((await call(person)).body.review.checkups).toEqual([
-			expect.objectContaining(summary),
-		]);
-		const { checkup } = (await call(person, `?checkup=${id}`)).body;
-		expect(checkup).toEqual({
-			...fresh,
-			id,
-			startedAt: before?.startedAt.toISOString(),
-		});
-	}
+	const summary = {
+		id,
+		status,
+		headline,
+		startedAt: before?.startedAt.toISOString(),
+	};
 	const read = async (action: string, input: object) =>
 		(await tools.invokeAction(action, input, "mcp")).result;
-	expect(JSON.stringify(await read("checkups_list", {}))).not.toContain(
-		"2 warnings",
-	);
-	expect(await read("checkup_read", { id })).toMatchObject({
-		...summary,
-		counts: fresh.counts,
-		omittedFindings: 0,
-	});
-	expect(stored()).toEqual(before);
+	for (const omitted of [
+		undefined,
+		false,
+		0,
+		"",
+		null,
+		1,
+		"true",
+		"false",
+		{},
+		[],
+	]) {
+		const reportJson = JSON.stringify({
+			...old,
+			...(omitted === undefined ? {} : { omittedAreShared: omitted }),
+		});
+		db.update(schema.checkups).set({ reportJson }).run();
+		for (const person of ["admin", "second", "member"]) {
+			expect((await call(person)).body.review.checkups).toEqual([
+				expect.objectContaining(summary),
+			]);
+			const { checkup } = (await call(person, `?checkup=${id}`)).body;
+			expect(checkup).toEqual({
+				...fresh,
+				id,
+				startedAt: before?.startedAt.toISOString(),
+			});
+		}
+		expect(await read("checkups_list", {})).toEqual({
+			checkups: [summary],
+			nextCursor: null,
+		});
+		for (const input of [{ id }, {}]) {
+			expect(await read("checkup_read", input)).toMatchObject({
+				...summary,
+				counts: fresh.counts,
+				omittedFindings: 0,
+			});
+		}
+		expect(stored()?.reportJson).toBe(reportJson);
+	}
 	// A checkup made today says that its cut findings are everybody's.
 	expect(omittedAreShared).toBe(true);
+});
+
+it("skips a malformed stored report in every checkup reader", async () => {
+	const { checkups, tools, call, db, schema } = await setup();
+	const valid = await checkups.runCheckup();
+	const malformed = {
+		id: "malformed",
+		startedAt: new Date(Date.now() + 60_000),
+		status: "attention" as const,
+		headline: "private malformed headline",
+		reportJson: '{"findings":[',
+	};
+	db.insert(schema.checkups).values(malformed).run();
+	const summaries = [expect.objectContaining({ id: valid.id })];
+
+	expect(checkups.listCheckups()).toEqual({
+		checkups: summaries,
+		nextCursor: null,
+	});
+	expect((await call("member")).body.review.checkups).toEqual(summaries);
+	expect(
+		(await tools.invokeAction("checkups_list", {}, "hub-ai")).result,
+	).toEqual({ checkups: summaries, nextCursor: null });
+	expect(
+		(await tools.invokeAction("checkup_read", {}, "hub-ai")).result,
+	).toMatchObject({ id: valid.id });
+	await expect(
+		tools.invokeAction("checkup_read", { id: malformed.id }, "hub-ai"),
+	).rejects.toMatchObject({ status: 404 });
+	expect((await call("member", `?checkup=${malformed.id}`)).status).toBe(404);
+});
+
+it("skips syntactically valid stored values that are not checkup reports", async () => {
+	const { checkups, tools, call, db, schema, save } = await setup();
+	save(90);
+	const valid = await checkups.runCheckup();
+	const stored = db
+		.select()
+		.from(schema.checkups)
+		.all()
+		.find((row) => row.id === valid.id);
+	const original = JSON.parse(stored?.reportJson ?? "") as CheckupReport;
+	const privateHeadline = "private invalid report headline";
+	const privateReport: CheckupReport = {
+		...original,
+		status: "critical",
+		headline: privateHeadline,
+	};
+	const invalidReports: unknown[] = [
+		null,
+		[],
+		{},
+		1,
+		"not a report",
+		true,
+		{ ...privateReport, findings: null },
+		{ ...privateReport, findings: [null] },
+		{ ...privateReport, counts: null },
+		{ ...privateReport, coverage: null },
+		{ ...privateReport, coverage: [null] },
+		{ ...privateReport, omittedFindings: null },
+		{
+			...privateReport,
+			omittedFindings: privateReport.omittedFindings + 1,
+		},
+		{
+			...privateReport,
+			counts: { critical: 0, warning: 0, info: 1 },
+			findings: [
+				{
+					...privateReport.findings[0],
+					fingerprint: "pending-approvals:approval:missing:waiting",
+					title: "private hidden finding",
+					detail: "private hidden detail",
+				},
+			],
+			omittedFindings: 0,
+		},
+		{
+			...privateReport,
+			coverage: [{ ...privateReport.coverage[0], state: "invalid" }],
+		},
+		{
+			...privateReport,
+			coverage: [{ ...privateReport.coverage[0], area: "invalid" }],
+		},
+	];
+	const invalidRows = invalidReports.map((report, index) => ({
+		id: `invalid-${index}`,
+		startedAt: new Date(Date.now() + 60_000 + index),
+		status: "critical" as const,
+		headline: privateHeadline,
+		reportJson: JSON.stringify(report),
+	}));
+	db.insert(schema.checkups).values(invalidRows).run();
+	const before = db.select().from(schema.checkups).all();
+	const read = async (action: string, input: object = {}) =>
+		(await tools.invokeAction(action, input, "hub-ai")).result;
+
+	expect(checkups.listCheckups()).toEqual({
+		checkups: [valid],
+		nextCursor: null,
+	});
+	const httpList = await call("member");
+	expect(httpList.status).toBe(200);
+	expect(httpList.body.review.checkups).toEqual([valid]);
+	const mcpList = await read("checkups_list");
+	expect(mcpList).toEqual({ checkups: [valid], nextCursor: null });
+	const defaultRead = await read("checkup_read");
+	expect(defaultRead).toMatchObject({
+		id: valid.id,
+		status: valid.status,
+		headline: valid.headline,
+	});
+	expect((await call("member", `?checkup=${valid.id}`)).status).toBe(200);
+	for (const value of [httpList.body, mcpList, defaultRead]) {
+		expect(JSON.stringify(value)).not.toContain(privateHeadline);
+		expect(JSON.stringify(value)).not.toContain("private hidden detail");
+	}
+
+	for (const { id } of invalidRows) {
+		const detail = await call("member", `?checkup=${id}`);
+		expect(detail.status).toBe(404);
+		expect(JSON.stringify(detail.body)).not.toContain(privateHeadline);
+		await expect(
+			tools.invokeAction("checkup_read", { id }, "hub-ai"),
+		).rejects.toMatchObject({ status: 404 });
+	}
+	expect(db.select().from(schema.checkups).all()).toEqual(before);
+});
+
+it("sanitizes stored reports and rebuilds stale summaries when nothing is hidden", async () => {
+	const { checkups, tools, call, db, schema } = await setup();
+	const valid = await checkups.runCheckup();
+	const stored = () =>
+		db
+			.select()
+			.from(schema.checkups)
+			.all()
+			.find((row) => row.id === valid.id);
+	const original = JSON.parse(stored()?.reportJson ?? "") as CheckupReport;
+	const reportJson = JSON.stringify({
+		...original,
+		id: "stored-private-id",
+		startedAt: "2000-01-01T00:00:00.000Z",
+		status: "critical",
+		headline: "private stale headline",
+		privateStoredKey: "private stored value",
+		counts: { ...original.counts, privateSeverity: 99 },
+	});
+	db.update(schema.checkups).set({ reportJson }).run();
+	const before = stored();
+	const summary = {
+		id: valid.id,
+		startedAt: valid.startedAt,
+		status: original.status,
+		headline: original.headline,
+	};
+	const expected = { ...original, ...summary };
+	const read = async (action: string, input: object = {}) =>
+		(await tools.invokeAction(action, input, "hub-ai")).result;
+
+	expect(checkups.listCheckups(1)).toEqual({
+		checkups: [summary],
+		nextCursor: null,
+	});
+	expect(checkups.readCheckup(valid.id)).toEqual(expected);
+	expect((await call("member")).body.review.checkups).toEqual([summary]);
+	expect((await call("member", `?checkup=${valid.id}`)).body.checkup).toEqual(
+		expected,
+	);
+	expect(await read("checkups_list", { limit: 1 })).toEqual({
+		checkups: [summary],
+		nextCursor: null,
+	});
+	expect(await read("checkup_read", { id: valid.id })).toEqual(expected);
+	expect(await read("checkup_read")).toEqual(expected);
+	expect(stored()).toEqual(before);
+});
+
+it("bounds every history page and continues past invalid rows to all older valid history", async () => {
+	const { checkups, db, sqlite, schema } = await setup();
+	const valid = await checkups.runCheckup();
+	const reportJson = db.select().from(schema.checkups).get()?.reportJson;
+	if (!reportJson) throw new Error("The valid report was not kept");
+	const at = Date.now();
+	const malformed = '{"findings":[';
+	db.insert(schema.checkups)
+		.values(
+			Array.from({ length: 25 }, (_, index) => ({
+				id: `invalid-${String(index).padStart(2, "0")}`,
+				startedAt: new Date(at + 60_000),
+				status: "attention" as const,
+				headline: "private malformed headline",
+				reportJson: malformed,
+			})),
+		)
+		.run();
+	const older = Array.from({ length: 10 }, (_, index) => ({
+		id: `older-${index}`,
+		startedAt: new Date(at - (Math.floor(index / 2) + 1) * 1000),
+		status: valid.status,
+		headline: valid.headline,
+		reportJson,
+	}));
+	db.insert(schema.checkups).values(older).run();
+	const expected = [
+		valid.id,
+		...older
+			.sort(
+				(a, b) =>
+					b.startedAt.getTime() - a.startedAt.getTime() ||
+					b.id.localeCompare(a.id),
+			)
+			.map(({ id }) => id),
+	];
+	expect(() => checkups.readCheckup()).toThrow("newest history page");
+	const firstPage = checkups.listCheckups(3);
+	expect(firstPage.nextCursor).toEqual(expect.any(String));
+	let actualQuery: string | undefined;
+	let actualParams: unknown[] = [];
+	const prepare = sqlite.prepare.bind(sqlite);
+	const preparing = vi.spyOn(sqlite, "prepare").mockImplementation(((
+		query: string,
+	) => {
+		const statement = prepare(query);
+		if (query.includes('from "checkups"') && query.includes("order by")) {
+			const all = statement.all.bind(statement) as (
+				...params: unknown[]
+			) => unknown;
+			statement.all = ((...params: unknown[]) => {
+				actualQuery = query;
+				actualParams = params;
+				return all(...params);
+			}) as typeof statement.all;
+		}
+		return statement;
+	}) as typeof sqlite.prepare);
+	onTestFinished(() => preparing.mockRestore());
+	checkups.listCheckups(3, firstPage.nextCursor ?? undefined);
+	preparing.mockRestore();
+	if (!actualQuery)
+		throw new Error("The actual history query was not captured");
+	expect(actualQuery).toContain(
+		'("checkups"."started_at", "checkups"."id") < (?, ?)',
+	);
+	expect(actualQuery).not.toContain('"checkups"."started_at" <=');
+	const plan = sqlite
+		.prepare(`EXPLAIN QUERY PLAN ${actualQuery}`)
+		.all(...actualParams);
+	expect(plan).toContainEqual(
+		expect.objectContaining({
+			detail: expect.stringMatching(
+				/^SEARCH .*checkups_history_idx.*\(started_at,id\)<\(\?,\?\)/,
+			),
+		}),
+	);
+
+	const parse = vi.spyOn(JSON, "parse");
+	onTestFinished(() => parse.mockRestore());
+	const found: string[] = [];
+	let cursor: string | undefined;
+	for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
+		parse.mockClear();
+		const page = checkups.listCheckups(3, cursor);
+		expect(
+			parse.mock.calls.filter(
+				([value]) => value === reportJson || value === malformed,
+			),
+		).toHaveLength(Math.min(3, 36 - pageNumber * 3));
+		found.push(...page.checkups.map(({ id }) => id));
+		cursor = page.nextCursor ?? undefined;
+		if (!cursor) break;
+	}
+	expect(cursor).toBeUndefined();
+	expect(found).toEqual(expected);
+});
+
+it("exposes bounded history continuation through HTTP and MCP", async () => {
+	const { checkups, tools, call, db, schema } = await setup();
+	const valid = await checkups.runCheckup();
+	const reportJson = db.select().from(schema.checkups).get()?.reportJson;
+	if (!reportJson) throw new Error("The valid report was not kept");
+	const at = Date.now();
+	db.insert(schema.checkups)
+		.values(
+			Array.from({ length: 20 }, (_, index) => ({
+				id: `extra-${String(index).padStart(2, "0")}`,
+				startedAt: new Date(at + index * 1000),
+				status: valid.status,
+				headline: valid.headline,
+				reportJson,
+			})),
+		)
+		.run();
+
+	const firstHttp = await call("member");
+	expect(firstHttp.body.review.checkups).toHaveLength(20);
+	expect(firstHttp.body.review.checkupsCursor).toEqual(expect.any(String));
+	const nextHttp = await call(
+		"member",
+		`?checkupCursor=${encodeURIComponent(firstHttp.body.review.checkupsCursor)}`,
+	);
+	expect(nextHttp.status).toBe(200);
+	expect(nextHttp.body.checkups).toHaveLength(1);
+	expect(nextHttp.body.nextCursor).toBeNull();
+	expect(nextHttp.body.checkups[0].id).toBe(valid.id);
+	expect((await call("member", "?checkupCursor=bad")).status).toBe(400);
+
+	const read = async (input: object) =>
+		(await tools.invokeAction("checkups_list", input, "hub-ai"))
+			.result as CheckupHistory;
+	const firstMcp = await read({ limit: 1 });
+	expect(firstMcp.checkups).toHaveLength(1);
+	expect(firstMcp.nextCursor).toEqual(expect.any(String));
+	const secondMcp = await read({ limit: 1, cursor: firstMcp.nextCursor });
+	expect(secondMcp.checkups).toHaveLength(1);
+	expect(secondMcp.checkups[0].id).not.toBe(firstMcp.checkups[0].id);
+	expect(secondMcp.nextCursor).not.toBe(firstMcp.nextCursor);
+	await expect(read({ cursor: "bad" })).rejects.toMatchObject({ status: 400 });
+});
+
+it("skips corrupt stored timestamps and rejects invalid cursor timestamps without stranding valid history", async () => {
+	const { checkups, sqlite } = await setup();
+	const valid = await checkups.runCheckup();
+	const reportJson = sqlite
+		.prepare("SELECT report_json FROM checkups WHERE id = ?")
+		.pluck()
+		.get(valid.id) as string;
+	const insert = sqlite.prepare(
+		"INSERT INTO checkups (id,started_at,status,headline,report_json) VALUES (?,?,?,?,?)",
+	);
+	for (const [id, startedAt] of [
+		["text-time", "not-a-time"],
+		["negative-time", -1],
+		["fractional-time", 1.5],
+		["too-large-time", 8_640_000_000_000_001],
+	] as const)
+		insert.run(id, startedAt, valid.status, valid.headline, reportJson);
+
+	expect(checkups.listCheckups()).toEqual({
+		checkups: [valid],
+		nextCursor: null,
+	});
+	expect(checkups.readCheckup()).toMatchObject({ id: valid.id });
+	for (const id of [
+		"text-time",
+		"negative-time",
+		"fractional-time",
+		"too-large-time",
+	])
+		expect(() => checkups.readCheckup(id)).toThrow("Checkup not found");
+	for (const startedAt of [-1, 1.5, 8_640_000_000_000_001]) {
+		const cursor = Buffer.from(
+			JSON.stringify({ startedAt, id: "cursor" }),
+		).toString("base64url");
+		expect(() => checkups.listCheckups(1, cursor)).toThrow(
+			"Invalid checkup history cursor",
+		);
+	}
 });

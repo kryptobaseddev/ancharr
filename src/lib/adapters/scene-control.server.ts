@@ -11,6 +11,7 @@ import {
 	type WritePlan,
 } from "#/lib/actions/journal.server";
 import { connectionRefusal } from "#/lib/discovery/approved-scope.server";
+import { needsPin, scenePinId } from "#/lib/pins/pins.server";
 import {
 	type DownloadControlDeps,
 	fingerprint,
@@ -175,6 +176,8 @@ export const sceneRows = z.object({
 			/** False for a reading from before scenes were told: one check is needed first. */
 			known: z.boolean(),
 			reachable: z.boolean(),
+			/** Whether turning it on also asks for a PIN. */
+			pin: z.boolean(),
 		}),
 	),
 });
@@ -201,29 +204,41 @@ export async function listScenes(): Promise<z.output<typeof sceneRows>> {
 				checkedAt: parseStoredConfig(row.configJson).reading?.checkedAt ?? null,
 			};
 		}),
-		scenes: rows.flatMap((row) => {
-			const { reading } = parseStoredConfig(row.configJson);
-			if (!reading?.ok) return [];
-			return reading.items.flatMap(({ id, name, detail, labels }) => {
-				const sceneId = id.slice(homeEntityPrefix.length);
-				return id.startsWith(homeEntityPrefix) &&
-					sceneIdSchema.safeParse(sceneId).success
-					? [
-							{
-								providerId: row.id,
-								sceneId,
-								name,
-								changes: labels?.changes ?? null,
-								kinds: labels?.kinds ?? null,
-								known: labels?.members !== undefined,
-								reachable: detail !== "Not reachable",
-							},
-						]
-					: [];
-			});
-		}),
+		scenes: await withPinRule(
+			rows.flatMap((row) => {
+				const { reading } = parseStoredConfig(row.configJson);
+				if (!reading?.ok) return [];
+				return reading.items.flatMap(({ id, name, detail, labels }) => {
+					const sceneId = id.slice(homeEntityPrefix.length);
+					return id.startsWith(homeEntityPrefix) &&
+						sceneIdSchema.safeParse(sceneId).success
+						? [
+								{
+									providerId: row.id,
+									sceneId,
+									name,
+									changes: labels?.changes ?? null,
+									kinds: labels?.kinds ?? null,
+									known: labels?.members !== undefined,
+									reachable: detail !== "Not reachable",
+								},
+							]
+						: [];
+				});
+			}),
+		),
 	};
 }
+
+const withPinRule = <T extends { providerId: string; sceneId: string }>(
+	scenes: T[],
+) =>
+	Promise.all(
+		scenes.map(async (scene) => ({
+			...scene,
+			pin: await needsPin(scenePinId(scene.sceneId)),
+		})),
+	);
 
 /** Human admin opt-in, off by default. Never exposed to AI or MCP. */
 export function setSceneAccess(
@@ -355,6 +370,8 @@ export async function approveSceneControl(
 	planHash: string,
 	job: { inputJson: string; status: string },
 	deps?: DownloadControlDeps,
+	/** Asked once more after the scene was read and right before it is turned on. */
+	stillAllowed?: () => Promise<void>,
 ) {
 	const refuse = (message = "Plan is no longer pending"): never => {
 		throw new ActionFailure(409, message);
@@ -393,6 +410,7 @@ export async function approveSceneControl(
 	const before = await readScene(connection, headers, input.sceneId, fetchImpl);
 	if (!before)
 		throw new ActionFailure(502, "Could not recheck the scene; try again");
+	await stillAllowed?.();
 
 	const claim = claimAction(id, planHash, (name, storedInput, actor) => {
 		if (name !== SCENE_CONTROL_ACTION) refuse("Approval does not match");

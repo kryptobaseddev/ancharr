@@ -39,6 +39,7 @@ import {
 	serverAuthSecretForSealing,
 } from "#/lib/better-auth.server";
 import { readJson } from "#/lib/json.server";
+import { belongsToPerson } from "#/lib/pins/person.server";
 
 const noStore = { "Cache-Control": "no-store" };
 
@@ -111,7 +112,12 @@ export async function handleAdminOAuthRequest(
 	if (session instanceof Response) return session;
 	if (
 		method === "POST" &&
-		!isSessionFresh(session.session.createdAt, currentSessionPolicy().freshAge)
+		// These settings say where sign-in codes go and who vouches for people.
+		(!isSessionFresh(
+			session.session.createdAt,
+			currentSessionPolicy().freshAge,
+		) ||
+			!belongsToPerson(session.session.id))
 	) {
 		return json(
 			{

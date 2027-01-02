@@ -150,6 +150,8 @@ import {
 	roleNames,
 } from "#/lib/organization-access";
 import { checkBreachedPassword } from "#/lib/password-breach.server";
+import { sessionOrigin } from "#/lib/pins/person";
+import { belongsToPerson } from "#/lib/pins/person.server";
 import {
 	clientAddressHeader,
 	enableSqliteAuthRateLimits,
@@ -674,6 +676,37 @@ function revokeTrustedDevices(userId: string): void {
 		.run(userId);
 }
 
+/** Everything that adds or changes a way to sign in, for oneself or for somebody else. */
+const signInMethodPaths = new Set([
+	"/passkey/generate-register-options",
+	"/passkey/verify-registration",
+	"/link-social",
+	"/oauth2/link",
+	"/phone-number/verify",
+	"/change-email",
+	"/email-otp/request-email-change",
+	"/email-otp/change-email",
+	"/admin/create-user",
+	"/admin/update-user",
+	"/admin/set-role",
+	"/admin/set-user-password",
+]);
+
+/** The open session that a new one of the same person takes the place of. */
+function replacedSession(
+	open: { session: { id: string; userId: string } } | null | undefined,
+	userId: string,
+): { madeBy?: string | null } | undefined {
+	if (open?.session.userId !== userId) return undefined;
+	return (
+		(sqlite
+			.prepare("SELECT madeBy FROM session WHERE id = ?")
+			.get(open.session.id) as { madeBy: string | null } | undefined) ??
+		// A new password removes the old row first.
+		(open.session as { madeBy?: string | null })
+	);
+}
+
 function refuse(reason: string | undefined): void {
 	if (reason) throw new APIError("FORBIDDEN", { message: reason });
 }
@@ -701,6 +734,14 @@ const baseOptions = {
 		freshAge: sessionPolicy.freshAge,
 		cookieCache: { enabled: sessionPolicy.cookieCacheEnabled },
 		storeSessionInDatabase: sessionPolicy.storeSessionInDatabase,
+		// The endpoint that made the session, so that a machine's is never taken for a person's.
+		additionalFields: {
+			madeBy: {
+				type: "string",
+				required: false,
+				input: false,
+			},
+		},
 	},
 	// Better Auth limits by the address Ancharr resolved (trusted-proxy aware) and leaves
 	// Ancharr's failure-counted paths to Ancharr's own guardAuthRequest limiter.
@@ -760,6 +801,10 @@ const baseOptions = {
 					return {
 						data: {
 							...session,
+							madeBy: sessionOrigin(
+								ctx?.path,
+								replacedSession(ctx?.context.session, session.userId),
+							),
 							activeOrganizationId: defaultOrganization(
 								session.userId,
 								ctx?.request?.headers.get("X-Ancharr-Expected-Organization"),
@@ -972,6 +1017,21 @@ const baseOptions = {
 					throw new APIError("FORBIDDEN", {
 						error: "access_denied",
 						error_description: "This session cannot authorize applications",
+					});
+			}
+
+			// Otherwise a machine's session could make itself a way to sign in, and come back as a person.
+			if (signInMethodPaths.has(ctx.path)) {
+				const session = ctx.context.session ?? (await getSessionFromCtx(ctx));
+				// A session in a header is not read yet here, and no browser page sends one.
+				if (
+					ctx.request?.headers.has("authorization") ||
+					ctx.headers?.has("authorization") ||
+					(session && !belongsToPerson(session.session.id))
+				)
+					throw new APIError("FORBIDDEN", {
+						code: "SESSION_NOT_FRESH",
+						message: "Sign in again first.",
 					});
 			}
 
@@ -1363,6 +1423,15 @@ const baseOptions = {
 					if (session) runAsSignedInUser(session, record);
 					else record();
 				}
+			}
+			if (ctx.path === "/one-time-token/generate") {
+				// Whoever holds the token gets this very session, and that need not be a person.
+				const { returned } = ctx.context;
+				const session = await getSessionFromCtx(ctx);
+				if (session && !(returned instanceof APIError))
+					sqlite
+						.prepare("UPDATE session SET madeBy = ? WHERE id = ?")
+						.run(ctx.path, session.session.id);
 			}
 			if (
 				bearerEnabled ||

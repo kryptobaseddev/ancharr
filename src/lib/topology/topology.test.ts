@@ -607,6 +607,29 @@ it("explains what is missing instead of guessing", () => {
 	);
 });
 
+it("proposes the NAS tag only for a role the tag action accepts", () => {
+	const tagged = (role: string) => {
+		const input = homelab();
+		input.snapshot.hosts = input.snapshot.hosts.map((h) =>
+			h.id === "nas" ? { ...h, role } : h,
+		);
+		return proposeFixes(input, { tailscaleTagging: true }).items.filter(
+			(item) => item.action === "tag_tailscale_nas",
+		).length;
+	};
+	for (const role of ["NAS", "Storage", "Synology", "UGREEN", "DSM"])
+		expect([role, tagged(role)]).toEqual([role, 1]);
+	for (const role of [
+		"NAS network",
+		"Not an Unraid NAS",
+		"Homebridge on NAS",
+		"Server",
+		"Computer",
+		"Unknown device",
+	])
+		expect([role, tagged(role)]).toEqual([role, 0]);
+});
+
 /** The homelab with one connection's items (and anything else) replaced. */
 function changed(
 	id: string,

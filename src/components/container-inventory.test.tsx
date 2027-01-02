@@ -270,6 +270,27 @@ it("searches, filters and sorts the table and the list with the shared contract"
 			.map(name)
 			.sort(),
 	).toEqual(["radarr", "sonarr"]);
+
+	act(() => search.props.onChange({ target: { value: "" } }));
+	const compactControls = root.findByProps({
+		"data-container-sort-controls": true,
+	});
+	expect(compactControls.props.className).toContain("@min-[960px]:hidden");
+	const compactSort = root.findByProps({ "data-container-sort": true });
+	expect(compactSort.props.className).toContain("h-11");
+	act(() => compactSort.props.onChange({ target: { value: "name" } }));
+	expect(both({ sort: { field: "name" } }).map(name)).toEqual([
+		"bazarr",
+		"plex",
+		"radarr",
+		"sonarr",
+	]);
+	const reverse = root.findByProps({ "data-container-reverse": true });
+	expect(reverse.props.className).toContain("h-11");
+	act(() => reverse.props.onClick());
+	expect(
+		both({ sort: { field: "name", direction: "desc" } }).map(name),
+	).toEqual(["sonarr", "radarr", "plex", "bazarr"]);
 });
 
 it("keeps read-only access visible without inventing host metrics or stack groups", () => {

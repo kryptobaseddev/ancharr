@@ -95,6 +95,8 @@ const allowed: Record<string, string> = {
 		"browser-only; the organization this page writes to while tab storage is unavailable",
 	"lib/owner-request.ts initializedTabStorage":
 		"browser-only; whether this page load already took its organization",
+	"lib/pins/file.server.ts shared": "shared through globalThis",
+	"lib/pins/pins.server.ts shared": "shared through globalThis",
 	"lib/rate-limit.server.ts failuresPerMinute": "shared through globalThis",
 	"lib/rate-limit.server.ts failuresPerHour": "shared through globalThis",
 	"lib/rate-limit.server.ts allFailures": "shared through globalThis",

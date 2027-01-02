@@ -160,6 +160,8 @@ export interface HubReview {
 	resolved: ReviewItem[];
 	notChecked: ReviewGap[];
 	checkups: CheckupSummary[];
+	/** Reads older checkups. Null when these are all of them. */
+	checkupsCursor?: string | null;
 }
 
 /** A finding as it is stored, with what a person said about it. */
@@ -193,6 +195,7 @@ export interface ReviewInput {
 	/** How many questions of a setup run wait. Their text stays in setup. */
 	setupQuestions: number;
 	checkups: CheckupSummary[];
+	checkupsCursor?: string | null;
 }
 
 const maxItems = 50;
@@ -586,5 +589,6 @@ export function buildReview(input: ReviewInput): HubReview {
 		})),
 		notChecked,
 		checkups: input.checkups,
+		checkupsCursor: input.checkupsCursor,
 	};
 }

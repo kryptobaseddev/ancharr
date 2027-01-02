@@ -28,6 +28,7 @@ import { OfflineReadOnlyNotice } from "./offline-notice";
 import { OrganizationSettings } from "./organization-settings";
 import { PageHeader } from "./page-header";
 import { PhoneSettings } from "./phone-auth";
+import { PinSettings } from "./pin-settings";
 import { PushSettings } from "./push-settings";
 import { SourceLink } from "./source-link";
 import { Button } from "./ui/button";
@@ -1323,6 +1324,7 @@ export function AccountSettings({
 			{methods.oauthProvider && <OAuthConsents />}
 			<Passkeys onFreshSession={onFreshSession} />
 			<Authenticator session={session} />
+			<PinSettings userId={session.user.id} onFreshSession={onFreshSession} />
 			<PushSettings isAdmin={isAdmin} />
 			<Sessions session={session} onFreshSession={onFreshSession} />
 			{methods.multiSession && (

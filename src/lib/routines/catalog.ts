@@ -11,7 +11,7 @@ import { type CuratorJob, curatorJobs } from "#/lib/curator/types";
 import type { KnowledgeArchive } from "#/lib/kb/archive";
 import { isBehindProxy } from "#/lib/kb/named-service";
 import { isUnconfirmed } from "#/lib/kb/unconfirmed";
-import { matchNasProviders } from "#/lib/match-providers";
+import { isNasRole, matchNasProviders } from "#/lib/match-providers";
 
 /**
  * Built-in routines: deterministic checks over state Ancharr already holds.
@@ -883,18 +883,6 @@ const negated = /\b(?:no|not|without|never)\s+[\w-]+/gi;
 export const saysTrouble = (state = ""): boolean =>
 	brokenStorage.test(state.replace(negated, ""));
 
-/**
- * Roles that denote a storage device even before pools or bays are recorded. People type a role in
- * their own words, so this is the whole list: NAS, storage, the usual NAS systems, file server and
- * backup server or target. A switch for storage traffic holds none.
- */
-const storageRole =
-	/\b(?:nas|storage(?! (?:switch|router|network))|(?:true|free)nas|unraid|synology|qnap|openmediavault|omv|file[ -]?server|backup[ -](?:server|target))\b/i;
-
-/** Use the same role rules when filtering devices without any live evidence. */
-export const isStorageRole = (role: string) =>
-	storageRole.test(role.replace(negated, ""));
-
 type Host = NonNullable<KnowledgeArchive["inventory"]["hosts"]>[number];
 
 /** A device that holds storage: recorded drives or volumes, a role that says so, or a NAS connection. */
@@ -903,7 +891,7 @@ export const isStorageHost = (
 	providers: readonly Provider[] = [],
 ): boolean =>
 	Boolean(host.drives?.length || host.volumes?.length) ||
-	isStorageRole(host.role) ||
+	isNasRole(host.role) ||
 	matchNasProviders(host, providers).length > 0;
 
 /** Storage that is not whole, from saved state alone, whatever ran or was turned off. */

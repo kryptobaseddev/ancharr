@@ -2,15 +2,18 @@ import { createHash } from "node:crypto";
 import { and, eq, gte, ne, or } from "drizzle-orm";
 import { z } from "zod";
 
-import { currentOrganization, db } from "#/db";
+import { currentOrganization, db, HOME_ORGANIZATION } from "#/db";
 import { jobSteps, jobs, providers as providersTable } from "#/db/schema";
+import { dockerRestartTokenConflict } from "#/lib/adapters/docker-token.server";
 import { validateProviderOrigin } from "#/lib/adapters/provider-fetch.server";
 import {
 	decodeCredentials,
 	parseStoredConfig,
+	savedTailscaleTagCredentialConflict,
 } from "#/lib/adapters/registry.server";
 import {
 	auditUserId,
+	mayActNow,
 	signedInRequest,
 	signedInUserId,
 } from "#/lib/audit-context.server";
@@ -19,12 +22,14 @@ import {
 	ensureKnowledgeBaseLoaded,
 	readKnowledgeSnapshotFromDb,
 } from "#/lib/kb/engine.server";
+import { isNasRole } from "#/lib/match-providers";
 import { accountAccess } from "#/lib/organization.server";
 import { hasMasterKey } from "#/lib/secrets.server";
 import {
 	type ActionActor,
 	ActionFailure,
 	auditAction,
+	checkApproval,
 	claimAction,
 	previewSeenAt,
 	proposeAction,
@@ -44,15 +49,20 @@ const MAX_BYTES = 256 * 1024;
 /** Longest a claimed write may block another approval; one write and two reads take at most ~15 s. */
 const WRITE_LOCK_MS = 2 * 60_000;
 
-/** Off unless the server environment says exactly "true" and supplies a separate write key. */
+/** The host-installed write token belongs only to the home organization and requires TLS verification. */
 export function tailscaleTaggingEnabled(): boolean {
-	return process.env.ANCHARR_TAILSCALE_TAGGING === "true";
+	return (
+		currentOrganization() === HOME_ORGANIZATION &&
+		process.env.ANCHARR_TAILSCALE_TAGGING === "true" &&
+		process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0"
+	);
 }
 
-/** Whether the admin UI may offer tagging: flag, dedicated write key, and sealed read credentials. */
+/** Whether the admin UI may offer tagging: flag, TLS checks, dedicated write key, and sealed read credentials. */
 export function tailscaleTaggingAvailable(): boolean {
 	return (
 		tailscaleTaggingEnabled() &&
+		process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0" &&
 		Boolean(process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim()) &&
 		hasMasterKey()
 	);
@@ -145,7 +155,7 @@ function loadHost(hostId: string) {
 	const host = readKnowledgeSnapshotFromDb().hosts.find((h) => h.id === hostId);
 	if (!host || host.status === "planned")
 		throw new ActionFailure(404, "Recorded host not found");
-	if (!/\b(?:nas|storage)\b/i.test(host.role ?? ""))
+	if (!isNasRole(host.role))
 		throw new ActionFailure(409, "Host is not recorded as a NAS");
 	return { id: host.id, name: host.name, ip: host.ip, role: host.role };
 }
@@ -205,11 +215,39 @@ function openToken(connection: Connection): string {
 
 /** A separately configured, server-only key keeps the saved inventory key read-only. */
 function openTagToken(readToken: string): string {
-	const token = process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim();
-	if (!token || token === readToken.trim())
+	const token =
+		currentOrganization() === HOME_ORGANIZATION
+			? process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim()
+			: undefined;
+	const reusedHostToken = [
+		process.env.ANCHARR_DOCKER_RESTART_TOKEN,
+		process.env.ANCHARR_CADDY_ROUTE_TOKEN,
+	].some(
+		(other) =>
+			dockerRestartTokenConflict(token, other) ||
+			dockerRestartTokenConflict(other, token),
+	);
+	let reusedSavedToken = false;
+	if (token) {
+		try {
+			reusedSavedToken = savedTailscaleTagCredentialConflict(token) !== null;
+		} catch {
+			throw new ActionFailure(
+				409,
+				"Saved connection credentials are unavailable",
+			);
+		}
+	}
+	const reusedReadToken =
+		token === readToken.trim() ||
+		Boolean(
+			dockerRestartTokenConflict(readToken, token) ||
+				dockerRestartTokenConflict(token, readToken),
+		);
+	if (!token || reusedReadToken || reusedHostToken || reusedSavedToken)
 		throw new ActionFailure(
 			409,
-			"Tailscale tagging requires a dedicated write token distinct from the saved read token",
+			"Tailscale tagging requires a dedicated write token distinct from saved provider credentials and other host write tokens",
 		);
 	return token;
 }
@@ -393,6 +431,7 @@ async function buildPreview(
 	const token = openToken(l.connection);
 	openTagToken(token);
 	const device = await readDevice(input.nodeId, token, deps);
+	requireEnabled();
 	const node = nodeState(device);
 	const reason = refusal(node);
 	const preview = {
@@ -496,6 +535,12 @@ export async function proposeTailscaleTag(
 			throw new ActionFailure(409, preview.reason ?? "Device cannot be tagged");
 		if (confirmed && confirmed.confirmName !== node.name)
 			throw new ActionFailure(409, "Typed device name does not match");
+		if (actor === "hub-ai") {
+			if (!(await mayActNow()))
+				throw new ActionFailure(403, "Admin role required");
+		} else {
+			await requireTagAdmin();
+		}
 		const shown = {
 			device: node.name,
 			replacesUser: node.user,
@@ -604,6 +649,9 @@ export async function approveTailscaleTag(
 		refuse();
 	}
 	requireEnabled();
+	// A wrong, decided or expired approval is refused before any provider is read for it.
+	const open = checkApproval(id, planHash);
+	if ("replay" in open) return open.replay;
 	const parsed = storedSchema.safeParse(JSON.parse(job.inputJson));
 	if (!parsed.success) throw new ActionFailure(409, "Approval does not match");
 	const input = parsed.data;
@@ -623,6 +671,7 @@ export async function approveTailscaleTag(
 	const readAt = new Date();
 	const before = nodeState(await readDevice(input.nodeId, token, deps));
 	await requireTagAdmin();
+	requireEnabled();
 
 	// 2. One-shot claim under the SQLite write lock, re-deriving local state.
 	const claim = claimAction(id, planHash, (name, storedInput, actor) => {
@@ -658,7 +707,7 @@ export async function approveTailscaleTag(
 		write =
 			res.status === 200 || res.status === 204
 				? "accepted"
-				: res.status >= 400 && res.status < 500
+				: res.status >= 400 && res.status < 500 && res.status !== 408
 					? "rejected"
 					: "unknown";
 	} catch {

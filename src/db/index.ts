@@ -184,6 +184,7 @@ function createTables(sqlite: Database.Database): void {
     headline TEXT NOT NULL,
     report_json TEXT NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS checkups_history_idx ON checkups(started_at, id);
 
   CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

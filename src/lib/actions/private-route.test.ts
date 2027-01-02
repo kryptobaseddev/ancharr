@@ -1385,6 +1385,12 @@ it("offers no Caddy route unless the server's own endpoint and key are set safel
 		"ANCHARR_DOCKER_RESTART_TOKEN",
 		"a-distinct-docker-restart-key-0123456789",
 	);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", CADDY_KEY);
+	expect(await refused()).toEqual([
+		409,
+		expect.stringContaining("must differ from ANCHARR_TAILSCALE_TAG_TOKEN"),
+	]);
+	vi.stubEnv("ANCHARR_TAILSCALE_TAG_TOKEN", undefined);
 	// A key that is also saved for a plain HTTP connection has already travelled unprotected.
 	const { providers } = await import("#/db/schema");
 	const { sealSecret } = await import("#/lib/secrets.server");

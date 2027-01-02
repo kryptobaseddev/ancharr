@@ -12,6 +12,11 @@ import type { Provider } from "#/lib/adapters/providers";
 import { homeKinds } from "#/lib/discovery/self-description";
 import { parseKnowledgeArchive } from "#/lib/kb/archive";
 import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
+import {
+	acceptsNasReadings,
+	isNasRole,
+	isStorageRole,
+} from "#/lib/match-providers";
 import { Route as DeviceDetailRoute } from "#/routes/_hub.devices.$deviceId";
 import { Route as IndexRoute } from "#/routes/_hub.index";
 import {
@@ -325,6 +330,97 @@ it("never applies NAS readings to a non-storage home kind at the same address", 
 		expect(model.hasStorage).toBe(false);
 		expect(model.variant).toBe("direct");
 	}
+});
+
+it("refuses NAS readings for roles that name another kind of device", () => {
+	const matched = (role: unknown, driver: "synology" | "ugreen" = "synology") =>
+		deriveDeviceDetailModel({
+			host: { id: "x", name: "X", role, ip: "192.0.2.61" } as Parameters<
+				typeof deriveDeviceDetailModel
+			>[0]["host"],
+			inventory: {},
+			sample: false,
+			providers: [{ ...synologyFresh, driver }],
+			now,
+		}).matchedNasProviders.length;
+	for (const role of [
+		"Router",
+		"DNS",
+		"DNS server",
+		"Switch",
+		"Laptop",
+		"Synology router",
+		"Synology Wi-Fi router",
+		"Storage switch",
+		"storage-switch",
+		"Non-storage server",
+		"Not a NAS",
+		"Storage network",
+		"storage_network",
+		"NAS network",
+		" nas - NETWORK ",
+		"Not a Synology NAS",
+		"not_a_synology-nas",
+		"Not a Synology DS920+ NAS",
+		"Not a UGREEN NAS",
+		"Not a UGREEN NASync",
+		"No QNAP storage",
+		"Not a Synology",
+		"Not an Unraid NAS",
+		"not_an_unraid-nas",
+		"Not a TrueNAS NAS",
+		"Not a True NAS",
+		"Not a FreeNAS NAS",
+		"Not an OpenMediaVault NAS",
+		"Not a NAS storage server",
+		"Homebridge on NAS",
+		"  ROUTER ",
+		"Private proxy",
+		"Network\tappliance",
+		"Peripheral",
+		"Network printer",
+	])
+		expect([role, matched(role)]).toEqual([role, 0]);
+	for (const role of [
+		"NAS",
+		"  synology\tnas ",
+		"Synology",
+		"UGREEN NASync",
+		"UGREEN",
+		"Storage and Docker",
+		"NAS / Compute Node",
+		"File-server",
+		"NAS and DNS server",
+		"DSM",
+		"UGREEN NAS",
+		"NAS network storage",
+		"Non-Synology NAS",
+		"Unraid NAS",
+		"TrueNAS NAS",
+		"Non-Unraid NAS",
+		"Synology NAS, not an Unraid NAS",
+		"UGREEN NAS, not a Synology NAS",
+		"Not a Synology but a UGREEN NAS",
+		// Nothing contradicts the address for these.
+		UNKNOWN_KIND,
+		"Server",
+		"Computer",
+		"Mini PC",
+		"Home network",
+		"  ",
+	])
+		expect([role, matched(role), matched(role, "ugreen")]).toEqual([
+			role,
+			1,
+			1,
+		]);
+	// A NAS saved as a server or a computer keeps address readings, without counting as storage by role alone.
+	for (const role of ["Server", "Computer"]) {
+		expect(isStorageRole(role)).toBe(false);
+		expect(isNasRole(role)).toBe(false);
+	}
+	for (const role of [undefined, null, 7])
+		expect(acceptsNasReadings(role as never)).toBe(true);
 });
 
 it("shows processor, memory and temperature only from a connection at the device's own address", () => {

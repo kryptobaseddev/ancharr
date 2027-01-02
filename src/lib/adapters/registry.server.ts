@@ -695,13 +695,38 @@ export function caddyRouteCredentialsConflict(credentials: {
 		: null;
 }
 
-function privilegedCredentialsConflict(credentials: {
-	token?: string;
-	identity?: string;
-}): string | null {
+const TAILSCALE_TAG_TOKEN_CONFLICT =
+	"ANCHARR_TAILSCALE_TAG_TOKEN must differ from every saved provider token or identity";
+
+export function tailscaleTagCredentialsConflict(
+	credentials: {
+		token?: string;
+		identity?: string;
+	},
+	tagToken = process.env.ANCHARR_TAILSCALE_TAG_TOKEN,
+): string | null {
+	const configured = tagToken?.trim().replace(/=+$/, "");
+	if (!configured) return null;
+	return [credentials.token, credentials.identity].some((value) =>
+		value?.includes(configured),
+	)
+		? TAILSCALE_TAG_TOKEN_CONFLICT
+		: null;
+}
+
+function providerCredentialsConflict(
+	driver: Driver,
+	origin: string,
+	credentials: {
+		token?: string;
+		identity?: string;
+	},
+): string | null {
 	return (
-		dockerRestartCredentialsConflict(credentials) ??
-		caddyRouteCredentialsConflict(credentials)
+		(driver === "docker" || origin.startsWith("http://")
+			? (dockerRestartCredentialsConflict(credentials) ??
+				caddyRouteCredentialsConflict(credentials))
+			: null) ?? tailscaleTagCredentialsConflict(credentials)
 	);
 }
 
@@ -733,6 +758,53 @@ export function savedDockerRestartCredentialConflict(
 /** Whether a key saved for Docker or a plaintext connection equals or carries this server-set key. */
 export function savedCredentialCarries(key: string): boolean {
 	return savedDockerRestartCredentialConflict(key) !== null;
+}
+
+/** Refuse Tailscale write key reuse by any saved provider connection, regardless of driver or scheme. */
+export function savedTailscaleTagCredentialConflict(
+	tagToken = process.env.ANCHARR_TAILSCALE_TAG_TOKEN,
+): string | null {
+	if (!tagToken?.trim()) return null;
+	for (const row of db.select().from(providersTable).all()) {
+		const rawConfig = row.configJson.trim();
+		let parsedRaw: unknown;
+		try {
+			parsedRaw = rawConfig ? JSON.parse(rawConfig) : {};
+		} catch {
+			throw new ProviderError(500, "Saved provider credentials are unreadable");
+		}
+		if (
+			!parsedRaw ||
+			typeof parsedRaw !== "object" ||
+			Array.isArray(parsedRaw)
+		) {
+			throw new ProviderError(500, "Saved provider credentials are unreadable");
+		}
+		const record = parsedRaw as Record<string, unknown>;
+		if (
+			record.credentialsEnc !== undefined &&
+			typeof record.credentialsEnc !== "string"
+		) {
+			throw new ProviderError(500, "Saved provider credentials are unreadable");
+		}
+		const stored = parseStoredConfig(row.configJson);
+		if (!stored.credentialsEnc) continue;
+		const driver = driverSchema.safeParse(row.driver);
+		if (!driver.success) {
+			throw new ProviderError(500, "Saved provider credentials are unreadable");
+		}
+		const origin = connectionOrigin(driver.data, row.baseUrl, stored.pin);
+		const conflict = tailscaleTagCredentialsConflict(
+			decodeCredentials(
+				row.id,
+				stored.credentialsEnc,
+				sealedFor(row.id, origin, stored.pin),
+			),
+			tagToken,
+		);
+		if (conflict) return conflict;
+	}
+	return null;
 }
 
 /**
@@ -868,18 +940,23 @@ export function saveProvider(
 
 			let credentialsEnc: string | undefined;
 			if (input.driver === "caddy") {
-				credentialsEnc = undefined;
-			} else if (hasNewCredential) {
-				if (!input.token || (needsIdentity && !input.identity)) {
-					throw new ProviderError(400, "Provider credentials are required");
-				}
-				if (input.driver === "docker" || origin.startsWith("http://")) {
-					const conflict = privilegedCredentialsConflict({
+				if (hasNewCredential) {
+					const conflict = tailscaleTagCredentialsConflict({
 						token: input.token,
 						identity: input.identity,
 					});
 					if (conflict) throw new ProviderError(409, conflict);
 				}
+				credentialsEnc = undefined;
+			} else if (hasNewCredential) {
+				if (!input.token || (needsIdentity && !input.identity)) {
+					throw new ProviderError(400, "Provider credentials are required");
+				}
+				const conflict = providerCredentialsConflict(input.driver, origin, {
+					token: input.token,
+					identity: input.identity,
+				});
+				if (conflict) throw new ProviderError(409, conflict);
 				if (!hasMasterKey()) {
 					throw new ProviderError(
 						409,
@@ -894,17 +971,24 @@ export function saveProvider(
 					sealedFor(id, origin, target),
 				);
 			} else if (sameTarget && priorConfig.credentialsEnc) {
-				if (
-					(input.driver === "docker" || origin.startsWith("http://")) &&
-					(process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim() ||
-						process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim())
-				) {
+				const checkPrivileged =
+					((input.driver === "docker" || origin.startsWith("http://")) &&
+						Boolean(
+							process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim() ||
+								process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim(),
+						)) ||
+					Boolean(process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim());
+				if (checkPrivileged) {
 					const existingCredentials = decodeCredentials(
 						id,
 						priorConfig.credentialsEnc,
 						sealedFor(id, origin, target),
 					);
-					const conflict = privilegedCredentialsConflict(existingCredentials);
+					const conflict = providerCredentialsConflict(
+						input.driver,
+						origin,
+						existingCredentials,
+					);
 					if (conflict) throw new ProviderError(409, conflict);
 				}
 				credentialsEnc = priorConfig.credentialsEnc;
@@ -1141,10 +1225,12 @@ export function openSavedConnection(
 		credentialsEnc,
 		sealedFor(id, origin, pin),
 	);
-	if (driver.data === "docker" || origin.startsWith("http://")) {
-		const conflict = privilegedCredentialsConflict(credentials);
-		if (conflict) throw new ProviderError(409, conflict);
-	}
+	const conflict = providerCredentialsConflict(
+		driver.data,
+		origin,
+		credentials,
+	);
+	if (conflict) throw new ProviderError(409, conflict);
 	const fetchImpl = transportFor(origin, pin, {
 		...deps,
 		remember: (next, used) => rememberPin(id, next, used),
@@ -1209,15 +1295,17 @@ export async function pollProvider(
 					stored.credentialsEnc,
 					sealedFor(id, origin, stored.pin),
 				);
-		const credentialConflict =
-			driver === "docker" || origin.startsWith("http://")
-				? privilegedCredentialsConflict(credentials)
-				: null;
+		const credentialConflict = providerCredentialsConflict(
+			driver,
+			origin,
+			credentials,
+		);
 		const present = (value?: string): value is string => Boolean(value);
 		const errorSecrets = [
 			credentials.token,
 			credentials.identity,
 			process.env.ANCHARR_CADDY_ROUTE_TOKEN?.trim(),
+			process.env.ANCHARR_TAILSCALE_TAG_TOKEN?.trim(),
 			...(driver === "docker" || origin.startsWith("http://")
 				? [process.env.ANCHARR_DOCKER_RESTART_TOKEN?.trim()]
 				: []),

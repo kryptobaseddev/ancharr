@@ -29,6 +29,7 @@ afterEach(() => {
  *   its marker; no boot path creates it, so a fresh database has none to compare.
  * - The AKB primary file and its ancharr_generation seal: another database file, sealed by
  *   akb-core's own schema digest.
+ * - relay_pin_*: another database file, pins.db, which no earlier version had.
  */
 const fixtures = [
 	"schema-0.3.1.sql",
@@ -64,6 +65,7 @@ const tableModules = [
 const notCompared = {
 	"src/lib/kb/akb/activation.server.ts": "ancharr_akb_activation",
 	"src/lib/kb/akb/generation.server.ts": "ancharr_generation (the AKB file)",
+	"src/lib/pins/store.server.ts": "relay_pin_* (pins.db)",
 	// Tests and their helper create tables only in their own throwaway databases.
 	"src/lib/test-auth.ts": "test helper",
 };

@@ -27,6 +27,7 @@ type Row = InventoryRow<HubHost, HubService>;
 
 const features = tableFeatures({ columnSizingFeature, rowSortingFeature });
 const column = createColumnHelper<typeof features, Row>();
+const sortFields = ["name", "type", "address", "detail", "status"] as const;
 // Each column is a field of the shared search contract, which also does the sorting.
 const columns = column.columns([
 	column.accessor("name", { header: "Name", size: 220 }),
@@ -235,7 +236,7 @@ export function InventoryTable({
 							setCards(cardPage);
 						}}
 						maxLength={searchLimits.text}
-						placeholder="Filter by name, type, address or status"
+						placeholder="Filter by name, type, address, alias or status"
 						autoComplete="off"
 						className="h-11 pl-9"
 					/>
@@ -314,9 +315,9 @@ export function InventoryTable({
 							}
 						>
 							<option value="">Default order</option>
-							{Object.entries(inventorySearch.fields).map(([id, { label }]) => (
+							{sortFields.map((id) => (
 								<option value={id} key={id}>
-									{label}
+									{inventorySearch.fields[id].label}
 								</option>
 							))}
 						</select>
@@ -365,7 +366,14 @@ export function InventoryTable({
 								<dt className="hub-caption">Type</dt>
 								<dd>{`${row.original.type} · ${row.original.category ?? "Other"}`}</dd>
 								<dt className="hub-caption">Address</dt>
-								<dd>{row.original.address}</dd>
+								<dd>
+									{row.original.address}
+									{row.original.host?.aliasIps?.length ? (
+										<span className="hub-caption block">
+											Aliases: {row.original.host.aliasIps.join(", ")}
+										</span>
+									) : null}
+								</dd>
 								<dt className="hub-caption">Details</dt>
 								<dd>{kindChoice(row) ?? row.original.detail}</dd>
 								<dt className="hub-caption">Status</dt>
@@ -457,6 +465,19 @@ export function InventoryTable({
 														>
 															{row.original.name}
 														</button>
+													) : cell.column.id === "address" &&
+														row.original.host?.aliasIps?.length ? (
+														<span
+															className="min-w-0"
+															title={`${row.original.address} · Aliases: ${row.original.host.aliasIps.join(", ")}`}
+														>
+															<span className="block truncate">
+																{row.original.address}
+															</span>
+															<span className="hub-caption block truncate">
+																Aliases: {row.original.host.aliasIps.join(", ")}
+															</span>
+														</span>
 													) : (
 														(cell.column.id === "detail" && kindChoice(row)) ||
 														(cell.column.id === "status" && undoKind(row)) || (

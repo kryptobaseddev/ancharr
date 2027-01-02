@@ -97,6 +97,11 @@ export type CheckupSummary = Pick<
 	Checkup,
 	"id" | "startedAt" | "status" | "headline"
 >;
+export interface CheckupHistory {
+	checkups: CheckupSummary[];
+	/** Pass this back to read the next bounded page; null at the end of history. */
+	nextCursor: string | null;
+}
 
 export interface CheckupInput {
 	now: Date;
@@ -592,15 +597,16 @@ export function withoutFindings<T extends CheckupReport>(
 	hidden: (finding: CheckupFinding) => boolean,
 ): T {
 	const findings = report.findings.filter((finding) => !hidden(finding));
-	const dropOmitted = report.omittedFindings > 0 && !report.omittedAreShared;
-	if (findings.length === report.findings.length && !dropOmitted) return report;
+	const dropOmitted =
+		report.omittedFindings > 0 && report.omittedAreShared !== true;
 	const counts = dropOmitted
 		? { critical: 0, warning: 0, info: 0 }
 		: { ...report.counts };
 	if (dropOmitted) for (const { severity } of findings) counts[severity]++;
 	else
 		for (const finding of report.findings)
-			if (hidden(finding)) counts[finding.severity]--;
+			if (hidden(finding))
+				counts[finding.severity] = Math.max(0, counts[finding.severity] - 1);
 	return {
 		...report,
 		...summarize(counts, report.coverage),

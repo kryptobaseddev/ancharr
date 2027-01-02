@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create } from "react-test-renderer";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Checkup } from "#/lib/routines/checkup";
 import { CheckupReport, Checkups } from "./checkups";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const at = "2026-12-20T12:00:00.000Z";
 const checkup: Checkup = {
@@ -93,6 +96,36 @@ it("offers the run to an administrator only and lists dated checkups", () => {
 });
 
 // Links saved before the Review page existed say "routines/".
+it("discloses a partial history and loads its next page on request", () => {
+	const loadMoreCheckups = vi.fn();
+	const model = {
+		data: { review: { checkups: [], checkupsCursor: "next-page" } },
+		busy: false,
+		historyBusy: false,
+		loadMoreCheckups,
+	} as unknown as Parameters<typeof Checkups>[0]["model"];
+	let mounted: ReturnType<typeof create> | undefined;
+	act(() => {
+		mounted = create(<Checkups model={model} manage={false} />);
+	});
+	if (!mounted) throw new Error("The checkups did not mount");
+	const tree = mounted;
+	onTestFinished(() => {
+		act(() => {
+			tree.unmount();
+		});
+	});
+	expect(JSON.stringify(tree.toJSON())).toContain("More saved history");
+	const button = tree.root
+		.findAllByType("button")
+		.find((entry) => entry.props.children === "Load older checkups");
+	if (!button) throw new Error("The older-history button is missing");
+	act(() => {
+		button.props.onClick();
+	});
+	expect(loadMoreCheckups).toHaveBeenCalledOnce();
+});
+
 it.each([
 	"#review/old",
 	"#routines/old",

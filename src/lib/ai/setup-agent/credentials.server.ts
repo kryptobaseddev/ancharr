@@ -7,6 +7,7 @@ import {
 	listPublicProviders,
 	openSavedConnection,
 	type ProviderRegistryDeps,
+	tailscaleTagCredentialsConflict,
 } from "#/lib/adapters/registry.server";
 import { arrServerLeads, type ConnectionLead } from "#/lib/discovery/seeds";
 import { hasMasterKey, openSecret, sealSecret } from "#/lib/secrets.server";
@@ -102,12 +103,12 @@ export function fillCredential(
 	} else if (!parsed.data.token) {
 		throw new CredentialFailure(400, "Enter the key or password");
 	}
-	if (slot.driver === "docker") {
-		const conflict =
-			dockerRestartTokenConflict(parsed.data.token) ??
-			caddyRouteCredentialsConflict(parsed.data);
-		if (conflict) throw new CredentialFailure(409, conflict);
-	}
+	const conflict =
+		(slot.driver === "docker"
+			? (dockerRestartTokenConflict(parsed.data.token) ??
+				caddyRouteCredentialsConflict(parsed.data))
+			: null) ?? tailscaleTagCredentialsConflict(parsed.data);
+	if (conflict) throw new CredentialFailure(409, conflict);
 	if (
 		!fillCredentialSlot(
 			slotId,
@@ -310,6 +311,7 @@ export async function readArrKeysFromOverseerr(input: {
 			}
 			const target = workTarget(run, work);
 			if (target.kind === "refused") continue;
+			if (tailscaleTagCredentialsConflict({ token: server.apiKey })) continue;
 			const slotId = requestCredentialSlot({
 				runId: input.runId,
 				workId: work.id,

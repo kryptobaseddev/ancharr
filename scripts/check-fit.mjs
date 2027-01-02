@@ -419,8 +419,19 @@ async function run(browser, engine, width, role) {
 	const page = await context.newPage();
 	page.setDefaultTimeout(8000);
 	page.on("pageerror", (error) => problems.push(String(error)));
+	/** Rows grow to their cards after they are drawn: measure once nothing has moved for a moment. */
+	const settled = () => page.evaluate(async () => {
+		const places = () => [...document.querySelectorAll("main, [data-widget-id]")].map((node) => { const { top, height } = node.getBoundingClientRect(); return Math.round(top + scrollY) + ":" + Math.round(height); }).join(" ");
+		let last = places();
+		for (let calm = 0, round = 0; calm < 3 && round < 60; round++) {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			const now = places();
+			calm = now === last ? calm + 1 : 0;
+			last = now;
+		}
+	});
 	const look = async (where, scope = "body", words = []) => {
-		await page.waitForTimeout(60);
+		await settled();
 		const faults = await page.evaluate(misfits, [scope, words]);
 		const screen = where.split(" ")[0];
 		const lines = [...new Set(faults.map(({ kind, at, text, more }) => [kind, at, text, more].join(" · ")))];

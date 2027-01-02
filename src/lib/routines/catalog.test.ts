@@ -759,6 +759,8 @@ describe("briefing", () => {
 			"File-server",
 			"backup-target",
 			"OMV",
+			"UGREEN",
+			"DSM",
 		]) {
 			expect(
 				storageProblems([], recordedHost({ role, status: "degraded" })),
@@ -777,6 +779,15 @@ describe("briefing", () => {
 			"Docker host",
 			"Backup internet line",
 			"No storage",
+			"Synology router",
+			"Storage network",
+			"NAS network",
+			"Not a Synology NAS",
+			"Not a UGREEN NAS",
+			"Not an Unraid NAS",
+			"Not a TrueNAS NAS",
+			"Not a NAS storage server",
+			"Homebridge on NAS",
 		])
 			expect(
 				storageProblems([], recordedHost({ role, status: "degraded" })),

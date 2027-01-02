@@ -35,24 +35,24 @@ import {
 	serviceNavigationPage,
 } from "./hub-navigation";
 import type { Fields, Inspect } from "./hub-panels";
+import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 const features = tableFeatures({ rowSortingFeature });
 const column = createColumnHelper<typeof features, ContainerRow>();
+const sortFields = [
+	"name",
+	"state",
+	"health",
+	"cpu",
+	"memory",
+	"port",
+	"source",
+	"service",
+] as const;
 // Each column is a field of the shared search contract, which also does the sorting.
 const columns = column.columns(
-	(
-		[
-			"name",
-			"state",
-			"health",
-			"cpu",
-			"memory",
-			"port",
-			"source",
-			"service",
-		] as const
-	).map((id) =>
+	sortFields.map((id) =>
 		column.accessor(
 			(row) => {
 				const value = containerSearch.fields[id].read(row);
@@ -442,6 +442,49 @@ export function ContainerInventory({
 										</button>
 									))}
 								</fieldset>
+							</div>
+							<div
+								data-container-sort-controls
+								className="flex flex-wrap items-end gap-2 @min-[960px]:hidden"
+							>
+								<label className="hub-caption flex min-w-0 flex-1 basis-40 flex-col gap-1">
+									Sort by
+									<select
+										data-container-sort
+										className="h-11 rounded-md border bg-card px-3 text-sm text-foreground"
+										value={sorting[0]?.id ?? ""}
+										onChange={(event) =>
+											setSorting(
+												event.target.value
+													? [{ id: event.target.value, desc: false }]
+													: [],
+											)
+										}
+									>
+										<option value="">Default order</option>
+										{sortFields.map((id) => (
+											<option value={id} key={id}>
+												{containerSearch.fields[id].label}
+											</option>
+										))}
+									</select>
+								</label>
+								{sorting[0] && (
+									<Button
+										type="button"
+										variant="outline"
+										className="h-11"
+										aria-pressed={sorting[0].desc}
+										data-container-reverse
+										onClick={() =>
+											setSorting([
+												{ id: sorting[0].id, desc: !sorting[0].desc },
+											])
+										}
+									>
+										<ArrowUpDown aria-hidden /> Reverse order
+									</Button>
+								)}
 							</div>
 							<div className="hidden overflow-x-auto rounded-md border @min-[960px]:block">
 								<table

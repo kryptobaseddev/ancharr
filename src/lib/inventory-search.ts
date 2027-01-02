@@ -227,6 +227,7 @@ interface DeviceRecord {
 	name: string;
 	role?: string;
 	ip: string;
+	aliasIps?: string[];
 	status?: string;
 	provenance?: unknown;
 }
@@ -313,6 +314,12 @@ export const inventorySearch: SearchList<InventoryRow> = {
 			unsearched: true,
 		},
 		address: { label: "Address", type: "text", read: (row) => row.address },
+		aliasIps: {
+			label: "Alias IPs",
+			type: "text",
+			read: (row) =>
+				row.host?.aliasIps?.length ? row.host.aliasIps : undefined,
+		},
 		detail: { label: "Details", type: "text", read: (row) => row.detail },
 		status: { label: "Status", type: "text", read: (row) => row.status },
 	},

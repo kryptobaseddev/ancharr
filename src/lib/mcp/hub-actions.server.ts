@@ -57,6 +57,7 @@ import {
 	savedOrigin,
 	saveProvider,
 	setSchedule,
+	tailscaleTagCredentialsConflict,
 } from "#/lib/adapters/registry.server";
 import { checkScope } from "#/lib/ai/setup-agent/scope";
 import {
@@ -397,12 +398,12 @@ async function approveSave(
 			);
 		if (credential && needs.identity && !credential.identity)
 			throw new ActionFailure(400, "Enter the user name for this connection");
-		if (input.driver === "docker") {
-			const conflict =
-				dockerRestartTokenConflict(credential?.token) ??
-				caddyRouteCredentialsConflict(credential ?? {});
-			if (conflict) throw new ActionFailure(409, conflict);
-		}
+		const conflict =
+			(input.driver === "docker"
+				? (dockerRestartTokenConflict(credential?.token) ??
+					caddyRouteCredentialsConflict(credential ?? {}))
+				: null) ?? tailscaleTagCredentialsConflict(credential ?? {});
+		if (conflict) throw new ActionFailure(409, conflict);
 		if (credential && !hasMasterKey())
 			throw new ActionFailure(
 				409,

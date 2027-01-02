@@ -34,7 +34,13 @@ afterEach(() => {
 });
 
 const hosts = [
-	{ id: "nas", name: "Media NAS", role: "NAS", ip: "192.0.2.42" },
+	{
+		id: "nas",
+		name: "Media NAS",
+		role: "NAS",
+		ip: "192.0.2.42",
+		aliasIps: ["100.64.0.42", "192.0.2.43"],
+	},
 	{
 		id: "laptop",
 		name: "Owner laptop",
@@ -381,6 +387,14 @@ const queries: [Input, string[]][] = [
 		},
 		["dock:container:plex"],
 	],
+	[{ list: "inventory", search: "100.64.0.42" }, ["host:nas"]],
+	[
+		{
+			list: "inventory",
+			filters: [{ field: "aliasIps", op: "eq", value: "192.0.2.43" }],
+		},
+		["host:nas"],
+	],
 ];
 
 it("returns the same rows, order and paging to the page, REST, Hub AI and MCP", async () => {
@@ -413,6 +427,7 @@ it("returns the same rows, order and paging to the page, REST, Hub AI and MCP", 
 			name: "Media NAS",
 			type: "Device",
 			address: "192.0.2.42",
+			aliasIps: ["100.64.0.42", "192.0.2.43"],
 			detail: "NAS",
 			category: "Storage appliance",
 			role: "NAS",
@@ -519,10 +534,22 @@ it("refuses fields, operators and values outside the contract on every surface",
 		"&list=users",
 		"&sort=password:asc",
 		"&sort=name:sideways",
+		"&sort=",
+		"&sort=:desc",
+		"&sort=:",
+		"&sort=name:",
+		"&sort=name:asc:extra",
+		"&sort=name::asc",
 		"&limit=0",
 		"&limit=201",
 		"&limit=",
+		"&limit=%20",
 		"&offset=-1",
+		"&offset=%20",
+		"&offset=%201%20",
+		"&list=containers&filter=port:eq:%20",
+		"&list=containers&filter=port:eq:",
+		"&list=containers&filter=port:eq:%2080",
 		`&q=${"x".repeat(257)}`,
 	]) {
 		const response = await get(`?format=search${path}`);
@@ -532,6 +559,18 @@ it("refuses fields, operators and values outside the contract on every surface",
 			error: "Invalid action input",
 		});
 	}
+	// A valid single-segment sort without :direction still defaults to ascending.
+	const singleSort = await get("?format=search&sort=name");
+	expect(singleSort.status).toBe(200);
+	expect(
+		(await singleSort.json()).items.map(({ id }: { id: string }) => id),
+	).toEqual([
+		"host:router",
+		"service:files",
+		"host:nas",
+		"host:laptop",
+		"service:plex",
+	]);
 	for (const input of [
 		{ filters: [{ field: "secret", op: "eq", value: "x" }] },
 		{ list: "containers", filters: [{ field: "port", op: "eq", value: "80" }] },

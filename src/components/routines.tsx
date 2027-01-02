@@ -14,7 +14,12 @@ import {
 	routinePrerequisite,
 	storageProblems,
 } from "#/lib/routines/catalog";
-import { buildCheckup, type Checkup } from "#/lib/routines/checkup";
+import {
+	buildCheckup,
+	type Checkup,
+	type CheckupHistory,
+	type CheckupSummary,
+} from "#/lib/routines/checkup";
 import { buildReview, type HubReview } from "#/lib/routines/review";
 import { sampleProviders } from "#/lib/routines/sample";
 import type { BriefingView } from "./briefing";
@@ -62,6 +67,8 @@ export interface RoutinesData {
 	runs: RunRow[];
 	/** What needs a person, for the strip on Overview and the Review page. */
 	review?: HubReview;
+	/** Where the latest first page of checkups ended, even one with no readable row. */
+	checkupsHeadCursor?: string | null;
 	/** The checkup of the example data. */
 	exampleCheckup?: Checkup;
 	canManage: boolean;
@@ -244,6 +251,45 @@ export function sampleRoutines(
 	};
 }
 
+function mergeCheckups(
+	...pages: readonly (readonly CheckupSummary[])[]
+): CheckupSummary[] {
+	const rows = new Map<string, CheckupSummary>();
+	for (const page of pages) for (const row of page) rows.set(row.id, row);
+	return [...rows.values()].sort(
+		(a, b) =>
+			b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id),
+	);
+}
+
+/** A refetch reads the first page only, so the older pages a person loaded are kept under it. */
+function mergeRefreshedHistory(
+	current: RoutinesData | undefined,
+	fresh: RoutinesData,
+): RoutinesData {
+	const review = fresh.review;
+	if (!review) return fresh;
+	const headCursor = review.checkupsCursor ?? null;
+	const next = { ...fresh, checkupsHeadCursor: headCursor };
+	const known = current?.review;
+	if (!known || headCursor === null) return next;
+	const lastFresh = review.checkups.at(-1);
+	const contiguous =
+		current.checkupsHeadCursor === headCursor ||
+		(lastFresh && known.checkups.some(({ id }) => id === lastFresh.id));
+	return {
+		...next,
+		review: {
+			...review,
+			checkups: mergeCheckups(known.checkups, review.checkups),
+			checkupsCursor:
+				contiguous && known.checkupsCursor !== undefined
+					? known.checkupsCursor
+					: headCursor,
+		},
+	};
+}
+
 export function useRoutines({
 	userId,
 	sample,
@@ -261,13 +307,20 @@ export function useRoutines({
 		queryKey: key,
 		enabled: !sample && !!userId,
 		refetchInterval: 60_000,
-		queryFn: ({ signal }) => requestRoutines(signal, onUnauthorized),
+		queryFn: async ({ signal }) => {
+			const fresh = await requestRoutines(signal, onUnauthorized);
+			return mergeRefreshedHistory(
+				queryClient.getQueryData<RoutinesData>(key),
+				fresh,
+			);
+		},
 	});
 	const sampleData = useMemo(
 		() => (sample ? sampleRoutines(archive) : undefined),
 		[sample, archive],
 	);
 	const [busy, setBusy] = useState(false);
+	const [historyBusy, setHistoryBusy] = useState(false);
 	const [notice, setNotice] = useState("");
 	const online = useOnlineStatus();
 	const writesDisabled = busy || (!sample && !online);
@@ -298,6 +351,40 @@ export function useRoutines({
 			setBusy(false);
 		}
 	}
+	async function loadMoreCheckups() {
+		const cursor =
+			queryClient.getQueryData<RoutinesData>(key)?.review?.checkupsCursor;
+		if (sample || !cursor || historyBusy) return;
+		setHistoryBusy(true);
+		setNotice("");
+		try {
+			const page = await sessionRequest<CheckupHistory>(
+				`/api/routines?checkupCursor=${encodeURIComponent(cursor)}`,
+			);
+			queryClient.setQueryData<RoutinesData>(key, (current) =>
+				current?.review
+					? {
+							...current,
+							review: {
+								...current.review,
+								checkups: mergeCheckups(current.review.checkups, page.checkups),
+								checkupsCursor:
+									current.review.checkupsCursor === cursor
+										? page.nextCursor
+										: current.review.checkupsCursor,
+							},
+						}
+					: current,
+			);
+		} catch (error) {
+			if (error instanceof Response && error.status === 401) onUnauthorized();
+			setNotice(
+				"Older checkups could not load. Check the connection and try again.",
+			);
+		} finally {
+			setHistoryBusy(false);
+		}
+	}
 	function retry() {
 		if (sample) return;
 		void queryClient.refetchQueries({ queryKey: key, exact: true });
@@ -314,8 +401,10 @@ export function useRoutines({
 		/** The failed load is being fetched again. */
 		retrying: failed && query.isFetching,
 		busy: writesDisabled,
+		historyBusy,
 		notice,
 		send,
+		loadMoreCheckups,
 		retry,
 	};
 }

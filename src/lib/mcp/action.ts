@@ -8,6 +8,7 @@ import type { OverseerrReviewDeps } from "#/lib/adapters/overseerr-review.server
 import type { AuthSession } from "#/lib/better-auth.server";
 import type { RegistryPlan } from "#/lib/kb/akb/review.server";
 import type { ActingOwner } from "#/lib/owner-proof.server";
+import type { PinProof } from "#/lib/pins/pins.server";
 
 export type ActionDeps = OverseerrReviewDeps &
 	DownloadControlDeps &
@@ -23,6 +24,8 @@ export interface OwnerInput {
 	session?: AuthSession;
 	credential?: { identity?: string; token: string };
 	confirm?: { confirmName: string; acknowledgeOwnership: true };
+	/** One PIN check for this very plan, for an action that asks for one. */
+	pin?: PinProof;
 }
 
 export interface Action {

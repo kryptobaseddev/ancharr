@@ -18,7 +18,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import {
 	driverLabels,
 	type Provider,
@@ -133,17 +133,32 @@ function useQueueSearch(rows: DownloadQueueRow[]) {
 	const [search, setSearch] = useState("");
 	const [state, setState] = useState<TransferState | "all">("all");
 	const inputId = useId();
-	if (rows.length <= QUEUE_SEARCH_FROM)
-		return { shown: (_id: string) => true, controls: null, none: null };
-	const found = searchRows(downloadSearch, rows, {
-		search,
-		filters:
-			state === "all" ? [] : [{ field: "state", op: "eq", value: state }],
-	}).rows;
-	const ids = new Set(found.map(({ id }) => id));
+	const searchable = rows.length > QUEUE_SEARCH_FROM;
 	const present = transferStates.filter((value) =>
 		rows.some((row) => row.state === value),
 	);
+	const stateMissing = state !== "all" && !present.includes(state);
+	const activeState: TransferState | "all" =
+		searchable && !stateMissing ? state : "all";
+	const activeSearch = searchable ? search : "";
+	useEffect(() => {
+		if (!searchable) {
+			if (search) setSearch("");
+			if (state !== "all") setState("all");
+			return;
+		}
+		if (stateMissing) setState("all");
+	}, [searchable, search, state, stateMissing]);
+	if (!searchable)
+		return { shown: (_id: string) => true, controls: null, none: null };
+	const found = searchRows(downloadSearch, rows, {
+		search: activeSearch,
+		filters:
+			activeState === "all"
+				? []
+				: [{ field: "state", op: "eq", value: activeState }],
+	}).rows;
+	const ids = new Set(found.map(({ id }) => id));
 	return {
 		shown: (id: string) => ids.has(id),
 		controls: (
@@ -161,7 +176,7 @@ function useQueueSearch(rows: DownloadQueueRow[]) {
 						<Input
 							id={inputId}
 							type="search"
-							value={search}
+							value={activeSearch}
 							onChange={(event) => setSearch(event.target.value)}
 							maxLength={searchLimits.text}
 							placeholder="Search by title, source or status"
@@ -175,7 +190,7 @@ function useQueueSearch(rows: DownloadQueueRow[]) {
 							<button
 								key={value}
 								type="button"
-								aria-pressed={state === value}
+								aria-pressed={activeState === value}
 								data-queue-state={value}
 								className="min-h-11 min-w-11 rounded-md border px-3 text-sm aria-pressed:border-primary aria-pressed:text-primary"
 								onClick={() => setState(value)}

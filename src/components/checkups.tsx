@@ -224,11 +224,6 @@ function CheckupList({
 					</li>
 				))}
 			</ul>
-			{checkups.length >= 20 && (
-				<p className="hub-caption">
-					These are the newest 20. Hub AI can open older ones.
-				</p>
-			)}
 		</>
 	);
 }
@@ -242,6 +237,7 @@ export function Checkups({
 	manage: boolean;
 }) {
 	const checkups = model.data?.review?.checkups ?? [];
+	const older = model.data?.review?.checkupsCursor;
 	const example = model.data?.exampleCheckup;
 	const linked =
 		typeof window === "undefined" || example
@@ -273,7 +269,7 @@ export function Checkups({
 					{model.busy ? "Working…" : "Run a checkup"}
 				</Button>
 			)}
-			{checkups.length || linked ? (
+			{checkups.length || linked || older ? (
 				<CheckupList
 					key={linked}
 					checkups={checkups}
@@ -282,6 +278,25 @@ export function Checkups({
 				/>
 			) : (
 				<p className="hub-caption">No checkup has run yet.</p>
+			)}
+			{older && (
+				<div className="space-y-2">
+					<p className="hub-caption" aria-live="polite">
+						More saved history is available. Unreadable reports are left out;
+						continue to reach older valid checkups.
+					</p>
+					<Button
+						variant="outline"
+						className="h-11 aria-disabled:opacity-50"
+						aria-disabled={model.historyBusy}
+						aria-busy={model.historyBusy || undefined}
+						onClick={() => void model.loadMoreCheckups()}
+					>
+						{model.historyBusy
+							? "Loading older checkups…"
+							: "Load older checkups"}
+					</Button>
+				</div>
 			)}
 		</section>
 	);

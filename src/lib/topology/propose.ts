@@ -10,6 +10,7 @@ import { untrusted } from "#/lib/discovery/text";
 import type { ServiceId } from "#/lib/discovery/types";
 import { isBehindProxy } from "#/lib/kb/named-service";
 import { isPrivateIpv4, zonePattern } from "#/lib/kb/network-address";
+import { isNasRole } from "#/lib/match-providers";
 import { assessTopology } from "./assess";
 import type {
 	FixPlan,
@@ -503,15 +504,13 @@ function routable(view: View, service: Service): boolean {
 	return /^https?:\/\//i.test(service.url) && urlHost(service.url) !== null;
 }
 
-const nasRole = /\b(?:nas|storage)\b/i;
-
 function nasTags(view: View): FixPlan {
 	const plan: FixPlan = { items: [], unavailable: [], keptPrivate: [] };
 	const devices = view.items("tailscale", "device").flatMap((d) => {
 		const match = tailnetHost(view, d.item);
 		return match ? [{ ...d, ...match }] : [];
 	});
-	for (const host of view.hosts.filter((h) => nasRole.test(h.role))) {
+	for (const host of view.hosts.filter((h) => isNasRole(h.role))) {
 		const matches = devices.filter((d) => d.host.id === host.id);
 		const exact = matches.filter((d) => d.exact);
 		const found = exact.length > 0 ? exact : matches;

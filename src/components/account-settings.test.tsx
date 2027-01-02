@@ -36,6 +36,9 @@ vi.mock("./push-settings", () => ({
 	},
 }));
 
+// It asks the hub by itself; scripts/check-pins.mjs tests it in a browser.
+vi.mock("./pin-settings", () => ({ PinSettings: () => null }));
+
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => {
 	await act(async () => tree?.unmount());

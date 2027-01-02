@@ -113,6 +113,7 @@ import {
 	type OwnerProof,
 	takeProof,
 } from "#/lib/owner-proof.server";
+import { scenePinId, withPin } from "#/lib/pins/pins.server";
 import {
 	readingKinds,
 	severities,
@@ -841,17 +842,28 @@ const routineActions: Action[] = [
 	),
 	readAction(
 		"checkups_list",
-		"List dated whole-home checkups, newest first, with their status and headline. The owner starts a checkup on the Ancharr Review page; this only reads the history.",
-		z.strictObject({ limit: z.number().int().min(1).max(100).default(20) }),
-		z.array(
-			z.looseObject({
-				id: z.string(),
-				startedAt: z.string(),
-				status: z.string(),
-				headline: z.string(),
-			}),
-		),
-		async ({ limit }) => listCheckups(limit),
+		"List dated whole-home checkups, newest first, with their status and headline. Each page reads a bounded number of stored rows and skips invalid reports; when nextCursor is not null, pass it back as cursor to continue older history. The owner starts a checkup on the Ancharr Review page; this only reads the history.",
+		z.strictObject({
+			limit: z.number().int().min(1).max(100).default(20),
+			cursor: z
+				.string()
+				.min(1)
+				.max(512)
+				.optional()
+				.describe("The previous page's nextCursor"),
+		}),
+		z.looseObject({
+			checkups: z.array(
+				z.looseObject({
+					id: z.string(),
+					startedAt: z.string(),
+					status: z.string(),
+					headline: z.string(),
+				}),
+			),
+			nextCursor: z.string().nullable(),
+		}),
+		async ({ limit, cursor }) => listCheckups(limit, cursor),
 		"routines.read",
 	),
 	readAction(
@@ -1683,6 +1695,12 @@ export async function approveProposal(
 	return approveAs(takeProof(proof, "approve"), id, planHash, deps, owner);
 }
 
+function scenePinOf(inputJson: string): string {
+	const input = sceneControlInputSchema.safeParse(JSON.parse(inputJson));
+	if (!input.success) throw new ActionFailure(409, "Approval does not match");
+	return scenePinId(input.data.sceneId);
+}
+
 function isCuratorProposal({
 	action,
 	inputJson,
@@ -1718,7 +1736,13 @@ export async function approveAs(
 	if (job?.action === OVERSEERR_REVIEW_ACTION)
 		return approveOverseerrReview(id, planHash, job, deps);
 	if (job?.action === SCENE_CONTROL_ACTION)
-		return approveSceneControl(id, planHash, job, deps);
+		return withPin(
+			scenePinOf(job.inputJson),
+			{ id, planHash },
+			owner,
+			(stillAllowed) =>
+				approveSceneControl(id, planHash, job, deps, stillAllowed),
+		);
 	if (job?.action === DOWNLOAD_CONTROL_ACTION)
 		return approveDownloadControl(id, planHash, job, deps);
 	if (job?.action === ROUTINES_RUN_ACTION)

@@ -334,6 +334,7 @@ backup_original_volumes() {
 		const Database = req("better-sqlite3");
 		const main = "/data/ancharr.db";
 		const primary = "/data/akb-primary.db";
+		const pins = "/data/pins.db";
 		function requireValid(ok) {
 			if (!ok) throw new Error();
 		}
@@ -379,6 +380,7 @@ backup_original_volumes() {
 				requireValid(seal && seal.digest === active.digest &&
 					seal.schemaDigest === active.schemaDigest && seal.eventHash === active.eventHash);
 			});
+			if (present(pins)) check(pins);
 		} catch {
 			console.error("Required Ancharr database or AKB activation failed verification");
 			process.exit(1);

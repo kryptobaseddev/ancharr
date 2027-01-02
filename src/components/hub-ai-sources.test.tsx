@@ -287,3 +287,40 @@ it("links a checkup the answer read to that dated checkup and its sources", () =
 		},
 	]);
 });
+
+it("links checkups from both paged and legacy list responses", () => {
+	const row = {
+		id: "c2",
+		startedAt: checkedAt,
+		headline: "2 warnings",
+	};
+	for (const output of [
+		[row],
+		{ checkups: [row], nextCursor: "older-history" },
+	])
+		expect(
+			answerSources(
+				[
+					{ role: "user", parts: [] },
+					{
+						role: "assistant",
+						parts: [
+							{
+								type: "tool-result",
+								name: "checkups_list",
+								content: JSON.stringify(output),
+							},
+						],
+					},
+				],
+				1,
+			),
+		).toEqual([
+			{
+				key: "checkup:c2",
+				label: "Checkup: 2 warnings",
+				href: "#review/c2",
+				checkedAt,
+			},
+		]);
+});

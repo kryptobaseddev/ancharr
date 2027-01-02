@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Provider } from "#/lib/adapters/providers";
+import { UNKNOWN_KIND } from "#/lib/kb/unconfirmed";
 import type { HubHost } from "./hub-data";
 import {
 	TailscaleTagging,
@@ -187,6 +188,36 @@ it("uses the server's recorded NAS eligibility and stable saved node IDs only", 
 	expect(tagNasHostEligible({ ...host, role: "NAS / Compute Node" })).toBe(
 		true,
 	);
+	for (const role of [
+		"NAS",
+		"Storage",
+		"Synology",
+		"UGREEN",
+		"DSM",
+		"TrueNAS",
+		"Non-Synology NAS",
+	])
+		expect([role, tagNasHostEligible({ ...host, role })]).toEqual([role, true]);
+	for (const role of [
+		"Storage network",
+		"nas_network",
+		"Storage switch",
+		"Synology router",
+		"Not a NAS",
+		"Not a Synology NAS",
+		"Not an Unraid NAS",
+		"Not a TrueNAS NAS",
+		"Homebridge on NAS",
+		"Smart-home bridge",
+		"Server",
+		"Computer",
+		"Mini PC",
+		UNKNOWN_KIND,
+	])
+		expect([role, tagNasHostEligible({ ...host, role })]).toEqual([
+			role,
+			false,
+		]);
 	expect(tailscaleTagProviders([provider])).toEqual([provider]);
 	expect(
 		tailscaleNodeChoices(provider).map((item) => item.id.slice(5)),
