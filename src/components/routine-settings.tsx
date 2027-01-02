@@ -400,7 +400,7 @@ function TokenLimit({ model }: { model: Model }) {
 				<p className="hub-caption">
 					When something changed on your network, your AI model may explain it
 					in a few sentences. Ancharr does all checks without it. One
-					explanation counts as about 1,000 to 2,000 tokens; 0 turns them off.
+					explanation counts as about 2,500 to 4,000 tokens; 0 turns them off.
 				</p>
 			</div>
 			<div className="flex flex-wrap items-end gap-3">

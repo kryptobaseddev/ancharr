@@ -676,11 +676,6 @@ function revokeTrustedDevices(userId: string): void {
 		.run(userId);
 }
 
-/**
- * The session the endpoint will use. Better Auth reads one in an Authorization header only after
- * Ancharr's own checks, and then it wins over a cookie, so it is read here the same way first. It
- * also takes the place of a cookie's session read before, which the endpoint would use otherwise.
- */
 /** The session a usable header names: null when it names none, undefined without such a header. */
 async function headerSession(
 	ctx: Parameters<typeof getSessionFromCtx>[0],
@@ -708,6 +703,11 @@ async function headerSession(
 	return undefined;
 }
 
+/**
+ * The session the endpoint will use. Better Auth reads one in an Authorization header only after
+ * Ancharr's own checks, and then it wins over a cookie, so it is read here the same way first. It
+ * also takes the place of a cookie's session read before, which the endpoint would use otherwise.
+ */
 async function requestSession(
 	ctx: Parameters<typeof getSessionFromCtx>[0],
 ): ReturnType<typeof getSessionFromCtx> {

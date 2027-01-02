@@ -143,7 +143,7 @@ Pair supported read-only connections (DNS, reverse proxy, Docker, media, `*arr`,
 
 ### Check dynamic DNS drift manually
 
-Under **Connections → Local network → Dynamic DNS drift**, an administrator can enter a public hostname, an observation source URL and the name of the updater already in use. The source must allow a credential-free GET and return JSON with this exact shape:
+In **Overview**, under **Local network → Dynamic DNS drift**, an administrator can enter a public hostname, an observation source URL and the name of the updater already in use. The source must allow a credential-free GET and return JSON with this exact shape:
 
 ```json
 {"address":"1.1.1.1","observedAt":"2026-01-01T00:00:00Z"}

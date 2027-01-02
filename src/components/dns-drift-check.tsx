@@ -36,7 +36,7 @@ function failureMessage(error: unknown): string {
 		case 429:
 			return "Too many checks in a short time. Wait a minute and try again.";
 		default:
-			return "The hub did not answer. Try again.";
+			return "The hub could not do the check. Try again.";
 	}
 }
 

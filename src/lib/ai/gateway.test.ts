@@ -905,7 +905,13 @@ it.each([
 			has_more: false,
 		}),
 	);
-	fake.setResponses([{ text: "OK" }]);
+	let room: unknown;
+	fake.setResponses([
+		async ({ request }) => {
+			room = request.modelOptions;
+			return { text: "OK" };
+		},
+	]);
 	const { handleAISettings } = await import("./settings.server");
 	const saved = await handleAISettings(
 		new Request("https://hub.example.org/api/ai/settings?test", {
@@ -921,6 +927,8 @@ it.each([
 		}),
 	);
 	expect(await saved.json()).toMatchObject({ ok: true });
+	// Reasoning is output too: with 128 tokens the check could end before its answer.
+	expect(room).toEqual({ max_tokens: 4096 });
 	expect(await (await settings()).json()).toMatchObject({ reasoning: "high" });
 	adapter.mockRestore();
 	let sent: unknown;
